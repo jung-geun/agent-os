@@ -1,3 +1,5 @@
+import {modelAccessRefusalMs,modelAccessState,openAIAstra} from '@agent-os/contracts/openai-model-access';
+import {pickTierModel} from '../../apps/control/src/native-model-router.ts';
 import {recordCodexAstraAccess} from '@agent-os/providers/openai-model-access';
 import type {StoredConnection} from '@agent-os/providers';
 import {afterEach,describe,expect,it} from 'vitest';
@@ -147,7 +149,7 @@ describe('first-party manifest models merged into plugin catalogs',()=>{
   const alsoSub=await store(root,{providerId:'openai',methodId:'oauth',models:[astra,...pluginCodex]});
   const catalog=await runtime.modelsChecked(sub);
   expect(ids(catalog.models)).not.toContain(astra.id);
-  expect(catalog.issues).toContainEqual({code:'openai_model_unconfirmed',modelId:astra.id,message:expect.stringContaining('GPT-6.2 Astra')});
+  expect(catalog.issues).toContainEqual({code:'openai_model_unconfirmed',modelId:astra.id,message:expect.stringContaining('모델 목록에 없다고 해서 구독에 없는 것은 아닙니다')});
   const connections=await Promise.all((await runtime.connections()).map(async item=>({...item,models:await runtime.models(item.id)})));
   const group=groupProviders(connections)[0]!;
   expect(selectorModelOptions(group,sub).filter(option=>option.model.id===astra.id)).toMatchObject([{scope:'openai-api',connectionId:key,accounts:[{id:key}]}]);
@@ -174,12 +176,17 @@ describe('first-party manifest models merged into plugin catalogs',()=>{
  it('streams a manifest-only GPT model of a ChatGPT sign-in through the pinned plugin to the Codex responses endpoint, to the end',async()=>{
   const {zstdDecompressSync}=await import('node:zlib');
   const seen:{url:string;headers:IncomingHttpHeaders;body:Record<string,unknown>}[]=[];
+  let status=200;
   const server=createServer(async(request,response)=>{
    const chunks:Buffer[]=[];for await(const chunk of request)chunks.push(chunk as Buffer);
    const raw=Buffer.concat(chunks),text=(request.headers['content-encoding']==='zstd'?zstdDecompressSync(raw):raw).toString('utf8');
    const body=text?JSON.parse(text) as Record<string,unknown>:{};
    seen.push({url:request.url??'',headers:request.headers,body});
    if(request.url!=='/backend-api/codex/responses'){response.statusCode=404;response.end('{}');return;}
+   if(status!==200){
+    response.writeHead(status,{'content-type':'application/json'});
+    response.end(JSON.stringify({error:{message:status===400?'This model is not supported when using Codex with a ChatGPT account.':'Rate limit exceeded'}}));return;
+   }
    response.setHeader('content-type','text/event-stream');
    const event=(type:string,data:Record<string,unknown>)=>response.write(`event: ${type}\ndata: ${JSON.stringify({type,...data})}\n\n`);
    const item={id:'msg_fixture',type:'message',role:'assistant',status:'in_progress',content:[] as unknown[]};
@@ -222,6 +229,37 @@ describe('first-party manifest models merged into plugin catalogs',()=>{
   expect(call!.headers.authorization).toBe('Bearer '+access);
   expect(call!.headers['chatgpt-account-id']).toBe('acct-fake-fixture');
   expect(seen.some(item=>item.url.includes('/v1/'))).toBe(false);
+  const gatedCalls=()=>seen.filter(item=>item.body.model===openAIAstra);
+  const authority={assertCurrent:async()=>{}};
+  const view=async()=>({...await runtime.getConnection(id),models:await runtime.models(id)});
+  expect(modelAccessState(await view(),openAIAstra).state).toBe('unknown');
+  expect(gatedCalls()).toHaveLength(0);
+  const file=join(root,id,'connection.json'),original=await readFile(file,'utf8');
+  status=429;
+  expect(await runtime.checkModelAccess(id,openAIAstra,authority)).toMatchObject({state:'unchanged'});
+  expect(await readFile(file,'utf8')).toBe(original);
+  expect(gatedCalls()).toHaveLength(1);
+  status=400;
+  const refused=await runtime.checkModelAccess(id,openAIAstra,authority);
+  expect(refused).toMatchObject({state:'refused',at:expect.any(String)});
+  const time=Date.parse(refused.at!),refusedView=await view();
+  expect(modelAccessState(refusedView,openAIAstra,time+modelAccessRefusalMs-1).state).toBe('refused');
+  expect(modelAccessState(refusedView,openAIAstra,time+modelAccessRefusalMs).state).toBe('unknown');
+  expect((await runtime.checkModelAccess(id,openAIAstra,authority)).state).toBe('refused');
+  expect(gatedCalls()).toHaveLength(2);
+  const expired=JSON.parse(await readFile(file,'utf8')) as StoredConnection;
+  expired.modelAccess![openAIAstra]!.at=new Date(Date.now()-modelAccessRefusalMs-1000).toISOString();
+  await writeFile(file,JSON.stringify(expired));
+  status=200;
+  expect((await runtime.checkModelAccess(id,openAIAstra,authority)).state).toBe('confirmed');
+  const confirmed=await view();
+  expect(modelAccessState(confirmed,openAIAstra).state).toBe('confirmed');
+  expect(selectorModelOptions(groupProviders([confirmed])[0]!,id)).toContainEqual(expect.objectContaining({connectionId:id,model:expect.objectContaining({id:openAIAstra})}));
+  const router={id,providerId:confirmed.providerId,methodId:confirmed.methodId,status:confirmed.status,models:confirmed.models};
+  expect(pickTierModel([router],router,'frontier')).toMatchObject({connectionId:id,model:openAIAstra});
+  expect((await runtime.checkModelAccess(id,openAIAstra,authority)).state).toBe('confirmed');
+  expect(gatedCalls()).toHaveLength(3);
+  expect(gatedCalls().every(item=>item.url==='/backend-api/codex/responses'&&item.headers.authorization==='Bearer '+access)).toBe(true);
   const stored=JSON.parse(await readFile(join(root,id,'connection.json'),'utf8'));expect(stored.verification).toBe('inference_succeeded');
  },60000);
  it('storedTransport follows the stored models only when the config route matches none of them',()=>{

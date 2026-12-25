@@ -304,6 +304,36 @@ describe('native Pi agent service',()=>{
   expect(userTexts(model.requests.at(-1)!)).toEqual(['처음 지시','중간 지시','다음']);
  });
 
+ it('delivers a steer already being journaled when the final turn goes idle',async()=>{
+  const firstRequest=Promise.withResolvers<void>(),finishTurn=Promise.withResolvers<void>(),steerAtJournal=Promise.withResolvers<void>(),writeSteer=Promise.withResolvers<void>();
+  const model=scriptedModel((request,call)=>{
+   if(call===0){firstRequest.resolve();return {hold:finishTurn.promise,text:'첫 답'};}
+   return finalAnswer('읽음: '+userTexts(request).at(-1));
+  });
+  const service=await make(model),session=await service.createSession({});
+  const internals=service as unknown as {emit:(run:unknown,type:string,payload:unknown)=>Promise<void>;active:Map<string,{agent:{waitForIdle:()=>Promise<void>}}>};
+  const emit=internals.emit.bind(service),journal=vi.spyOn(internals,'emit').mockImplementation(async(run,type,payload)=>{
+   if(type==='run.steered'){steerAtJournal.resolve();await writeSteer.promise;}
+   await emit(run,type,payload);
+  });
+  try{
+   const first=await send(service,session.id,'첫 지시');
+   await firstRequest.promise;
+   const agent=internals.active.get(first.runId)!.agent,idle=agent.waitForIdle.bind(agent);
+   vi.spyOn(agent,'waitForIdle').mockImplementationOnce(async()=>{
+    await idle();
+    // Let Control reach its final queue check before the blocked journal write can finish.
+    setImmediate(writeSteer.resolve);
+   });
+   const second=send(service,session.id,'끝나는 순간의 지시','late-steer');
+   await steerAtJournal.promise;
+   finishTurn.resolve();
+   expect(await second).toMatchObject({runId:first.runId,steered:true});
+   expect(await finish(service,first.runId)).toMatchObject({state:'succeeded',finalText:'읽음: 끝나는 순간의 지시'});
+   expect((await service.detail(session.id)).runs).toHaveLength(1);
+  }finally{finishTurn.resolve();writeSteer.resolve();journal.mockRestore();}
+ });
+
  it('queues messages in order, and past the bound merges into the newest queued run, only while no run of the conversation can take them',async()=>{
   // Exercise the same queue transitions with small, explicitly configured limits.
   const concurrentMainRuns=2,queuedLimit=3;

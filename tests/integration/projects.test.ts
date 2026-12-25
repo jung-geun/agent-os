@@ -351,8 +351,10 @@ describe('projects (task orchestrators)',()=>{
   expect(row!.result_summary).toBe('이어서 끝냈습니다');
   const runs=await projectRuns(project.sessionId);
   expect(runs.map(run=>run.state)).toEqual(['interrupted','succeeded']);
-  // The main conversation heard the result once.
-  expect((await f.db.sql`SELECT final_text FROM native_runs WHERE session_id=${main} AND idempotency_key LIKE 'notice:project-done:%'`).map(item=>String(item.final_text))).toEqual([expect.stringMatching(/하달 #[0-9a-f]{8}을\(를\) 마쳤습니다\.\n이어서 끝냈습니다/)]);
+  // The assignment is marked done before its independently journaled notice settles.
+  const notices=()=>f.db.sql`SELECT state,final_text FROM native_runs WHERE session_id=${main} AND idempotency_key LIKE 'notice:project-done:%'`;
+  await until(async()=>(await notices()).some(item=>item.state==='succeeded'));
+  expect((await notices()).map(item=>String(item.final_text))).toEqual([expect.stringMatching(/하달 #[0-9a-f]{8}을\(를\) 마쳤습니다\.\n이어서 끝냈습니다/)]);
  },60000);
 });
 

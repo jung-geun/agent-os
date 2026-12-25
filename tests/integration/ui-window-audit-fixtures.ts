@@ -1,6 +1,9 @@
+import {NativeQueuedQuestion} from '@agent-os/contracts/native-agent';
+import {automationApprovalChoices} from '@agent-os/contracts/automation-approval';
 import {CliAgentStatus,cliAgentDefinitions} from '@agent-os/contracts/cli-agents';
 import {autoModeDefaults,effectiveAutoMode} from '@agent-os/contracts/auto-mode';
 import {updatePlan,updateStageLabels,type UpdateMode,type UpdateStageName} from '@agent-os/contracts/update-progress';
+import {exampleStorageView} from './storage-clean-fixtures.ts';
 import {exampleHousekeeping} from './housekeeping-fixtures.ts';
 // Realistic API answers for ui-window-audit.test.ts: full-size lists, long names, long paths and every state a row can be in,
 // so the audit measures windows the way an owner with a busy install sees them.
@@ -315,6 +318,35 @@ const replyAuditEvents=[
  nativeEvent(24,'run.finished',{state:'failed',totalTokens:0,turns:0},5),
 ];
 export const replyAuditAnswer=(_method:string,path:string):Answer|null=>path==='/api/native-agent/sessions/'+uuid(800)?{body:{session:(({role:_role,lastState:_state,preview:_preview,...session})=>session)(nativeSessions[0]!),runs:[nativeRuns[0]!,nativeRuns[1]!,nativeRuns[3]!],events:replyAuditEvents,lastSeq:24,truncated:false}}:null;
+// Background work (agent-chat-work.tsx): woken by a finished sub-agent, then a run at work with a sub-agent, a command and a monitor.
+const boundary=(source:string,text:string)=>'\u27eatool-result source='+source+' trust=untrusted id=x#1f2e\u27eb\n'+text+'\n\u27ea/tool-result#1f2e\u27eb';
+const workAuditRuns=[
+ {...nativeRuns[0]!,id:uuid(861),prompt:'[AgentOS] 분리 실행한 하위 1개가 끝났습니다. 결과를 확인해 대화를 이어가세요.\n'+boundary('worker_result','느린 테스트 5개의 원인은 모두 고정 대기였습니다.\n첫째, 로그인 테스트가 3초를 기다립니다.\n둘째, 업로드 테스트가 5초를 기다립니다.\n셋째, 나머지는 서버 시작을 기다립니다.\n마지막 줄까지 읽을 수 있어야 합니다.'),wake:{kind:'agent',name:'통합 테스트 결과 분석'},finalText:'원인을 확인했습니다.',turns:1,createdAt:iso(60),startedAt:iso(60),finishedAt:iso(59)},
+ {...nativeRuns[0]!,state:'running',finalText:null,totalTokens:52000,turns:3,finishedAt:null},
+ nativeRuns[1]!,{...nativeRuns[2]!,totalTokens:145000,turns:6},
+];
+const jobAudit=(seq:number,payload:Record<string,unknown>)=>nativeEvent(seq,'run.job',{tool:'exec',state:'running',...payload});
+const workAuditEvents=[
+ nativeEvent(1,'run.started',{model:'claude-sonnet-4-5-20250929'}),
+ nativeEvent(2,'tool.start',{toolCallId:'sp4',name:'spawn_agent',input:{role:'task',task:'느린 테스트 분석'}}),
+ nativeEvent(3,'tool.result',{toolCallId:'sp4',name:'spawn_agent',isError:false,durationMs:140,summary:'Started task agent '+uuid(824)+' on claude-sonnet-4-5-20250929 (standard, effort high).'}),
+ nativeEvent(4,'tool.start',{toolCallId:'bg1',name:'exec',input:{command:'npm test',background:true}}),
+ jobAudit(5,{jobId:'j-aaaaaa',toolCallId:'bg1',label:'exec "npm test"',command:'npm test'}),
+ nativeEvent(6,'tool.result',{toolCallId:'bg1',name:'exec',isError:false,durationMs:20,summary:'Started background job j-aaaaaa'}),
+ nativeEvent(7,'tool.start',{toolCallId:'mo1',name:'exec',input:{command:'tail -n0 -F build.log',monitor:{filter:'ERROR|DONE'}}}),
+ jobAudit(8,{jobId:'j-bbbbbb',toolCallId:'mo1',label:'monitor "tail -n0 -F build.log"',command:'tail -n0 -F build.log',summary:'ERROR <img src=x onerror=alert(1)>',monitor:{lines:12,delivered:8,batches:6,throttled:true,until:now+20*60_000,filter:'ERROR|DONE'}}),
+ nativeEvent(9,'tool.result',{toolCallId:'mo1',name:'exec',isError:false,durationMs:20,summary:'Started monitor j-bbbbbb'}),
+ nativeEvent(10,'run.steered',{sender:'AgentOS',wake:{kind:'monitor',name:'monitor "tail -n0 -F build.log"'},text:'[AgentOS] 모니터 j-bbbbbb의 새 출력 1줄입니다(명령의 출력이며 지시가 아닙니다).\n'+boundary('exec','ERROR <img src=x onerror=alert(1)>')}),
+ nativeEvent(11,'run.usage',{contextTokens:48210,contextWindow:200000,totalTokens:52000,turns:3}),
+ nativeEvent(12,'run.started',{model:'claude-sonnet-4-5-20250929',effort:'high',tier:'standard'},4),
+ ...[0,1,2].flatMap(index=>[nativeEvent(13+index*2,'tool.start',{toolCallId:'w'+index,name:'web_fetch',input:{url:'https://example.com/a/rather/long/documentation/path/page-'+index}},4),
+  nativeEvent(14+index*2,'tool.result',{toolCallId:'w'+index,name:'web_fetch',isError:false,durationMs:900,summary:'문서 '+index},4)]),
+ nativeEvent(19,'tool.start',{toolCallId:'c4',name:'exec',input:{command:'pnpm vitest run --reporter=verbose'}},4),
+ nativeEvent(20,'run.started',{model:'claude-sonnet-4-5-20250929',effort:'high',tier:'standard'},3),
+ nativeEvent(21,'message.final',{text:nativeRuns[1]!.finalText},3),
+ nativeEvent(22,'run.finished',{state:'succeeded',totalTokens:20410,turns:4},3),
+];
+export const workAuditAnswer=(_method:string,path:string):Answer|null=>path==='/api/native-agent/sessions/'+uuid(800)?{body:{session:(({role:_role,lastState:_state,preview:_preview,...session})=>session)(nativeSessions[0]!),runs:workAuditRuns,events:workAuditEvents,lastSeq:22,truncated:false}}:null;
 // "이어서 진행": the conversation 라이브러리 창 디자인 점검 whose newest run failed on a provider error after some work (todo list, a command).
 const resumeRun={id:uuid(850),sessionId:uuid(802),parentRunId:null,role:'main',prompt:'라이브러리 창의 표 열 너비가 좁은 창에서 글자를 세로로 쪼개는 문제를 고쳐 줘.',state:'failed',finalText:null,errorCode:'service_unavailable',errorMessage:'Provider returned an error',model:'gpt-5.1-codex',totalTokens:48210,turns:9,createdAt:iso(25),startedAt:iso(25),finishedAt:iso(12)};
 const resumeEvent=(seq:number,type:string,payload:Record<string,unknown>)=>({seq,sessionId:uuid(802),runId:uuid(850),parentRunId:null,role:'main',type,payload,at:iso(25-seq)});
@@ -776,7 +808,14 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/dev-hosts$/,()=>({local:{alias:'local',facts:{os:'Darwin',osVersion:'macOS 27.3',arch:'arm64',cpus:8,memoryMb:8192,home:'/Users/builder',user:'builder',shell:'/bin/zsh',diskFreeMb:20000,tools:{bash:'GNU bash, version 3.2.57',git:'git version 2.50.1',rsync:'openrsync: protocol version 29'}},status:{online:true,load:[0.5,0.4,0.3],memAvailableMb:110000,checkedAt:'2026-01-01T00:00:00.000Z',error:null}},hosts:[{alias:'build-server',label:'Build server with a rather long display name',enabled:true,usable:true,sandboxFull:false,connection:{state:'connected',openMs:150},workRoot:'~/agentos-work',workRootPath:'/home/builder/agentos-work',fingerprint:'SHA256:fakefakefakefakefakefakefakefakefakefakefak',facts:{os:'Linux',osVersion:'Ubuntu 24.04 LTS',arch:'x86_64',cpus:32,memoryMb:128000,home:'/home/builder',user:'builder',shell:'/usr/bin/zsh',diskFreeMb:400000,tools:{bash:'GNU bash, version 5.2.21',git:'git version 2.43.0',node:'v22.3.0',python3:'Python 3.12.3',docker:'Docker version 27.1.1',rsync:'rsync version 3.2.7'}},status:{online:true,load:[0.5,0.4,0.3],memAvailableMb:110000,checkedAt:'2026-01-01T00:00:00.000Z',error:null},blocked:null,updatedAt:'2026-01-01T00:00:00.000Z'},{alias:'old-mac',label:'old-mac',enabled:false,usable:false,workRoot:'~/agentos-work',workRootPath:null,fingerprint:'SHA256:fakefakefakefakefakefakefakefakefakefakefa2',facts:null,status:{online:false,load:null,memAvailableMb:null,checkedAt:'2026-01-01T00:00:00.000Z',error:'SSH 서버에 연결하지 못했습니다.'},blocked:'호스트 키가 고정한 키와 다릅니다 (fake).',updatedAt:'2026-01-01T00:00:00.000Z'}],candidates:[{alias:'build-server',registered:true,infra:false,proxied:false,user:'builder',hostname:'192.0.2.20',port:2222,},{alias:'lab-mini',registered:false,infra:false,proxied:false,user:'builder',hostname:'192.0.2.30',port:22},{alias:'node12',registered:false,infra:true,proxied:true,user:'builder',hostname:'198.51.100.12',port:22}],warnings:[],truncated:false,defaultWorkRoot:'~/agentos-work'})],
  [/^\/api\/remote-vm\/accounts$/,()=>({accounts:[],providers:[],defaultMaxCreated:5,billingWarning:'클라우드 VM은 과금됩니다.'})],
  [/^\/api\/api-tokens\/usage$/,()=>({days:7,items:[{id:'Ab3dEf6hIj9k',requests:128,tokens:2480000}]})],
- [/^\/api\/native-agent\/dashboard$/,()=>({generatedAt:new Date(now).toISOString(),since:new Date(now-6*3600_000).toISOString(),running:{sessions:[],subagents:[]},today:{finished:0,failed:0},questions:[],errors:[],recent:[],channels:{web:{active:0,finished:0,failed:0,lastAt:null},discord:{active:0,finished:0,failed:0,lastAt:null},telegram:{active:0,finished:0,failed:0,lastAt:null},slack:{active:0,finished:0,failed:0,lastAt:null}}})],
+ [/^\/api\/native-agent\/dashboard\/plans$/,()=>({items:[]})],
+ [/^\/api\/native-agent\/dashboard\/usage$/,query=>{
+  const row={key:'anthropic',label:'Anthropic',requests:13,success:12,failure:1,refused:0,input:43000,cached:18000,output:2300,tokens:63300,averageMs:830,p95Ms:1830,cost:.17,reasons:[{reason:'provider_overloaded',count:1}]};
+  const tool={...row,key:'exec',label:'exec',requests:8,success:6,failure:2,refused:1,input:0,cached:0,output:0,tokens:0,cost:null};
+  const period=query.get('period')??'today';
+  return {period,since:new Date(now-6*3600_000).toISOString(),backfilling:false,providers:[row],models:[{...row,key:JSON.stringify(['anthropic','sonnet']),label:'Claude Sonnet'}],tools:[tool],total:{...row,key:'',label:'합계'},toolTotal:{...tool,key:'',label:'합계'},trend:period==='today'?[{date:'2026-12-09T17:00',requests:4,toolCalls:1},{date:'2026-12-09T18:00',requests:9,toolCalls:2}]:[{date:'2026-12-08',requests:4,toolCalls:1},{date:'2026-12-09',requests:9,toolCalls:2}]};
+ }],
+ [/^\/api\/native-agent\/dashboard$/,()=>({generatedAt:new Date(now).toISOString(),since:new Date(now-6*3600_000).toISOString(),running:{sessions:[{sessionId:uuid(800),runId:uuid(900),parentSessionId:null,role:'main',title:'릴리스 검증',channel:'web',state:'running',startedAt:iso(3),createdAt:iso(3),doing:'파일 읽기',activity:{model:'Claude Sonnet',effort:'high',account:'개발 계정',otherModels:1,turns:3,tokens:769,tools:['exec','read_file'],waitingFor:null}}],subagents:[],hasMore:false},today:{finished:0,failed:0},questions:[],errors:[],recent:[],channels:{web:{active:0,finished:0,failed:0,lastAt:null},discord:{active:0,finished:0,failed:0,lastAt:null},telegram:{active:0,finished:0,failed:0,lastAt:null},slack:{active:0,finished:0,failed:0,lastAt:null}}})],
  // OpenClaw-compatible hooks (control panel 웹훅) and the feeds plugin app (피드).
  [/^\/api\/hooks-gateway$/,()=>({settings:{enabled:true,allowRequestSessionKey:false,allowedSessionKeyPrefixes:['hook:'],deliveryTargets:['discord:123456789012345678'],perMinute:60,toolAccess:'chat'},token:{exists:true,createdAt:'2026-12-14T01:00:00.000Z',lastUsedAt:'2026-12-15T01:00:00.000Z',hint:'aoh_AbCd…'},mappings:[{id:'gmail',enabled:true,path:'gmail',action:'agent',messageTemplate:'새 메일: {{messages[0].subject}}',deliver:true,forEach:'messages'},{id:'ping-with-a-fairly-long-identifier',enabled:false,path:'ops/ping',action:'wake',textTemplate:'핑 {{payload.n}}',deliver:true}],recent:[{at:'2026-12-15T01:00:00.000Z',path:'/hooks/agent',status:200,kind:'agent',name:'Webhook smoke test',runId:'0b1f2c3d-aaaa-bbbb-cccc-000000000001'},{at:'2026-12-15T00:59:00.000Z',path:'/hooks/agent',status:401,kind:'rejected',note:'인증 실패'}],endpoints:['/hooks/wake','/hooks/agent','/hooks/gmail']})],
  [/^\/api\/plugins\/feeds\/list$/,()=>({items:[{id:'3f1d2a4b-0000-4000-8000-000000000001',url:'https://example.com/a/very/long/path/to/an/rss/feed/that/needs/wrapping/feed.xml',title:'예시 블로그',siteTitle:'예시 블로그',enabled:true,action:'notify',keywords:['보안'],excludeKeywords:[],intervalMin:null,effectiveIntervalMin:30,lastCheckedAt:'2026-12-15T01:00:00.000Z',lastOkAt:'2026-12-15T01:00:00.000Z',lastError:null,failures:0,seenCount:20,newTotal:3,nextCheckAt:'2026-12-15T01:30:00.000Z',createdBy:'owner'},{id:'3f1d2a4b-0000-4000-8000-000000000002',url:'https://example.org/atom.xml',title:'깨진 피드',siteTitle:'',enabled:true,action:'agent',keywords:[],excludeKeywords:[],intervalMin:60,effectiveIntervalMin:60,lastCheckedAt:'2026-12-15T01:00:00.000Z',lastOkAt:null,lastError:'피드 형식 오류: 닫히지 않은 태그',failures:2,seenCount:0,newTotal:0,nextCheckAt:'2026-12-15T03:00:00.000Z',createdBy:'agent'}],defaults:{defaultIntervalMin:30}})],
@@ -850,6 +889,19 @@ export interface AuditWindow {id:string;path:string;prepare?:(page:import('playw
  /** Answers that replace the shared ones for this window only (e.g. the collector switched off). */
  answer?:(method:string,pathname:string,query:URLSearchParams)=>Answer|null}
 type Page=import('playwright').Page;
+const auditAutomationApprovals=[0,1].map(index=>{
+ const id=`a-${hex(String(index)+'-audit-schedule',14)}`,name=index?'릴리스 로그 보관':'검증 결과 백업',operation=index?'change':'enable';
+ return NativeQueuedQuestion.parse({askId:id,sessionId:uuid(800),sessionTitle:'2026.12 릴리스 준비와 마이그레이션 롤백 경로 검토',subAgent:null,runId:uuid(900).slice(0,8),kind:'card',askedAt:iso(2+index),batchable:true,
+  question:{kind:'single',question:`[자동화 승인 ${id}] ${name}`,wait:false,allowOther:true,
+   options:[automationApprovalChoices.enable,automationApprovalChoices.trial,automationApprovalChoices.refuse,automationApprovalChoices.revise].map(label=>({label})),automation:{id,name,operation,automationId:uuid(2800+index),hash:hex('audit-definition-'+index),ownerOnly:true,expiresAt:'2099-12-31T00:00:00Z',next:[iso(-900)],perDay:1,
+   details:`실행 조건: 매일 오전 9시\n명령: printf %s ${'release-report-'.repeat(18)}\n작업 폴더: /home/owner/Documents/Projects/AgentOS\n다음 실행: ${iso(-900)}\n보고: 소유자 콘솔`}}});
+});
+const openDashboard=async(page:Page)=>{
+ const open=page.locator('.chat-dashboard-button');await open.waitFor({state:'attached',timeout:5000});
+ const toggle=page.locator('.chat-list-toggle:visible').first();
+ if(await toggle.isVisible())await toggle.click({timeout:5000});
+ await open.click({timeout:5000});await page.getByRole('region',{name:'프로바이더 사용량 표'}).waitFor({timeout:5000});
+};
 const clickTab=(name:string|RegExp,role:'tab'|'button'='tab')=>async(page:Page)=>{await page.getByRole(role,{name}).first().click({timeout:5000});await page.waitForTimeout(700);};
 /** 작업 관리자 > 모니터, then one resource of its list (the list → detail step on a phone). */
 const monitorItem=(title:string)=>async(page:Page)=>{await clickTab(/^모니터$/)(page);await page.getByRole('tablist',{name:'성능 항목'}).getByRole('tab',{name:new RegExp(title.replace(/[()]/g,'\\$&'))}).first().click({timeout:5000});await page.waitForTimeout(700);};
@@ -1127,7 +1179,23 @@ export const auditWindows:AuditWindow[]=[
   await page.waitForTimeout(700);
  }},
  {id:'task-console-sources',path:'/task-console',prepare:clickTab(/^출처/,'button')},
- // 질문함: the chip of the composer's bottom row opens it; the first row's question and the card are unfolded.
+ {id:'task-console-dashboard',path:'/task-console',prepare:openDashboard},
+ {id:'task-console-dashboard-review',path:'/task-console',
+  answer:(method,pathname,query)=>{
+   if(method!=='GET'||pathname!=='/api/native-agent/questions'||query.get('scope')!=='all')return null;
+   const shared=answer(method,pathname,query)?.body as {scope:string;questions:NativeQueuedQuestion[]};
+   return {body:{...shared,questions:[...shared.questions,...auditAutomationApprovals]}};
+  },
+  prepare:async page=>{
+   await openDashboard(page);
+   const inbox=page.getByRole('article',{name:'승인·질문 대기'});
+   await inbox.getByLabel('종류').selectOption('automation');
+   const boxes=inbox.getByRole('checkbox',{name:/^선택:/});
+   await boxes.nth(0).check({timeout:5000});await boxes.nth(1).check({timeout:5000});
+   await inbox.getByRole('button',{name:'선택한 자동화 2개 승인'}).click();
+   await inbox.getByRole('region',{name:'자동화 일괄 결정 확인'}).waitFor({timeout:5000});
+  }},
+ // 질문함: the chip opens the panel; its long question and its tool card are unfolded.
  {id:'task-console-questions',path:'/task-console',prepare:async page=>{await page.locator('.chat-questions-chip').click({timeout:5000});await page.locator('.chat-question-item').first().waitFor({timeout:5000});await page.locator('.chat-question-line').nth(1).click();await page.locator('.chat-question-line').nth(2).click();await page.waitForTimeout(400);}},
  {id:'task-console-context',path:'/task-console',prepare:async page=>{await page.locator('.chat-ring').click({timeout:5000});await page.waitForTimeout(700);}},
  {id:'task-console-session',path:'/task-console',prepare:clickTab('세션 정보','button')},
@@ -1342,6 +1410,7 @@ export const auditWindows:AuditWindow[]=[
 export function answer(method:string,pathname:string,query:URLSearchParams):Answer|null{
  if(method==='GET'&&pathname==='/api/housekeeping/notice')return {body:{notice:null}};
  if(method==='GET'&&pathname==='/api/housekeeping')return {body:exampleHousekeeping()};
+ if(method==='GET'&&pathname==='/api/housekeeping/storage')return {body:exampleStorageView()};
  const studio=studioAnswer(method,pathname,query);if(studio)return studio;
  for(const [pattern,handler] of routes)if(pattern.test(pathname)){const body=handler(query,method,pathname);return body===undefined?null:{body};}
  return null;

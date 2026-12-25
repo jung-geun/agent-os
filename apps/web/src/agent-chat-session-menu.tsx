@@ -84,7 +84,8 @@ export function ImportDialog({onClose,onImported}:{onClose:()=>void;onImported:(
    const {items}=Imported.parse(await api('/api/native-agent/import',{path:target}));
    const done=items.filter(entry=>entry.sessionId&&!entry.skipped);
    setMessage(done.length?'대화 '+done.length+'개를 가져왔습니다.'+(items.length>done.length?' '+items.filter(entry=>entry.skipped).map(entry=>entry.skipped).join(' · '):''):items.map(entry=>entry.skipped).filter(Boolean).join(' · ')||'가져올 대화가 없습니다.');
-   void cache.invalidateQueries({queryKey:['native-agent']});
+   void cache.invalidateQueries({queryKey:['native-agent','sessions']});
+   void cache.invalidateQueries({queryKey:['native-agent','import-candidates']});
    if(done[0]?.sessionId)onImported(done[0].sessionId);
   }catch(reason){setMessage(messageOf(reason));}
   finally{setBusy(null);}

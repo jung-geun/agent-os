@@ -7,7 +7,7 @@ export const nativeSpec:z.infer<typeof ModelSpec>={id:'fixture-native',name:'Fix
 export const nativeLightSpec={...nativeSpec,id:'claude-haiku-5-5',name:'Fixture Haiku'};
 export const connectionId='5d1f6a5e-3b0c-4b8a-9d57-0c3a4d1f6a5e';
 
-export interface Turn {/** Reasoning the model shows before its text (a thinking block). */thinking?:string;/** Reasoning the provider kept hidden: an empty thinking block with only an encrypted signature. */hiddenThinking?:boolean;text?:string;tools?:{name:string;args:Record<string,unknown>}[];hold?:Promise<void>;fail?:{message:string;code:string};endTurn?:boolean;/** Input tokens this reply reports, i.e. how full the context was. */input?:number;/** Cached input tokens this reply reports reading. */cacheRead?:number}
+export interface Turn {/** Reasoning the model shows before its text (a thinking block). */thinking?:string;/** Reasoning the provider kept hidden: an empty thinking block with only an encrypted signature. */hiddenThinking?:boolean;text?:string;tools?:{name:string;args:Record<string,unknown>}[];hold?:Promise<void>;afterText?:Promise<void>;fail?:{message:string;code:string};endTurn?:boolean;/** Input tokens this reply reports, i.e. how full the context was. */input?:number;/** Cached input tokens this reply reports reading. */cacheRead?:number}
 const usage={input:10,output:5,cacheRead:0,cacheWrite:0,totalTokens:15,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}};
 
 /** A model whose every reply is chosen by `decide` from the real request the agent sent. It speaks the host stream protocol the Pi driver validates. */
@@ -51,6 +51,7 @@ export function scriptedModel(decide:(request:ModelStreamRequest,call:number)=>T
     (content[at] as {text:string}).text=turn.text;
     yield {type:'text_delta',contentIndex:at,delta:turn.text,partial:message('stop')};
     yield {type:'text_end',contentIndex:at,content:turn.text,partial:message('stop')};
+    if(turn.afterText)await turn.afterText;
    }
    for(const [index,tool] of (turn.tools??[]).entries()){
     const toolCall={type:'toolCall',id:'call-'+call+'-'+index,name:tool.name,arguments:tool.args};

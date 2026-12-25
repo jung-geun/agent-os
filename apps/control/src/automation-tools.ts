@@ -1,3 +1,4 @@
+import type {StoredApproval} from './automation-approval.ts';
 import type {AgentTool} from '@earendil-works/pi-agent-core';
 import {Type} from 'typebox';
 import {z} from 'zod';
@@ -9,10 +10,11 @@ import {requesterLabel,wasManager,type NativeRunContext} from './native-requeste
 /*
  * The native agent's automation tools. One flat parameter object (providers keep only top-level properties, so a union schema would
  * reach the model empty); the input is turned into the engine's model and validated there. Commands and webhooks the agent saves
- * stay disabled until the owner switches them on in the 자동화 app (the engine enforces this too).
+ * stay disabled until the owner approves their exact definition (the engine enforces this too).
  */
 export const SaveInput=z.object({
  id:z.uuid().optional(),
+ delete:z.boolean().optional(),
  name:z.string().trim().min(1).max(120).optional(),
  enabled:z.boolean().optional(),
  trigger:z.enum(['cron','event','webhook']).optional(),
@@ -46,7 +48,7 @@ export const SaveInput=z.object({
 
 const text=(value:string)=>({content:[{type:'text' as const,text:value}],details:null});
 const line=(item:Automation&{nextRun?:string|null;deferred?:{at:string};last?:{status:string}|null;reportRoute?:Parameters<typeof reportRouteText>[0];project?:{slug:string}|null},showForwarding=true)=>item.id+'  '+(item.enabled?'켜짐':'꺼짐')+'  '+item.name+'  ['+triggerSummary(item.trigger)+' → '+automationActionLabels[item.action.type]+']'+(item.nextRun?'  다음 '+item.nextRun:'')+(item.deferred?'  한도 초기화 후 재시도 '+item.deferred.at:'')+(item.last?'  최근 '+item.last.status:'')+(item.forwardTo&&showForwarding?'  콘텐츠 전달: '+item.forwardTo:'')+(!item.forwardTo&&item.reportRoute&&item.reportRoute.from!=='default'?'  '+reportRouteText(item.reportRoute)+(item.reportRoute.route!=='dm'?' ['+item.reportRoute.route+']':''):'')+(item.project?'  프로젝트 '+item.project.slug:'')+'  ('+item.createdBy+')';
-export const reviewNotice='This automation runs code, reaches the network or opens a public webhook endpoint, so it is saved DISABLED: tell the owner to review it, set its webhook secret if it has one, and switch it on in the 자동화 app.';
+export const reviewNotice='Saved DISABLED. To request owner approval, call automation_save with this id and enabled:true. Do not ask the owner to open an app.';
 
 /** Turns the flat tool input (and the automation it changes) into the body of AutomationInput / AutomationPatch. */
 export function saveBody(input:z.infer<typeof SaveInput>,current:Automation|undefined,timezone:string):Record<string,unknown>{
@@ -96,11 +98,12 @@ export function routeRefusal(run:Pick<NativeRunContext,'authority'>|undefined):s
  return null;
 }
 
-export function automationTools(automations:AutomationService,run?:Pick<NativeRunContext,'authority'|'runRole'|'transferBlocked'|'wasSessionTransfer'>):AgentTool[]{
+export function automationTools(automations:AutomationService,run?:Pick<NativeRunContext,'authority'|'runRole'|'transferBlocked'|'wasSessionTransfer'>&Partial<Pick<NativeRunContext,'runId'|'sessionId'>>,showApproval?:(request:StoredApproval)=>Promise<void>):AgentTool[]{
  const tool=<S extends z.ZodType>(name:string,description:string,schema:S,run:(input:z.infer<S>)=>Promise<string>):AgentTool=>({
   name,label:name,description,parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(schema,{io:'input',override:({zodSchema,jsonSchema})=>{
    // The help describes event fields; the ASCII field-name regex is for the validator only.
    if(zodSchema===AutomationFilter.shape.field)delete jsonSchema.pattern;
+   if(name==='automation_save'){delete jsonSchema.maxLength;delete jsonSchema.minLength;delete jsonSchema.format;delete jsonSchema.minimum;delete jsonSchema.maximum;delete jsonSchema.minItems;delete jsonSchema.maxItems;delete jsonSchema.default;}
   }})),executionMode:'sequential',replay:'never',
   execute:async(_id,args,signal)=>{signal?.throwIfAborted();return text(await run(schema.parse(args)));},
  });
@@ -115,8 +118,21 @@ export function automationTools(automations:AutomationService,run?:Pick<NativeRu
    const showForwarding=await directOwner();
    return list.items.length?list.items.map(item=>line(item,showForwarding)).join('\n')+'\n(timezone '+list.timezone+')':'No automations yet.';
   }),
-  tool('automation_save','Create or update (id) an AgentOS automation. Triggers: cron {cron (e.g. @daily), timezone, missed}; event {event, filter [{field, op, value}], forSec, cooldownSec} (monitor.*: percent; run.finished: state, role, sessionId, excerpt); webhook (POST /api/hooks/in/<id>, signature, tokenAuth). Actions: agent {prompt} or skill {skill, task} in a dedicated conversation; notify {message} to the owner on Discord; command {command, cwd} with $AGENTOS_EVENT; webhook {url}. report: results and run output to discord:<guildId>/<channelId>[/<threadId>] (validated on save), telegram:<chatId>, slack:<channelId>, dm (even in a project), or null (project route, else managers’ DM). Set report only when an owner or manager asked. forwardTo: exact authorized session:<id> from sessions_list or message action target; null restores report. No live output, approvals or DM fallback. Channel source grants: owner UI only. project: project slug or null to detach. retryAfterQuotaReset: rerun the same plan once (off by default). Command and webhook actions and webhook triggers save DISABLED; tell the owner to review and enable in 자동화. Only edit automations you created.',SaveInput,async input=>{
+  tool('automation_save','Create/edit schedules and hooks you made. cron: cron, timezone; event: event, filter, forSec; webhook: signature, tokenAuth. Actions: agent/prompt, skill/task, command/cwd, webhook/url, notify/message. enabled:true requests approval when required; false stops immediately. delete:true with id requests deletion. Report routes and project: manager only. Briefly say what you requested; do not ask the owner to open an app.',SaveInput,async input=>{
+   const origin=run?.runId&&run.sessionId?{runId:run.runId,sessionId:run.sessionId}:undefined;
+   const describe=async(out:Awaited<ReturnType<AutomationService['saveFromAgent']>>)=>{
+    if('refused' in out)return 'Approval was refused for this definition. Do not request it again or work around the decision. '+line(out.saved);
+    if('request' in out){
+     if(out.created)await showApproval?.(out.request);
+     return 'Approval '+(out.created?'requested':'already pending')+' ('+out.request.card.id+'): '+line(out.saved)+(out.saved.enabled?' — existing version still runs.':' — DISABLED until approved.');
+    }
+    return null;
+   };
    const current=input.id?automations.get(input.id):undefined;
+   if(input.delete){
+    if(!origin||!input.id||Object.keys(input).some(key=>key!=='id'&&key!=='delete'))throw new Error('Delete requires only id and delete:true, in an active conversation.');
+    return (await describe(await automations.deleteFromAgent(input.id,origin)))!;
+   }
    if((input.forwardTo!==undefined||current?.forwardTo||current?.contextSource)&&!await directOwner())throw new Error('Only the console owner can manage a scoped automation.');
    if(input.id&&input.forwardTo!==undefined&&Object.keys(input).every(key=>key==='id'||key==='forwardTo')){
     return 'Updated: '+line(await automations.update(input.id,{forwardTo:input.forwardTo},'owner'));
@@ -132,7 +148,9 @@ export function automationTools(automations:AutomationService,run?:Pick<NativeRu
    const body=saveBody(input,current,automations.timezone);
    if(typeof input.retryAfterQuotaReset==='boolean')body.retryAfterQuotaReset=input.retryAfterQuotaReset;
    if(projectId!==undefined)body.projectId=projectId;
-   const saved=input.id?await automations.update(input.id,body,'agent'):await automations.create(body,'agent');
+   const result=origin?await automations.saveFromAgent(input.id,body,origin):null;
+   if(result){const message=await describe(result);if(message)return message;}
+   const saved=result?.saved??(input.id?await automations.update(input.id,body,'agent'):await automations.create(body,'agent'));
    return (input.id?'Updated: ':'Created: ')+line(saved)+(input.report!==undefined||input.project!==undefined?'\n'+reportRouteText(saved.reportRoute):'')+((ownerReviewedActions.includes(saved.action.type)||ownerReviewedTriggers.includes(saved.trigger.type))&&!saved.enabled?'\n'+reviewNotice:'');
   }),
  ];

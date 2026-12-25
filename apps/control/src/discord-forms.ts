@@ -1,3 +1,4 @@
+import {automationApprovalChoices as approvalChoices,automationApprovalHint} from '@agent-os/contracts/automation-approval';
 import {z} from 'zod';
 import {NativeQuestion} from '@agent-os/contracts/native-agent';
 import {answeredCardTail} from '@agent-os/contracts/tool-permissions';
@@ -189,6 +190,10 @@ export class DiscordForms {
   * it here shows "✅ <who>: <answer>" and loses its buttons (a private one says only who answered), and a late click hears it was
   * answered. The card clicked here was settled by the click itself and is no longer kept.
   */
+ async trialAsk(askId:string,note:string){
+  await this.load();
+  for(const form of this.#forms.values())if(form.askId===askId)await this.host.send(form.channelId,{content:note.slice(0,1900),allowed_mentions:{parse:[]}}).catch(()=>undefined);
+ }
  async answerAsk(askId:string,answer:string,by:string,via?:'chat'){
   await this.load();
   for(const form of [...this.#forms.values()]){
@@ -228,6 +233,20 @@ export class DiscordForms {
    void this.#save();
    await this.host.respond(interaction,{type:7,data:{...this.#view(form),allowed_mentions:{parse:[]}}});
    this.#handOver(form);
+   return;
+  }
+  if(form.question.automation){
+   const card=form.question.automation;
+   if(Date.parse(card.expiresAt)<=this.host.now()){await note('자동화 승인 요청이 만료되었습니다.');return;}
+   if(card.ownerOnly){await note(automationApprovalHint(card));return;}
+   if(!this.host.manager(user)){await note('관리자만 자동화 승인에 답할 수 있습니다.');return;}
+   const answer=readAnswer(form.question,id.action,interaction);
+   if(!answer){await note('카드의 선택지를 고르세요.');return;}
+   if('open' in answer||answer.chosen.some(label=>label===approvalChoices.refuse||label===approvalChoices.revise)){
+    await this.host.respond(interaction,{type:9,data:askModal(form.question,form.token)});return;
+   }
+   await note('자동화 결정 요청을 보냈습니다.');
+   this.host.deliver(form,answerText(form.question,answer.chosen,answer.other),{key:'discord:i:'+interaction.id,sender:name??undefined,userId:user,guildId:interaction.guild_id});
    return;
   }
   if(only){await note('이 질문은 '+ownerName(only)+'님만 '+(id.action==='v'?'볼':'답할')+' 수 있습니다.');return;}

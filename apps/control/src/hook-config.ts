@@ -21,6 +21,8 @@ export const hookLimits={
  asyncPerSession:4,asyncTotal:16,rewakes:3,
  /** Prompt and agent hooks at once; turns of an agent hook; how long output held open by a child is waited for. */
  modelHooks:12,agentTurns:12,drainMs:10_000,statusAfterMs:1_000,
+ /** The settings screen's 시험 (LifecycleHooks.test) ends a hook after this long. */
+ testSec:20,
 } as const;
 const toolEvents:ReadonlySet<string>=new Set(['PreToolUse','PostToolUse','PostToolUseFailure','PermissionRequest','PermissionDenied']);
 /** Events with a tool call: `if` is read for these alone. */

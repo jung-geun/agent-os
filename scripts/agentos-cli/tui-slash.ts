@@ -20,6 +20,7 @@ export const tuiCommands:readonly SlashCommand[]=[
  {name:'sessions',args:'',description:'대화 목록 (Ctrl+R)',local:true},
  {name:'stop',args:'',description:'진행 중인 작업을 멈춥니다 (Esc)',local:true},
  {name:'status',args:'',description:'상태 화면: Control·모델·메신저·업데이트 (Esc로 돌아옴)',local:true},
+ {name:'model-check',args:'<연결ID> [모델ID]',description:'ChatGPT 모델을 사용할 수 있는지 확인 (구독 한도를 조금 사용)',local:true},
  {name:'models',args:'',description:'모델 등급 화면 (Esc로 돌아옴 · Ctrl+P 이 대화의 등급 바꾸기)',local:true},
  {name:'tasks',args:'',description:'하위 에이전트와 백그라운드 작업 (빈 입력에서 ← ←)',local:true},
  {name:'setup',args:'',description:'설정 마법사: AI 프로바이더·기본 모델·작업 폴더·메신저·웹 콘솔 주소',local:true},

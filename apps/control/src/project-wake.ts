@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {NativeRequester} from '@agent-os/contracts/native-agent';
+import {makeWake,type NativeWake} from '@agent-os/contracts/native-wake';
 import {inherited} from './native-requester.ts';
 
 /** Completion hook shared by ordinary conversations and project orchestrators. A live parent
@@ -24,6 +25,7 @@ export interface WorkerResult {
  keyed?:(key:string)=>Promise<void>;
  /** A job that was running across a restart: what happened to it, with the end of its output. */
  restart?:boolean;note?:string;
+ /** The job was a monitor (native-monitor.ts). */monitor?:boolean;
  /** The project's conversation (the worker's main session). */
  conversationId:string;
  /** The orchestrator run that started it (its requester is whom the wake works for). */
@@ -44,7 +46,7 @@ export interface ProjectWakeHost {
  /** Whether the conversation has the message of this key already (a graph's is offered again after a restart or by the next generation). */
  told?(conversationId:string,key:string):Promise<boolean>;
  /** NativeAgentService.notifyConversation: into the working run, else (wake) a run of its own, else recorded for the next run. */
- notify(conversationId:string,text:string,options:{key:string;wake:boolean;requester:NativeRequester|null}):Promise<'steered'|'queued'|'noted'>;
+ notify(conversationId:string,text:string,options:{key:string;wake:boolean;requester:NativeRequester|null;why?:NativeWake}):Promise<'steered'|'queued'|'noted'>;
  /** Whom a run of the conversation worked for (its starter and those steered into it, the lowest). */
  requesterOf(conversationId:string,runId:string):Promise<NativeRequester|null>;
  /** Workers of the conversation still working. */
@@ -85,6 +87,12 @@ export function wakeMessage(items:readonly WorkerResult[],working:number,kind:'d
   ?'[AgentOS] 계기: 재시작으로 작업자 '+items.length+'개가 중단되었습니다. 필요한 것은 resume_agent(runId)로 멈춘 곳부터 이어서 실행하거나 다시 맡기세요(이미 바뀐 파일은 작업 폴더에 남아 있으니 먼저 확인하세요).'
   :!project||hasJobs?'[AgentOS] 분리 실행한 '+(hasJobs?(hasWorkers?'백그라운드 작업·하위 ':'백그라운드 작업 '):'하위 ')+items.length+'개가 끝났습니다. 결과를 확인해 대화를 이어가세요. '+retrieval: '[AgentOS] 계기: 작업자 '+items.length+'개가 끝났습니다. 결과를 확인하고(전체 답은 wait_agent runId로 바로 받습니다) 프로젝트를 이어서 진행하세요. 할 일이 없으면 project_report로 상태를 남기고 끝내세요.';
  return clip(head+'\n'+lines.join('\n'),messageMax-tail.length)+tail;
+}
+
+/** Why the conversation goes on, as every surface says it: the first result and how many more came with it. */
+export function wakeReason(items:readonly WorkerResult[],kind:'done'|'lost'):NativeWake{
+ const first=items[0]!,more=items.length>1?' 외 '+(items.length-1)+'개':'';
+ return makeWake(kind==='lost'||first.restart?'restart':first.graphId?'notice':first.monitor?'monitor':first.jobId?'job':'agent',clip(oneLine(first.title),90)+more);
 }
 
 export class ProjectWake {
@@ -168,7 +176,7 @@ export class ProjectWake {
   if(this.host.available&&!await this.host.available(conversationId)){done=true;for(const item of entry.items)if(item.claim)item.delivered?.();return;}
   if(controller.signal.aborted)return;
   for(const item of entry.items)await item.keyed?.(notice);
-  await this.host.notify(conversationId,text,{key:notice,wake,requester});
+  await this.host.notify(conversationId,text,{key:notice,wake,requester,why:wakeReason(entry.items,entry.kind)});
   done=true;for(const item of entry.items)item.delivered?.();
   }finally{if(!done)for(const item of entry.items)item.lost?.();set.delete(controller);if(!set.size)this.deliveries.delete(conversationId);}
  }

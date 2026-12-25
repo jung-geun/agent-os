@@ -116,3 +116,47 @@ Google 캘린더(공식)·BigQuery·Compute Engine·Google Home 서버가 같이
 - Google Home MCP의 조기 접근 필요 여부, Calendar MCP를 위해 콘솔에서 따로 켜야 하는 API 이름.
 - `@google-cloud/gcloud-mcp` 실행(개발 Mac에 gcloud 없음).
 - Apple Home 내장 서버 자체(다른 작업에서 구현 중).
+
+## 신규 공급자 조사 (2026-12-24)
+
+공급자 문서와 인증 없는 HTTP 요청을 대조했습니다. 원격 OAuth 후보는 `initialize`의 401, RFC 9728 보호 자원 문서와 RFC 8414 인가 서버 문서를 확인했습니다. `registration_endpoint`가 있어도 임의의 클라이언트를 받아 준다는 뜻은 아닙니다. 실서비스 등록·로그인·도구 실행은 하지 않았습니다.
+
+| 공급자·공식 문서 | 주소·전송 | 등록 및 범위 | 제한·선택 |
+|---|---|---|---|
+| [Figma 원격](https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/) / [데스크톱](https://developers.figma.com/docs/figma-mcp-server/local-server-installation/) | `https://mcp.figma.com/mcp` / `http://127.0.0.1:3845/mcp` · HTTP | [원격 메타데이터](https://api.figma.com/.well-known/oauth-authorization-server)에 등록 URI와 `mcp:connect`가 있지만 승인 목록에 있는 클라이언트만 가능. 데스크톱은 별도 OAuth 없음 | AgentOS는 원격 연결을 제공하지 않음. 같은 컴퓨터의 Figma 앱, 유료 플랜의 Dev/Full 좌석, Dev Mode 필요. 캔버스 쓰기 불가 |
+| [Sentry](https://mcp.sentry.dev/) | `https://mcp.sentry.dev/mcp` · HTTP | [동적 등록](https://mcp.sentry.dev/.well-known/oauth-authorization-server); `org:read`, `project:write`, `team:write`, `event:write`, `alerts:write`, `dashboard:read`, `dashboard:write`, `saved_query:read`, `saved_query:write` | 오류·성능을 읽고 이슈·프로젝트 관리 가능. 기존 계정 권한 적용 |
+| [Supabase](https://supabase.com/docs/guides/ai-tools/mcp) | `https://mcp.supabase.com/mcp?read_only=true&project_ref=…` · HTTP | [동적 등록](https://api.supabase.com/.well-known/oauth-authorization-server), 기밀 클라이언트 방식. 읽기 전용 자원이 광고하는 `organizations:read`, `projects:read`, `database:read`, `analytics:read`, `secrets:read`, `edge_functions:read`, `environment:read`, `storage:read`만 요청 | 개발 프로젝트 한 개로 제한, 읽기 전용. 동의 화면에서 같은 조직을 선택 |
+| [Linear](https://linear.app/docs/mcp) | `https://mcp.linear.app/mcp/readonly` · HTTP | [동적 등록](https://mcp.linear.app/.well-known/oauth-authorization-server); `read`만 요청 (메타데이터의 `write` 제외) | 이슈·프로젝트·댓글 읽기. 로그인 시 팀 제한 가능 |
+| [Cloudflare](https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/) | `https://mcp.cloudflare.com/mcp` · HTTP | [동적 등록](https://mcp.cloudflare.com/.well-known/oauth-authorization-server); 자원 광고 범위 `user:read account:read`, 동의 화면에서 API 권한 선택 | DNS·Workers·R2 등 계정 API; 코드 실행형 도구 포함, 이 커넥터의 도구는 자동 허용하지 않음 |
+| [Stripe](https://docs.stripe.com/mcp) | `https://mcp.stripe.com/` · HTTP | [동적 등록](https://access.stripe.com/.well-known/oauth-authorization-server/mcp); `mcp` | 공개 미리보기, 계정/샌드박스별 권한, 14일 로그인; 결제 변경 도구가 있어 자동 허용하지 않음 |
+| [Vercel](https://vercel.com/docs/agent-resources/vercel-mcp) | `https://mcp.vercel.com/` · HTTP | [인가 서버](https://vercel.com/.well-known/oauth-authorization-server)에 등록 URI가 있지만 공식 정책은 승인된 앱 또는 공개 HTTPS CIMD 요구; `openid` | 이 작업에서는 CIMD 게시 또는 앱 심사를 하지 않아 제외 |
+| [GitHub](https://github.com/github/github-mcp-server) | `https://api.githubcopilot.com/mcp/` · HTTP | [인가 서버](https://github.com/.well-known/oauth-authorization-server/login/oauth)에 동적 등록 없음. 자원은 `repo`, `read:org`, `read:user`, `user:email`, `read:packages`, `write:packages`, `read:project`, `project`, `gist`, `notifications` 광고 | AgentOS의 호환 OAuth 앱 확인 없이 원격 OAuth 카드 제외; 공식 PAT 방식은 별도 |
+| [Atlassian Rovo](https://support.atlassian.com/rovo/kb/fix-oauth-consent-block-for-atlassian-rovo-mcp-server-in-atlassian-cloud/) | `https://mcp.atlassian.com/v1/mcp` · HTTP | 401이나 보호 자원 헤더 없음, 해당 경로의 보호 자원 문서도 확인되지 않음 | Cloud 전용, 관리자가 콜백 URI를 승인해야 함. 등록·범위를 이 조사 방식으로 확정할 수 없어 제외 |
+| [Google Workspace](https://developers.google.com/workspace/guides/configure-mcp-servers) | 각 제품의 `/mcp/v1self` (People은 `/mcp/v1`) · HTTP | [Google 인가 서버](https://accounts.google.com/.well-known/openid-configuration)에 동적 등록 없음. 웹 클라이언트 및 **AI 기반 에이전트** 설정 필요 | Google은 일부 인증 없는 JSON-RPC 요청에 HTTP 200을 반환; 제품별 보호 자원 문서를 별도 확인. 개인 모드 또는 관리자가 허용한 프로젝트 이용 |
+| [Google Ads](https://developers.google.com/google-ads/api/docs/developer-toolkit/mcp-server) | `google-ads-mcp==0.0.7` · pipx/stdio | ADC (`adwords`, `cloud-platform`); 원격 클라이언트 등록 불필요 | Python 3.11+, 프로덕션 계정은 API 액세스 수준 필요. 개발자 토큰 2026-09-09 종료 |
+| [AdSense Management API v2](https://developers.google.com/adsense/management) | `https://adsense.googleapis.com/v2` · REST, AgentOS 내장 MCP | 소유자 Google 웹 OAuth 클라이언트, `adsense.readonly` | 공식 MCP는 확인되지 않아 공식 API만 사용, 커뮤니티 프로세스 실행 안 함 |
+
+Google Analytics와 Search Console은 다음 후보입니다.
+
+### Google Workspace 제품과 범위 (2026-12-24)
+
+호스트 뒤에 `/mcp/v1self`를 붙입니다(People만 `/mcp/v1`). 읽기 및 쓰기 범위에 공통 접두사 `https://www.googleapis.com/auth/`를 붙입니다. 쓰기를 고르면 해당 행의 읽기 범위는 유지하면서 쓰기 범위만 추가합니다. [Google 설정 및 범위 참조](https://developers.google.com/workspace/guides/configure-mcp-servers)
+
+| 제품 | 호스트 | 기본 읽기 | 쓰기 선택 시 추가 |
+|---|---|---|---|
+| Gmail | `gmailmcp.googleapis.com` | `gmail.readonly` | `gmail.compose`, `gmail.modify` |
+| Drive | `drivemcp.googleapis.com` | `drive.readonly` | `drive.file` |
+| Docs | `docsmcp.googleapis.com` | `documents.readonly`, `drive.readonly` | `documents`, `drive.file` |
+| Sheets | `sheetsmcp.googleapis.com` | `spreadsheets.readonly`, `drive.readonly` | `spreadsheets`, `drive.file` |
+| Slides | `slidesmcp.googleapis.com` | `presentations.readonly`, `drive.readonly` | `presentations`, `drive.file` |
+| Calendar | `calendarmcp.googleapis.com` | `calendar.calendarlist.readonly`, `calendar.events.readonly`, `calendar.events.freebusy` | `calendar.events` |
+| Chat | `chatmcp.googleapis.com` | `chat.spaces.readonly`, `chat.memberships.readonly`, `chat.messages.readonly` | `chat.messages.create`, `chat.users.readstate`, `chat.users.spacesettings`, `chat.memberships`, `chat.messages.reactions.create`, `chat.spaces.create` |
+| Tasks | `tasksmcp.googleapis.com` | `tasks.readonly` | `tasks` |
+| People | `people.googleapis.com` | `directory.readonly`, `userinfo.profile`, `contacts.readonly` | 없음 |
+
+### 새 연결 설정
+
+- **Google Workspace**: 연결 카드의 **Workspace 제품 선택**에서 여러 제품을 한 번에 저장하세요. [Google 개인용 빠른 설정](https://developers.google.com/workspace/guides/configure-mcp-servers#quick-setup)에서 웹 OAuth 클라이언트의 **AI 기반 에이전트에 이 클라이언트 사용**을 켜고, 화면의 승인된 리디렉션 URI(`<AgentOS 주소>/api/mcp/oauth/callback`)를 그대로 넣으세요. 제품마다 로그인합니다. 쓰기는 필요한 제품에서만 선택하세요(변경 도구는 승인 필요). Chat 쓰기는 Cloud 프로젝트의 Chat 앱 구성도 필요합니다. 기존 gog·Calendar 서버는 그대로 관리합니다.
+- **Google Ads**: Control이 실행되는 컴퓨터에 Python 3.11+, pipx, gcloud를 설치하고 Cloud 프로젝트에서 Google Ads API를 켭니다. `gcloud auth application-default login --scopes=https://www.googleapis.com/auth/adwords,https://www.googleapis.com/auth/cloud-platform --client-id-file=PATH_TO_CLIENT_SECRET_JSON`을 실행합니다. 프로젝트 ID를 입력하고, 기본 위치가 아니면 출력된 ADC 파일 **경로**만 입력하세요. 관리자 계정을 통해 연결한다면 10자리 고객 ID도 넣으세요. ADC는 파일 존재·읽기 권한만 확인합니다. 수정 도구는 패키지의 읽기 전용 설정으로 끄며, Ads의 세 가지 읽기 도구 외에는 AgentOS에서도 자동 승인할 수 없습니다.
+- **AdSense**: 소유자 Google 클라이언트 프로젝트에서 AdSense Management API를 켜고 조회 권한이 있는 계정으로 로그인하세요. Control 내부의 메모리 MCP 전송을 사용해 별도 포트·프로세스·토큰 전달 경로를 만들지 않습니다. 기존 로그인 흐름·저장소를 쓰고 Google 인가 및 토큰 URL을 고정합니다. Control이 토큰을 갱신해 공식 REST URL에만 헤더로 보냅니다. 401은 한 번 갱신하고, 403은 접근 권한 안내만 표시합니다.
+- **CLI**: `agentos mcp connectors list [검색어]`는 상태와 복사할 콜백 주소를 보여 줍니다. `info ID`에서 설명·필드를 읽고 `check ID 방식`, `add ID 방식`, `workspace gmail drive:write people`, `login 서버UUID`, `test 서버UUID`를 사용하세요. Google 클라이언트는 웹에서 설정하거나 `agentos mcp connectors google-client < client.json`으로 Google 웹 클라이언트 JSON을 읽혀 한 번 설정합니다(ADC 파일 아님, 비밀값은 명령 인자에 넣지 않음). 로그인 URL은 소유자 세션이 열린 브라우저에서 사용하세요.

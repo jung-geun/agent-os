@@ -1,3 +1,4 @@
+import {wakeLine} from '@agent-os/contracts/native-wake';
 import {ExternalModelSummary,externalModelLabels,externalToolReply,externalToolHeading,replyTokenText,replyPurposeLabels,ReplyPurpose,ReportedReply,type ExternalToolReply,ModelReply,ModelReplySummary,redactReplyAccounts,type ModelReply as Reply} from '@agent-os/contracts/native-reply';
 import {chromium} from 'playwright';
 import {AppError} from '@agent-os/contracts';
@@ -213,7 +214,7 @@ export function exportTrajectory(input:ExportInput){
 
 function markdownTurn(turn:Turn,depth:number):string[]{
  const {run}=turn,hash='#'.repeat(Math.min(depth+2,6)),lines:string[]=[];
- lines.push(hash+' '+(depth===0?'소유자':'하위 작업')+' · '+when(run.createdAt),'',...run.prompt.split('\n').map(line=>'> '+line),'');
+ lines.push(hash+' '+(depth===0?run.wake?wakeLine(run.wake):'소유자':'하위 작업')+' · '+when(run.createdAt),'',...run.prompt.split('\n').map(line=>'> '+line),'');
  lines.push(hash+'# '+roleNames[run.role]+' · '+meta(run),'');
  for(const step of turn.steps){
   if(step.kind==='say')lines.push(step.text,'');
@@ -245,7 +246,7 @@ function htmlTurn(turn:Turn,depth:number):string{
  const todos=turn.todos?`<div class="todos"><b>할 일</b><ul>${turn.todos.map(todo=>`<li data-status="${todo.status}">${todo.status==='completed'?'☑':todo.status==='in_progress'?'◐':'☐'} ${escapeHtml(todo.content)}</li>`).join('')}</ul></div>`:'';
  const failure=run.state==='failed'||run.state==='interrupted'?`<p class="fail"><b>${stateNames[run.state]}</b> ${escapeHtml(run.errorMessage??'')}</p>`:'';
  return `<section class="turn" data-depth="${depth}">
-<div class="owner"><header><b>${depth===0?'소유자':'하위 작업'}</b><time>${escapeHtml(when(run.createdAt))}</time></header>${escapeHtml(run.prompt)}</div>
+<div class="owner"><header><b>${depth===0?run.wake?escapeHtml(wakeLine(run.wake)):'소유자':'하위 작업'}</b><time>${escapeHtml(when(run.createdAt))}</time></header>${escapeHtml(run.prompt)}</div>
 <div class="agent"><header><b>${escapeHtml(roleNames[run.role])}</b><small>${escapeHtml(meta(run))}</small></header>
 ${steps}${todos}${failure}</div>
 ${turn.children.map(child=>htmlTurn(child,depth+1)).join('\n')}

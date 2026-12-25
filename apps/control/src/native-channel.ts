@@ -1,3 +1,4 @@
+import type {AutomationApprovalResult} from '@agent-os/contracts/automation-approval';
 import type {ChannelDelivery} from './channel-delivery.ts';
 import type {IncomingAttachment} from './native-attachments.ts';
 import type {NativeOutsideMessage} from './native-channel-mirror.ts';
@@ -11,7 +12,7 @@ export interface NativeChannelGateway {
  readonly delivery?:ChannelDelivery|undefined;
  /** Finds or creates the session bound to (channel, externalRef) and queues the message. Same idempotencyKey returns the same run. */
  /** `steered`: the message went into the run already working in that conversation, which a channel is already following. */
- submitExternal(input:{channel:'discord';externalRef:string;title:string;message:string;idempotencyKey:string;/** Said in a voice call: a voice proves no permission, so these words never answer a card, an approval or a question. */spoken?:true;/** Pictures sent with the message; refused with a reason when they are not supported ones. */attachments?:IncomingAttachment[];/** The sender's name in that channel, shown in place of "소유자". */sender?:string;/** Where the message came from (DM or server channel) and who sent it. */origin?:NativeOrigin}):Promise<{runId:string;state:NativeRunState;position:number;steered?:boolean;/** Appended to the conversation's newest queued message because its queue was full. */merged?:boolean;/** It answered an open card (a confirmation card, a question the run waits for): the card shows it, so no "입력이 전달되었습니다" reply. */card?:boolean}>;
+ submitExternal(input:{channel:'discord';externalRef:string;title:string;message:string;idempotencyKey:string;/** Said in a voice call: a voice proves no permission, so these words never answer a card, an approval or a question. */spoken?:true;/** Pictures sent with the message; refused with a reason when they are not supported ones. */attachments?:IncomingAttachment[];/** The sender's name in that channel, shown in place of "소유자". */sender?:string;/** Where the message came from (DM or server channel) and who sent it. */origin?:NativeOrigin}):Promise<{runId:string;state:NativeRunState;position:number;steered?:boolean;/** Appended to the conversation's newest queued message because its queue was full. */merged?:boolean;/** It answered an open card (a confirmation card, a question the run waits for): the card shows it, so no "입력이 전달되었습니다" reply. */card?:boolean;automationApproval?:AutomationApprovalResult}>;
  /** Settles when the run is terminal. Rejects only when `signal` aborts; a failed run resolves with its state. */
  completion(runId:string,signal?:AbortSignal):Promise<NativeCompletion>;
  /**
@@ -59,6 +60,7 @@ export interface NativeChannelGateway {
   * resume): the channel of the conversation shows the question with its choices once, unless it already did while following the run.
   */
  onAsked?(listener:(run:NativeAskedRun)=>void):()=>void;
+ onAutomationTrial?(listener:(item:NativeAskClosed)=>void):()=>void;
  /**
   * Messages for a conversation bound to a chat that came from outside it (the web console, the CLI, an automation, an AgentOS notice
   * waking it): the chat shows `line` and follows the run (`follow`), as it does for its own messages (native-channel-mirror.ts).

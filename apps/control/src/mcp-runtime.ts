@@ -2,6 +2,9 @@ import {spawn,type ChildProcess} from 'node:child_process';
 import {stat} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {adsenseApiUrl} from '@agent-os/contracts/mcp-connectors';
+import {createAdsenseServer} from './mcp-builtin/adsense.ts';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {UnauthorizedError,type OAuthClientProvider} from '@modelcontextprotocol/sdk/client/auth.js';
 import {SSEClientTransport} from '@modelcontextprotocol/sdk/client/sse.js';
@@ -127,6 +130,8 @@ export type Elicitor=(params:ElicitRequest['params'],signal:AbortSignal)=>Promis
 export interface RuntimeHooks {
  /** OAuth of a remote server (mcp-oauth.ts): the provider with its stored tokens, or undefined when the server does not use OAuth. */
  authProvider?:(config:McpServerStored)=>OAuthClientProvider|undefined;
+ /** AdSense stays in Control; no OAuth token crosses a process or HTTP boundary except to Google. */
+ adsenseToken?:(config:McpServerStored,rejected?:string)=>Promise<string|null>;
  /** Keeps a freshly listed tool list (persisted by mcp-servers.ts so the next start does not have to start the server). */
  saveTools(id:string,cache:CachedTools):void;
  loadTools(id:string):CachedTools|undefined;
@@ -214,6 +219,11 @@ export class McpConnection{
    if(!(await stat(cwd).catch(()=>undefined))?.isDirectory())throw new Error('작업 디렉터리가 없습니다: '+cwd);
    // Configured values may be SecretRefs (env:, file:, keychain:, op://): resolved for this start only, never stored or shown.
    transport=new ProcessGroupStdioTransport({command:expandHome(config.command),args:config.args,cwd,env:stdioEnvironment(await resolveSecretRecord(config.env,'환경 변수'))});
+  }else if(config.transport==='http'&&config.url===adsenseApiUrl&&config.oauth){
+   const [clientSide,serverSide]=InMemoryTransport.createLinkedPair();
+   const builtin=createAdsenseServer(rejected=>this.hooks.adsenseToken?.(config,rejected)??Promise.resolve(null));
+   await builtin.connect(serverSide);
+   transport=clientSide;
   }else{
    const init={headers:await resolveSecretRecord(config.headers,'헤더')};
    const authProvider=config.oauth?this.hooks.authProvider?.(config):undefined;

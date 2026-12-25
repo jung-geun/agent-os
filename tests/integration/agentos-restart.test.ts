@@ -77,6 +77,7 @@ describe('forced restart and automatic resume',()=>{
   expect(continuation.prompt).toMatch(/^\[AgentOS\] 강제 재시작\(사유: 테스트 재시작\)으로 AgentOS가 다시 시작되어/);
   expect(continuation.prompt).toContain('멈춘 하위 에이전트 2개');
   expect(continuation.prompt).toContain('[AgentOS] 하위 에이전트 2개를 이어서 실행했습니다.');
+  expect(userTexts(after.requests.find(isMain)!).at(-1)).toContain('[AgentOS] 하위 에이전트 2개를 이어서 실행했습니다.');
   expect(list[2]!.id).toBe(queued.runId);
   // Each sub-agent continued in its own sub-session, as a child of the continuation (wait_agent / list_agents reach it).
   const children=await subRuns(session.id);

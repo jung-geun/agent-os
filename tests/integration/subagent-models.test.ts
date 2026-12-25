@@ -227,7 +227,7 @@ describe('a ChatGPT subscription next to an OpenAI API key without credit',()=>{
   return pickChildModel(connections,{tier:options.tier??'heavy',...options.model?{model:options.model}:{},setting:options.setting??parse({}),open,why,quotaConfirmed,load:new Map(),rotation:new Map()});
  };
  it('does not replace a named Astra model or implicitly select its paid route',()=>{
-  expect(()=>pick(list(),{model:'gpt-6.3-astra'})).toThrow(/GPT-6.2 Astra/);
+  expect(()=>pick(list(),{model:'gpt-6.3-astra'})).toThrow(/GPT-6.3 Astra 사용 여부를 아직 확인하지 못했습니다/);
   const explicit=pick(list(),{model:'openai-api/gpt-6.3-astra'})!;
   expect(explicit.binding).toEqual({connectionId:KEY,model:'gpt-6.3-astra'});
   expect(billingNote(explicit)).toBe('API');
@@ -367,6 +367,22 @@ describe('sub-agents on other providers',()=>{
   const {result,served}=await make([{task:'한 작업',tier:'light'}],[...three(),conn(CK,'anthropic','API',{methodId:'api-key'})],C);
   expect(result.state).toBe('succeeded');
   expect(served.filter(item=>item.model!=='claude-opus-5-5')).toEqual([{connectionId:C,model:'claude-haiku-5-5'},{connectionId:O,model:'gpt-6-luna'}]);
+ });
+
+ it('keeps an ordered Astra binding pinned when its ChatGPT login runs out of quota',async()=>{
+  const other='77777777-7777-4777-8777-777777777777',paid='88888888-8888-4888-8888-888888888888';
+  const astra='gpt-6.3-astra';
+  const signIn=conn(O,'openai-codex','Pinned ChatGPT',{methodId:'oauth'});
+  await f.store.set(subagentModelsFile,JSON.stringify({ordered:['frontier'],frontier:[
+   {connectionId:O,model:astra,provider:'openai-codex',billing:'subscription'},
+  ]}));
+  const {result,served,started}=await make([{task:'한 작업',tier:'frontier'}],[
+   conn(C,'anthropic','Claude',{methodId:'oauth'}),signIn,{...signIn,id:other,label:'Other ChatGPT'},
+   {...signIn,id:paid,label:'OpenAI API',providerId:'openai',methodId:'api-key'},
+  ],O);
+  expect(result.state).toBe('succeeded');
+  expect(started).toEqual([expect.objectContaining({model:astra,provider:'openai-codex'})]);
+  expect(served.filter(item=>item.model!=='claude-opus-5-5')).toEqual([{connectionId:O,model:astra}]);
  });
 
  it('starts light children on the two subscriptions, not on the API key, and says so',async()=>{

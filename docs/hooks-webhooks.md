@@ -1,7 +1,7 @@
 # 웹훅 수신 (OpenClaw 호환)
 
 외부 서비스가 AgentOS에 HTTP로 일을 시키는 입구. OpenClaw의 `hooks.*`(https://docs.openclaw.ai/gateway/config-hooks, https://docs.openclaw.ai/automation/cron-jobs/webhooks)와 같은 경로·인증·필드를 받아, OpenClaw 클라이언트·연동(Gmail push, GitHub 전달기 등)을 그대로 붙일 수 있다.
-같은 이름의 기존 기능과 구분: 자동화의 webhook 트리거(`POST /api/hooks/in/<id>`, 자동화마다 비밀·HMAC)는 **하나의 자동화**를 시작한다. 이 문서의 `/hooks/*`는 전용 토큰 하나로 쓰는 **공용 입구**로, 에이전트 실행(`/hooks/agent`)·알림(`/hooks/wake`)·소유자가 만든 매핑을 받는다. 둘은 합치지 않았다(인증 모델과 URL 계약이 다르다). 특정 이벤트로 자동화 하나를 돌리고 싶으면 자동화 webhook 트리거, OpenClaw 호환이 필요하면 `/hooks`.
+같은 이름의 기존 기능과 구분: 자동화의 webhook 트리거(`POST /api/hooks/in/<id>`, 자동화마다 비밀·HMAC)는 **하나의 자동화**를 시작한다. 이 문서의 `/hooks/*`는 전용 토큰 하나로 쓰는 **공용 입구**로, 에이전트 실행(`/hooks/agent`)·알림(`/hooks/wake`)·소유자가 만든 매핑을 받는다. 둘은 합치지 않았다(인증 모델과 URL 계약이 다르다). 특정 이벤트로 자동화 하나를 돌리고 싶으면 자동화 webhook 트리거, OpenClaw 호환이 필요하면 `/hooks`. 에이전트가 만든 자동화 웹훅은 [자동화 승인](automation-approvals.md)에서 검토합니다.
 
 ## 켜기
 

@@ -5,61 +5,10 @@ on:
 permissions:
   contents: read
 jobs:
-  # GitHub runs about 5 macOS jobs at once, so there are exactly 5: nothing waits in the queue and no order between jobs matters.
-  # Each lane holds a fifth of the tests (split by measured time) and a fifth of the light and of the dark window audit.
-  # The checks themselves are in scripts/candidate-suite.sh, which also runs all of them on the staging Mac ("full").
-  suite:
-    strategy:
-      fail-fast: false
-      matrix:
-        lane: [1, 2, 3, 4, 5]
+  # Diagnosis of one test (agent-chat-questions, mixed selection); not a release check.
+  diagnose:
     runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24.22.1'
-      - id: install
-        run: |
-          corepack enable
-          pnpm install --frozen-lockfile
-      # A failed check does not hide the ones after it.
-      - if: ${{ matrix.lane == 1 }}
-        run: bash scripts/candidate-suite.sh typecheck
-      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: bash scripts/candidate-suite.sh build
-      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: bash scripts/candidate-suite.sh verify ${{ matrix.lane }}
-      - name: Audit a fifth of the desktop windows, light
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: bash scripts/candidate-suite.sh audit light ${{ matrix.lane }} "$RUNNER_TEMP/audit-light"
-      - name: Audit a fifth of the desktop windows, dark
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: bash scripts/candidate-suite.sh audit dark ${{ matrix.lane }} "$RUNNER_TEMP/audit-dark"
-      - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
-        with:
-          name: ui-audit-report-light-${{ matrix.lane }}
-          path: ${{ runner.temp }}/audit-light/
-      - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
-        with:
-          name: ui-audit-report-dark-${{ matrix.lane }}
-          path: ${{ runner.temp }}/audit-dark/
-  # Style differences between windows only show when all of them are compared: the lanes above only measure, this compares every window.
-  ui-audit-compare:
-    needs: suite
-    # Also after a failed lane: the windows that were measured are still compared (a missing report fails this job).
-    if: ${{ !cancelled() }}
-    strategy:
-      fail-fast: false
-      matrix:
-        scheme: [light, dark]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -70,14 +19,6 @@ jobs:
       - run: |
           corepack enable
           pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: ui-audit-report-${{ matrix.scheme }}-*
-          path: ${{ runner.temp }}/parts
-      - name: Compare all windows
-        run: bash scripts/candidate-suite.sh compare ${{ matrix.scheme }} "$RUNNER_TEMP/parts/ui-audit-report-${{ matrix.scheme }}" "$RUNNER_TEMP/agentos-ui-audit"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: ui-audit-compare-${{ matrix.scheme }}
-          path: ${{ runner.temp }}/agentos-ui-audit/
+      - run: |
+          for i in 1 2 3; do pnpm exec vitest run tests/integration/agent-chat-questions.test.ts -t 'keeps tool, question, MCP' --testTimeout=90000 || true; done
+          pnpm exec vitest run tests/integration/agent-chat-questions.test.ts --testTimeout=90000

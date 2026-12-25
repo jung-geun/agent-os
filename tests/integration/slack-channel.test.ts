@@ -1,3 +1,4 @@
+import {standingApprovalQuestion} from './automation-approval-fixtures.ts';
 import {mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -78,6 +79,20 @@ describe('Slack channel for the native agent (Socket Mode)',()=>{
   await app.ready();
  });
  afterEach(async()=>{await app.close();await service.close();await slack.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});});
+
+ it('posts a standing approval with the exact definition and a private owner review link',async()=>{
+  agent.hold();
+  slack.event({type:'message',channel:DM,channel_type:'im',user:OWNER,text:'매일 보고해 줘',ts:'1234.400'});
+  try{
+   await until(()=>!!agent.listener,'schedule run');
+   const question=standingApprovalQuestion();agent.emit('run.question',{state:'asked',askId:question.automation.id,ask:question});
+   const card=()=>slack.posted(DM).find(call=>buttonsOf(call).some(button=>button.text.text==='소유자 승인 열기'));
+   await until(()=>!!card(),'standing approval card');
+   expect(shown(card()!)).toContain('printf review');
+   expect(buttonsOf(card()!).map(button=>button.text.text)).toEqual(['켜기','한 번 시험 실행','거절','수정 요청','소유자 승인 열기']);
+   expect(buttonsOf(card()!).at(-1)).toMatchObject({url:question.automation.reviewUrl});
+  }finally{agent.open?.();}
+ });
 
  it('connects over Socket Mode, acknowledges every envelope and never shows the tokens',async()=>{
   expect(service.status()).toMatchObject({enabled:true,botTokenSet:true,appTokenSet:true,botName:'@agentos',teamName:'테스트 워크스페이스',warning:null,managerUserIds:[OWNER]});

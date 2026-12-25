@@ -425,6 +425,11 @@ export class SqliteDatabase {
    if(!entry.columns.length){let changes:number|bigint;try{changes=entry.stmt.run(...params).changes;}catch(error){throw mapError(error,sql);}return rowList([],Number(changes),command);}
    entry.stmt.setReadBigInts(true);entry.stmt.setReturnArrays(true);
    let rows:unknown[][];try{rows=entry.stmt.all(...params) as unknown as unknown[][];}catch(error){throw mapError(error,sql);}
+   // SQLite can reprepare after another connection adds a column. The statement now returns the new
+   // shape but our cached columns/decoders may still describe the old one. Refresh without rerunning it.
+   if(rows.length&&rows[0]!.length!==entry.columns.length){
+    entry.columns=entry.stmt.columns().map(c=>({name:c.name,type:c.type}));entry.decoders=undefined;
+   }
    const decoders=this.decoders(entry,tr.hints);
    for(const row of rows)for(let i=0;i<row.length;i++)row[i]=decoders[i]!(row[i]);
    const out=mode==='values'?rows:rows.map(row=>{const o:Row={};entry.columns.forEach((c,i)=>{o[c.name]=row[i];});return o;});

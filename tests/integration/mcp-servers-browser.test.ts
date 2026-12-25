@@ -175,7 +175,7 @@ describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
   const workspace=page.locator('.conn-cards').getByRole('button',{name:'Google Workspace 연결'});
   await workspace.click();
   const dialog=page.getByRole('dialog',{name:'Google Workspace'});
-  await dialog.getByRole('tab',{name:/gog CLI/}).waitFor();
+  await dialog.getByRole('tab',{name:/gog CLI/}).click();
   expect(await dialog.getByRole('tab',{selected:true}).innerText()).toContain('gog CLI — 이 Mac에 로그인한 계정');
   await dialog.locator('.conn-pane-footer').getByRole('button',{name:'연결',exact:true}).click();
   const setup=dialog.locator('.mcp-connector-setup');

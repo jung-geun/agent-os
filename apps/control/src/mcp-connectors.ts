@@ -1,15 +1,16 @@
+import {fileURLToPath} from 'node:url';
 import {execFile} from 'node:child_process';
 import {constants} from 'node:fs';
-import {access} from 'node:fs/promises';
+import {access,stat} from 'node:fs/promises';
 import {homedir} from 'node:os';
-import {dirname,join} from 'node:path';
+import {dirname,isAbsolute,join,delimiter} from 'node:path';
 import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
-import {McpConnectorCheckBody,McpConnectorConnectBody,McpConnectorId,McpGoogleClientBody,gogServiceIds,mcpConnectorById,mcpConnectorRequirementLabels,mcpConnectorScopes,mcpConnectors,
+import {McpWorkspaceConnectBody,adsenseApiUrl,googleAdsPackage,McpConnectorCheckBody,McpConnectorConnectBody,McpConnectorId,McpGoogleClientBody,gogServiceIds,mcpConnectorById,mcpConnectorRequirementLabels,mcpConnectorScopes,mcpConnectors,
  type McpConnectorAccount,type McpConnectorCheck,type McpConnectorConnected,type McpConnectorDefinition,type McpConnectorFinish,type McpConnectorList,type McpConnectorRequirement,
  type McpConnectorRequirementResult,type McpConnectorState,type McpConnectorValues,type McpConnectorVariant,type McpConnectorView} from '@agent-os/contracts/mcp-connectors';
-import type {McpServerInput,McpServerStored,McpToolPolicy} from '@agent-os/contracts/mcp-servers';
+import {mcpToolPolicy,type McpServerInput,type McpServerStored,type McpToolPolicy} from '@agent-os/contracts/mcp-servers';
 import type {AuthService} from './auth.ts';
 import {connectionFailure} from './mcp-failure.ts';
 import {builtinMcpCommand,builtinMcpServers} from './mcp-builtin/index.ts';
@@ -53,7 +54,7 @@ export interface McpConnectorOptions {
  /** process.platform by default (Apple Home is offered on macOS only). */
  platform?:NodeJS.Platform;
  /** Where commands are; an entry set to null means "not installed" (tests). Found on PATH and the usual folders otherwise. */
- commands?:Partial<Record<'gog'|'gcloud'|'npx',string|null>>;
+ commands?:Partial<Record<'gog'|'gcloud'|'npx'|'pipx'|'python3',string|null>>;
  run?:CommandRunner;
  /** Node that runs built-in servers (process.execPath by default). */
  node?:string;
@@ -121,7 +122,15 @@ export class McpConnectors{
   this.#meta=await read(metaKey,Meta)??{servers:{}};
   this.#google=await read(googleKey,GoogleClient);
   // Google servers log in with the owner's client and their own scopes; other servers keep dynamic registration.
-  this.mcp.oauth.setPreset(server=>this.#preset(server),server=>this.#isGoogle(server.id)&&!this.#googleReady()?'Google OAuth 클라이언트를 먼저 넣으세요: MCP 서버 › 커넥터 › Google OAuth 클라이언트.':null);
+  this.mcp.oauth.setPreset(server=>this.#preset(server),server=>{
+   if(!this.#isGoogle(server.id))return null;
+   if(!this.#googleReady())return 'Google OAuth 클라이언트를 먼저 넣으세요: MCP 서버 › 커넥터 › Google OAuth 클라이언트.';
+   return this.#preset(server)?null:'Google OAuth 클라이언트는 커넥터의 공식 주소에서만 사용할 수 있습니다.';
+  });
+  this.mcp.oauth.setRegistration(server=>{
+   const entry=this.#variantOf(server.id);
+   return entry?{scopes:entry.variant.dynamicScopes,...entry.definition.id==='supabase'?{method:'client_secret_basic'}:{}}:undefined;
+  });
  }
  #persist(key:string,value:unknown){
   const write=this.#writes.catch(()=>undefined).then(()=>this.store.set(key,JSON.stringify(value)));
@@ -137,6 +146,8 @@ export class McpConnectors{
  #googleReady(){return !!this.#google?.clientId&&!!this.#google.clientSecret;}
  #preset(server:McpServerStored):McpOAuthPreset|undefined{
   if(!this.#isGoogle(server.id)||!this.#googleReady())return undefined;
+  const entry=this.#variantOf(server.id)!;
+  if(['adsense','google-workspace'].includes(entry.definition.id)&&(server.transport !== 'http'||server.url!==entry.variant.url))return undefined;
   const meta=this.#meta.servers[server.id]!;
   return {client:{client_id:this.#google!.clientId,client_secret:this.#google!.clientSecret!},scopes:meta.scopes??this.#variantOf(server.id)!.variant.scopes??[],authorizationParams:googleParams};
  }
@@ -145,7 +156,7 @@ export class McpConnectors{
  #available(){
   return mcpConnectors.filter(item=>item.id!=='apple-home'||builtinMcpServers.some(server=>server.id==='apple-home'&&server.platforms.includes(this.#platform)));
  }
- async #command(name:'gog'|'gcloud'|'npx'):Promise<string|null>{
+ async #command(name:'gog'|'gcloud'|'npx'|'pipx'|'python3'):Promise<string|null>{
   const set=this.options.commands;
   if(set&&Object.hasOwn(set,name))return set[name]??null;
   if(name==='npx'){
@@ -156,10 +167,31 @@ export class McpConnectors{
   return findCommand(name);
  }
  /** Quick check for the cards: only what needs no command run (files, settings, platform). */
+ #adcPath(values:McpConnectorValues){
+  const path=text(values,'adcPath');
+  if(path.includes('\0'))return null;
+  if(path.startsWith('~/'))return join(homedir(),path.slice(2));
+  if(path)return isAbsolute(path)?path:null;
+  return join(process.env.CLOUDSDK_CONFIG||join(homedir(),'.config','gcloud'),'application_default_credentials.json');
+ }
+ async #adsRequirement(need:McpConnectorRequirement,values:McpConnectorValues){
+  if(need==='adc'){
+   const path=this.#adcPath(values);
+   return !!path&&await stat(path).then(item=>item.isFile(),()=>false)&&await access(path,constants.R_OK).then(()=>true,()=>false);
+  }
+  const path=await this.#command(need==='python'?'python3':'pipx');
+  if(!path)return false;
+  const run=await this.#run(path,['--version']);
+  if(run.code!==0)return false;
+  if(need==='pipx')return true;
+  const version=/Python (\d+)\.(\d+)/.exec(run.stdout||run.stderr);
+  return !!version&&(Number(version[1])>3||Number(version[1])===3&&Number(version[2])>=11);
+ }
  async #quickMissing(variant:McpConnectorVariant):Promise<string[]>{
   const missing:string[]=[];
   for(const need of variant.requirements){
    if(need==='gog'||need==='gcloud'||need==='npx'){if(!await this.#command(need))missing.push(need);}
+   else if(need==='pipx'||need==='python'){if(!await this.#command(need==='python'?'python3':'pipx'))missing.push(need);}
    else if(need==='google-client'){if(!this.#googleReady())missing.push(need);}
    else if(need==='builtin'){if(!builtinMcpCommand('apple-home',{platform:this.#platform}))missing.push(need);}
   }
@@ -186,6 +218,7 @@ export class McpConnectors{
   const definition=parsed.success?this.#available().find(item=>item.id===parsed.data):undefined;
   if(!definition)throw new AppError('not_found','커넥터를 찾을 수 없습니다: '+id,404);
   const variant=definition.variants.find(item=>item.id===variantId);
+  if(id==='figma'&&variantId==='remote')throw new AppError('invalid_input','Figma 원격 서버에는 승인된 클라이언트만 연결할 수 있습니다. Figma 데스크톱 서버를 사용하세요.',422);
   if(!variant)throw new AppError('not_found','연결 방식을 찾을 수 없습니다: '+variantId,404);
   return {definition,variant};
  }
@@ -201,6 +234,17 @@ export class McpConnectors{
  async #requirement(need:McpConnectorRequirement,variant:McpConnectorVariant,values:McpConnectorValues,found:{accounts:McpConnectorAccount[]|null}):Promise<McpConnectorRequirementResult>{
   const label=mcpConnectorRequirementLabels[need];
   const result=(ok:boolean,detail:string|null,help:string|null=null):McpConnectorRequirementResult=>({id:need,label,ok,detail,help:ok?null:help});
+  if(need==='pipx'||need==='python'||need==='adc'){
+   const ok=await this.#adsRequirement(need,values);
+   return result(ok,ok?'확인 완료':mcpConnectorRequirementLabels[need]+'을(를) 확인할 수 없습니다.',need==='adc'?'ADC를 만들고 읽을 수 있는 절대 파일 경로를 넣으세요.':'Control 컴퓨터에 '+mcpConnectorRequirementLabels[need]+'을(를) 설치하세요.');
+  }
+  if(need==='figma-desktop'){
+   try{
+    const response=await (this.options.fetch??fetch)(variant.url!,{method:'POST',redirect:'error',signal:AbortSignal.timeout(3000),headers:{'content-type':'application/json',accept:'application/json, text/event-stream'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'AgentOS',version:'1'}}})});
+    await response.body?.cancel();
+    return result(response.ok,response.ok?'Figma 데스크톱 서버 응답 확인':`Figma 데스크톱 서버 HTTP ${response.status}`,'같은 컴퓨터의 Figma Dev Mode에서 데스크톱 MCP 서버를 켜세요.');
+   }catch{return result(false,'Figma 데스크톱 서버에 접속할 수 없습니다.','같은 컴퓨터의 Figma Dev Mode에서 데스크톱 MCP 서버를 켜세요.');}
+  }
   if(need==='gog'){
    const gog=await this.#command('gog');
    if(!gog)return result(false,'gog 명령을 찾지 못했습니다 (PATH, /opt/homebrew/bin, /usr/local/bin).','gog(Google Workspace CLI, github.com/steipete/gogcli)를 설치하세요.');
@@ -301,9 +345,30 @@ export class McpConnectors{
    const path=[...new Set([dirname(npx),...extraPath,'/usr/local/bin','/opt/homebrew/bin','/usr/bin','/bin','/usr/sbin','/sbin'])].join(':');
    return {...common,transport:'stdio',command:npx,args:['-y',pkg],env:[...Object.entries(env).map(([key,value])=>({name:key,value})),{name:'PATH',value:path}]};
   };
+  if(variant.kind==='remote'&&variant.url){
+   const url=new URL(variant.url);
+   if(definition.id==='supabase'){
+    const ref=text(values,'projectRef');
+    if(!/^[a-z0-9]{20}$/.test(ref))throw new AppError('invalid_input','개발 프로젝트 참조 ID(영문 소문자와 숫자 20자)를 넣으세요.',422);
+    url.searchParams.set('read_only','true');url.searchParams.set('project_ref',ref);
+   }
+   return {...common,transport:'http',url:definition.id==='supabase'?url.href:variant.url,oauth:variant.auth!=='none',headers:[]};
+  }
   switch(definition.id+'/'+variant.id){
-   case 'notion/remote':case 'google-calendar/remote':case 'google-cloud/bigquery':case 'google-cloud/compute':case 'google-home/remote':
-    return {...common,transport:'http',url:variant.url!,oauth:true,headers:[]};
+   case 'adsense/builtin':return {...common,transport:'http',url:adsenseApiUrl,oauth:true,headers:[]};
+   case 'google-ads/stdio':{
+    const project=text(values,'project'),loginId=text(values,'loginCustomerId');
+    if(!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project))throw new AppError('invalid_input','Google Cloud 프로젝트 ID를 확인하세요.',422);
+    if(loginId&&!/^\d{10}$/.test(loginId))throw new AppError('invalid_input','관리자 고객 ID는 하이픈 없는 숫자 10자리입니다.',422);
+    for(const need of ['pipx','python','adc'] as const)if(!await this.#adsRequirement(need,values))throw new AppError('invalid_input',mcpConnectorRequirementLabels[need]+'을(를) 확인할 수 없습니다. 연결 준비를 확인하세요.',422);
+    const pipx=(await this.#command('pipx'))!,python=(await this.#command('python3'))!;
+    return {...common,transport:'stdio',command:pipx,args:['run','--python',python,'--spec',googleAdsPackage,'google-ads-mcp'],env:[
+     {name:'GOOGLE_CLOUD_PROJECT',value:project},{name:'GOOGLE_APPLICATION_CREDENTIALS',value:this.#adcPath(values)!},
+     {name:'GOOGLE_ADS_MCP_TOOLS_CONFIG',value:fileURLToPath(new URL('./mcp-builtin/google-ads-readonly.yaml',import.meta.url))},
+     {name:'PATH',value:[...new Set([dirname(pipx),dirname(python),'/usr/local/bin','/opt/homebrew/bin','/usr/bin','/bin'])].join(delimiter)},
+     ...loginId?[{name:'GOOGLE_ADS_LOGIN_CUSTOMER_ID',value:loginId}]:[],
+    ]};
+   }
    case 'notion/token':return npxServer('@notionhq/notion-mcp-server',{NOTION_TOKEN:secret('token','Notion 통합 토큰')});
    case 'google-cloud/gcloud':{
     const gcloud=await this.#command('gcloud');
@@ -350,19 +415,37 @@ export class McpConnectors{
   await this.options.audit?.('mcp_connector.connected',{connector:definition.id,variant:variant.id,serverId:server.id,name:server.name});
   return {server,login:server.transport!=='stdio'&&!!server.oauth};
  }
+ /** Validate all selections before creating ordinary servers. OAuth is completed individually. */
+ async connectWorkspace(body:unknown):Promise<{connections:McpConnectorConnected[]}>{
+  const {products}=McpWorkspaceConnectBody.parse(body);
+  if(new Set(products.map(item=>item.variant)).size!==products.length)throw new AppError('invalid_input','같은 제품을 두 번 고를 수 없습니다.',422);
+  for(const product of products){const {variant}=this.#find('google-workspace',product.variant);if(product.allowWrite&&!variant.writeScopes)throw new AppError('invalid_input',variant.title+'에는 쓰기 도구가 없습니다.',422);}
+  const connections:McpConnectorConnected[]=[];
+  for(const {variant,allowWrite} of products)connections.push(await this.connect('google-workspace',{variant,values:{allowWrite}}));
+  return {connections};
+ }
  /** Entries of servers the owner removed meanwhile. */
  #forgetRemoved(){const ids=new Set(this.mcp.configured().map(server=>server.id));for(const id of Object.keys(this.#meta.servers))if(!ids.has(id))delete this.#meta.servers[id];}
 
  /** The connection test of a catalog server, then default policies from the tools' annotations (tools with a policy keep it). */
  async finish(serverId:string):Promise<McpConnectorFinish>{
   if(!this.#meta.servers[serverId]||!this.mcp.configured().some(server=>server.id===serverId))throw new AppError('not_found','커넥터로 만든 MCP 서버가 아닙니다.',404);
+  const kind=this.#variantOf(serverId)?.definition.id;
+  if(kind==='adsense'||kind==='google-workspace'){
+   const server=this.mcp.configured().find(item=>item.id===serverId)!;
+   if(this.mcp.oauth.status(server)?.state!=='logged-in')return {test:{ok:false,error:'먼저 Google 계정으로 로그인하세요.',server:null,tools:[],elapsedMs:0},applied:0};
+  }
   const test=await this.mcp.test(serverId);
   if(!test.ok)return {test,applied:0};
   const policies:Record<string,McpToolPolicy>={};
-  for(const tool of this.mcp.cachedTools(serverId)??[])policies[tool.name]=connectorToolPolicy(tool.annotations);
+  const cfg=this.mcp.configured().find(server=>server.id===serverId)!;
+  for(const tool of this.mcp.cachedTools(serverId)??[]){
+   const proposed=this.#variantOf(serverId)?.variant.manualApproval?'approval':connectorToolPolicy(tool.annotations);
+   policies[tool.name]=mcpToolPolicy({...cfg,toolPolicies:{[tool.name]:proposed}},tool.name);
+  }
   const applied=await this.mcp.addToolPolicies(serverId,policies);
   const stored=this.mcp.configured().find(server=>server.id===serverId)!;
-  return {applied,test:{...test,tools:test.tools.map(tool=>Object.hasOwn(stored.toolPolicies,tool.name)?{...tool,policy:stored.toolPolicies[tool.name]!,policySet:true,agentName:stored.toolPolicies[tool.name]==='block'?null:tool.agentName}:tool)}};
+  return {applied,test:{...test,tools:test.tools.map(tool=>Object.hasOwn(stored.toolPolicies,tool.name)?{...tool,policy:mcpToolPolicy(stored,tool.name),policySet:true,agentName:stored.toolPolicies[tool.name]==='block'?null:tool.agentName}:tool)}};
  }
 
  /** The owner's Google OAuth client (web application): the id, and the secret (kept when not sent again for the same id). */
@@ -392,6 +475,7 @@ export function registerMcpConnectorRoutes(app:FastifyInstance,{connectors,auth}
  app.get('/api/mcp-connectors',async request=>{await owner(request);return connectors.list();});
  app.post('/api/mcp-connectors/:id/check',async request=>{await owner(request,true);return connectors.check(Id.parse(request.params).id,request.body??{});});
  app.post('/api/mcp-connectors/:id/connect',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await connectors.connect(Id.parse(request.params).id,request.body??{}));});
+ app.post('/api/mcp-connectors/google-workspace/connect-products',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await connectors.connectWorkspace(request.body??{}));});
  app.post('/api/mcp-connectors/servers/:id/finish',async request=>{await owner(request,true);return connectors.finish(ServerId.parse(request.params).id);});
  app.put('/api/mcp-connectors/google-client',async request=>{await owner(request,true);return connectors.setGoogleClient(request.body);});
  app.delete('/api/mcp-connectors/google-client',async request=>{await owner(request,true);return connectors.removeGoogleClient();});

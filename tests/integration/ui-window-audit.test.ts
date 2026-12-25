@@ -69,6 +69,11 @@ const accepted:{window?:string;kind:string;text?:RegExp;element?:RegExp;reason:s
   {window,kind:'inconsistent-heading',text:/^14px\/600$/,reason:'The side panel beside this chat titles its view in the same compact 14px header as task-console.'},
   {window,kind:'inconsistent-padding',text:/^0px 0px$/,reason:'The agent chat fills the window edge to edge, like task-console.'},
  ]),
+ // The dashboard opens inside the agent chat, in place of the conversation; its heading follows the common 16px.
+ ...['task-console-dashboard','task-console-dashboard-review'].flatMap(window=>[
+  {window,kind:'inconsistent-button',text:/^30px 13px r5px$/,reason:'"한 번 허용" is the answer button of the chat\'s own question cards (.chat-q-btn), the same control as in task-console-questions, not a page-level action button.'},
+  {window,kind:'inconsistent-padding',text:/^0px 0px$/,reason:'The dashboard is a view of the agent chat, which fills the window edge to edge like task-console; the view carries its own inner padding.'},
+ ]),
  {window:'task-console-background-failed',kind:'inconsistent-button',text:/^30px 13px r5px$/,reason:'"이어서 진행" inside a chat message, the same compact action as in task-console-resume.'},
  {window:'task-console-full-dialog',kind:'inconsistent-secondary',text:/^40px 13\.5px r5px$/,reason:'The full-permission confirmation dialog uses its own compact dialog actions, not page-level secondary buttons.'},
  {window:'vault-search',kind:'inconsistent-secondary',text:/^36px 14px r5px$/,reason:'The search tab\'s first secondary button is the note reader\'s compact action strip (편집 · 덧붙이기 · 연결 보기, 36px); the window\'s own 42px 새로고침 moved into the mac-app toolbar as an icon button, so it no longer stands in for the window.'},
@@ -272,7 +277,17 @@ describe.skipIf(chrome===null&&!merge.length)('every desktop window at every wid
   return page;
   }catch(error){await page.close();throw error;}
  }
- async function settle(page:Page){await page.waitForTimeout(150);await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));}
+ // Colours are measured only after running CSS transitions ended (buttons fade for 140 ms, longer on a busy computer); at most 2 s.
+ async function settle(page:Page){
+  await page.waitForTimeout(150);
+  await page.evaluate(async()=>{
+   const frames=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   await frames();
+   const running=document.getAnimations().filter(item=>item instanceof CSSTransition&&item.playState==='running');
+   await Promise.race([Promise.allSettled(running.map(item=>item.finished)),new Promise(resolve=>setTimeout(resolve,2000))]);
+   await frames();
+  });
+ }
 
  /** Measures the page as it is now (one window at one width) into a result: findings, accepted findings, alerts, design tokens. */
  async function audit(page:Page,id:string,width:number,unmocked:Set<string>,mobile:boolean):Promise<Result>{

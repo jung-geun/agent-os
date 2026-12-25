@@ -1,3 +1,6 @@
+import type {McpServerService} from './mcp-servers.ts';
+import {mcpOAuthCallbackPath} from '@agent-os/contracts/mcp-connectors';
+import {NativeDashboardUsage} from './native-dashboard-usage.ts';
 import {registerCliModelRoutes} from './cli-model-routes.ts';
 import type {GitSourceService} from './git-sources.ts';
 import {registerGitSourceCliRoutes} from './git-sources-routes.ts';
@@ -77,10 +80,12 @@ export interface CliRouteDeps {
  releases?:Pick<ReleaseWatcher,'status'>|undefined;
  /** Release-bundle installs: <home>/update/state.json (the version installed and the last `agentos update` result). */
  packageUpdate?:()=>Promise<{current:string|null;last:{at:string;from:string|null;to:string|null;outcome:string;error:string|null}|null}|null>;
- models?:Pick<ModelConnectionService,'connections'|'catalog'|'check'>&Partial<Pick<ModelConnectionService,'discover'>>|undefined;
+ models?:Pick<ModelConnectionService,'connections'|'catalog'|'check'>&Partial<Pick<ModelConnectionService,'discover'|'checkModelAccess'>>|undefined;
  ollama?:OllamaConnectionService|undefined;
  store:{set(name:string,value:string):Promise<void>;get?(name:string):Promise<string|undefined>};
  controlPort:number;
+ mcpServers?:McpServerService;
+ mcpCallbackOrigin?:string|undefined;
  /** `agentos project` (scripts/agentos-cli/project.ts): the projects and their TODO boards, as the owner. */
  projects?:Pick<ProjectService,'list'|'todos'>|undefined;
  /** The workspace project spine (workspace-projects.ts): which project a folder is, a project's conversations and channels. */
@@ -119,6 +124,21 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
  const read=deps.store.get?.bind(deps.store);
  if(deps.sharedToken&&read){const timer=setInterval(()=>{void read(cliTokenFile).then(value=>{const next=value?.trim();if(next&&next.startsWith(cliTokenPrefix))latest=next;},()=>undefined);},2_000);timer.unref();app.addHook('onClose',async()=>{clearInterval(timer);});}
  const local=(request:FastifyRequest)=>authorizeCli(request,latest===token?token:[token,latest],deps.controlPort);
+ const mcp=deps.mcpServers,connectors=mcp?.connectors;
+ if(mcp&&connectors){
+  const base='/api/cli/mcp/connectors';
+  const callback=()=>new URL(mcpOAuthCallbackPath,deps.mcpCallbackOrigin??'http://127.0.0.1:'+deps.controlPort).href;
+  const id=z.object({id:z.string().max(40)}),sid=z.object({id:z.uuid()});
+  app.get(base,async request=>{local(request);return {...await connectors.list(),redirectUri:callback()};});
+  app.put(base+'/google-client',async request=>{local(request);return connectors.setGoogleClient(request.body);});
+  app.post(base+'/:id/check',async request=>{local(request);return connectors.check(id.parse(request.params).id,request.body??{});});
+  app.post(base+'/:id/connect',async request=>{local(request);return connectors.connect(id.parse(request.params).id,request.body??{});});
+  app.post(base+'/google-workspace/connect-products',async request=>{local(request);return connectors.connectWorkspace(request.body??{});});
+  app.post(base+'/servers/:id/login',async request=>{local(request);return mcp.oauthStart(sid.parse(request.params).id,callback());});
+  app.post(base+'/servers/:id/finish',async request=>{local(request);return connectors.finish(sid.parse(request.params).id);});
+ }
+ const dashboardUsage=new NativeDashboardUsage(deps.agent.db);
+ app.get('/api/cli/usage',async request=>{local(request);return dashboardUsage.read(request.query??{});});
  registerCliModelRoutes(app,local,deps);
  if(deps.kubernetes)registerKubernetesEndpoints(app,'/api/cli/kubernetes',deps.kubernetes,local);
  if(deps.fast)registerCliFastRoutes(app,local,deps.fast);
@@ -238,6 +258,10 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
   const [list,catalog]=await Promise.all([deps.models.connections(),deps.models.catalog().catch(()=>({items:[]}))]);
   const kinds=new Map(catalog.items.flatMap(provider=>provider.authMethods.map(method=>[provider.id+'\n'+method.id,method.kind] as const)));
   return {items:list.items.map(item=>({...item,...kinds.get(item.providerId+'\n'+item.methodId)?{methodKind:kinds.get(item.providerId+'\n'+item.methodId)}:{}}))};
+ });
+ app.post('/api/cli/model-connections/:id/model-access',async request=>{
+  local(request);if(!deps.models?.checkModelAccess)throw new AppError('not_found','모델 연결 서비스가 없습니다.',404);
+  return deps.models.checkModelAccess(Id.parse(request.params).id,request.body,{assertCurrent:async()=>{local(request);}});
  });
  app.post('/api/cli/model-connections/:id/check',async request=>{
   local(request);if(!deps.models)throw new AppError('service_unavailable','모델 연결 서비스가 없습니다.',503);

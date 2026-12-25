@@ -1,3 +1,5 @@
+import {gatedModel,modelAccessQuotaNotice,openAIAstra} from '@agent-os/contracts/openai-model-access';
+import {automationApprovalChoices as approvalChoices} from '@agent-os/contracts/automation-approval';
 import {ui} from './tui-style.ts';
 import type {CliModelTier,CliModelTiers,CliTierModel} from '@agent-os/contracts/cli-models';
 import type {NativeEffortSetting,NativeEffortView,NativeQuestion,NativeQueueMode,NativeTier} from '@agent-os/contracts/native-agent';
@@ -117,11 +119,14 @@ export class AgentScreen implements Screen {
  private historyIndex:number|null=null;private draft='';
  private opening=false;private problem:string|null=null;private sending=false;
  private popupClosedFor:string|null=null;private popupSelected=0;
- private cardKey='';private cardSelected=0;private marked=new Set<string>();
+ private cardKey='';private cardSelected=0;
+ private approvalPage=0;private marked=new Set<string>();
  private lastEscape=0;private lastInterrupt=0;
  private defaultModel:string|null=null;private setupOffered=false;
  /** The first transcript row shown while scrolled up; null: at the end, following new output. */
  private top:number|null=null;private rowCount=0;private bodyRows=0;private layoutKey='';
+ // A composer key or spinner frame need not wrap the entire conversation again.
+ private transcriptCache:{key:string;rows:string[]}|null=null;
  private lastLeft=Number.NEGATIVE_INFINITY;private resuming=false;
  /** The conversation Esc goes back to from a sub-agent's session. */
  private returnTo:string|null=null;
@@ -166,6 +171,7 @@ export class AgentScreen implements Screen {
  async close(){if(this.timer)clearInterval(this.timer);this.timer=undefined;this.feed.stop();await this.session?.close();}
  /** A change of the conversation: when its run has just ended, the lines around the input are read again (quota, context, git). */
  private sessionChanged(){
+  this.transcriptCache=null;
   const working=Boolean(this.session&&activeRun(this.session.model));
   if(this.wasWorking&&!working)void this.feed.refresh(true);
   this.wasWorking=working;
@@ -202,12 +208,12 @@ export class AgentScreen implements Screen {
   if(this.session&&!this.child)this.returnTo=this.session.sessionId;
   await this.session?.close();
   const session=new ChatSession(client,id,()=>this.sessionChanged());
-  this.session=session;this.top=null;this.ahead=null;this.lastTier=null;this.problem=null;this.asides.length=0;this.wasWorking=false;
+  this.session=session;this.transcriptCache=null;this.top=null;this.ahead=null;this.lastTier=null;this.problem=null;this.asides.length=0;this.wasWorking=false;
   this.feed.setSession(id);
   await session.load();
   session.start();
   // ↑ brings back what was asked in this conversation before, oldest first, then what this terminal sends.
-  this.history=session.model.runs.filter(run=>run.parentRunId===null&&run.prompt&&!run.prompt.startsWith('질문: ')).map(run=>run.prompt).slice(-100);
+  this.history=session.model.runs.filter(run=>run.parentRunId===null&&run.prompt&&!run.wake&&!run.prompt.startsWith('질문: ')).map(run=>run.prompt).slice(-100);
   this.historyIndex=null;
   if(session.model.parentSessionId){this.ctx.notify(ui('하위 에이전트의 기록입니다 (읽기 전용) · Esc 원래 대화로 · /stop 이 에이전트 멈추기'));return;}
   this.ctx.notify('대화 '+id.slice(0,8)+ui(' · 웹 콘솔에서도 같은 대화가 보입니다 · /resume 다른 대화'));
@@ -231,13 +237,13 @@ export class AgentScreen implements Screen {
  card():Card|null{
   const model=this.session?.model;
   if(!model)return null;
-  const asks=openAsks(model);
-  const ask=asks.filter(item=>item.question.call||permissionCardChoices(item.question)).at(-1)??asks.at(-1)??null;
+  const asks=openAsks(model).filter(item=>!item.question.automation||Date.parse(item.question.automation.expiresAt)>Date.now());
+  const ask=asks.filter(item=>item.question.automation||item.question.call||permissionCardChoices(item.question)).at(-1)??asks.at(-1)??null;
   let card:Card|null=null;
   if(ask)card={ask,question:ask.question,confirm:Boolean(ask.question.call||permissionCardChoices(ask.question))};
   else if(!activeRun(model)){const question=pendingQuestion(model);if(question)card={ask:null,question,confirm:false};}
   const key=card?(card.ask?.askId??'')+JSON.stringify(card.question):'';
-  if(key!==this.cardKey){this.cardKey=key;this.cardSelected=0;this.marked=new Set();}
+  if(key!==this.cardKey){this.cardKey=key;this.cardSelected=0;this.approvalPage=0;this.marked=new Set();}
   return card;
  }
  /** The choices shown on a card: a confirmation card offers 한 번 허용 · 거절 · 중단 (항상 허용 is chosen on the web card). */
@@ -251,6 +257,19 @@ export class AgentScreen implements Screen {
   if(!session)return;
   const client=await this.ctx.client();
   try{
+   if(card.question.automation&&card.ask){
+    const action=choice??card.question.options?.[this.cardSelected]?.label;
+    if(!action)return;
+    const reason=typed.trim(),needsReason=action===approvalChoices.refuse||action===approvalChoices.revise;
+    if(needsReason&&!reason){this.ctx.notify('이유를 입력하고 Enter를 누르세요.','warn');return;}
+    if(!needsReason&&reason){this.ctx.notify('거절 또는 수정 요청을 선택한 뒤 이유를 입력하세요.','warn');return;}
+    const {results}=await client.answerQuestions([{askId:card.ask.askId,answer:action+(needsReason?': '+reason:'')}]);
+    const result=results[0];
+    if(!result?.ok)throw new Error(result?.message??'자동화 승인에 답하지 못했습니다.');
+    if(action!==approvalChoices.trial)card.ask.state='answered';
+    this.ctx.notify(result.message??'자동화 승인에 답했습니다.');
+    return;
+   }
    if(card.confirm){
     const abort=choice===permissionChoice.abort,reason=typed.trim();
     const answer=choice===permissionChoice.once&&!reason?permissionChoice.once:permissionChoice.refuse;
@@ -309,6 +328,7 @@ export class AgentScreen implements Screen {
   if(!session){this.ctx.notify('대화가 아직 열리지 않았습니다.','warn');return;}
   if(this.child&&!trimmed.startsWith('/')){this.setEditor({text,cursor:text.length});this.ctx.notify(ui('하위 에이전트의 세션은 읽기 전용입니다. Esc로 원래 대화에 돌아가 지시하세요.'),'warn');return;}
   this.sending=true;this.ctx.notify(ui('보내는 중…'),'accent');
+  if(/^\/model\s+/i.test(trimmed)&&gatedModel(trimmed.replace(/^\/model\s+/i,'').split('/').at(-1)??'')){this.aside(modelAccessQuotaNotice);this.ctx.invalidate();}
   try{
    const mode:NativeQueueMode|undefined=other?((await session.defaultQueueMode())==='steer'?'followUp':'steer'):undefined;
    const result=await session.input(trimmed,mode);
@@ -351,6 +371,14 @@ export class AgentScreen implements Screen {
    case 'thinking':this.showThinking=!this.showThinking;this.ctx.notify(this.showThinking?'생각을 보여 줍니다 (Ctrl+T 끄기).':'생각을 숨깁니다.');return true;
    case 'expand':this.expandTools=!this.expandTools;this.ctx.notify(this.expandTools?'도구 호출을 펼쳤습니다 (Ctrl+O 접기).':'도구 호출을 접었습니다.');return true;
    case 'web':{const web=await this.options.webUrl?.().catch(()=>null);this.aside(web?'웹 콘솔: '+web+'\n같은 대화가 채팅 목록에 있습니다 (대화 '+(this.session?.sessionId.slice(0,8)??'-')+').':'웹 콘솔 주소를 알 수 없습니다 (agentos status).');return true;}
+   case 'model-check':{
+    const [id,modelId,...extra]=args.split(/\s+/),gated=gatedModel(modelId??openAIAstra);
+    if(!id||!gated||extra.length){this.aside('/model-check <연결ID> [모델ID] (연결 ID: agentos model list)','warn');return true;}
+    this.aside(modelAccessQuotaNotice);this.ctx.invalidate();
+    try{const result=await (await this.ctx.client()).checkModelAccess(id,gated.id);this.aside(result.message,result.state==='confirmed'?undefined:'warn');void this.feed.refresh(true);}
+    catch(error){this.aside(errorText(error),'error');}
+    return true;
+   }
    case 'quota':{
     try{
      const {quotaCall,runQuota}=await import('./quota.ts'),said:string[]=[],say=(text:string)=>{said.push(text);};
@@ -500,6 +528,8 @@ export class AgentScreen implements Screen {
 
  /** Moves the view `rows` up (or down when negative); at the end it follows new output again. */
  private scrollBy(rows:number){
+  // A negative top is a distance from the tail until the next full layout.
+  if(this.top===null||this.top<0){const relative=(this.top??0)-rows;this.top=relative<0?relative:null;return;}
   const end=Math.max(0,this.rowCount-this.bodyRows),next=(this.top??end)-rows;
   this.top=next>=end?null:Math.max(0,next);
  }
@@ -561,6 +591,9 @@ export class AgentScreen implements Screen {
   }
   const card=this.card();
   if(card&&!this.editor.text){
+   if(card.question.automation&&key.name==='char'&&(key.text==='['||key.text===']')){
+    this.approvalPage=Math.max(0,this.approvalPage+(key.text===']'?1:-1));return true;
+   }
    const options=this.cardOptions(card);
    if(key.name==='up'&&options.length){this.cardSelected=Math.max(0,this.cardSelected-1);return true;}
    if(key.name==='down'&&options.length){this.cardSelected=Math.min(options.length-1,this.cardSelected+1);return true;}
@@ -641,13 +674,17 @@ export class AgentScreen implements Screen {
   if(!session||!model){
    body=[...this.problem?wrap('대화를 열지 못했습니다: '+this.problem,width).slice(0,8).map(row=>paint('error',row)):[this.opening?ui('대화를 여는 중…'):'대화가 없습니다.'],...this.problem?['',paint('muted',ui('/setup 설정 마법사 · /doctor 점검 · /resume 대화 고르기 · agentos logs 로그'))]:[]];
   }else{
-   const transcript=renderTranscript(model,{width,paint,showThinking:this.showThinking,expandTools:this.expandTools,now:this.now(),asides:this.asides});
+   const tailRows=this.top===null?bodyHeight:undefined;
+   const now=this.now(),key=[width,tailRows,this.showThinking,this.expandTools,this.asides.length,run?Math.floor(now/1000):0].join(':');
+   const transcript=this.transcriptCache?.key===key?this.transcriptCache.rows:renderTranscript(model,{tailRows,width,paint,showThinking:this.showThinking,expandTools:this.expandTools,now,asides:this.asides});
+   this.transcriptCache={key,rows:transcript};
    if(!transcript.length)transcript.push('',paint('muted',clip('  무엇을 도와드릴까요? 예: "이 저장소 구조를 설명해 줘"',width)));
    const layoutKey=[width,this.expandTools,this.showThinking].join();
    // Laid out anew (another width, tool calls unfolded): about the same place of the longer or shorter text.
-   if(this.top!==null&&layoutKey!==this.layoutKey&&this.rowCount)this.top=Math.round(this.top*transcript.length/this.rowCount);
+   if(this.top!==null&&this.top>=0&&layoutKey!==this.layoutKey&&this.rowCount)this.top=Math.round(this.top*transcript.length/this.rowCount);
    this.layoutKey=layoutKey;this.rowCount=transcript.length;this.bodyRows=bodyHeight;
    const end=Math.max(0,transcript.length-bodyHeight);
+   if(this.top!==null&&this.top<0)this.top=Math.max(0,end+this.top);
    if(this.top!==null&&this.top>=end)this.top=null;
    const start=this.top??end;
    body=transcript.slice(start,start+bodyHeight);
@@ -661,11 +698,18 @@ export class AgentScreen implements Screen {
  private renderCard(card:Card,width:number):string[]{
   const paint=this.ctx.paint,inner=Math.max(10,width-4),out:string[]=[];
   const options=this.cardOptions(card);
-  const title=card.confirm?ui('🛡 확인이 필요합니다'):'? 질문';
+  const title=card.question.automation?ui('자동화 승인 대기'):card.confirm?ui('🛡 확인이 필요합니다'):'? 질문';
   out.push(paint('accent',ui('╭─ '))+paint('bold',title)+paint('accent',' '+ui('─').repeat(Math.max(0,width-textWidth(title)-5))));
   const side=(text:string)=>paint('accent',ui('│ '))+text;
   const question=card.question.question.replace(/^\[안전 확인 [0-9a-f]+\]\s*/,'');
   for(const row of question.split('\n').flatMap(line=>wrapPlain(line,inner)).slice(0,6))out.push(side(paint('bold',row)));
+  if(card.question.automation){
+   const details=card.question.automation.details.split('\n').flatMap(line=>wrapPlain(line,inner));
+   const pageSize=7,last=Math.max(0,Math.ceil(details.length/pageSize)-1),page=Math.min(last,this.approvalPage);
+   for(const row of details.slice(page*pageSize,(page+1)*pageSize))out.push(side(paint('muted',row)));
+   if(last)out.push(side(paint('muted',`[ / ] 상세 ${page+1}/${last+1}`)));
+   if(card.ask?.trial)out.push(side(paint('muted',clip(card.ask.trial,inner))));
+  }
   if(card.question.call){
    out.push(side(paint('muted','도구: '+card.question.call.tool+(card.question.call.redacted?ui(' · 비밀값은 [가림]'):''))));
    for(const row of card.question.call.input.split('\n').slice(0,4))out.push(side(paint('muted',clip(row,inner))));
@@ -676,7 +720,7 @@ export class AgentScreen implements Screen {
    const row=clip(label+(option.description?'  '+option.description:''),inner);
    out.push(side(index===this.cardSelected?paint('selected',row):row));
   });
-  const help=card.confirm?ui('y 한 번 허용 · n 거절 · 숫자/↑↓+Enter · 중단은 작업 전체를 멈춥니다 · 항상 허용은 웹 카드에서'):(options.length?ui('↑↓ 고르기')+(card.question.kind==='multi'?ui(' · Space 표시'):'')+ui(' · Enter 답하기 · 직접 입력해도 됩니다'):'답을 입력하고 Enter');
+  const help=card.question.automation?ui('↑↓ Enter 선택 · 거절/수정은 이유 입력 · [ ] 상세'):card.confirm?ui('y 한 번 허용 · n 거절 · 숫자/↑↓+Enter · 중단은 작업 전체를 멈춥니다 · 항상 허용은 웹 카드에서'):(options.length?ui('↑↓ 고르기')+(card.question.kind==='multi'?ui(' · Space 표시'):'')+ui(' · Enter 답하기 · 직접 입력해도 됩니다'):'답을 입력하고 Enter');
   out.push(paint('accent',ui('╰ '))+paint('muted',clip(help,width-3)));
   return out;
  }

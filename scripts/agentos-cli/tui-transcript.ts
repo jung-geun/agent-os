@@ -1,3 +1,4 @@
+import {wakeIcons,wakeLine} from '@agent-os/contracts/native-wake';
 import {externalToolHeading} from '@agent-os/contracts/native-reply';
 import {ui} from './tui-style.ts';
 import {NativeQuestion} from '@agent-os/contracts/native-agent';
@@ -18,7 +19,7 @@ export type Tool=Extract<ChatItem,{kind:'tool'}>;
 export interface Aside {afterRuns:number;text:string;tone?:Tone|undefined;
  /** Rows already laid out (a status table): shown as they are, cut at the width, instead of `text` as Markdown. */
  rows?:readonly string[]|undefined}
-export interface TranscriptOptions {width:number;paint:Paint;showThinking:boolean;expandTools:boolean;now?:number|undefined;asides?:readonly Aside[]|undefined}
+export interface TranscriptOptions {tailRows?:number|undefined;width:number;paint:Paint;showThinking:boolean;expandTools:boolean;now?:number|undefined;asides?:readonly Aside[]|undefined}
 
 const groupable=(item:ChatItem):item is Tool=>item.kind==='tool'&&!item.external&&item.state==='done'&&!['ask_user','todo_write','spawn_agent'].includes(item.name);
 const bulletTone=(state:Tool['state']):Tone=>state==='failed'?'error':state==='running'?'accent':'ok';
@@ -56,7 +57,9 @@ function toolBody(item:Tool,width:number,paint:Paint,indent:string,limit=12):str
 /** The whole conversation as rows of at most `width` columns. */
 export function renderTranscript(model:ChatModel,options:TranscriptOptions):string[]{
  const {paint}=options,width=Math.max(20,options.width),out:string[]=[];
- const children=(id:string)=>model.runs.filter(run=>run.parentRunId===id);
+ const ids=new Set<string>(),byParent=new Map<string,ChatRun[]>();
+ for(const run of model.runs){ids.add(run.id);if(run.parentRunId!==null){const siblings=byParent.get(run.parentRunId);if(siblings)siblings.push(run);else byParent.set(run.parentRunId,[run]);}}
+ const children=(id:string)=>byParent.get(id)??[];
  const shownChildren=new Set<string>();
  const gap=()=>{if(out.length&&out.at(-1)!=='')out.push('');};
  const text=(value:string,tone:Tone|undefined,indent:string,bullet?:string)=>{
@@ -127,16 +130,23 @@ export function renderTranscript(model:ChatModel,options:TranscriptOptions):stri
   if(run.streaming.trim()){gap();text(run.streaming,undefined,indent,paint('muted',ui('● ')));}
   if(main&&(run.state==='failed'||run.state==='interrupted'||run.state==='cancelled'))out.push(indent+paint('warn',ui('⚠ ')+runStateText(run.state)+(run.errorMessage?': '+clip(run.errorMessage,Math.max(8,width-20)):'')+ui(' — F5 또는 /resume 으로 이어서 진행')));
  };
- if(model.truncated)out.push(paint('muted','(앞부분 기록은 생략되었습니다)'));
- const mains=model.runs.filter(run=>run.parentRunId===null||!model.runs.some(other=>other.id===run.parentRunId));
- const asides=[...options.asides??[]];
+ const mains=model.runs.filter(run=>run.parentRunId===null||!ids.has(run.parentRunId));
+ // When following output, skip only entire older turns. Each nonempty prompt (or orphan child)
+ // guarantees at least one visible row; one extra row covers a gap at the boundary.
+ let start=0;
+ if(options.tailRows){let guaranteed=0;for(let i=mains.length-1;i>=0;i--){if(mains[i]!.prompt||mains[i]!.parentRunId!==null)guaranteed++;if(guaranteed>options.tailRows){start=i;break;}}}
+ if(!start&&model.truncated)out.push(paint('muted','(앞부분 기록은 생략되었습니다)'));
+ const asides=(options.asides??[]).filter(aside=>!start||aside.afterRuns>start);
  const flushAsides=(count:number)=>{
   while(asides.length&&asides[0]!.afterRuns<=count){const aside=asides.shift()!;gap();const rows=aside.rows?aside.rows.map(row=>'  '+clip(row,width-2)):renderMarkdown(aside.text,width,paint,'  ');out.push(...rows.map((row,index)=>paint(aside.tone??'muted',index===0?ui('⎿ ')+row.slice(2):row)));}
  };
  flushAsides(0);
- mains.forEach((run,index)=>{
+ mains.slice(start).forEach((run,offset)=>{
+  const index=start+offset;
   if(run.parentRunId!==null){child(run,'');flushAsides(index+1);return;}
-  if(run.prompt){gap();prompt(run.prompt,run.sender,'');}
+  // AgentOS's own notice is one line saying why it goes on, never a message of the owner's.
+  if(run.wake&&(run.prompt||run.finalText?.startsWith('[AgentOS]'))){gap();out.push(paint('muted',clip(ui(wakeIcons[run.wake.kind]+' ')+wakeLine(run.wake),width)));}
+  else if(run.prompt){gap();prompt(run.prompt,run.sender,'');}
   items(run,'',true);
   flushAsides(index+1);
  });

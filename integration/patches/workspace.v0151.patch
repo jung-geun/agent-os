@@ -1,0 +1,1856 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 4a60c5b2d35f12e3a618fefa2b1f9f7da5c2ec97..c599d00c88d095e9f1fcca496b27978bf927f523 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## Unreleased
+ 
++- **작업 폴더 프로젝트(백엔드)**: 폴더·채팅 채널·대화를 기존 프로젝트에 묶는 뼈대를 넣었다. 폴더는 컴퓨터 ID와 저장소 루트로, 채널은 봇·서버·채널 ID로 찾고 이름으로는 합치지 않는다. 홈 폴더는 프로젝트가 되지 않고, 다른 컴퓨터의 터미널이 보낸 경로는 Control에서 읽거나 만들지 않는다. `agentos project here`와 `agentos project sessions`로 확인한다. TUI 시작, Discord·Slack 메시지 흐름, 워크트리 생성에는 아직 연결되지 않았다. [문서](docs/workspace-projects.md)
++
+ ## [0.1.51] - 2026-12-24
+ 
+ - **태스크 패널 탭**: 태스크 목록이 길면 '작업 · 세션 TODO · 프로젝트 TODO' 탭 줄이 눌려 보이지 않고 누를 수도 없던 문제를 고쳤다.
+diff --git a/apps/control/src/agent-route-policy.ts b/apps/control/src/agent-route-policy.ts
+index 1fa9f3b61c778cf9a72e616eadee5164911b6f16..49c95c506fec815c1b4827dc782695166697b7ed 100644
+--- a/apps/control/src/agent-route-policy.ts
++++ b/apps/control/src/agent-route-policy.ts
+@@ -687,6 +687,18 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
+  ['POST','/api/cli/projects/:id/todos','deny'],
+  ['GET','/api/cli/projects/:id/todos/:todo','deny'],
+  ['POST','/api/cli/projects/:id/todos/:todo','deny'],
++ ['GET','/api/cli/workspace/host','deny'],
++ ['POST','/api/cli/workspace/resolve','deny'],
++ ['POST','/api/cli/workspace/link','deny'],
++ ['GET','/api/cli/projects/:id/workspaces','deny'],
++ ['GET','/api/cli/projects/:id/sessions','deny'],
++ ['POST','/api/cli/projects/:id/sessions','deny'],
++ ['POST','/api/cli/projects/:id/sessions/adopt','deny'],
++ ['POST','/api/cli/project-sessions/:id/resume','deny'],
++ ['POST','/api/cli/project-sessions/:id/release','deny'],
++ ['GET','/api/cli/projects/:id/channels','deny'],
++ ['POST','/api/cli/projects/:id/channels','deny'],
++ ['DELETE','/api/cli/project-channels/:id','deny'],
+  // MCP servers the owner connects (mcp-servers.ts): owner-only; agents get the servers' tools, never their configuration or secrets.
+  ['GET','/api/mcp-servers','deny'],
+  ['POST','/api/mcp-servers','deny'],
+diff --git a/apps/control/src/cli-routes.ts b/apps/control/src/cli-routes.ts
+index 5a44d6e40510fec72ad8a8ef25f2d4ac92b901fb..846af88cedd51fac7f663e9468642518a468e340 100644
+--- a/apps/control/src/cli-routes.ts
++++ b/apps/control/src/cli-routes.ts
+@@ -3,6 +3,7 @@ import type {GitSourceService} from './git-sources.ts';
+ import {registerGitSourceCliRoutes} from './git-sources-routes.ts';
+ import {registerCliComposerRoutes} from './cli-composer-routes.ts';
+ import {registerCliTaskRoutes,type CliTaskDeps} from './cli-task-routes.ts';
++import {registerCliWorkspaceRoutes,type CliWorkspaceDeps} from './cli-workspace-routes.ts';
+ import {registerCliFastRoutes,type FastViews} from './cli-fast-routes.ts';
+ import {registerOllamaCliRoutes,type OllamaConnectionService} from './ollama-connections.ts';
+ import {randomBytes} from 'node:crypto';
+@@ -75,6 +76,8 @@ export interface CliRouteDeps {
+  controlPort:number;
+  /** `agentos project` (scripts/agentos-cli/project.ts): the projects and their TODO boards, as the owner. */
+  projects?:Pick<ProjectService,'list'|'todos'>|undefined;
++ /** The workspace project spine (workspace-projects.ts): which project a folder is, a project's conversations and channels. */
++ workspaces?:Pick<CliWorkspaceDeps,'workspaces'|'hostId'>|undefined;
+  /** `agentos exec` (native-exec.ts): one non-interactive run as the owner. */
+  exec?:NativeExecService|undefined;
+  /** `agentos mcp` (mcp-agent.ts): external agents' MCP clients. */
+@@ -116,6 +119,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
+  registerCliComposerRoutes(app,{local,agent:deps.agent,models:deps.models});
+  // Its panel of sub-agents and background jobs (← ←).
+  registerCliTaskRoutes(app,{local,agent:deps.agent});
++ if(deps.workspaces)registerCliWorkspaceRoutes(app,{local,...deps.workspaces});
+  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/cli/'))reply.header('cache-control','no-store');return payload;});
+ 
+  app.get('/api/cli/overview',async(request):Promise<CliOverview>=>{
+diff --git a/apps/control/src/cli-workspace-routes.ts b/apps/control/src/cli-workspace-routes.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b06ce04c2dcc929af6161fa1b7cfcf9017a1d780
+--- /dev/null
++++ b/apps/control/src/cli-workspace-routes.ts
+@@ -0,0 +1,47 @@
++import type {FastifyInstance,FastifyRequest} from 'fastify';
++import {z} from 'zod';
++import {HarnessId} from '@agent-os/contracts/workspace-projects';
++import {localHostLabel} from './workspace-host.ts';
++import type {WorkspaceProjectService} from './workspace-projects.ts';
++
++/*
++ * The workspace project spine for the terminal (docs/workspace-projects.md §6): which project a folder is, a project's conversations,
++ * starting and resuming one, its channels. Owner CLI token on the loopback (`local`, cli-routes.ts); agents may not call these
++ * (agent-route-policy.ts: deny). Bodies and answers are the schemas of packages/contracts/src/workspace-projects.ts.
++ */
++export interface CliWorkspaceDeps {local:(request:FastifyRequest)=>void;workspaces:WorkspaceProjectService;hostId:()=>Promise<string>}
++
++const ProjectRef=z.object({id:z.string().trim().min(1).max(80)}),SessionRef=z.object({id:z.uuid()});
++const Adopt=z.object({sessionId:z.uuid(),workspaceId:z.uuid().optional(),harness:HarnessId.optional()}).strict();
++export function registerCliWorkspaceRoutes(app:FastifyInstance,{local,workspaces,hostId}:CliWorkspaceDeps){
++ const owner={kind:'owner'} as const;
++ // Control's own machine: a client on the same machine computes the same id (workspace-host.ts) and can tell when it is elsewhere.
++ app.get('/api/cli/workspace/host',async request=>{local(request);return {hostId:await hostId(),hostLabel:localHostLabel()};});
++ app.post('/api/cli/workspace/resolve',async request=>{local(request);return workspaces.resolve(request.body);});
++ app.post('/api/cli/workspace/link',async request=>{local(request);return workspaces.link(request.body);});
++ app.get('/api/cli/projects/:id/workspaces',async request=>{local(request);return {items:await workspaces.workspaces(ProjectRef.parse(request.params).id)};});
++ app.get('/api/cli/projects/:id/sessions',async request=>{
++  local(request);
++  const {workspace}=z.object({workspace:z.uuid().optional()}).parse(request.query??{});
++  return workspaces.sessions(ProjectRef.parse(request.params).id,owner,{workspaceId:workspace});
++ });
++ app.post('/api/cli/projects/:id/sessions',async(request,reply)=>{
++  local(request);
++  const opened=await workspaces.createSession(ProjectRef.parse(request.params).id,request.body??{});
++  return reply.code(opened.created?201:200).send(opened);
++ });
++ app.post('/api/cli/projects/:id/sessions/adopt',async request=>{
++  local(request);
++  const input=Adopt.parse(request.body);
++  return workspaces.adopt(ProjectRef.parse(request.params).id,input.sessionId,{workspaceId:input.workspaceId,harness:input.harness});
++ });
++ app.post('/api/cli/project-sessions/:id/resume',async request=>{local(request);return workspaces.resume(SessionRef.parse(request.params).id,request.body??{},owner);});
++ app.post('/api/cli/project-sessions/:id/release',async request=>{local(request);return workspaces.release(SessionRef.parse(request.params).id);});
++ app.get('/api/cli/projects/:id/channels',async request=>{local(request);return workspaces.groups(ProjectRef.parse(request.params).id);});
++ app.post('/api/cli/projects/:id/channels',async(request,reply)=>{
++  local(request);
++  const {adoptExisting,...input}=z.object({adoptExisting:z.boolean().optional()}).loose().parse(request.body??{});
++  return reply.code(201).send(await workspaces.authorize(ProjectRef.parse(request.params).id,input,{kind:'owner'},{adoptExisting:adoptExisting===true}));
++ });
++ app.delete('/api/cli/project-channels/:id',async request=>{local(request);return workspaces.revoke(SessionRef.parse(request.params).id,{kind:'owner'});});
++}
+diff --git a/apps/control/src/main.ts b/apps/control/src/main.ts
+index a8ce681ea1c9854d2eb0904f821abe1af4c6b52d..b0751f52dfc4ef35ebd39af1fe05a6142164c15b 100644
+--- a/apps/control/src/main.ts
++++ b/apps/control/src/main.ts
+@@ -118,6 +118,8 @@ import {TelegramMcpApprovals} from './telegram-mcp-approvals.ts';
+ import {installCliAgents} from './cli-agents.ts';
+ import {readStoredConfig} from './native-agent-config.ts';
+ import {registerCliRoutes} from './cli-routes.ts';
++import {WorkspaceProjectService} from './workspace-projects.ts';
++import {canonicalHome,localHostId} from './workspace-host.ts';
+ import {NativeExecService} from './native-exec.ts';
+ import {RemoteAccessService,registerRemoteAccessRoutes} from './remote-access.ts';
+ import {ApiTokenService,registerApiTokenRoutes} from './api-tokens.ts';
+@@ -449,6 +451,10 @@ const agentTerminals=new AgentTerminals({root:liveRoot});registerAgentTerminalRo
+ const projects=new ProjectService({db,agent:nativeAgent,store:hostPrivate,workspace:async()=>{const status=await nativeAgent.status();return {root:status.environment.workspaceRoot,restricted:status.config.restrictToWorkspace};},protectedRoots:[await realpath(config.privateDir)],
+  audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},notifyOwner:text=>automations.notifyOwner(text),checkReportRoute:route=>automations.checkRoute(route),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Projects reported a problem')});
+ await projects.start();
++// Workspace project spine (workspace-projects.ts, docs/workspace-projects.md): which project a folder or chat channel is, a project's conversations.
++const controlHostId=()=>localHostId();
++const workspaceProjects=new WorkspaceProjectService({db,hostId:controlHostId,home:canonicalHome,projects:{create:input=>projects.create(input,{requester:{kind:'owner'},role:'owner'})},
++ protectedRoots:[await realpath(config.privateDir)],worktreeRoot:join(config.home,'worktrees','projects'),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}});
+ // A project's report route is the default of the automations that belong to it (automation.ts routeOf).
+ automations.connectProjects({find:ref=>projects.reportOf(ref)});
+ // A project's Discord text channel and its "<channel>-task" forum (project-discord.ts, discord-projects.ts; docs/orchestrators.md §11 D4, O5).
+@@ -522,7 +528,7 @@ nativeAgent.mcpRoster=mcpClients.roster();
+ // Non-interactive runs (`agentos exec`, POST /api/cli/exec and /v1/agentos/exec; native-exec.ts). A token's conversations are its own (apiTokens, made below; read on use).
+ const nativeExec=new NativeExecService({agent:nativeAgent,store:hostPrivate,tokens:{ownsSession:(id,sessionId)=>apiTokens.ownsSession(id,sessionId),rememberSession:(id,sessionId)=>apiTokens.rememberSession(id,sessionId)},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'agentos exec reported a problem')});
+ const ownVersion=generationIdentity?.version??sourceVersion;
+-await registerCliRoutes(app,{gitSources:()=>gitSources,exec:nativeExec,mcp:mcpClients,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,
++await registerCliRoutes(app,{gitSources:()=>gitSources,exec:nativeExec,mcp:mcpClients,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,workspaces:{workspaces:workspaceProjects,hostId:controlHostId},
+  ollama,
+  fast:{explorer,protectedRoots,metrics:()=>metrics.status(),status:async()=>{
+   const [state,release,stored,runs]=await Promise.all([readUpdateState(config.home),releases?.status(),hostPrivate.get('native-agent.json'),db.sql`SELECT count(*) AS n FROM native_runs WHERE state='running'`]);
+diff --git a/apps/control/src/workspace-host.ts b/apps/control/src/workspace-host.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..12e78736acf2654dc6b07a20b42e7efe4a0a2f11
+--- /dev/null
++++ b/apps/control/src/workspace-host.ts
+@@ -0,0 +1,85 @@
++import {execFile} from 'node:child_process';
++import {createHash} from 'node:crypto';
++import {readFile,realpath,stat} from 'node:fs/promises';
++import {homedir,hostname,networkInterfaces,platform} from 'node:os';
++import {basename,dirname,isAbsolute,join,parse,resolve} from 'node:path';
++
++/*
++ * Which machine, which folder (workspace project spine, docs/workspace-projects.md §2). Used by Control and by the terminal client
++ * (scripts/agentos-cli/workspace-project.ts): both compute the same host id on the same machine, so Control knows when a client's
++ * path is a path of its own file system. No git is run: the repository root is read from the `.git` entry.
++ */
++
++const digest=(text:string)=>'h-'+createHash('sha256').update('agentos-host\n'+text).digest('hex').slice(0,32);
++const run=(file:string,args:string[])=>new Promise<string>(done=>{execFile(file,args,{timeout:3000,windowsHide:true},(error,stdout)=>done(error?'':String(stdout)));});
++
++/** The machine id the operating system keeps (survives renames and reboots); '' when there is none to read. */
++async function machineId():Promise<string>{
++ const os=platform();
++ if(os==='darwin')return /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(await run('/usr/sbin/ioreg',['-rd1','-c','IOPlatformExpertDevice']))?.[1]??'';
++ if(os==='linux'){
++  for(const file of ['/etc/machine-id','/var/lib/dbus/machine-id']){const text=(await readFile(file,'utf8').catch(()=>'')).trim();if(text)return text;}
++  return '';
++ }
++ if(os==='win32')return /MachineGuid\s+REG_SZ\s+(\S+)/.exec(await run('reg',['query','HKLM\\SOFTWARE\\Microsoft\\Cryptography','/v','MachineGuid']))?.[1]??'';
++ return '';
++}
++/** Without a machine id: the lowest hardware address of a real interface and the host name (weaker: a renamed host is a new one). */
++function fallbackId():string{
++ const macs=Object.values(networkInterfaces()).flatMap(list=>list??[]).filter(item=>!item.internal&&item.mac&&item.mac!=='00:00:00:00:00:00').map(item=>item.mac).sort();
++ return 'fallback\n'+(macs[0]??'')+'\n'+hostname();
++}
++let cached:Promise<string>|null=null;
++/**
++ * This machine's stable id ('h-' + 32 hex). `AGENTOS_HOST_ID` (a value of that form) overrides it: for a container whose machine id
++ * is its image's, and for tests.
++ */
++export function localHostId(env:NodeJS.ProcessEnv=process.env):Promise<string>{
++ const given=env.AGENTOS_HOST_ID?.trim();
++ if(given&&/^h-[0-9a-f]{32}$/.test(given))return Promise.resolve(given);
++ return cached??=machineId().then(id=>digest(id?platform()+'\n'+id:fallbackId()));
++}
++export const localHostLabel=()=>hostname().slice(0,200);
++
++export interface CanonicalRoot {
++ /** The folder asked about, symlinks resolved. */
++ cwd:string;
++ /** The workspace root: the main repository's root when cwd is inside a git checkout (a linked worktree resolves to its main repository), else cwd. */
++ root:string;
++ kind:'git'|'dir';
++}
++const exists=(path:string)=>stat(path).then(()=>true,()=>false);
++/** The main repository root that owns the `.git` entry at `top` (a directory, or a file `gitdir: …` of a linked worktree or submodule). */
++async function repositoryRoot(top:string):Promise<string>{
++ const entry=join(top,'.git'),info=await stat(entry).catch(()=>null);
++ if(!info||info.isDirectory())return top;
++ const pointer=/^gitdir:\s*(.+)\s*$/m.exec(await readFile(entry,'utf8').catch(()=>''))?.[1];
++ if(!pointer)return top;
++ const gitDir=isAbsolute(pointer)?pointer:resolve(top,pointer);
++ // A linked worktree's git dir has `commondir` (→ the main repository's .git); a submodule's has none and is a repository of its own.
++ const common=(await readFile(join(gitDir,'commondir'),'utf8').catch(()=>'')).trim();
++ if(!common)return top;
++ const commonDir=await realpath(isAbsolute(common)?common:resolve(gitDir,common)).catch(()=>'');
++ return commonDir&&basename(commonDir)==='.git'?dirname(commonDir):top;
++}
++/**
++ * The canonical workspace root of a folder of THIS machine; null when it is not an existing directory. Symlinks are resolved, so two
++ * spellings of one folder are one workspace; nothing is matched by name.
++ */
++export async function canonicalRoot(path:string):Promise<CanonicalRoot|null>{
++ const cwd=await realpath(resolve(path)).catch(()=>null);
++ if(!cwd||!await stat(cwd).then(info=>info.isDirectory(),()=>false))return null;
++ for(let dir=cwd;;dir=dirname(dir)){
++  if(await exists(join(dir,'.git')))return {cwd,root:await repositoryRoot(dir),kind:'git'};
++  if(dir===dirname(dir))break;
++ }
++ return {cwd,root:cwd,kind:'dir'};
++}
++/** Whether a canonical folder is a place that is no project: the home directory or a file system root. */
++export function neutralPlace(cwd:string,home:string|undefined):'home'|'root'|null{
++ if(parse(cwd).root===cwd)return 'root';
++ if(home&&resolve(home)===cwd)return 'home';
++ return null;
++}
++/** This machine's home directory, symlinks resolved. */
++export const canonicalHome=()=>realpath(homedir()).catch(()=>homedir());
+diff --git a/apps/control/src/workspace-projects.ts b/apps/control/src/workspace-projects.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b413392626ce3b802bd212e46b9dba0a5138fb47
+--- /dev/null
++++ b/apps/control/src/workspace-projects.ts
+@@ -0,0 +1,535 @@
++import {randomUUID} from 'node:crypto';
++import {join,parse as parsePath} from 'node:path';
++import {setTimeout as delay} from 'node:timers/promises';
++import type {z} from 'zod';
++import {AppError} from '@agent-os/contracts';
++import type {NativeRequester} from '@agent-os/contracts/native-agent';
++import {OriginAddress,OriginAuthorize,ProjectChannelGroupList,ProjectOrigin,ProjectSession,ProjectSessionCreate,ProjectSessionList,ProjectSessionOpened,ProjectSessionResume,ProjectWorkspace,
++ WorkspaceLinkRequest,WorkspaceLocation,WorkspaceProjectRef,WorkspaceResolution,WorkspaceResolveRequest,originStableKey,workspaceProjectLimits,worktreeBranch,
++ type HarnessId,type SessionCheckout,type SpineViewer,type UploadScope,type WorkspaceGitAdapter,type WorktreePlan} from '@agent-os/contracts/workspace-projects';
++import type {Database,Sql} from '@agent-os/db';
++import {pathInside as inside} from './path-inside.ts';
++import {canonicalRoot,neutralPlace} from './workspace-host.ts';
++
++/*
++ * Workspace project spine (docs/workspace-projects.md; contract packages/contracts/src/workspace-projects.ts; migration 0064).
++ *
++ * Projects are the existing `projects` rows and are created only through ProjectService (options.projects), so a workspace project
++ * is an ordinary project: orchestrator conversation, vault project, TODO board, cost. This service adds, without touching those:
++ *   - workspaces: (host id, canonical root) → project. Found by ids and resolved paths only; a folder or project NAME never selects
++ *     or merges anything. A folder of the Control machine that no project has gets one (once: a claim row makes it idempotent across
++ *     processes); a folder of another machine is never created or read here and stays unbound until the owner links it.
++ *   - conversations of a project (project_sessions) beside its orchestrator's: list, create, resume, the harness used last, and the
++ *     checkout: the first conversation holds the workspace root (a lease), one that starts while it is held gets a worktree plan.
++ *   - chat origins: channels authorised for a project by stable key, in durable channel groups, with their threads' conversations
++ *     and a privacy rule per origin. A project's Discord link of before (projects.discord_*) is taken over on first sight, by ids.
++ * native_sessions.project_id is NOT set for these conversations: it means "an orchestrator's conversation tree" to code of every
++ * generation (prompt, cost, TODO membership), and that meaning is left as it is.
++ */
++
++export interface WorkspaceProjectOptions {
++ db:Database;
++ /** Control's own host id (workspace-host.ts localHostId). */
++ hostId:()=>Promise<string>;
++ /** Control's home directory, symlinks resolved. */
++ home:()=>Promise<string>;
++ /** Creates a project as the owner (ProjectService.create); its errors decide `neutral` (projects off, folder not allowed). */
++ projects:{create(input:{name:string;workDir:string}):Promise<{id:string}>};
++ /** AgentOS private folders: never a workspace. */
++ protectedRoots:readonly string[];
++ /** Where planned worktrees go: <worktreeRoot>/<project slug>/<session id, 12 hex>. */
++ worktreeRoot:string;
++ /** Makes planned worktrees real; without one they stay `planned` (docs §7). */
++ git?:WorkspaceGitAdapter|undefined;
++ audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;
++ now?:()=>number;
++}
++
++type Row=Record<string,unknown>;
++const text=(value:unknown)=>value==null?null:String(value);
++/** A time column as ISO text (the database layer may hand back a Date). */
++const at=(value:unknown)=>value instanceof Date?value.toISOString():String(value);
++const atOrNull=(value:unknown)=>value==null?null:at(value);
++const owner:SpineViewer={kind:'owner'};
++const notFound=(what:string)=>new AppError('not_found',what+'을(를) 찾을 수 없습니다.',404);
++const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
++/** A path of another machine as an identity: no file system here knows it, so only the trailing separators are dropped. */
++const foreignPath=(path:string)=>path.length>1&&!/^[A-Za-z]:[\\/]$/.test(path)?path.replace(/[\\/]+$/,'')||path:path;
++const foreignRoot=(path:string)=>path==='/'||/^[A-Za-z]:[\\/]?$/.test(path);
++const sessionQuery=`SELECT ps.*,s.title,s.archived_at,w.host_id AS w_host,w.root AS w_root,w.root_kind AS w_kind,w.on_control AS w_control,o.stable_key AS o_key,o.group_id AS o_group,o.visibility AS o_visibility,
++ (SELECT r.state FROM native_runs r WHERE r.session_id=ps.session_id AND r.role='main' ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1) AS last_state,
++ (SELECT count(*) FROM native_runs r WHERE r.session_id=ps.session_id AND r.state IN ('queued','running')) AS active_runs
++ FROM project_sessions ps JOIN native_sessions s ON s.id=ps.session_id LEFT JOIN project_workspaces w ON w.id=ps.workspace_id LEFT JOIN project_origins o ON o.id=ps.origin_id`;
++
++export class WorkspaceProjectService {
++ private readonly db:Database;
++ private readonly chains=new Map<string,Promise<unknown>>();
++ constructor(private readonly options:WorkspaceProjectOptions){this.db=options.db;}
++ private now(){return this.options.now?.()??Date.now();}
++ private stamp(offsetMs=0){return new Date(this.now()+offsetMs).toISOString();}
++ /** One at a time per key in this process (the claim row covers other processes). */
++ private serial<T>(key:string,work:()=>Promise<T>):Promise<T>{
++  const next=(this.chains.get(key)??Promise.resolve()).then(work,work);
++  const settled=next.catch(()=>undefined);
++  this.chains.set(key,settled);
++  void settled.then(()=>{if(this.chains.get(key)===settled)this.chains.delete(key);});
++  return next;
++ }
++ private async audit(type:string,payload:Record<string,unknown>){await this.options.audit?.(type,payload).catch(()=>undefined);}
++
++ // ---- reading ----
++ private async projectRow(ref:string,sql:Sql=this.db.sql):Promise<Row>{
++  const value=ref.trim();
++  const [row]=await sql`SELECT * FROM projects WHERE id=${value} OR slug=${value.toLowerCase()}`;
++  if(!row)throw notFound('프로젝트');
++  return row;
++ }
++ private workspace(row:Row):ProjectWorkspace{
++  return ProjectWorkspace.parse({id:row.id,projectId:row.project_id,hostId:row.host_id,hostLabel:text(row.host_label),root:row.root,rootKind:row.root_kind,onControl:Number(row.on_control)===1,
++   createdAt:at(row.created_at),lastUsedAt:at(row.last_used_at)});
++ }
++ private checkout(row:Row,holder:string|null=null):SessionCheckout{
++  if(row.checkout==='worktree')return {kind:'worktree',path:String(row.worktree_path),branch:String(row.worktree_branch),base:'HEAD',state:(text(row.worktree_state)??'planned') as 'planned'|'ready'|'failed'};
++  if(row.checkout==='root'&&row.w_root)return {kind:'root',path:String(row.w_root),leaseUntil:atOrNull(row.lease_until),shared:holder!==null,heldBy:holder};
++  return {kind:'none'};
++ }
++ private session(row:Row,holder:string|null=null):ProjectSession{
++  return ProjectSession.parse({sessionId:row.session_id,projectId:row.project_id,title:row.title,
++   source:row.origin_id?{kind:'origin',originId:row.origin_id,stableKey:row.o_key,threadId:String(row.thread_id??'')}:row.workspace_id?{kind:'workspace',workspaceId:row.workspace_id,hostId:row.w_host}:{kind:'project'},
++   harness:text(row.harness),checkout:this.checkout(row,holder),lastState:text(row.last_state),active:Number(row.active_runs??0)>0,archived:Boolean(row.archived_at),
++   createdAt:at(row.created_at),lastUsedAt:at(row.last_used_at)});
++ }
++ private async sessionRows(projectId:string,sql:Sql=this.db.sql):Promise<Row[]>{
++  return [...await sql.unsafe(sessionQuery+' WHERE ps.project_id=$1 ORDER BY ps.last_used_at DESC,ps.rowid DESC LIMIT '+workspaceProjectLimits.sessionListMax,[projectId])];
++ }
++ private async sessionRow(sessionId:string,sql:Sql=this.db.sql):Promise<Row|null>{
++  const [row]=await sql.unsafe(sessionQuery+' WHERE ps.session_id=$1',[sessionId]);
++  return row??null;
++ }
++ /** The authorised origin a channel reads as; refused when the channel is not (or no longer) authorised. */
++ private async viewerOrigin(viewer:SpineViewer):Promise<Row|null>{
++  if(viewer.kind==='owner')return null;
++  const row=await this.originRow(viewer.address);
++  if(!row)throw new AppError('origin_not_authorized','이 채널은 프로젝트에 허용되어 있지 않습니다.',403);
++  return row;
++ }
++ /**
++  * Privacy per origin: the owner sees every conversation; a channel sees its own, those of its group whose origin says `group`
++  * or `project`, and those of other groups whose origin says `project`. Workspace (terminal) conversations are the owner's.
++  */
++ private visible(row:Row,viewer:Row|null):boolean{
++  if(!viewer)return true;
++  if(!row.origin_id||String(row.project_id)!==String(viewer.project_id))return false;
++  if(String(row.origin_id)===String(viewer.id))return true;
++  if(row.o_visibility==='project')return true;
++  return row.o_visibility==='group'&&String(row.o_group)===String(viewer.group_id);
++ }
++ private ref(project:Row,visible:readonly Row[]):WorkspaceProjectRef{
++  const last=visible.find(row=>row.harness);
++  return WorkspaceProjectRef.parse({id:project.id,slug:project.slug,name:project.name,state:project.state,workDir:project.work_dir,orchestratorSessionId:project.session_id,
++   lastHarness:text(last?.harness),lastSessionId:text(visible[0]?.session_id)});
++ }
++ /** A project as the spine shows it to the owner. */
++ async project(ref:string):Promise<WorkspaceProjectRef>{
++  const row=await this.projectRow(ref);
++  return this.ref(row,await this.sessionRows(String(row.id)));
++ }
++ /**
++  * The conversations of a project the reader may see, newest first (never its orchestrator's). `workspaceId`: only those started from
++  * that workspace. A channel may only read the project it is authorised for.
++  */
++ async sessions(ref:string,viewer:SpineViewer=owner,filter:{workspaceId?:string|undefined}={}):Promise<ProjectSessionList>{
++  const from=await this.viewerOrigin(viewer),project=await this.projectRow(ref).catch(error=>{if(from)throw notFound('프로젝트');throw error;});
++  if(from&&String(from.project_id)!==String(project.id))throw notFound('프로젝트');
++  const rows=(await this.sessionRows(String(project.id))).filter(row=>this.visible(row,from));
++  const shown=filter.workspaceId?rows.filter(row=>String(row.workspace_id)===filter.workspaceId):rows;
++  return ProjectSessionList.parse({project:this.ref(project,rows),items:shown.map(row=>this.session(row))});
++ }
++ /** The workspaces of a project (every machine). */
++ async workspaces(ref:string):Promise<ProjectWorkspace[]>{
++  const project=await this.projectRow(ref);
++  return (await this.db.sql`SELECT * FROM project_workspaces WHERE project_id=${String(project.id)} ORDER BY last_used_at DESC`).map(row=>this.workspace(row));
++ }
++
++ // ---- workspaces ----
++ /** What a location is on its machine: neutral, or the identity (host, root) of a workspace. Only a local folder is read. */
++ private async place(input:WorkspaceLocation):Promise<{neutral:'home'|'root'|'protected'}|{hostId:string;hostLabel:string|null;root:string;kind:'git'|'dir';onControl:boolean}>{
++  const hostLabel=input.hostLabel||null;
++  if(input.hostId!==await this.options.hostId()){
++   // Another machine: its paths are names, not folders. Nothing is resolved, read or created on this one.
++   const cwd=foreignPath(input.cwd),home=input.home?foreignPath(input.home):null;
++   if(foreignRoot(cwd))return {neutral:'root'};
++   if(home&&cwd===home)return {neutral:'home'};
++   const gitRoot=input.gitRoot?foreignPath(input.gitRoot):null,useGit=gitRoot!==null&&gitRoot!==home&&!foreignRoot(gitRoot);
++   return {hostId:input.hostId,hostLabel,root:useGit?gitRoot:cwd,kind:useGit?'git':'dir',onControl:false};
++  }
++  const found=await canonicalRoot(input.cwd);
++  if(!found)throw new AppError('workspace_not_found','이 컴퓨터에 없는 폴더입니다: '+input.cwd.slice(0,200),404);
++  const home=await this.options.home(),neutral=neutralPlace(found.cwd,home);
++  if(neutral)return {neutral};
++  // A repository that is the home directory itself (dotfiles) or the file system root is not a workspace: the folder stands for itself.
++  const useGit=found.kind==='git'&&!neutralPlace(found.root,home);
++  const root=useGit?found.root:found.cwd;
++  for(const guarded of this.options.protectedRoots)if(guarded&&(inside(guarded,root)||inside(root,guarded)||inside(guarded,found.cwd)))return {neutral:'protected'};
++  return {hostId:input.hostId,hostLabel,root,kind:useGit?'git':'dir',onControl:true};
++ }
++ private async bound(row:Row,created:boolean):Promise<WorkspaceResolution>{
++  await this.db.sql`UPDATE project_workspaces SET last_used_at=${this.stamp()} WHERE id=${String(row.id)}`;
++  const project=await this.projectRow(String(row.project_id)),rows=await this.sessionRows(String(project.id));
++  return WorkspaceResolution.parse({state:'bound',created,project:this.ref(project,rows),workspace:this.workspace(row),
++   sessions:rows.filter(item=>String(item.workspace_id)===String(row.id)).map(item=>this.session(item))});
++ }
++ /** Existing projects (not archived) whose working directory is this root on the Control machine: by resolved path, never by name. */
++ private async projectsAt(root:string):Promise<Row[]>{
++  const rows=await this.db.sql`SELECT * FROM projects WHERE state<>'archived' ORDER BY created_at,rowid`,home=await this.options.home(),out:Row[]=[];
++  for(const row of rows){
++   const found=await canonicalRoot(String(row.work_dir));
++   if(!found)continue;
++   const at=found.kind==='git'&&!neutralPlace(found.root,home)?found.root:found.cwd;
++   if(at===root)out.push(row);
++  }
++  return out;
++ }
++ /**
++  * Takes the (host, root) row for `project`: with a claim, so two Controls (or two terminals) asking at once make one workspace and
++  * one project. Returns the row once it has its project.
++  */
++ private async claim(place:{hostId:string;hostLabel:string|null;root:string;kind:'git'|'dir';onControl:boolean},project:()=>Promise<string>):Promise<{row:Row;mine:boolean}>{
++  const claim=randomUUID();
++  const read=async()=>(await this.db.sql`SELECT * FROM project_workspaces WHERE host_id=${place.hostId} AND root=${place.root}`)[0]??null;
++  for(let attempt=0;attempt<40;attempt++){
++   await this.db.sql`INSERT INTO project_workspaces(id,project_id,host_id,host_label,root,root_kind,on_control,claim,created_at,last_used_at)
++    VALUES(${randomUUID()},${null},${place.hostId},${place.hostLabel},${place.root},${place.kind},${place.onControl?1:0},${claim},${this.stamp()},${this.stamp()}) ON CONFLICT(host_id,root) DO NOTHING`;
++   let row=await read();
++   if(!row)continue;
++   if(row.project_id)return {row,mine:false};
++   if(row.claim!==claim&&Date.parse(at(row.created_at))<this.now()-workspaceProjectLimits.claimStaleSeconds*1000){
++    // Whoever claimed it is gone (a Control stopped mid-way): take the claim over.
++    await this.db.sql`UPDATE project_workspaces SET claim=${claim},created_at=${this.stamp()} WHERE id=${String(row.id)} AND project_id IS NULL AND claim=${text(row.claim)}`;
++    row=await read();
++    if(!row)continue;
++    if(row.project_id)return {row,mine:false};
++   }
++   if(row.claim===claim){
++    try{
++     const projectId=await project();
++     await this.db.sql`UPDATE project_workspaces SET project_id=${projectId},claim=${null},last_used_at=${this.stamp()} WHERE id=${String(row.id)} AND claim=${claim}`;
++    }catch(error){
++     // Only this call's own unfinished claim is withdrawn.
++     await this.db.sql`DELETE FROM project_workspaces WHERE id=${String(row.id)} AND claim=${claim} AND project_id IS NULL`;
++     throw error;
++    }
++    const done=await read();
++    if(done?.project_id)return {row:done,mine:true};
++    continue;
++   }
++   await delay(150);
++  }
++  throw new AppError('workspace_busy','이 폴더의 프로젝트를 다른 요청이 만들고 있습니다. 잠시 뒤 다시 시도하세요.',409);
++ }
++ /**
++  * The project of a folder (idempotent). Home and the file system root are neutral. A folder of the Control machine is bound to the
++  * one existing project whose working directory it is, else (create) gets a new project named after the folder; several such
++  * projects are `ambiguous` and none is chosen. A folder of another machine is only looked up.
++  */
++ async resolve(input:unknown):Promise<WorkspaceResolution>{
++  const request=WorkspaceResolveRequest.parse(input),place=await this.place(request.location);
++  if('neutral' in place)return {state:'neutral',reason:place.neutral};
++  return this.serial(place.hostId+'\n'+place.root,async()=>{
++   const [row]=await this.db.sql`SELECT * FROM project_workspaces WHERE host_id=${place.hostId} AND root=${place.root} AND project_id IS NOT NULL`;
++   if(row)return this.bound(row,false);
++   if(!place.onControl)return {state:'unbound',root:place.root,rootKind:place.kind,onControl:false,reason:'remote'} as const;
++   const candidates=await this.projectsAt(place.root);
++   if(candidates.length>1)return WorkspaceResolution.parse({state:'ambiguous',root:place.root,candidates:await Promise.all(candidates.slice(0,workspaceProjectLimits.candidateMax).map(async item=>this.ref(item,await this.sessionRows(String(item.id)))))});
++   if(!candidates.length&&!request.create)return {state:'unbound',root:place.root,rootKind:place.kind,onControl:true,reason:'lookup'} as const;
++   let created=false;
++   try{
++    const taken=await this.claim(place,async()=>{
++     if(candidates[0])return String(candidates[0].id);
++     const name=(parsePath(place.root).base||'workspace').slice(0,80);
++     const made=await this.options.projects.create({name,workDir:place.root});
++     created=true;
++     return made.id;
++    });
++    if(created&&taken.mine)await this.audit('project.workspace_created',{projectId:String(taken.row.project_id),hostId:place.hostId,root:place.root,rootKind:place.kind});
++    else if(taken.mine)await this.audit('project.workspace_linked',{projectId:String(taken.row.project_id),hostId:place.hostId,root:place.root,rootKind:place.kind,by:'work_dir'});
++    return await this.bound(taken.row,created&&taken.mine);
++   }catch(error){
++    // ProjectService refused: projects are off, or the folder is outside what the agent may work in. The terminal stays neutral.
++    if(error instanceof AppError&&error.code==='projects_disabled')return {state:'neutral',reason:'disabled',detail:error.message} as const;
++    if(error instanceof AppError&&error.code==='invalid_input')return {state:'neutral',reason:'restricted',detail:error.message} as const;
++    throw error;
++   }
++  });
++ }
++ /**
++  * Links a workspace to a project the owner named (id or slug): for an ambiguous folder, or a folder of another machine. The same
++  * link again changes nothing; a workspace that belongs to another project is refused (never moved silently).
++  */
++ async link(input:unknown):Promise<WorkspaceResolution>{
++  const request=WorkspaceLinkRequest.parse(input),place=await this.place(request.location);
++  if('neutral' in place)throw new AppError('invalid_input','홈 폴더나 루트, AgentOS 비공개 폴더는 프로젝트에 연결할 수 없습니다.',422);
++  const project=await this.projectRow(request.project);
++  if(project.state==='archived')throw new AppError('conflict','보관된 프로젝트에는 연결할 수 없습니다.',409);
++  return this.serial(place.hostId+'\n'+place.root,async()=>{
++   const taken=await this.claim(place,async()=>String(project.id));
++   if(String(taken.row.project_id)!==String(project.id))throw new AppError('conflict','이 폴더는 이미 다른 프로젝트에 연결되어 있습니다.',409);
++   if(taken.mine)await this.audit('project.workspace_linked',{projectId:String(project.id),hostId:place.hostId,root:place.root,rootKind:place.kind,by:'owner'});
++   return this.bound(taken.row,false);
++  });
++ }
++
++ // ---- conversations ----
++ /** The other conversation that holds a workspace's root now: its lease has not run out, or it has a queued or running run. */
++ private async holder(sql:Sql,workspaceId:string,except:string):Promise<string|null>{
++  const [row]=await sql`SELECT ps.session_id FROM project_sessions ps WHERE ps.workspace_id=${workspaceId} AND ps.checkout='root' AND ps.session_id<>${except}
++   AND (ps.lease_until>${this.stamp()} OR EXISTS(SELECT 1 FROM native_runs r WHERE r.session_id=ps.session_id AND r.state IN ('queued','running'))) ORDER BY ps.last_used_at DESC LIMIT 1`;
++  return row?String(row.session_id):null;
++ }
++ private plan(project:Row,workspace:Row,sessionId:string):WorktreePlan{
++  return {sessionId,workspaceId:String(workspace.id),root:String(workspace.root),path:join(this.options.worktreeRoot,String(project.slug),sessionId.replace(/-/g,'').slice(0,12)),branch:worktreeBranch(sessionId),base:'HEAD'};
++ }
++ /**
++  * Decides (inside a transaction) where a conversation works in its workspace and writes it: the root when no other conversation
++  * holds it; else, in a git workspace, a worktree of its own; else the root, reported as shared. A worktree, once given, is kept.
++  */
++ private async place_(sql:Sql,project:Row,workspace:Row|null,sessionId:string,current:Row|null,leaseSeconds:number):Promise<{holder:string|null;moved:boolean}>{
++  if(!workspace||Number(workspace.on_control)!==1){await sql`UPDATE project_sessions SET checkout='none',lease_until=${null} WHERE session_id=${sessionId} AND checkout<>'worktree'`;return {holder:null,moved:false};}
++  if(current?.checkout==='worktree')return {holder:null,moved:false};
++  const holder=await this.holder(sql,String(workspace.id),sessionId);
++  if(!holder){await sql`UPDATE project_sessions SET checkout='root',lease_until=${leaseSeconds>0?this.stamp(leaseSeconds*1000):null} WHERE session_id=${sessionId}`;return {holder:null,moved:false};}
++  if(workspace.root_kind!=='git'){await sql`UPDATE project_sessions SET checkout='root',lease_until=${null} WHERE session_id=${sessionId}`;return {holder,moved:false};}
++  const plan=this.plan(project,workspace,sessionId);
++  await sql`UPDATE project_sessions SET checkout='worktree',worktree_path=${plan.path},worktree_branch=${plan.branch},worktree_state='planned',lease_until=${null} WHERE session_id=${sessionId}`;
++  return {holder:null,moved:current?.checkout==='root'};
++ }
++ /** Has the git adapter make a planned worktree; without an adapter (or when it fails) the plan stays for the caller to see. */
++ private async realize(project:Row,sessionId:string):Promise<void>{
++  const row=await this.sessionRow(sessionId);
++  if(!row||row.checkout!=='worktree'||row.worktree_state==='ready'||!this.options.git||!row.workspace_id)return;
++  const [workspace]=await this.db.sql`SELECT * FROM project_workspaces WHERE id=${String(row.workspace_id)}`;
++  if(!workspace)return;
++  try{
++   const made=await this.options.git.ensureWorktree({...this.plan(project,workspace,sessionId),path:String(row.worktree_path),branch:String(row.worktree_branch)});
++   await this.db.sql`UPDATE project_sessions SET worktree_path=${made.path},worktree_branch=${made.branch},worktree_state='ready' WHERE session_id=${sessionId}`;
++  }catch{
++   await this.db.sql`UPDATE project_sessions SET worktree_state='failed' WHERE session_id=${sessionId}`;
++  }
++ }
++ private async opened(project:Row,sessionId:string,created:boolean,moved:boolean,holder:string|null,viewer:Row|null=null):Promise<ProjectSessionOpened>{
++  const row=await this.sessionRow(sessionId);
++  if(!row)throw notFound('대화');
++  const rows=(await this.sessionRows(String(project.id))).filter(item=>this.visible(item,viewer));
++  return ProjectSessionOpened.parse({project:this.ref(project,rows),session:this.session(row,holder),created,moved});
++ }
++ /**
++  * Starts a conversation of a project (owner): an ordinary console conversation, recorded as the project's, from a workspace of the
++  * project when one is named. Never the orchestrator's conversation, and never an existing conversation of another project.
++  */
++ async createSession(ref:string,input:unknown):Promise<ProjectSessionOpened>{
++  const value=ProjectSessionCreate.parse(input??{}),project=await this.projectRow(ref),projectId=String(project.id);
++  if(project.state==='archived')throw new AppError('conflict','보관된 프로젝트에서는 새 대화를 시작할 수 없습니다.',409);
++  const result=await this.serial('session\n'+projectId+'\n'+(value.workspaceId??''),()=>this.db.tx(async sql=>{
++   if(value.key){
++    const [same]=await sql`SELECT session_id FROM project_sessions WHERE project_id=${projectId} AND create_key=${value.key}`;
++    if(same)return {sessionId:String(same.session_id),created:false,holder:null as string|null};
++   }
++   const workspace:Row|null=value.workspaceId?(await sql`SELECT * FROM project_workspaces WHERE id=${value.workspaceId} AND project_id=${projectId}`)[0]??null:null;
++   if(value.workspaceId&&!workspace)throw notFound('이 프로젝트의 작업 폴더');
++   const sessionId=randomUUID(),now=this.stamp();
++   await sql`INSERT INTO native_sessions(id,title,channel,updated_at) VALUES(${sessionId},${(value.title??String(project.name)).slice(0,200)},'console',${now})`;
++   await sql`INSERT INTO project_sessions(session_id,project_id,workspace_id,harness,checkout,create_key,created_at,last_used_at) VALUES(${sessionId},${projectId},${workspace?String(workspace.id):null},${value.harness??null},'none',${value.key??null},${now},${now})`;
++   const placed=await this.place_(sql,project,workspace,sessionId,null,workspaceProjectLimits.leaseSeconds);
++   if(workspace)await sql`UPDATE project_workspaces SET last_used_at=${now} WHERE id=${String(workspace.id)}`;
++   return {sessionId,created:true,holder:placed.holder};
++  }));
++  await this.realize(project,result.sessionId);
++  if(result.created)await this.audit('project.session_created',{projectId,sessionId:result.sessionId,workspaceId:value.workspaceId??null,harness:value.harness??null});
++  return this.opened(project,result.sessionId,result.created,false,result.holder);
++ }
++ /**
++  * Opens a conversation of a project again. The owner's terminal renews its hold of the workspace root; when another conversation
++  * holds it, a git workspace moves this one to a worktree of its own (`moved`), any other reports the root as shared. A channel may
++  * resume only what it may see (else: not found), and never changes a checkout.
++  */
++ async resume(sessionId:string,input:unknown={},viewer:SpineViewer=owner):Promise<ProjectSessionOpened>{
++  const value=ProjectSessionResume.parse(input??{}),from=await this.viewerOrigin(viewer);
++  const row=uuid.test(sessionId)?await this.sessionRow(sessionId):null;
++  if(!row||!this.visible(row,from))throw notFound('대화');
++  const project=await this.projectRow(String(row.project_id));
++  const placed=await this.serial('session\n'+String(row.project_id)+'\n'+(text(row.workspace_id)??''),()=>this.db.tx(async sql=>{
++   const now=this.stamp();
++   if(value.harness)await sql`UPDATE project_sessions SET harness=${value.harness} WHERE session_id=${sessionId}`;
++   await sql`UPDATE project_sessions SET last_used_at=${now} WHERE session_id=${sessionId}`;
++   if(from||!row.workspace_id)return {holder:null as string|null,moved:false};
++   const [workspace=null]=await sql`SELECT * FROM project_workspaces WHERE id=${String(row.workspace_id)}`;
++   if(workspace)await sql`UPDATE project_workspaces SET last_used_at=${now} WHERE id=${String(workspace.id)}`;
++   const [current=null]=await sql`SELECT * FROM project_sessions WHERE session_id=${sessionId}`;
++   return this.place_(sql,project,workspace,sessionId,current,value.leaseSeconds??workspaceProjectLimits.leaseSeconds);
++  }));
++  if(!from)await this.realize(project,sessionId);
++  return this.opened(project,sessionId,false,placed.moved,placed.holder,from);
++ }
++ /** Gives up a conversation's hold of its workspace root (the terminal left). Its worktree, if it has one, stays. */
++ async release(sessionId:string):Promise<{released:boolean}>{
++  if(!uuid.test(sessionId))throw notFound('대화');
++  const rows=await this.db.sql`UPDATE project_sessions SET lease_until=${null} WHERE session_id=${sessionId} AND lease_until IS NOT NULL RETURNING session_id`;
++  return {released:rows.length>0};
++ }
++ /**
++  * Records an existing console conversation as a project's (owner): its history stays where it is. Refused for a sub-conversation, an
++  * orchestrator's conversation, a chat conversation and one that already belongs to a project.
++  */
++ async adopt(ref:string,sessionId:string,input:{workspaceId?:string|undefined;harness?:HarnessId|undefined}={}):Promise<ProjectSessionOpened>{
++  const project=await this.projectRow(ref),projectId=String(project.id);
++  if(!uuid.test(sessionId))throw notFound('대화');
++  await this.db.tx(async sql=>{
++   const [session]=await sql`SELECT id,channel,parent_session_id,project_id FROM native_sessions WHERE id=${sessionId}`;
++   if(!session)throw notFound('대화');
++   const [already]=await sql`SELECT project_id FROM project_sessions WHERE session_id=${sessionId}`;
++   if(already){if(String(already.project_id)===projectId)return;throw new AppError('conflict','이 대화는 이미 다른 프로젝트의 대화입니다.',409);}
++   if(session.channel!=='console'||session.parent_session_id||session.project_id)throw new AppError('invalid_input','프로젝트에 넣을 수 있는 것은 어느 프로젝트에도 속하지 않은 콘솔 대화뿐입니다.',422);
++   if(input.workspaceId){const [workspace]=await sql`SELECT id FROM project_workspaces WHERE id=${input.workspaceId} AND project_id=${projectId}`;if(!workspace)throw notFound('이 프로젝트의 작업 폴더');}
++   const now=this.stamp();
++   await sql`INSERT INTO project_sessions(session_id,project_id,workspace_id,harness,checkout,created_at,last_used_at) VALUES(${sessionId},${projectId},${input.workspaceId??null},${input.harness??null},'none',${now},${now})`;
++  });
++  await this.audit('project.session_adopted',{projectId,sessionId});
++  return this.opened(project,sessionId,false,false,null);
++ }
++ /** Where a file given to a conversation belongs (upload adapters, docs §7); null: not a project conversation. */
++ async uploadScope(sessionId:string):Promise<UploadScope|null>{
++  const row=uuid.test(sessionId)?await this.sessionRow(sessionId):null;
++  if(!row)return null;
++  const checkout=this.checkout(row);
++  return {projectId:String(row.project_id),sessionId,workspaceId:text(row.workspace_id),originId:text(row.origin_id),
++   checkoutPath:checkout.kind==='root'?checkout.path:checkout.kind==='worktree'&&checkout.state==='ready'?checkout.path:null};
++ }
++
++ // ---- chat origins ----
++ private origin(row:Row):ProjectOrigin{
++  return ProjectOrigin.parse({id:row.id,projectId:row.project_id,groupId:row.group_id,address:{platform:row.platform,connectorId:row.connector_id,teamId:row.team_id,channelId:row.channel_id},stableKey:row.stable_key,
++   label:text(row.label),visibility:row.visibility,authorizedAt:at(row.authorized_at),revokedAt:atOrNull(row.revoked_at),legacy:Number(row.legacy)===1});
++ }
++ private async group(sql:Sql,projectId:string,name:string):Promise<string>{
++  await sql`INSERT INTO project_channel_groups(id,project_id,name,created_at) VALUES(${randomUUID()},${projectId},${name},${this.stamp()}) ON CONFLICT(project_id,name) DO NOTHING`;
++  const [row]=await sql`SELECT id FROM project_channel_groups WHERE project_id=${projectId} AND name=${name}`;
++  return String(row!.id);
++ }
++ /**
++  * The authorised origin of a channel, by its stable key. A Discord channel that a project was linked to before the spine
++  * (projects.discord_guild_id + discord_channel_id: ids) is taken over once, under the connector that shows it first, as a private
++  * (`origin`) member of the project's `default` group. Nothing is ever found by a channel or server name.
++  */
++ private async originRow(input:OriginAddress):Promise<Row|null>{
++  const address=OriginAddress.parse(input),key=originStableKey(address);
++  const [row]=await this.db.sql`SELECT * FROM project_origins WHERE stable_key=${key} AND revoked_at IS NULL`;
++  if(row||address.platform!=='discord')return row??null;
++  return this.serial('origin\n'+key,()=>this.db.tx(async sql=>{
++   const [project]=await sql`SELECT id FROM projects WHERE discord_guild_id=${address.teamId} AND discord_channel_id=${address.channelId}`;
++   if(!project)return null;
++   // Once taken over (even if revoked since, or under another connector), the old link is not taken over again.
++   const [taken]=await sql`SELECT id FROM project_origins WHERE platform='discord' AND team_id=${address.teamId} AND channel_id=${address.channelId} AND legacy=1`;
++   if(taken)return (await sql`SELECT * FROM project_origins WHERE stable_key=${key} AND revoked_at IS NULL`)[0]??null;
++   const id=randomUUID(),groupId=await this.group(sql,String(project.id),'default');
++   await sql`INSERT INTO project_origins(id,project_id,group_id,platform,connector_id,team_id,channel_id,stable_key,visibility,authorized_at,legacy)
++    VALUES(${id},${String(project.id)},${groupId},'discord',${address.connectorId},${address.teamId},${address.channelId},${key},'origin',${this.stamp()},1)`;
++   return (await sql`SELECT * FROM project_origins WHERE id=${id}`)[0]??null;
++  }));
++ }
++ /** The project and origin a channel is authorised for; null: not authorised (the connector then treats it as any other channel). */
++ async lookupOrigin(address:OriginAddress):Promise<{project:WorkspaceProjectRef;origin:ProjectOrigin}|null>{
++  const row=await this.originRow(address);
++  if(!row)return null;
++  const project=await this.projectRow(String(row.project_id));
++  return {project:this.ref(project,(await this.sessionRows(String(project.id))).filter(item=>this.visible(item,row))),origin:this.origin(row)};
++ }
++ /**
++  * Authorises a channel for a project (owner): durable until revoked. A channel serves one project: one that is authorised for
++  * another is refused. Authorising again (also after a revoke) keeps the same origin, so its threads' conversations stay with it.
++  * `adoptExisting` (Slack): conversations this install already had in that channel ('slack:<channel>[:<thread>]') become the
++  * origin's threads, with their history, unless they belong to a project already.
++  */
++ async authorize(ref:string,input:unknown,by:NativeRequester|null=null,options:{adoptExisting?:boolean}={}):Promise<ProjectOrigin>{
++  const value=OriginAuthorize.parse(input),project=await this.projectRow(ref),projectId=String(project.id),key=originStableKey(value.address);
++  if(project.state==='archived')throw new AppError('conflict','보관된 프로젝트에는 채널을 허용할 수 없습니다.',409);
++  await this.originRow(value.address);   // takes an old Discord link over first, so it is not authorised twice
++  const origin=await this.serial('origin\n'+key,()=>this.db.tx(async sql=>{
++   const [active]=await sql`SELECT * FROM project_origins WHERE stable_key=${key} AND revoked_at IS NULL`;
++   if(active&&String(active.project_id)!==projectId)throw new AppError('conflict','이 채널은 이미 다른 프로젝트에 허용되어 있습니다. 먼저 그쪽에서 해제하세요.',409);
++   const groupId=await this.group(sql,projectId,value.group);
++   const [own]=await sql`SELECT * FROM project_origins WHERE project_id=${projectId} AND stable_key=${key}`;
++   const id=own?String(own.id):randomUUID();
++   if(own)await sql`UPDATE project_origins SET group_id=${groupId},visibility=${value.visibility},label=${value.label??text(own.label)},revoked_at=${null},authorized_by=coalesce(${by?JSON.stringify(by):null},authorized_by),authorized_at=${own.revoked_at?this.stamp():at(own.authorized_at)} WHERE id=${id}`;
++   else await sql`INSERT INTO project_origins(id,project_id,group_id,platform,connector_id,team_id,channel_id,stable_key,label,visibility,authorized_by,authorized_at)
++    VALUES(${id},${projectId},${groupId},${value.address.platform},${value.address.connectorId},${value.address.teamId},${value.address.channelId},${key},${value.label??null},${value.visibility},${by?JSON.stringify(by):null},${this.stamp()})`;
++   if(options.adoptExisting&&value.address.platform==='slack'){
++    const base='slack:'+value.address.channelId;
++    const rows=await sql`SELECT s.id,s.external_ref,s.created_at,s.updated_at FROM native_sessions s WHERE s.channel='discord' AND s.parent_session_id IS NULL AND s.project_id IS NULL
++     AND (s.external_ref=${base} OR substr(s.external_ref,1,${base.length+1})=${base+':'}) AND NOT EXISTS(SELECT 1 FROM project_sessions ps WHERE ps.session_id=s.id)`;
++    for(const row of rows){
++     const thread=String(row.external_ref).slice(base.length+1).slice(0,80);
++     await sql`INSERT INTO project_sessions(session_id,project_id,origin_id,thread_id,checkout,created_at,last_used_at) VALUES(${String(row.id)},${projectId},${id},${thread},'none',${at(row.created_at)},${at(row.updated_at)}) ON CONFLICT DO NOTHING`;
++    }
++   }
++   return (await sql`SELECT * FROM project_origins WHERE id=${id}`)[0]!;
++  }));
++  await this.audit('project.origin_authorized',{projectId,originId:String(origin.id),stableKey:key,group:value.group,visibility:value.visibility,by});
++  return this.origin(origin);
++ }
++ /** Ends a channel's authorisation (owner). Its conversations and their history stay with the project; the channel no longer reads them. */
++ async revoke(originId:string,by:NativeRequester|null=null):Promise<ProjectOrigin>{
++  if(!uuid.test(originId))throw notFound('채널');
++  const [before]=await this.db.sql`SELECT * FROM project_origins WHERE id=${originId}`;
++  if(!before)throw notFound('채널');
++  if(!before.revoked_at){await this.db.sql`UPDATE project_origins SET revoked_at=${this.stamp()} WHERE id=${originId} AND revoked_at IS NULL`;await this.audit('project.origin_revoked',{projectId:String(before.project_id),originId,stableKey:String(before.stable_key),by});}
++  return this.origin((await this.db.sql`SELECT * FROM project_origins WHERE id=${originId}`)[0]!);
++ }
++ /** A project's channel groups with their channels, revoked ones included (owner). */
++ async groups(ref:string):Promise<z.infer<typeof ProjectChannelGroupList>>{
++  const project=await this.projectRow(ref),projectId=String(project.id);
++  const groups=await this.db.sql`SELECT * FROM project_channel_groups WHERE project_id=${projectId} ORDER BY created_at,rowid LIMIT ${workspaceProjectLimits.groupMax}`;
++  const origins=await this.db.sql`SELECT * FROM project_origins WHERE project_id=${projectId} ORDER BY authorized_at,rowid LIMIT ${workspaceProjectLimits.originMax}`;
++  return ProjectChannelGroupList.parse({project:this.ref(project,await this.sessionRows(projectId)),
++   groups:groups.map(group=>({id:group.id,projectId,name:group.name,origins:origins.filter(item=>String(item.group_id)===String(group.id)).map(item=>this.origin(item))}))});
++ }
++ /**
++  * The conversation of a thread of an authorised channel (`threadId` '': the channel itself), found or started: one per
++  * (origin, thread), for good. For a channel taken over from a project's old Discord link, the channel itself is the project's
++  * orchestrator conversation, as it was (`orchestrator`: it is not among the project's listed conversations).
++  */
++ async openThread(address:OriginAddress,threadId:string,input:{title?:string|undefined;harness?:HarnessId|undefined;/** The connector's own reference of this place (native_sessions.external_ref), when it keeps one. */externalRef?:string|undefined}={}):Promise<{project:WorkspaceProjectRef;origin:ProjectOrigin;sessionId:string;created:boolean;orchestrator:boolean}>{
++  const thread=threadId.trim();
++  if(thread.length>80||/[\0-\x1f]/.test(thread))throw new AppError('invalid_input','스레드 ID가 올바르지 않습니다.',422);
++  const origin=await this.originRow(address);
++  if(!origin)throw new AppError('origin_not_authorized','이 채널은 프로젝트에 허용되어 있지 않습니다.',403);
++  const project=await this.projectRow(String(origin.project_id)),projectId=String(project.id),originId=String(origin.id);
++  const done=(sessionId:string,created:boolean,orchestrator:boolean)=>this.sessionRows(projectId).then(rows=>({project:this.ref(project,rows.filter(item=>this.visible(item,origin))),origin:this.origin(origin),sessionId,created,orchestrator}));
++  if(!thread&&Number(origin.legacy)===1)return done(String(project.session_id),false,true);
++  const result=await this.serial('thread\n'+originId+'\n'+thread,()=>this.db.tx(async sql=>{
++   const now=this.stamp();
++   const [same]=await sql`SELECT session_id FROM project_sessions WHERE origin_id=${originId} AND thread_id=${thread}`;
++   if(same){
++    await sql`UPDATE project_sessions SET last_used_at=${now},harness=coalesce(${input.harness??null},harness) WHERE session_id=${String(same.session_id)}`;
++    return {sessionId:String(same.session_id),created:false,orchestrator:false};
++   }
++   if(project.state==='archived')throw new AppError('conflict','보관된 프로젝트에서는 새 대화를 시작할 수 없습니다.',409);
++   // The conversation the connector already keeps for this place (its own reference) stays the one conversation, with its history.
++   // Without one, the new conversation's reference carries the stable key, so no other connector or team can collide with it.
++   const externalRef=(input.externalRef?.trim()||'origin:'+String(origin.stable_key)+(thread?'#'+thread:'')).slice(0,400);
++   const [kept]=await sql`SELECT id,project_id,parent_session_id FROM native_sessions WHERE channel='discord' AND external_ref=${externalRef}`;
++   if(kept){
++    if(String(kept.id)===String(project.session_id))return {sessionId:String(kept.id),created:false,orchestrator:true};
++    const [other]=await sql`SELECT project_id FROM project_sessions WHERE session_id=${String(kept.id)}`;
++    if(kept.project_id||kept.parent_session_id||other)throw new AppError('conflict','이 자리의 대화는 이미 다른 프로젝트나 스레드의 대화입니다.',409);
++    await sql`INSERT INTO project_sessions(session_id,project_id,origin_id,thread_id,harness,checkout,created_at,last_used_at) VALUES(${String(kept.id)},${projectId},${originId},${thread},${input.harness??null},'none',${now},${now})`;
++    return {sessionId:String(kept.id),created:false,orchestrator:false};
++   }
++   const sessionId=randomUUID();
++   await sql`INSERT INTO native_sessions(id,title,channel,external_ref,updated_at) VALUES(${sessionId},${(input.title??String(project.name)).slice(0,200)},'discord',${externalRef},${now})`;
++   await sql`INSERT INTO project_sessions(session_id,project_id,origin_id,thread_id,harness,checkout,created_at,last_used_at) VALUES(${sessionId},${projectId},${originId},${thread},${input.harness??null},'none',${now},${now})`;
++   return {sessionId,created:true,orchestrator:false};
++  }));
++  if(result.created)await this.audit('project.session_created',{projectId,sessionId:result.sessionId,originId,threadId:thread});
++  return done(result.sessionId,result.created,result.orchestrator);
++ }
++}
+diff --git a/docs/workspace-projects.md b/docs/workspace-projects.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..c5a0a8c5d8c64d9946285af44dc52093092ad648
+--- /dev/null
++++ b/docs/workspace-projects.md
+@@ -0,0 +1,261 @@
++# 작업 폴더 프로젝트 (workspace project spine)
++
++폴더·채팅 채널·대화를 **프로젝트**에 묶는 뼈대. 백엔드와 계약, 터미널이 시작할 때 부르는 함수 하나까지가 범위다.
++웹 화면, 파일 올리기, git 전송은 여기 없다. 그 셋이 지켜야 할 계약만 §7에 적는다.
++
++| 무엇 | 어디 |
++|---|---|
++| 계약(스키마·어댑터 인터페이스) | `packages/contracts/src/workspace-projects.ts` |
++| 서비스 | `apps/control/src/workspace-projects.ts` (`WorkspaceProjectService`) |
++| 컴퓨터 ID·폴더 정규화 | `apps/control/src/workspace-host.ts` |
++| CLI 경로 | `apps/control/src/cli-workspace-routes.ts` |
++| 터미널 쪽 함수 | `scripts/agentos-cli/workspace-project.ts` (`startupWorkspace`) |
++| 표 | `packages/db/migrations/0064_workspace_projects.sql` |
++| 시험 | `tests/integration/workspace-projects.test.ts` |
++
++## 1. 원칙
++
++1. **프로젝트는 기존 `projects` 행이다.** 새 종류를 만들지 않는다. 새 폴더의 프로젝트도 `ProjectService.create`로 만들어서
++   오케스트레이터 대화, 볼트 프로젝트, 할 일, 비용이 그대로 붙는다.
++2. **프로젝트의 정체는 `projects.id`다. 대화가 아니다.** 프로젝트에는 오케스트레이터 대화 하나(`projects.session_id`)와 그 밖의
++   대화 여럿(`project_sessions`)이 있다. 대화를 지워도 프로젝트는 남는다.
++3. **이름으로는 아무것도 찾거나 합치지 않는다.** 폴더는 (컴퓨터 ID, 정규화한 경로)로, 채널은 ID 네 개로 찾는다. 이름이 같은
++   폴더 둘은 프로젝트 둘이고, 이름이 같은 채널 둘은 출처 둘이다. 프로젝트 이름을 바꿔도 폴더는 같은 프로젝트를 찾는다.
++4. **기존 기록은 옮기지 않는다.** 마이그레이션은 표 네 개를 더할 뿐이고 `projects`, `native_sessions`, 실행 기록은 손대지 않는다.
++   기존 대화를 프로젝트에 넣을 때도 `project_sessions`에 한 줄을 더할 뿐이다.
++5. `native_sessions.project_id`는 **쓰지 않는다.** 이 열은 모든 세대의 코드에서 "오케스트레이터의 대화 나무"를 뜻한다(프롬프트,
++   비용, 할 일). 그 뜻을 그대로 둔다.
++
++## 2. 폴더 → 프로젝트
++
++**작업 폴더(workspace)** = 컴퓨터 한 대의 폴더 하나. 키는 `(host_id, root)`이고 표에서 유일하다.
++
++- `host_id`: `h-` + 32자리 16진수. 운영체제의 기기 ID(macOS `IOPlatformUUID`, Linux `/etc/machine-id`, Windows `MachineGuid`)를
++  해시한 값이라 호스트 이름을 바꿔도 같다. 기기 ID를 못 읽으면 MAC 주소와 호스트 이름을 쓴다(이 경우 이름을 바꾸면 새 컴퓨터가
++  된다). `AGENTOS_HOST_ID`(같은 형식)로 덮어쓸 수 있다: 이미지의 기기 ID를 물려받는 컨테이너, 그리고 시험용.
++- `root`: 심볼릭 링크를 푼 경로. 폴더가 git 저장소 안이면 **주 저장소의 루트**다. 하위 폴더, 링크로 들어온 경로, `git worktree`로
++  만든 연결 작업 폴더가 모두 같은 작업 폴더가 된다. 서브모듈은 자기 저장소다. 저장소가 아니면 폴더 자신이다.
++  git은 실행하지 않고 `.git` 항목만 읽는다.
++
++`resolve`(폴더를 받아 무엇인지 답함)의 결과는 넷 중 하나다.
++
++| 상태 | 뜻 | 만들어지는 것 |
++|---|---|---|
++| `neutral` | 프로젝트가 아닌 자리: 홈(`home`), 파일 시스템 루트(`root`), AgentOS 비공개 폴더(`protected`), 프로젝트 기능 꺼짐(`disabled`), 에이전트가 쓸 수 없는 폴더(`restricted`) | 없음 |
++| `bound` | 이 폴더의 프로젝트. `created`가 참이면 이번 호출이 만들었다. `sessions`는 **이 폴더에서 시작한** 이 프로젝트의 대화, 최근 순 | 처음 한 번만 프로젝트와 작업 폴더 |
++| `ambiguous` | 이 폴더를 작업 폴더로 쓰는 기존 프로젝트가 여럿. 아무것도 고르지 않는다 | 없음 |
++| `unbound` | 연결된 것이 없고 만들지도 않았다(`create:false`, 또는 다른 컴퓨터의 폴더) | 없음 |
++
++순서:
++
++1. 홈과 루트는 중립이다. 홈 폴더 자체가 저장소(dotfiles)여도 홈은 프로젝트가 아니고, 홈 아래 폴더는 "홈 저장소"가 아니라 자기
++   폴더로 본다.
++2. `(host_id, root)`에 연결된 프로젝트가 있으면 그것.
++3. Control과 다른 컴퓨터의 폴더면 `unbound`. 아래 §2.1.
++4. 작업 폴더(`work_dir`)가 이 루트로 풀리는 기존 프로젝트(보관된 것 제외)가 **하나**면 그것에 연결한다(기존 프로젝트 재사용).
++   여럿이면 `ambiguous`.
++5. 없고 `create`가 참이면 폴더 이름으로 프로젝트를 만든다.
++
++**멱등**: 같은 폴더를 몇 번, 동시에 몇 군데서 물어도 프로젝트는 하나다. 한 프로세스 안에서는 키별로 줄을 세우고, 프로세스 사이는
++`project_workspaces`의 claim 행으로 막는다(먼저 넣은 쪽이 만들고 나머지는 기다린다. 만들다 죽은 claim은 60초 뒤 넘겨받는다).
++
++`link`는 소유자가 고른 프로젝트에 폴더를 연결한다(`ambiguous`와 원격 폴더용). 같은 연결을 다시 하면 그대로고, 이미 다른
++프로젝트의 폴더면 409로 거절한다. 조용히 옮기지 않는다.
++
++### 2.1 다른 컴퓨터의 터미널
++
++클라이언트가 보낸 `hostId`가 Control의 것과 다르면 그 경로는 **글자일 뿐**이다. Control은 그 경로를 자기 파일 시스템에서 읽거나
++만들지 않는다. 같은 경로가 Control에 우연히 있어도 다른 작업 폴더다(`onControl:false`).
++
++- 자동으로 프로젝트를 만들지 않는다. 소유자가 `link`로 기존 프로젝트에 연결해야 `bound`가 된다.
++- 그 작업 폴더에서 시작한 대화의 체크아웃은 `none`이다. 워크트리를 계획하지 않고, 올린 파일을 쓸 경로도 없다(`checkoutPath:null`).
++- 홈·루트 판정은 클라이언트가 보낸 `home`과 경로 모양으로만 한다. 저장소 루트는 클라이언트가 찾아 보낸 `gitRoot`를 쓴다.
++
++## 3. 대화
++
++`project_sessions` 한 줄이 "이 대화는 이 프로젝트의 것"이다. 출처는 셋 중 하나다: 작업 폴더(`workspace`), 채널의 스레드(`origin`),
++둘 다 아님(`project`).
++
++| 동작 | 서비스 | 내용 |
++|---|---|---|
++| 목록 | `sessions(project, viewer, {workspaceId})` | 읽는 쪽이 볼 수 있는 대화, 최근 순, 최대 200개. 오케스트레이터 대화는 넣지 않는다 |
++| 만들기 | `createSession(project, {workspaceId, title, harness, key})` | 보통의 콘솔 대화를 만들고 프로젝트 것으로 적는다. 같은 `key`로 다시 부르면 같은 대화(재시도) |
++| 다시 열기 | `resume(sessionId, {harness, leaseSeconds}, viewer)` | 마지막 사용 시각과 하니스를 적고, 폴더 점유를 갱신한다 |
++| 놓기 | `release(sessionId)` | 폴더 점유를 푼다(터미널이 대화를 떠날 때) |
++| 넣기 | `adopt(project, sessionId)` | 어느 프로젝트에도 속하지 않은 기존 콘솔 대화를 기록째 프로젝트에 넣는다. 오케스트레이터 대화, 하위 대화, 다른 프로젝트의 대화는 거절 |
++
++**마지막 하니스**: 대화마다 마지막으로 쓴 하니스 ID(`native`, `claude-code`, `codex` …)를 적는다. 프로젝트의 `lastHarness`와
++`lastSessionId`는 읽는 쪽이 볼 수 있는 대화 가운데 가장 최근 것이다. 이 값은 알려 줄 뿐이고, 어느 대화에 붙을지는 고르지 않는다.
++
++### 3.1 동시에 여는 대화의 격리
++
++같은 작업 폴더에서 대화 둘이 같은 파일을 고치지 않도록, 대화마다 **체크아웃**을 정한다.
++
++| 체크아웃 | 언제 |
++|---|---|
++| `root` | 폴더 루트를 쥔 다른 대화가 없을 때. 점유는 기본 600초(최대 3600초)이고 `resume`으로 갱신한다. 실행이 대기·진행 중이면 시간이 지나도 쥔 것으로 본다 |
++| `worktree` | 다른 대화가 루트를 쥐고 있고 폴더가 git 저장소일 때. 경로 `<worktreeRoot>/<프로젝트 slug>/<대화 ID 앞 12자>`, 브랜치 `agentos/session-<같은 12자>`, 기준 `HEAD`. 한 번 받으면 그대로 유지한다 |
++| `root` + `shared:true` | 다른 대화가 쥐고 있는데 저장소가 아닐 때. 격리할 수 없으므로 `heldBy`와 함께 알린다. 부르는 쪽이 경고해야 한다 |
++| `none` | Control에 폴더가 없는 대화(채널 대화, 원격 작업 폴더) |
++
++판정과 기록은 한 트랜잭션 안에서 하고 작업 폴더별로 줄을 세우므로, 동시에 셋을 만들면 하나가 루트, 둘이 워크트리를 받는다.
++루트를 쥐었던 대화가 놓은 뒤 다른 대화가 쥔 사이에 돌아오면 워크트리로 옮기고 `moved:true`로 알린다.
++
++워크트리를 실제로 만드는 일은 git 어댑터의 몫이다(§7.3). 어댑터가 없으면 상태가 `planned`로 남고, 실패하면 `failed`다.
++**지금 Control에는 어댑터가 연결되어 있지 않다.** 그래서 운영에서 워크트리 체크아웃은 `planned`까지만 간다.
++
++## 4. 채팅 채널(출처)
++
++채널 하나의 정체는 ID 네 개다: `platform`(discord, slack), `connectorId`(메시지가 들어온 봇: Discord 애플리케이션 ID, Slack 앱 ID),
++`teamId`(Discord 서버, Slack 워크스페이스), `channelId`. 각각 영숫자와 `._-` 1~40자.
++
++```
++stableKey = <platform>:<connector>:<team>:<channel>      예) slack:A0APP:T0ONE:C0GENERAL
++```
++
++- Slack 채널 ID는 워크스페이스 안에서만 유일하므로 `teamId`가 키에 들어간다. 봇이 둘이면 같은 채널도 출처가 둘이다.
++- 이름과 표시 문구(`label`)는 보여 주기만 한다.
++- 채널 하나는 한 번에 한 프로젝트만 섬긴다. 다른 프로젝트에 허용된 채널을 또 허용하면 409.
++
++**허용은 지속된다.** `authorize`로 허용하면 `revoke`할 때까지 유지되고, 해제한 줄도 지우지 않는다. 다시 허용하면 같은 출처가
++되살아나 그 스레드의 대화가 그대로 이어진다. 출처는 프로젝트 안의 **채널 묶음**(`project_channel_groups`, 기본 `default`)에 속한다.
++
++**스레드와 대화**: `openThread(address, threadId)`는 (출처, 스레드)마다 대화 하나를 찾거나 만든다. 한 번 정해지면 바뀌지 않는다.
++`threadId`가 빈 문자열이면 채널 자체다. 새로 만든 대화의 `external_ref`는 `origin:<stableKey>#<thread>`라서 다른 봇이나 다른
++워크스페이스의 같은 ID와 겹치지 않는다.
++
++### 4.1 공개 범위(출처별)
++
++소유자(터미널·웹)는 모든 대화를 본다. 채널은 허용된 프로젝트의 대화만, 대화를 만든 출처의 `visibility`에 따라 본다.
++
++| `visibility` | 그 출처에서 시작한 대화를 볼 수 있는 채널 |
++|---|---|
++| `origin` (기본) | 그 채널뿐 |
++| `group` | 같은 묶음의 채널 |
++| `project` | 프로젝트에 허용된 모든 채널 |
++
++- 터미널(작업 폴더)에서 시작한 대화는 소유자의 것이다. 어떤 채널에도 보이지 않는다.
++- 다른 프로젝트의 대화는 `project` 범위여도 보이지 않는다.
++- 허용되지 않은(또는 해제된) 채널이 읽으면 403(`origin_not_authorized`). 볼 수 없는 대화를 `resume`하면 404이고, 있는지 없는지
++  알려 주지 않는다.
++- 채널의 `resume`은 체크아웃을 바꾸지 않는다.
++
++### 4.2 기존 연결 넘겨받기
++
++- **Discord**: 이전부터 프로젝트에 연결된 채널(`projects.discord_guild_id` + `discord_channel_id`)은 처음 조회될 때 한 번, ID로
++  넘겨받는다(`legacy:true`, 범위 `origin`, 묶음 `default`). 처음 보여 준 봇의 것이 되고 다른 봇은 물려받지 않는다. 해제한 뒤에는
++  다시 넘겨받지 않는다. 그 채널 자체의 대화는 전과 같이 프로젝트의 오케스트레이터 대화다(`orchestrator:true`).
++- **연결기가 이미 가진 대화**: `openThread`에 연결기의 참조(`externalRef`)를 주면, 그 참조로 이미 있는 대화가 기록째 그 스레드의
++  대화가 된다.
++- **Slack**: `authorize`에 `adoptExisting:true`를 주면 그 채널에서 이미 하던 대화(`slack:<채널>[:<스레드>]`)를 기록째 넣는다.
++  기본은 넣지 않는다. 다른 채널과 DM의 대화는 건드리지 않는다.
++
++## 5. 터미널
++
++`scripts/agentos-cli/workspace-project.ts`의 `startupWorkspace(client, options)`가 TUI가 시작할 때 부르는 함수다.
++
++```ts
++const here=await startupWorkspace(client);            // options: {cwd, home, env, create}
++// {kind:'neutral', reason}                            홈, 루트, 없는 폴더 등: 프로젝트 없음
++// {kind:'project', created, project, workspace, sessions}
++// {kind:'ambiguous', root, candidates, location}      linkWorkspace(client, location, 프로젝트)로 정한다
++// {kind:'unbound', root, remote, location}            다른 컴퓨터의 폴더: 연결 전
++// {kind:'unavailable', reason:'old-control'|'error'}      경로가 없는 옛 Control, 또는 응답 실패
++```
++
++- **알려 줄 뿐이다.** 대화를 열거나 다시 잇거나 만들지 않는다. `sessions`는 **이 프로젝트의, 이 폴더에서 시작한** 대화뿐이다.
++  다른 폴더에서 하던 작업이나 프로젝트 없는 최근 대화는 들어 있지 않다. 그러니 "마지막에 쓰던 아무 대화"에 붙을 수 없다.
++- 홈·루트·없는 폴더는 Control에 묻지 않고 `neutral`로 답한다(무언가 만들어질 길이 없다).
++- 옛 Control(404)과 실패는 "프로젝트 없음"과 구분해 `unavailable`으로 돌려준다. 부르는 쪽은 이전처럼 프로젝트 없이 시작하면 된다.
++
++같은 파일에 `linkWorkspace`, `projectSessions`, `createProjectSession`, `resumeProjectSession`, `releaseProjectSession`,
++`sessionLines`(목록 한 줄씩)가 있다. 명령은 둘이다.
++
++```
++agentos project here [--no-create] [--json]     지금 폴더의 프로젝트와 여기서 시작한 대화
++agentos project sessions PROJECT [--json]       프로젝트의 대화 전체
++```
++
++**TUI 본체는 아직 이 함수를 부르지 않는다.** 시작할 때 어느 대화에 붙을지는 TUI 쪽 작업(`tui-agent.ts`)이 이 결과를 받아 정한다.
++
++## 6. CLI 경로
++
++소유자 CLI 토큰과 루프백만(`cli-routes.ts`의 `local`). 에이전트는 모두 거절(`agent-route-policy.ts`: `deny`). 본문과 응답은
++계약 파일의 스키마다.
++
++| 경로 | 본문 → 응답 |
++|---|---|
++| `GET /api/cli/workspace/host` | → `{hostId, hostLabel}` (Control의 컴퓨터) |
++| `POST /api/cli/workspace/resolve` | `WorkspaceResolveRequest` → `WorkspaceResolution` |
++| `POST /api/cli/workspace/link` | `WorkspaceLinkRequest` → `WorkspaceResolution` |
++| `GET /api/cli/projects/:id/workspaces` | → `{items: ProjectWorkspace[]}` |
++| `GET /api/cli/projects/:id/sessions[?workspace=]` | → `ProjectSessionList` |
++| `POST /api/cli/projects/:id/sessions` | `ProjectSessionCreate` → `ProjectSessionOpened` (새로 만들면 201, 같은 `key`면 200) |
++| `POST /api/cli/projects/:id/sessions/adopt` | `{sessionId, workspaceId?, harness?}` → `ProjectSessionOpened` |
++| `POST /api/cli/project-sessions/:id/resume` | `ProjectSessionResume` → `ProjectSessionOpened` |
++| `POST /api/cli/project-sessions/:id/release` | → `{released}` |
++| `GET /api/cli/projects/:id/channels` | → `ProjectChannelGroupList` |
++| `POST /api/cli/projects/:id/channels` | `OriginAuthorize` + `adoptExisting?` → `ProjectOrigin` (201) |
++| `DELETE /api/cli/project-channels/:id` | → `ProjectOrigin` (해제됨) |
++
++`:id`는 프로젝트 ID나 slug. 오류: 404 `not_found`·`workspace_not_found`(이 컴퓨터에 없는 폴더), 403 `origin_not_authorized`,
++409 `conflict`·`workspace_busy`, 422 `invalid_input`.
++
++채널 쪽 읽기(`lookupOrigin`, `openThread`, 채널 시점의 `sessions`·`resume`)는 HTTP 경로가 없다. 연결기가 서비스를 직접 부르는
++자리이고, **Discord·Slack 연결기는 아직 부르지 않는다.**
++
++## 7. 어댑터 계약
++
++셋 다 인터페이스와 규칙만 있다. 구현은 이 작업의 범위가 아니다.
++
++### 7.1 선택기(picker)
++
++화면은 `WorkspacePickerSource`(`resolve`, `link`, `sessions`)만 쓴다. §6의 세 경로와 같다.
++
++- 선택기는 정체를 스스로 정하지 않는다. 폴더 이름이나 프로젝트 이름으로 짝짓지 않고 `resolve`의 답을 그대로 보여 준다.
++- 보기만 할 때는 `create:false`. 그러면 새 폴더는 `unbound`(`reason:'lookup'`)로 오고 아무것도 생기지 않는다.
++- `ambiguous`면 `candidates`를 보여 주고 소유자가 고른 것을 `link`한다. 409는 "이미 다른 프로젝트의 폴더"다.
++- `onControl:false`인 작업 폴더의 `root`는 다른 컴퓨터의 경로다. Control에서 열거나 탐색할 수 있는 것처럼 보여 주면 안 된다.
++- 대화 목록의 `checkout`으로 "워크트리", "폴더 공유 중(`shared`)"을 표시한다.
++
++### 7.2 올리기(upload)
++
++`uploadScope(sessionId)` → `UploadScope {projectId, sessionId, workspaceId, originId, checkoutPath}`. 프로젝트 대화가 아니면 `null`.
++
++- 뼈대는 파일이 **어디에 속하는지**만 말한다. 저장과 전송은 어댑터가 한다.
++- `checkoutPath`가 `null`이면 Control에 그 대화의 폴더가 없다(원격 작업 폴더, 채널 대화, 아직 `ready`가 아닌 워크트리). 어댑터는
++  자기 저장소에 두어야 하고, 클라이언트가 말한 경로에 써서는 안 된다.
++- 경로가 있으면 그 대화의 체크아웃(루트 또는 `ready` 워크트리)이다. 다른 대화의 워크트리에 쓰지 않는다.
++- 누가 올릴 수 있는지는 §4.1과 같은 규칙으로 어댑터가 확인한다. `originId`가 있는 대화의 파일은 그 출처의 범위를 넘지 않는다.
++
++### 7.3 git
++
++`WorkspaceGitAdapter.ensureWorktree(plan: WorktreePlan) → {path, branch}`.
++
++- `plan`은 `{sessionId, workspaceId, root, path, branch, base}`이고 작업 폴더와 대화에서 정해진다. 누가 계획해도 같은 값이다
++  (`worktreeBranch(sessionId)`).
++- 데이터베이스 트랜잭션 **밖**에서 불린다.
++- 멱등이어야 한다. 같은 계획을 다시 주면 같은 워크트리를 돌려준다.
++- 루트의 작업 트리와 인덱스를 건드리면 안 된다.
++- 성공하면 `ready`, 예외를 던지면 `failed`로 적힌다. `failed`는 자동으로 다시 시도하지 않는다.
++- 원격 작업 폴더(`onControl:false`)에는 불리지 않는다. 원격 저장소의 전송·동기화는 이 계약에 없다.
++
++## 8. 표와 호환
++
++마이그레이션 `0064_workspace_projects.sql`은 `expand`(더하기만)다.
++
++| 표 | 내용 |
++|---|---|
++| `project_workspaces` | `(host_id, root)` 유일. `project_id`는 만드는 동안만 비어 있다(`claim`) |
++| `project_channel_groups` | 프로젝트별 채널 묶음, `(project_id, name)` 유일 |
++| `project_origins` | 허용한 채널. 해제되지 않은 줄은 `stable_key`가 유일 |
++| `project_sessions` | 대화 ↔ 프로젝트, 출처, 하니스, 체크아웃, 점유 시각. `(origin_id, thread_id)` 유일 |
++
++옛 Control은 이 표들을 읽지 않는다. 옛 코드가 대화나 프로젝트를 지우면 `ON DELETE CASCADE`로 딸린 줄도 지워진다.
++
++## 9. 아직 없는 것
++
++- TUI 본체가 `startupWorkspace`를 부르는 것(§5).
++- Discord·Slack 연결기가 `lookupOrigin`·`openThread`를 부르는 것(§6). 지금은 채널을 CLI 경로로 허용해도 메시지 흐름은 전과 같다.
++- git 어댑터(§7.3), 올리기 어댑터(§7.2), 웹 선택기(§7.1).
++- 워크트리 정리(대화를 지운 뒤 남는 워크트리와 브랜치).
+diff --git a/packages/contracts/src/workspace-projects.ts b/packages/contracts/src/workspace-projects.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3c5a3756433e8cd1f0a7dc5e08b10cee3c9dbac3
+--- /dev/null
++++ b/packages/contracts/src/workspace-projects.ts
+@@ -0,0 +1,186 @@
++import {z} from 'zod';
++
++/*
++ * Workspace project spine (docs/workspace-projects.md; migration 0064; apps/control/src/workspace-projects.ts).
++ *
++ * A project is the existing `projects` row (projects.ts): its id is its identity. A conversation is never the project: a project has
++ * its orchestrator conversation (projects.session_id) and any number of others (project_sessions). The spine says
++ *   - which folder on which machine is a project (host id + canonical root; never a folder name),
++ *   - which chat channels are authorised for it (stable key of ids: platform, connector, team, channel; never a channel name),
++ *   - which conversations it has, who may see each (privacy per origin), the harness each used last and its checkout.
++ * This file is the contract the picker, upload and git adapters build on; none of those is implemented here.
++ */
++
++export const workspaceProjectLimits={rootMax:4096,labelMax:200,sessionListMax:200,candidateMax:20,groupMax:50,originMax:200,
++ /** How long a conversation holds its workspace's root after it was last opened or renewed. */
++ leaseSeconds:600,leaseMaxSeconds:3600,
++ /** A claim on a workspace (a Control creating its project) may be taken over after this. */
++ claimStaleSeconds:60} as const;
++
++/** A machine: 'h-' + 32 hex of a digest of its machine id (workspace-host.ts). Never a host name. */
++export const WorkspaceHostId=z.string().regex(/^h-[0-9a-f]{32}$/,'호스트 ID 형식이 아닙니다.');
++export type WorkspaceHostId=z.infer<typeof WorkspaceHostId>;
++/** An absolute path (POSIX or Windows) without control characters, as the machine it is on wrote it. */
++export const WorkspacePath=z.string().min(1).max(workspaceProjectLimits.rootMax).refine(value=>/^(?:\/|[A-Za-z]:[\\/])/.test(value)&&!/[\0-\x1f]/.test(value),'절대 경로여야 합니다.');
++/** The agent harness a conversation ran under ('native', 'claude-code', 'codex', …): an id, lower case. */
++export const HarnessId=z.string().regex(/^[a-z0-9][a-z0-9._-]{0,39}$/,'하니스 ID는 소문자·숫자·._- 1~40자입니다.');
++export type HarnessId=z.infer<typeof HarnessId>;
++
++/**
++ * Where a terminal is: the client's machine, its working directory and what the client found there. Everything here is the client's
++ * claim about ITS machine. Control uses the paths on its own file system only when `hostId` is Control's own host id and the folder
++ * exists there; otherwise they are opaque text that identifies a workspace of that other machine and nothing is read or created.
++ */
++export const WorkspaceLocation=z.object({
++ hostId:WorkspaceHostId,hostLabel:z.string().trim().max(workspaceProjectLimits.labelMax).optional(),
++ cwd:WorkspacePath,
++ /** The client's home directory: a terminal opened there (or at the file system root) belongs to no project. */
++ home:WorkspacePath.optional(),
++ /** The main repository root the client found for cwd (linked worktrees resolve to their main repository); absent: not a repository. */
++ gitRoot:WorkspacePath.optional(),
++}).strict();
++export type WorkspaceLocation=z.infer<typeof WorkspaceLocation>;
++
++export const WorkspaceResolveRequest=z.object({location:WorkspaceLocation,
++ /** false: only look (a picker); true (default): a new folder on the Control machine gets a project. */
++ create:z.boolean().default(true)}).strict();
++export type WorkspaceResolveRequest=z.input<typeof WorkspaceResolveRequest>;
++
++export const ProjectWorkspace=z.object({id:z.uuid(),projectId:z.uuid(),hostId:WorkspaceHostId,hostLabel:z.string().nullable(),root:z.string(),rootKind:z.enum(['git','dir']),
++ /** Whether the root is a folder of the Control machine (checked there). false: a remote client's path; Control has no such folder. */
++ onControl:z.boolean(),createdAt:z.string(),lastUsedAt:z.string()});
++export type ProjectWorkspace=z.infer<typeof ProjectWorkspace>;
++
++/** What the spine says of a project: enough to show and to name it; the full project is GET /api/cli/projects. */
++export const WorkspaceProjectRef=z.object({id:z.uuid(),slug:z.string(),name:z.string(),state:z.enum(['active','paused','archived']),workDir:z.string(),
++ /** Its orchestrator conversation (never listed among its sessions here). */
++ orchestratorSessionId:z.uuid(),
++ /** The harness of the conversation used last (among those the reader may see); null: none recorded. */
++ lastHarness:HarnessId.nullable(),lastSessionId:z.uuid().nullable()});
++export type WorkspaceProjectRef=z.infer<typeof WorkspaceProjectRef>;
++
++/**
++ * Where a conversation works. `root`: the workspace's own folder. `worktree`: a checkout of its own, because another conversation
++ * held the root when it started or resumed; `state` planned until a git adapter made it (`ready`) or could not (`failed`).
++ * `none`: no folder on the Control machine (a chat conversation, or a remote client's workspace). `shared`: the root is held by
++ * another conversation and the workspace is not a git repository, so it cannot be isolated: the caller must warn.
++ */
++export const SessionCheckout=z.discriminatedUnion('kind',[
++ z.object({kind:z.literal('none')}),
++ z.object({kind:z.literal('root'),path:z.string(),leaseUntil:z.string().nullable(),shared:z.boolean().default(false),heldBy:z.uuid().nullable().default(null)}),
++ z.object({kind:z.literal('worktree'),path:z.string(),branch:z.string(),base:z.string(),state:z.enum(['planned','ready','failed'])}),
++]);
++export type SessionCheckout=z.infer<typeof SessionCheckout>;
++
++/** Where a conversation of a project came from. */
++export const ProjectSessionSource=z.discriminatedUnion('kind',[
++ z.object({kind:z.literal('workspace'),workspaceId:z.uuid(),hostId:WorkspaceHostId}),
++ z.object({kind:z.literal('origin'),originId:z.uuid(),stableKey:z.string(),threadId:z.string()}),
++ z.object({kind:z.literal('project')}),
++]);
++export const ProjectSession=z.object({sessionId:z.uuid(),projectId:z.uuid(),title:z.string(),source:ProjectSessionSource,
++ harness:HarnessId.nullable(),checkout:SessionCheckout,
++ /** State of its newest main run (null: never ran) and whether one is queued or running now. */
++ lastState:z.string().nullable(),active:z.boolean(),archived:z.boolean(),createdAt:z.string(),lastUsedAt:z.string()});
++export type ProjectSession=z.infer<typeof ProjectSession>;
++export const ProjectSessionList=z.object({project:WorkspaceProjectRef,items:z.array(ProjectSession)});
++export type ProjectSessionList=z.infer<typeof ProjectSessionList>;
++
++/**
++ * What a folder is.
++ *  - neutral: no project (home, file system root, an AgentOS private folder, or projects are off). Nothing was created.
++ *  - bound: the project of this workspace, with the conversations of the project that were started from THIS workspace, newest first.
++ *    `created`: the project was made by this call.
++ *  - ambiguous: several existing projects have this folder as their working directory; none was chosen. Link one explicitly.
++ *  - unbound: nothing is linked and nothing was created (create:false, or the folder is on another machine than Control).
++ */
++export const WorkspaceResolution=z.discriminatedUnion('state',[
++ z.object({state:z.literal('neutral'),reason:z.enum(['home','root','protected','disabled','restricted']),detail:z.string().optional()}),
++ z.object({state:z.literal('bound'),created:z.boolean(),project:WorkspaceProjectRef,workspace:ProjectWorkspace,sessions:z.array(ProjectSession)}),
++ z.object({state:z.literal('ambiguous'),root:z.string(),candidates:z.array(WorkspaceProjectRef)}),
++ z.object({state:z.literal('unbound'),root:z.string(),rootKind:z.enum(['git','dir']),onControl:z.boolean(),reason:z.enum(['remote','lookup'])}),
++]);
++export type WorkspaceResolution=z.infer<typeof WorkspaceResolution>;
++
++/** Links a workspace to an existing project by the owner's choice (an ambiguous or a remote folder). Idempotent for the same project. */
++export const WorkspaceLinkRequest=z.object({location:WorkspaceLocation,project:z.string().trim().min(1).max(80)}).strict();
++
++/** Starts a conversation of a project from a workspace. `key`: the same key returns the same conversation (a retried request). */
++export const ProjectSessionCreate=z.object({workspaceId:z.uuid().optional(),title:z.string().trim().min(1).max(200).optional(),harness:HarnessId.optional(),
++ key:z.string().trim().min(8).max(80).optional()}).strict();
++/** Opens a conversation again: renews its hold of the root (or moves it to a worktree when another holds it) and records the harness. */
++export const ProjectSessionResume=z.object({harness:HarnessId.optional(),leaseSeconds:z.number().int().min(0).max(workspaceProjectLimits.leaseMaxSeconds).optional()}).strict();
++export const ProjectSessionOpened=z.object({project:WorkspaceProjectRef,session:ProjectSession,created:z.boolean(),
++ /** Set when this call moved the conversation from the root to a worktree of its own. */
++ moved:z.boolean().default(false)});
++export type ProjectSessionOpened=z.infer<typeof ProjectSessionOpened>;
++
++// ---- chat origins ----
++
++export const OriginPlatform=z.enum(['discord','slack']);
++export type OriginPlatform=z.infer<typeof OriginPlatform>;
++const originPart=z.string().regex(/^[A-Za-z0-9._-]{1,40}$/,'ID는 영숫자·._- 1~40자입니다.');
++/**
++ * A chat channel by ids alone. `connectorId`: the bot the message came through (Discord application id, Slack app or bot id), so two
++ * bots, or one channel id under two connectors, are never one origin. `teamId`: the Discord server or the Slack workspace: Slack
++ * channel ids are unique only inside their workspace.
++ */
++export const OriginAddress=z.object({platform:OriginPlatform,connectorId:originPart,teamId:originPart,channelId:originPart}).strict();
++export type OriginAddress=z.infer<typeof OriginAddress>;
++/** `<platform>:<connector>:<team>:<channel>`: the identity of an origin. Names and labels are never part of it. */
++export function originStableKey(address:OriginAddress):string{
++ const value=OriginAddress.parse(address);
++ return [value.platform,value.connectorId,value.teamId,value.channelId].join(':');
++}
++export function parseOriginStableKey(key:string):OriginAddress|null{
++ const parts=key.split(':');
++ if(parts.length!==4)return null;
++ const parsed=OriginAddress.safeParse({platform:parts[0],connectorId:parts[1],teamId:parts[2],channelId:parts[3]});
++ return parsed.success?parsed.data:null;
++}
++/**
++ * Who beside the owner may see (list, resume) the conversations started in an origin:
++ *  - origin (default): only that channel itself;
++ *  - group: every channel of its channel group;
++ *  - project: every channel authorised for the project.
++ * Conversations started from a workspace (terminal) or the web are the owner's and are never shown to a channel.
++ */
++export const OriginVisibility=z.enum(['origin','group','project']);
++export type OriginVisibility=z.infer<typeof OriginVisibility>;
++export const ProjectOrigin=z.object({id:z.uuid(),projectId:z.uuid(),groupId:z.uuid(),address:OriginAddress,stableKey:z.string(),label:z.string().nullable(),
++ visibility:OriginVisibility,authorizedAt:z.string(),revokedAt:z.string().nullable(),
++ /** Taken over from the project's Discord link of before the spine (projects.discord_channel_id). */
++ legacy:z.boolean()});
++export type ProjectOrigin=z.infer<typeof ProjectOrigin>;
++export const ProjectChannelGroup=z.object({id:z.uuid(),projectId:z.uuid(),name:z.string(),origins:z.array(ProjectOrigin)});
++export type ProjectChannelGroup=z.infer<typeof ProjectChannelGroup>;
++export const ProjectChannelGroupList=z.object({project:WorkspaceProjectRef,groups:z.array(ProjectChannelGroup)});
++/** Authorises a channel for a project (owner). `group`: the group's name (created when new; default 'default'). */
++export const OriginAuthorize=z.object({address:OriginAddress,group:z.string().trim().min(1).max(80).default('default'),label:z.string().trim().max(workspaceProjectLimits.labelMax).optional(),
++ visibility:OriginVisibility.default('origin')}).strict();
++
++/** Who reads: the owner (terminal, web), or a chat channel (an authorised origin, by its address). */
++export type SpineViewer={kind:'owner'}|{kind:'origin';address:OriginAddress};
++
++// ---- adapters (contract only; see docs/workspace-projects.md §7) ----
++
++/** The worktree a conversation should get: deterministic from the workspace and the conversation, so every caller plans the same one. */
++export interface WorktreePlan {sessionId:string;workspaceId:string;root:string;path:string;branch:string;base:string}
++export function worktreeBranch(sessionId:string):string{return 'agentos/session-'+sessionId.replace(/-/g,'').slice(0,12);}
++/**
++ * Git adapter: makes a planned worktree real. Called outside any database transaction; must be idempotent (the same plan again
++ * returns the same worktree) and must not touch the root's working tree or index.
++ */
++export interface WorkspaceGitAdapter {ensureWorktree(plan:WorktreePlan):Promise<{path:string;branch:string}>}
++/** Picker adapter (a UI): what it reads and calls. All of it is in the CLI routes; a picker never decides identity itself. */
++export interface WorkspacePickerSource {
++ resolve(request:WorkspaceResolveRequest):Promise<WorkspaceResolution>;
++ link(request:z.input<typeof WorkspaceLinkRequest>):Promise<WorkspaceResolution>;
++ sessions(project:string,workspaceId?:string):Promise<ProjectSessionList>;
++}
++/**
++ * Upload adapter: where a file given to a conversation of a project belongs. The spine only names the scope; storing and
++ * transferring are the adapter's. `checkoutPath` is null when the conversation has no folder on the Control machine (remote
++ * workspace, chat origin): the adapter must then keep the file in its own store and never write to a client path.
++ */
++export interface UploadScope {projectId:string;sessionId:string;workspaceId:string|null;originId:string|null;checkoutPath:string|null}
+diff --git a/scripts/agentos-cli/project.ts b/scripts/agentos-cli/project.ts
+index b670a43515b515fc39f0c89a7b621eca9d692bbb..abe51498b0ed71816234e9a5c9d31548ccd7984b 100644
+--- a/scripts/agentos-cli/project.ts
++++ b/scripts/agentos-cli/project.ts
+@@ -4,6 +4,7 @@ import {ProjectTodo,ProjectTodoDetail,ProjectTodoList,projectTodoPriorityLabels,
+ import type {CliIo} from '../agentos.ts';
+ import {ControlClient} from './client.ts';
+ import {commandArgs} from './argv.ts';
++import {projectSessions,sessionLines,startupWorkspace} from './workspace-project.ts';
+ 
+ /*
+  * `agentos project`: the projects and their shared TODO boards (apps/control/src/project-todos.ts) from the terminal, through the CLI
+@@ -11,7 +12,7 @@ import {commandArgs} from './argv.ts';
+  *   list · todo PROJECT [list] [--filter open|all|closed|blocked…] · todo PROJECT show N · todo PROJECT add 제목 [--detail 설명] [--priority low|normal|high]
+  *   todo PROJECT done N [결과] · todo PROJECT cancel N [이유] · todo PROJECT reopen N · todo PROJECT assign N none|orchestrator|owner|<대화 ID> · todo PROJECT comment N 내용
+  */
+-const usage='사용법: agentos project list [--json] | project todo PROJECT [list] [--filter open|all|closed|blocked] [--json] | todo PROJECT show N | todo PROJECT add 제목 [--detail 설명] [--priority low|normal|high]'
++const usage='사용법: agentos project list [--json] | project here [--no-create] [--json] | project sessions PROJECT [--json] | project todo PROJECT [list] [--filter open|all|closed|blocked] [--json] | todo PROJECT show N | todo PROJECT add 제목 [--detail 설명] [--priority low|normal|high]'
+  +' | todo PROJECT done N [결과] | todo PROJECT cancel N [이유] | todo PROJECT reopen N | todo PROJECT assign N none|orchestrator|owner|<대화 ID> | todo PROJECT comment N 내용';
+ const who=(actor:ProjectTodoActor|null)=>!actor?'-':actor.kind==='orchestrator'?'오케스트레이터':actor.kind==='owner'?actor.label:actor.label.slice(0,40);
+ export function todoLines(items:readonly ProjectTodo[]):string[]{
+@@ -32,6 +33,22 @@ export async function projectCommand(argv:readonly string[],{home,io}:{home:stri
+   print(list.items,list.items.length?list.items.map(item=>[item.slug,item.name,'['+item.state+']','TODO '+item.openTodos+'건 열림'].join('  ')):['프로젝트가 없습니다.']);
+   return 0;
+  }
++ // `project here`: the project of the current folder and its conversations from here (the workspace spine, workspace-project.ts).
++ if(area==='here'){
++  const found=await startupWorkspace(client,{create:!flag('--no-create')});
++  print(found,found.kind==='project'?['프로젝트 "'+found.project.name+'" ('+found.project.slug+')'+(found.created?' — 새로 만들었습니다':'')+' · 폴더 '+found.workspace.root+(found.project.lastHarness?' · 마지막 하니스 '+found.project.lastHarness:''),...sessionLines(found.sessions)]
++   :found.kind==='neutral'?['이 폴더는 프로젝트가 아닙니다 ('+found.reason+').'+(found.detail?' '+found.detail:'')]
++   :found.kind==='ambiguous'?['이 폴더('+found.root+')를 작업 폴더로 쓰는 프로젝트가 여럿입니다. 하나를 골라 연결해야 합니다:',...found.candidates.map(item=>'  '+item.slug+'  '+item.name)]
++   :found.kind==='unbound'?['이 폴더('+found.root+')는 어느 프로젝트에도 연결되어 있지 않습니다.'+(found.remote?' Control과 다른 컴퓨터의 폴더라 자동으로 만들지 않습니다.':'')]
++   :['Control에서 프로젝트를 확인하지 못했습니다: '+found.detail]);
++  return found.kind==='unavailable'?1:0;
++ }
++ if(area==='sessions'){
++  if(rest.length!==1){io.err(usage);return 2;}
++  const list=await projectSessions(client,rest[0]!);
++  print(list,['프로젝트 "'+list.project.name+'" 대화 '+list.items.length+'개'+(list.project.lastHarness?' · 마지막 하니스 '+list.project.lastHarness:''),...list.items.length?sessionLines(list.items):['대화가 없습니다.']]);
++  return 0;
++ }
+  if(area!=='todo'&&area!=='todos'){io.err(usage);return 2;}
+  const [project,action='list',...more]=rest;
+  if(!project){io.err(usage);return 2;}
+diff --git a/scripts/agentos-cli/workspace-project.ts b/scripts/agentos-cli/workspace-project.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f29c33c65c9ed843b792ec512c72e198694f59db
+--- /dev/null
++++ b/scripts/agentos-cli/workspace-project.ts
+@@ -0,0 +1,86 @@
++import {homedir} from 'node:os';
++import {realpath} from 'node:fs/promises';
++import {z} from 'zod';
++import {ProjectSessionList,ProjectSessionOpened,WorkspaceResolution,type HarnessId,type ProjectSession,type ProjectWorkspace,type WorkspaceLocation,type WorkspaceProjectRef} from '@agent-os/contracts/workspace-projects';
++import {canonicalRoot,localHostId,localHostLabel,neutralPlace} from '../../apps/control/src/workspace-host.ts';
++import {ControlError,type ControlClient} from './client.ts';
++
++/*
++ * The terminal's side of the workspace project spine (docs/workspace-projects.md §5): the folder a terminal was opened in → the
++ * project it is and that project's conversations from this folder. `startupWorkspace` is the one call the TUI makes at start.
++ *
++ * It only tells; it never opens, resumes or creates a conversation. The caller decides what to attach to from `sessions` (the
++ * conversations of THIS project started from THIS folder), so a terminal is never attached to whatever conversation was used last
++ * anywhere. Home (and the file system root) is neutral: no project, no request to Control that could create one.
++ */
++
++type Caller=Pick<ControlClient,'call'>;
++export type StartupWorkspace=
++ /** Home, the file system root, an AgentOS private folder, or projects are off: the terminal belongs to no project. */
++ |{kind:'neutral';reason:'home'|'root'|'protected'|'disabled'|'restricted'|'missing';detail?:string}
++ /** The folder's project, and the project's conversations started from this folder, newest first (possibly none). */
++ |{kind:'project';created:boolean;project:WorkspaceProjectRef;workspace:ProjectWorkspace;sessions:ProjectSession[]}
++ /** Several projects have this folder: none was chosen. `linkWorkspace` with one of `candidates` settles it. */
++ |{kind:'ambiguous';root:string;candidates:WorkspaceProjectRef[];location:WorkspaceLocation}
++ /** The terminal is on another machine than Control (or create was off) and the folder is linked to nothing. Nothing was created. */
++ |{kind:'unbound';root:string;remote:boolean;location:WorkspaceLocation}
++ /** A Control from before the spine (no route), or one that did not answer: start as terminals did before, without a project. */
++ |{kind:'unavailable';reason:'old-control'|'error';detail:string};
++
++export interface StartupOptions {
++ /** The folder (default: where the terminal is). */
++ cwd?:string;
++ /** The home directory (default: this account's). */
++ home?:string;
++ env?:NodeJS.ProcessEnv;
++ /** false: never create a project for a new folder, only look. */
++ create?:boolean;
++}
++/** Where this terminal is, as its own machine sees it; null: the folder does not exist. */
++export async function clientLocation(options:StartupOptions={}):Promise<{location:WorkspaceLocation;neutral:'home'|'root'|null}|null>{
++ const found=await canonicalRoot(options.cwd??process.cwd());
++ if(!found)return null;
++ const home=await realpath(options.home??homedir()).catch(()=>options.home??homedir());
++ return {neutral:neutralPlace(found.cwd,home),location:{hostId:await localHostId(options.env),hostLabel:localHostLabel(),cwd:found.cwd,home,...found.kind==='git'?{gitRoot:found.root}:{}}};
++}
++/**
++ * The project of the folder this terminal is in and its conversations there. Call once at start, before choosing a conversation.
++ * Idempotent: a new folder gets its project on the first call and the same one ever after.
++ */
++export async function startupWorkspace(client:Caller,options:StartupOptions={}):Promise<StartupWorkspace>{
++ const here=await clientLocation(options);
++ if(!here)return {kind:'neutral',reason:'missing'};
++ if(here.neutral)return {kind:'neutral',reason:here.neutral};
++ let answer:WorkspaceResolution;
++ try{answer=await client.call('POST','/api/cli/workspace/resolve',WorkspaceResolution,{location:here.location,create:options.create??true});}
++ catch(error){
++  if(error instanceof ControlError&&error.status===404&&error.code==='not_found')return {kind:'unavailable',reason:'old-control',detail:error.message};
++  if(error instanceof ControlError&&error.code==='workspace_not_found')return {kind:'neutral',reason:'missing',detail:error.message};
++  return {kind:'unavailable',reason:'error',detail:error instanceof Error?error.message:'알 수 없는 오류'};
++ }
++ if(answer.state==='neutral')return {kind:'neutral',reason:answer.reason,...answer.detail?{detail:answer.detail}:{}};
++ if(answer.state==='bound')return {kind:'project',created:answer.created,project:answer.project,workspace:answer.workspace,sessions:answer.sessions};
++ if(answer.state==='ambiguous')return {kind:'ambiguous',root:answer.root,candidates:answer.candidates,location:here.location};
++ return {kind:'unbound',root:answer.root,remote:!answer.onControl,location:here.location};
++}
++/** Links the folder to a project the owner chose (an ambiguous or a remote folder); then `startupWorkspace` answers `project`. */
++export async function linkWorkspace(client:Caller,location:WorkspaceLocation,project:string):Promise<StartupWorkspace>{
++ const answer=await client.call('POST','/api/cli/workspace/link',WorkspaceResolution,{location,project});
++ if(answer.state!=='bound')throw new Error('폴더를 프로젝트에 연결하지 못했습니다.');
++ return {kind:'project',created:false,project:answer.project,workspace:answer.workspace,sessions:answer.sessions};
++}
++/** A project's conversations (all of them, or those of one workspace), newest first. */
++export const projectSessions=(client:Caller,project:string,workspaceId?:string)=>client.call('GET','/api/cli/projects/'+encodeURIComponent(project)+'/sessions'+(workspaceId?'?workspace='+workspaceId:''),ProjectSessionList);
++/** Starts a conversation of the project from a workspace; `key` makes a retried call return the same one. */
++export const createProjectSession=(client:Caller,project:string,input:{workspaceId?:string;title?:string;harness?:HarnessId;key?:string}={})=>client.call('POST','/api/cli/projects/'+encodeURIComponent(project)+'/sessions',ProjectSessionOpened,input);
++/** Opens a conversation again: renews its hold of the folder (or reports the worktree it was moved to) and records the harness. */
++export const resumeProjectSession=(client:Caller,sessionId:string,input:{harness?:HarnessId;leaseSeconds?:number}={})=>client.call('POST','/api/cli/project-sessions/'+sessionId+'/resume',ProjectSessionOpened,input);
++/** Gives the folder up when the terminal leaves the conversation. */
++export const releaseProjectSession=(client:Caller,sessionId:string)=>client.call('POST','/api/cli/project-sessions/'+sessionId+'/release',z.object({released:z.boolean()}));
++
++/** One line per conversation for a list in the terminal. */
++export function sessionLines(items:readonly ProjectSession[]):string[]{
++ if(!items.length)return ['이 폴더에서 시작한 대화가 없습니다.'];
++ return items.map(item=>[item.sessionId.slice(0,8),item.lastUsedAt.slice(0,16).replace('T',' '),item.active?'[작업 중]':item.lastState?'['+item.lastState+']':'[새 대화]',item.title,
++  item.harness?'하니스 '+item.harness:'',item.checkout.kind==='worktree'?'워크트리 '+item.checkout.branch:item.checkout.kind==='root'&&item.checkout.shared?'폴더 공유 중':''].filter(Boolean).join('  '));
++}
+diff --git a/tests/integration/workspace-projects.test.ts b/tests/integration/workspace-projects.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c5b3fac93bacfa6e607b68d3b3c00e60d04c8c1f
+--- /dev/null
++++ b/tests/integration/workspace-projects.test.ts
+@@ -0,0 +1,472 @@
++import Fastify from 'fastify';
++import {randomUUID,createHash} from 'node:crypto';
++import {copyFile,mkdir,mkdtemp,readdir,readFile,realpath,rm,symlink,writeFile} from 'node:fs/promises';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++import {afterEach,beforeEach,describe,expect,it} from 'vitest';
++import {AppError} from '@agent-os/contracts';
++import {originStableKey,parseOriginStableKey,worktreeBranch,WorkspaceResolution,type OriginAddress,type SpineViewer,type WorktreePlan} from '@agent-os/contracts/workspace-projects';
++import {Database} from '@agent-os/db';
++import {agentRoutePolicy} from '../../apps/control/src/agent-route-policy.ts';
++import {registerCliWorkspaceRoutes} from '../../apps/control/src/cli-workspace-routes.ts';
++import {classifyMigration} from '../../apps/control/src/migration-compat.ts';
++import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
++import {writeProjectSettings} from '../../apps/control/src/project-setting-rows.ts';
++import {ProjectService} from '../../apps/control/src/projects.ts';
++import {canonicalRoot,localHostId,neutralPlace} from '../../apps/control/src/workspace-host.ts';
++import {WorkspaceProjectService} from '../../apps/control/src/workspace-projects.ts';
++import {ControlError} from '../../scripts/agentos-cli/client.ts';
++import {createProjectSession,linkWorkspace,resumeProjectSession,startupWorkspace} from '../../scripts/agentos-cli/workspace-project.ts';
++import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
++import {scriptedModel} from './native-model.ts';
++
++/*
++ * Workspace project spine (migration 0064, workspace-projects.ts, docs/workspace-projects.md). Real SQLite, the real ProjectService
++ * (projects are the existing ones), fixture folders in a temporary directory. No git is run: repositories and linked worktrees are
++ * `.git` entries written by hand, which is all the spine reads.
++ */
++const migrations=join(import.meta.dirname,'../../packages/db/migrations'),name='0064_workspace_projects.sql';
++const HOST='h-'+'a'.repeat(32),REMOTE='h-'+'b'.repeat(32);
++const repo=async(dir:string)=>{await mkdir(join(dir,'.git'),{recursive:true});await writeFile(join(dir,'.git','HEAD'),'ref: refs/heads/main\n');return dir;};
++/** A linked worktree of `main` at `dir`, as `git worktree add` lays it out. */
++const linkedWorktree=async(main:string,dir:string,id:string)=>{
++ const gitDir=join(main,'.git','worktrees',id);
++ await mkdir(gitDir,{recursive:true});await mkdir(dir,{recursive:true});
++ await writeFile(join(gitDir,'commondir'),'../..\n');await writeFile(join(dir,'.git'),'gitdir: '+gitDir+'\n');
++ return dir;
++};
++
++describe('migration 0064_workspace_projects.sql',()=>{
++ it('only adds: an older database keeps its projects, sessions and Discord link, and older code\'s reads and deletes still work',async()=>{
++  const sql=await readFile(join(migrations,name),'utf8');
++  expect(sql.split('\n')[0]).toBe('-- aos:compat expand');
++  expect(classifyMigration(name,sql)).toMatchObject({marker:'expand',compat:'expand',reasons:[]});
++  const dir=await mkdtemp(join(tmpdir(),'aos-spine-migrate-')),older=join(dir,'older');
++  await mkdir(older);
++  for(const file of (await readdir(migrations)).filter(file=>file.endsWith('.sql')&&file<'0064'))await copyFile(join(migrations,file),join(older,file));
++  const db=new Database(join(dir,'m.db'));
++  try{
++   await db.migrate(older);
++   const session=randomUUID(),project=randomUUID(),plain=randomUUID();
++   await db.sql`INSERT INTO native_sessions(id,title,channel,external_ref) VALUES(${session},'p','discord','4444455555')`;
++   await db.sql`INSERT INTO native_sessions(id,title,channel) VALUES(${plain},'plain','console')`;
++   await db.sql`INSERT INTO projects(id,slug,name,work_dir,vault_project,session_id,discord_guild_id,discord_channel_id) VALUES(${project},'old-one','Old','/tmp','proj-old-one',${session},'1111122222','4444455555')`;
++   const before=JSON.stringify(await db.sql`SELECT * FROM projects`)+JSON.stringify(await db.sql`SELECT * FROM native_sessions ORDER BY id`);
++   await db.migrate();await db.migrate();
++   expect(JSON.stringify(await db.sql`SELECT * FROM projects`)+JSON.stringify(await db.sql`SELECT * FROM native_sessions ORDER BY id`)).toBe(before);
++   for(const table of ['project_workspaces','project_channel_groups','project_origins','project_sessions'])expect(await db.sql.unsafe('SELECT count(*) AS n FROM '+table)).toEqual([{n:0}]);
++   // An older Control deletes a conversation without knowing project_sessions: its row goes with it.
++   await db.sql`INSERT INTO project_sessions(session_id,project_id,checkout) VALUES(${plain},${project},'none')`;
++   await db.sql`DELETE FROM native_sessions WHERE id=${plain}`;
++   expect(await db.sql`SELECT count(*) AS n FROM project_sessions`).toEqual([{n:0}]);
++   // One workspace per (host, root); one active origin per stable key.
++   const ws=(root:string)=>db.sql`INSERT INTO project_workspaces(id,project_id,host_id,root,root_kind) VALUES(${randomUUID()},${project},${HOST},${root},'dir')`;
++   await ws('/a');await expect(ws('/a')).rejects.toThrow();await ws('/b');
++  }finally{await db.close();await rm(dir,{recursive:true,force:true});}
++ });
++});
++
++describe('host and canonical root (workspace-host.ts)',()=>{
++ let dir:string;
++ beforeEach(async()=>{dir=await realpath(await mkdtemp(join(tmpdir(),'aos-spine-root-')));});
++ afterEach(async()=>{await rm(dir,{recursive:true,force:true});});
++ it('resolves a folder to its main repository root: sub-folders, symlinks and linked worktrees are the same workspace',async()=>{
++  const main=await repo(join(dir,'app'));
++  await mkdir(join(main,'src','deep'),{recursive:true});
++  await symlink(main,join(dir,'alias'));
++  const tree=await linkedWorktree(main,join(dir,'trees','feature'),'feature');
++  await mkdir(join(tree,'src'),{recursive:true});
++  for(const path of [main,join(main,'src','deep'),join(dir,'alias'),join(dir,'alias','src'),tree,join(tree,'src')])expect(await canonicalRoot(path),path).toMatchObject({root:main,kind:'git'});
++  // A submodule (a gitdir pointer without commondir) is a repository of its own; a plain folder stands for itself.
++  const sub=join(main,'vendor','lib');await mkdir(sub,{recursive:true});await writeFile(join(sub,'.git'),'gitdir: ../../.git/modules/lib\n');
++  expect(await canonicalRoot(sub)).toMatchObject({root:sub,kind:'git'});
++  const plain=join(dir,'notes');await mkdir(plain);
++  expect(await canonicalRoot(plain)).toEqual({cwd:plain,root:plain,kind:'dir'});
++  expect(await canonicalRoot(join(dir,'missing'))).toBeNull();
++  await writeFile(join(dir,'file.txt'),'x');expect(await canonicalRoot(join(dir,'file.txt'))).toBeNull();
++ });
++ it('knows the neutral places and gives the machine one stable id',async()=>{
++  expect(neutralPlace('/','/home/k')).toBe('root');expect(neutralPlace('/home/k','/home/k')).toBe('home');expect(neutralPlace('/home/k/code','/home/k')).toBeNull();
++  const id=await localHostId({});
++  expect(id).toMatch(/^h-[0-9a-f]{32}$/);expect(await localHostId({})).toBe(id);
++  expect(await localHostId({AGENTOS_HOST_ID:REMOTE})).toBe(REMOTE);expect(await localHostId({AGENTOS_HOST_ID:'my-laptop'})).toBe(id);
++ });
++});
++
++describe('workspace project spine',()=>{
++ let f:IntegrationFixture,agent:NativeAgentService,projects:ProjectService,spine:WorkspaceProjectService,dir:string,home:string,now:number;
++ const made:WorktreePlan[]=[];let gitFails=false;
++ const here=(cwd:string,hostId=HOST)=>({location:{hostId,cwd,home:hostId===HOST?home:'/Users/remote'}});
++ const bound=async(cwd:string,hostId=HOST)=>{const result=await spine.resolve(here(cwd,hostId));if(result.state!=='bound')throw new Error('expected bound, got '+result.state);return result;};
++ const count=async(table:string)=>Number((await f.db.sql.unsafe('SELECT count(*) AS n FROM '+table))[0]!.n);
++ const run=async(sessionId:string,state:string)=>{const id=randomUUID();await f.db.sql`INSERT INTO native_runs(id,session_id,role,prompt,prompt_hash,state) VALUES(${id},${sessionId},'main','p',${createHash('sha256').update(id).digest('hex')},${state})`;return id;};
++ beforeEach(async()=>{
++  f=await integrationFixture();
++  dir=await realpath(await mkdtemp(join(tmpdir(),'aos-spine-')));home=join(dir,'home');await mkdir(home);
++  const workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});
++  agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:scriptedModel(()=>({text:'ok'})).api,store:f.store,audit:async()=>{}});
++  await agent.start();
++  projects=new ProjectService({db:f.db,agent,store:f.store,workspace:async()=>({root:workspace,restricted:false}),protectedRoots:[f.config.privateDir],audit:async()=>{}});
++  await projects.start();
++  now=Date.parse('2027-01-10T00:00:00.000Z');made.length=0;gitFails=false;
++  spine=new WorkspaceProjectService({db:f.db,hostId:async()=>HOST,home:async()=>home,projects:{create:input=>projects.create(input,{requester:{kind:'owner'},role:'owner'})},protectedRoots:[f.config.privateDir],
++   worktreeRoot:join(dir,'worktrees'),git:{ensureWorktree:async plan=>{if(gitFails)throw new Error('git failed');made.push(plan);return {path:plan.path,branch:plan.branch};}},now:()=>now});
++ },60000);
++ afterEach(async()=>{await agent?.close();await f?.close();await rm(dir,{recursive:true,force:true});},60000);
++
++ it('home and the file system root are neutral; nothing is created there',async()=>{
++  await repo(home);   // a dotfiles repository in the home directory does not make home a project
++  expect(await spine.resolve(here(home))).toEqual({state:'neutral',reason:'home'});
++  expect(await spine.resolve(here('/'))).toEqual({state:'neutral',reason:'root'});
++  expect(await spine.resolve(here(f.config.privateDir))).toEqual({state:'neutral',reason:'protected'});
++  expect(await count('projects')).toBe(0);expect(await count('project_workspaces')).toBe(0);
++  // A folder under that home is its own workspace, not "the home repository".
++  const notes=join(home,'notes');await mkdir(notes);
++  expect((await bound(notes)).workspace).toMatchObject({root:notes,rootKind:'dir',onControl:true});
++ });
++ it('a new folder gets one project, however often and however concurrently it is asked; every path into the repository is that project',async()=>{
++  const main=await repo(join(dir,'code','app'));await mkdir(join(main,'src'),{recursive:true});
++  const tree=await linkedWorktree(main,join(dir,'trees','fix'),'fix');
++  const answers=await Promise.all([main,join(main,'src'),tree,main,join(main,'src')].map(path=>spine.resolve(here(path))));
++  expect(answers.every(answer=>answer.state==='bound')).toBe(true);
++  const ids=new Set(answers.map(answer=>answer.state==='bound'?answer.project.id+'/'+answer.workspace.id:''));
++  expect(ids.size).toBe(1);expect(answers.filter(answer=>answer.state==='bound'&&answer.created)).toHaveLength(1);
++  expect(await count('projects')).toBe(1);expect(await count('project_workspaces')).toBe(1);
++  const again=await bound(main);
++  expect(again).toMatchObject({created:false,project:{name:'app',slug:'app',workDir:main,state:'active',lastHarness:null,lastSessionId:null},workspace:{hostId:HOST,root:main,rootKind:'git',onControl:true},sessions:[]});
++  // It is an ordinary project: its own orchestrator conversation, listed by the existing service.
++  const listed=(await projects.list()).items;
++  expect(listed.map(item=>[item.id,item.sessionId])).toEqual([[again.project.id,again.project.orchestratorSessionId]]);
++  // A second Control instance on the same database finds the same one.
++  const other=new WorkspaceProjectService({db:f.db,hostId:async()=>HOST,home:async()=>home,projects:{create:async()=>{throw new Error('must not create');}},protectedRoots:[],worktreeRoot:join(dir,'w2')});
++  expect(await other.resolve(here(tree))).toMatchObject({state:'bound',created:false,project:{id:again.project.id}});
++ });
++ it('never merges by name: two folders called the same are two projects, and a folder is found again after its project is renamed',async()=>{
++  const one=await repo(join(dir,'a','site')),two=await repo(join(dir,'b','site'));
++  const first=await bound(one),second=await bound(two);
++  expect(first.project.id).not.toBe(second.project.id);
++  expect([first.project.name,second.project.name]).toEqual(['site','site']);expect([first.project.slug,second.project.slug]).toEqual(['site','site-2']);
++  await f.db.sql`UPDATE projects SET name='Renamed',slug='renamed' WHERE id=${first.project.id}`;
++  expect((await bound(one)).project).toMatchObject({id:first.project.id,slug:'renamed'});
++  expect(await count('projects')).toBe(2);
++ });
++ it('reuses the existing project whose working directory is the folder; several such projects are ambiguous until the owner links one',async()=>{
++  const main=await repo(join(dir,'existing'));await mkdir(join(main,'pkg'));
++  const old=await projects.create({name:'오래된 프로젝트',workDir:join(main,'pkg')},{requester:{kind:'owner'},role:'owner'});
++  const found=await bound(main);
++  expect(found).toMatchObject({created:false,project:{id:old.id,orchestratorSessionId:old.sessionId}});expect(await count('projects')).toBe(1);
++  const shared=join(dir,'shared');await mkdir(shared);
++  const a=await projects.create({name:'A',workDir:shared},{requester:{kind:'owner'},role:'owner'}),b=await projects.create({name:'B',workDir:shared},{requester:{kind:'owner'},role:'owner'});
++  const unclear=await spine.resolve(here(shared));
++  expect(unclear).toMatchObject({state:'ambiguous',root:shared});
++  expect(unclear.state==='ambiguous'&&unclear.candidates.map(item=>item.id)).toEqual([a.id,b.id]);
++  expect(await count('projects')).toBe(3);expect(await count('project_workspaces')).toBe(1);
++  expect(await spine.link({...here(shared),project:b.slug})).toMatchObject({state:'bound',project:{id:b.id}});
++  expect(await spine.link({...here(shared),project:b.id})).toMatchObject({state:'bound',project:{id:b.id}});
++  await expect(spine.link({...here(shared),project:a.id})).rejects.toMatchObject({code:'conflict'});
++  expect((await bound(shared)).project.id).toBe(b.id);
++  // An archived project is not picked up for a folder.
++  const gone=join(dir,'gone');await mkdir(gone);
++  const archived=await projects.create({name:'gone',workDir:gone},{requester:{kind:'owner'},role:'owner'});
++  await f.db.sql`UPDATE projects SET state='archived' WHERE id=${archived.id}`;
++  expect((await bound(gone)).project.id).not.toBe(archived.id);
++ });
++ it('only looks when asked not to create, stays neutral while projects are off, and refuses a folder this machine does not have',async()=>{
++  const fresh=join(dir,'fresh');await mkdir(fresh);
++  expect(await spine.resolve({...here(fresh),create:false})).toEqual({state:'unbound',root:fresh,rootKind:'dir',onControl:true,reason:'lookup'});
++  await writeProjectSettings(f.store,{enabled:false});
++  expect(await spine.resolve(here(fresh))).toMatchObject({state:'neutral',reason:'disabled'});
++  expect(await count('projects')).toBe(0);expect(await count('project_workspaces')).toBe(0);
++  await expect(spine.resolve(here(join(dir,'nowhere')))).rejects.toMatchObject({code:'workspace_not_found',status:404});
++  await writeProjectSettings(f.store,{enabled:true});
++  expect(await spine.resolve(here(fresh))).toMatchObject({state:'bound',created:true});
++ });
++ it('a client on another machine: its path is never taken for a folder here, nothing is created, and it works once linked',async()=>{
++  const main=await repo(join(dir,'both'));
++  const local=await bound(main);
++  // The same path text from another host is another workspace, although the folder exists on this machine.
++  const remote={location:{hostId:REMOTE,hostLabel:'laptop',cwd:join(main,'src')+'/',home:'/Users/remote',gitRoot:main}};
++  expect(await spine.resolve(remote)).toEqual({state:'unbound',root:main,rootKind:'git',onControl:false,reason:'remote'});
++  expect(await spine.resolve({location:{hostId:REMOTE,cwd:'/does/not/exist/here'}})).toEqual({state:'unbound',root:'/does/not/exist/here',rootKind:'dir',onControl:false,reason:'remote'});
++  expect(await spine.resolve({location:{hostId:REMOTE,cwd:'/Users/remote/',home:'/Users/remote'}})).toEqual({state:'neutral',reason:'home'});
++  expect(await spine.resolve({location:{hostId:REMOTE,cwd:'C:\\'}})).toEqual({state:'neutral',reason:'root'});
++  expect(await count('projects')).toBe(1);expect(await count('project_workspaces')).toBe(1);
++  const linked=await spine.link({...remote,project:local.project.slug});
++  expect(linked).toMatchObject({state:'bound',project:{id:local.project.id},workspace:{hostId:REMOTE,hostLabel:'laptop',root:main,onControl:false}});
++  expect(linked.state==='bound'&&linked.workspace.id).not.toBe(local.workspace.id);
++  // A conversation started from the remote workspace has no folder on the Control machine: no checkout, no worktree, no upload path.
++  const opened=await spine.createSession(local.project.id,{workspaceId:linked.state==='bound'?linked.workspace.id:''});
++  expect(opened.session).toMatchObject({checkout:{kind:'none'},source:{kind:'workspace',hostId:REMOTE}});
++  expect(await spine.uploadScope(opened.session.sessionId)).toMatchObject({projectId:local.project.id,checkoutPath:null});
++  expect(made).toEqual([]);
++  // Each workspace lists its own conversations.
++  expect((await bound(main)).sessions).toEqual([]);
++  expect((await spine.resolve(remote)).state==='bound'&&(await spine.sessions(local.project.id)).items.map(item=>item.sessionId)).toEqual([opened.session.sessionId]);
++ });
++ it('lists, creates and resumes a project\'s conversations and remembers the harness used last',async()=>{
++  const main=await repo(join(dir,'talk'));
++  const {project,workspace}=await bound(main);
++  const first=await spine.createSession(project.slug,{workspaceId:workspace.id,title:'첫 작업',harness:'claude-code',key:'tui-start-0001'});
++  expect(first).toMatchObject({created:true,moved:false,session:{title:'첫 작업',harness:'claude-code',active:false,lastState:null,checkout:{kind:'root',path:main,shared:false},source:{kind:'workspace',workspaceId:workspace.id,hostId:HOST}}});
++  // A retried create (same key) is the same conversation.
++  expect((await spine.createSession(project.id,{workspaceId:workspace.id,key:'tui-start-0001'}))).toMatchObject({created:false,session:{sessionId:first.session.sessionId}});
++  now+=1000;
++  const second=await spine.createSession(project.id,{title:'폴더 없는 대화',harness:'codex'});
++  expect(second.session).toMatchObject({checkout:{kind:'none'},source:{kind:'project'}});
++  // The project is not a conversation: its orchestrator's is not among them, and both are ordinary console conversations.
++  const list=await spine.sessions(project.id);
++  expect(list.items.map(item=>item.sessionId)).toEqual([second.session.sessionId,first.session.sessionId]);
++  expect(list.items.map(item=>item.sessionId)).not.toContain(project.orchestratorSessionId);
++  expect(list.project).toMatchObject({lastHarness:'codex',lastSessionId:second.session.sessionId});
++  expect((await agent.listSessions()).items.filter(item=>[first.session.sessionId,second.session.sessionId].includes(item.id)).map(item=>item.channel)).toEqual(['console','console']);
++  expect(await f.db.sql`SELECT count(*) AS n FROM native_sessions WHERE project_id IS NOT NULL`).toEqual([{n:1}]);
++  expect((await spine.sessions(project.id,{kind:'owner'},{workspaceId:workspace.id})).items.map(item=>item.sessionId)).toEqual([first.session.sessionId]);
++  expect((await bound(main)).sessions.map(item=>item.sessionId)).toEqual([first.session.sessionId]);
++  now+=1000;await run(first.session.sessionId,'succeeded');
++  const resumed=await spine.resume(first.session.sessionId,{harness:'native'});
++  expect(resumed).toMatchObject({created:false,session:{harness:'native',lastState:'succeeded'},project:{lastHarness:'native',lastSessionId:first.session.sessionId}});
++  expect((await spine.project(project.slug))).toMatchObject({lastHarness:'native'});
++  await expect(spine.resume(randomUUID())).rejects.toMatchObject({status:404});
++  await expect(spine.createSession(project.id,{workspaceId:randomUUID()})).rejects.toMatchObject({status:404});
++  // An existing conversation joins a project with its history where it is; an orchestrator's or another project's does not.
++  const loose=(await agent.createSession({title:'전부터 하던 대화'})).id;const kept=await run(loose,'succeeded');
++  expect((await spine.adopt(project.id,loose,{workspaceId:workspace.id})).session).toMatchObject({sessionId:loose,title:'전부터 하던 대화',lastState:'succeeded'});
++  expect(await f.db.sql`SELECT id FROM native_runs WHERE session_id=${loose}`).toEqual([{id:kept}]);
++  await expect(spine.adopt(project.id,project.orchestratorSessionId)).rejects.toMatchObject({status:422});
++  const elsewhere=await bound(await repo(join(dir,'elsewhere')));
++  await expect(spine.adopt(elsewhere.project.id,loose)).rejects.toMatchObject({code:'conflict'});
++  await f.db.sql`UPDATE projects SET state='archived' WHERE id=${project.id}`;
++  await expect(spine.createSession(project.id,{})).rejects.toMatchObject({code:'conflict'});
++ });
++ it('isolates concurrent conversations of one repository: one holds the root, the others get worktrees of their own',async()=>{
++  const main=await repo(join(dir,'iso'));
++  const {project,workspace}=await bound(main);
++  const [a,b,c]=await Promise.all([1,2,3].map(n=>spine.createSession(project.id,{workspaceId:workspace.id,title:'동시 '+n})));
++  const kinds=[a,b,c].map(item=>item.session.checkout.kind).sort();
++  expect(kinds).toEqual(['root','worktree','worktree']);
++  const holder=[a,b,c].find(item=>item.session.checkout.kind==='root')!,others=[a,b,c].filter(item=>item!==holder);
++  for(const item of others){
++   const id=item.session.sessionId,checkout=item.session.checkout;
++   expect(checkout).toEqual({kind:'worktree',path:join(dir,'worktrees',project.slug,id.replace(/-/g,'').slice(0,12)),branch:worktreeBranch(id),base:'HEAD',state:'ready'});
++  }
++  expect(new Set(others.map(item=>item.session.checkout.kind==='worktree'&&item.session.checkout.path)).size).toBe(2);
++  expect(made.map(plan=>[plan.root,plan.workspaceId,plan.base])).toEqual([[main,workspace.id,'HEAD'],[main,workspace.id,'HEAD']]);
++  // A worktree is kept: resuming does not plan another, and the root holder renews its hold.
++  made.length=0;
++  expect((await spine.resume(others[0]!.session.sessionId)).session.checkout).toEqual(others[0]!.session.checkout);expect(made).toEqual([]);
++  expect((await spine.uploadScope(others[0]!.session.sessionId))?.checkoutPath).toBe(others[0]!.session.checkout.kind==='worktree'?others[0]!.session.checkout.path:'');
++  // The holder leaves: the next new conversation takes the root; when the first comes back while it is held, it moves to a worktree.
++  expect(await spine.release(holder.session.sessionId)).toEqual({released:true});
++  const next=await spine.createSession(project.id,{workspaceId:workspace.id});
++  expect(next.session.checkout).toMatchObject({kind:'root',path:main});
++  const back=await spine.resume(holder.session.sessionId);
++  expect(back).toMatchObject({moved:true,session:{checkout:{kind:'worktree',state:'ready'}}});
++  // A hold ends by itself (lease) unless the conversation is running.
++  now+=11*60_000;
++  const later=await spine.createSession(project.id,{workspaceId:workspace.id});
++  expect(later.session.checkout.kind).toBe('root');
++  now+=11*60_000;const working=await run(later.session.sessionId,'running');
++  gitFails=true;
++  const blocked=await spine.createSession(project.id,{workspaceId:workspace.id});
++  expect(blocked.session.checkout).toMatchObject({kind:'worktree',state:'failed'});
++  await f.db.sql`UPDATE native_runs SET state='succeeded' WHERE id=${working}`;
++  expect((await spine.createSession(project.id,{workspaceId:workspace.id})).session.checkout.kind).toBe('root');
++ });
++ it('a folder that is not a repository cannot be isolated: the second conversation is told the root is shared',async()=>{
++  const plain=join(dir,'plain');await mkdir(plain);
++  const {project,workspace}=await bound(plain);
++  const first=await spine.createSession(project.id,{workspaceId:workspace.id}),second=await spine.createSession(project.id,{workspaceId:workspace.id});
++  expect(first.session.checkout).toMatchObject({kind:'root',shared:false,heldBy:null});
++  expect(second.session.checkout).toMatchObject({kind:'root',path:plain,shared:true,heldBy:first.session.sessionId,leaseUntil:null});
++  expect(made).toEqual([]);
++ });
++
++ describe('chat origins',()=>{
++  const slack=(teamId:string,channelId='C0GENERAL'):OriginAddress=>({platform:'slack',connectorId:'A0APP',teamId,channelId});
++  const discord=(channelId:string,connectorId='900000000000000001'):OriginAddress=>({platform:'discord',connectorId,teamId:'1111122222',channelId});
++  const as=(address:OriginAddress):SpineViewer=>({kind:'origin',address});
++  it('names a channel by connector, team and channel ids: the same channel id (or name) elsewhere is another origin',async()=>{
++   expect(originStableKey(slack('T0ONE'))).toBe('slack:A0APP:T0ONE:C0GENERAL');
++   expect(parseOriginStableKey('slack:A0APP:T0ONE:C0GENERAL')).toEqual(slack('T0ONE'));expect(parseOriginStableKey('slack:A0APP:T0ONE')).toBeNull();
++   expect(()=>originStableKey({...slack('T0ONE'),channelId:'a:b'})).toThrow();
++   const one=await bound(await repo(join(dir,'one'))),two=await bound(await repo(join(dir,'two')));
++   const first=await spine.authorize(one.project.id,{address:slack('T0ONE'),label:'#general'},{kind:'owner'});
++   // Same channel id and same name in another Slack workspace, and under another connector: three origins, two projects, no merge.
++   const second=await spine.authorize(two.project.id,{address:slack('T0TWO'),label:'#general'});
++   const third=await spine.authorize(two.project.id,{address:{...slack('T0ONE'),connectorId:'A0OTHER'},label:'#general'});
++   expect(new Set([first.id,second.id,third.id]).size).toBe(3);
++   expect((await spine.lookupOrigin(slack('T0ONE')))?.project.id).toBe(one.project.id);
++   expect((await spine.lookupOrigin(slack('T0TWO')))?.project.id).toBe(two.project.id);
++   expect(await spine.lookupOrigin(slack('T0THREE'))).toBeNull();
++   // A channel serves one project; authorising it again for its own project is the same origin.
++   await expect(spine.authorize(two.project.id,{address:slack('T0ONE')})).rejects.toMatchObject({code:'conflict'});
++   expect((await spine.authorize(one.project.id,{address:slack('T0ONE'),group:'ops',visibility:'group'})).id).toBe(first.id);
++   const groups=await spine.groups(one.project.id);
++   expect(groups.groups.map(group=>[group.name,group.origins.map(origin=>origin.stableKey)])).toEqual([['default',[]],['ops',['slack:A0APP:T0ONE:C0GENERAL']]]);
++  });
++  it('keeps one conversation per thread for good, and shows each channel only what its origin\'s privacy allows',async()=>{
++   const {project,workspace}=await bound(await repo(join(dir,'acl')));
++   const other=await bound(await repo(join(dir,'acl-other')));
++   const priv=slack('T0ONE','C0PRIVATE'),team=slack('T0ONE','C0TEAM'),mate=slack('T0ONE','C0MATE'),open=slack('T0ONE','C0OPEN'),far=slack('T0ONE','C0FAR'),alien=slack('T0ONE','C0ALIEN');
++   await spine.authorize(project.id,{address:priv,group:'core'});                              // origin (default): itself only
++   await spine.authorize(project.id,{address:team,group:'core',visibility:'group'});
++   await spine.authorize(project.id,{address:mate,group:'core'});
++   await spine.authorize(project.id,{address:open,group:'public',visibility:'project'});
++   await spine.authorize(project.id,{address:far,group:'public'});
++   await spine.authorize(other.project.id,{address:alien,visibility:'project'});
++   const tui=await spine.createSession(project.id,{workspaceId:workspace.id,title:'터미널'});
++   const open1=async(address:OriginAddress,thread:string)=>(await spine.openThread(address,thread,{title:address.channelId+'/'+thread,harness:'native'})).sessionId;
++   const p=await open1(priv,'171.1'),t=await open1(team,'171.2'),m=await open1(mate,''),o=await open1(open,'171.4'),x=await open1(alien,'171.5');
++   // One conversation per (origin, thread): asked again (also concurrently) it is the same; the same thread id in another channel is another.
++   expect(await Promise.all([open1(priv,'171.1'),open1(priv,'171.1')])).toEqual([p,p]);
++   expect(await open1(team,'171.1')).not.toBe(p);
++   const t2=(await f.db.sql`SELECT session_id FROM project_sessions WHERE thread_id='171.1' AND session_id<>${p}`)[0]!.session_id as string;
++   const seen=async(viewer:SpineViewer)=>(await spine.sessions(project.id,viewer)).items.map(item=>item.sessionId).sort();
++   const set=(...ids:string[])=>[...ids].sort();
++   expect(await seen({kind:'owner'})).toEqual(set(tui.session.sessionId,p,t,t2,m,o));
++   expect(await seen(as(priv))).toEqual(set(p,t,t2,o));       // its own + its group's `group` + the project's `project`
++   expect(await seen(as(mate))).toEqual(set(m,t,t2,o));
++   expect(await seen(as(far))).toEqual(set(o));               // another group: only `project`
++   expect(await seen(as(open))).toEqual(set(o));
++   // Never: a terminal conversation, another project's conversations (even `project` ones), or anything for an unauthorised channel.
++   for(const viewer of [priv,team,mate,open,far])expect(await seen(as(viewer))).not.toContain(tui.session.sessionId);
++   await expect(spine.sessions(other.project.id,as(priv))).rejects.toMatchObject({status:404});
++   await expect(spine.sessions(project.id,as(alien))).rejects.toMatchObject({status:404});
++   await expect(spine.sessions(project.id,as(slack('T0ONE','C0NOBODY')))).rejects.toMatchObject({code:'origin_not_authorized',status:403});
++   // Resuming follows the same rule and does not say whether a hidden conversation exists.
++   expect((await spine.resume(t,{harness:'codex'},as(mate))).session).toMatchObject({sessionId:t,harness:'codex',checkout:{kind:'none'}});
++   for(const hidden of [p,x,tui.session.sessionId])await expect(spine.resume(hidden,{},as(mate))).rejects.toMatchObject({status:404});
++   expect((await spine.lookupOrigin(far))?.project).toMatchObject({lastSessionId:o});
++   // Revoking: the channel reads nothing more; the conversations and their history stay; authorising again restores the same threads.
++   const origin=(await spine.lookupOrigin(priv))!.origin;
++   expect((await spine.revoke(origin.id,{kind:'owner'})).revokedAt).not.toBeNull();
++   expect(await spine.lookupOrigin(priv)).toBeNull();
++   await expect(spine.openThread(priv,'171.1')).rejects.toMatchObject({code:'origin_not_authorized'});
++   await expect(seen(as(priv))).rejects.toMatchObject({status:403});
++   expect(await seen({kind:'owner'})).toContain(p);
++   expect((await spine.authorize(project.id,{address:priv,group:'core'})).id).toBe(origin.id);
++   expect(await open1(priv,'171.1')).toBe(p);
++  });
++  it('takes a project\'s Discord link of before over by ids, once, and keeps the channel on the orchestrator conversation',async()=>{
++   const {project}=await bound(await repo(join(dir,'legacy')));
++   await f.db.sql`UPDATE projects SET discord_guild_id='1111122222',discord_channel_id='4444455555' WHERE id=${project.id}`;
++   await f.db.sql`UPDATE native_sessions SET channel='discord',external_ref='4444455555' WHERE id=${project.orchestratorSessionId}`;
++   expect(await spine.lookupOrigin(discord('9999988888'))).toBeNull();
++   expect(await spine.lookupOrigin({...discord('4444455555'),teamId:'7777766666'})).toBeNull();   // same channel id, another server: not it
++   const found=await spine.lookupOrigin(discord('4444455555'));
++   expect(found).toMatchObject({project:{id:project.id},origin:{legacy:true,visibility:'origin',stableKey:'discord:900000000000000001:1111122222:4444455555'}});
++   expect((await spine.lookupOrigin(discord('4444455555')))?.origin.id).toBe(found!.origin.id);
++   expect(await spine.lookupOrigin(discord('4444455555','900000000000000002'))).toBeNull();        // another bot does not inherit it
++   expect(await count('project_origins')).toBe(1);
++   expect(await spine.openThread(discord('4444455555'),'')).toMatchObject({sessionId:project.orchestratorSessionId,orchestrator:true,created:false});
++   // A thread the connector already keeps a conversation for (its own reference) becomes the origin's thread, history and all.
++   const thread=randomUUID();await f.db.sql`INSERT INTO native_sessions(id,title,channel,external_ref) VALUES(${thread},'스레드','discord','5555566666')`;const kept=await run(thread,'succeeded');
++   expect(await spine.openThread(discord('4444455555'),'5555566666',{externalRef:'5555566666'})).toMatchObject({sessionId:thread,created:false,orchestrator:false});
++   expect(await spine.openThread(discord('4444455555'),'5555566666',{externalRef:'5555566666'})).toMatchObject({sessionId:thread,created:false});
++   expect(await f.db.sql`SELECT id FROM native_runs WHERE session_id=${thread}`).toEqual([{id:kept}]);
++   const fresh=await spine.openThread(discord('4444455555'),'6666677777');
++   expect(fresh).toMatchObject({created:true,orchestrator:false});
++   expect(await f.db.sql`SELECT channel,external_ref FROM native_sessions WHERE id=${fresh.sessionId}`).toEqual([{channel:'discord',external_ref:'origin:discord:900000000000000001:1111122222:4444455555#6666677777'}]);
++   expect((await spine.sessions(project.id)).items.map(item=>item.sessionId).sort()).toEqual([thread,fresh.sessionId].sort());
++   // Revoked, the old link is not taken over a second time.
++   await spine.revoke(found!.origin.id);
++   expect(await spine.lookupOrigin(discord('4444455555'))).toBeNull();expect(await count('project_origins')).toBe(1);
++  });
++  it('adopts the Slack conversations an install already had in a channel when the owner asks, and leaves the others alone',async()=>{
++   const {project}=await bound(await repo(join(dir,'slack')));
++   const add=async(ref:string)=>{const id=randomUUID();await f.db.sql`INSERT INTO native_sessions(id,title,channel,external_ref) VALUES(${id},${ref},'discord',${ref})`;await run(id,'succeeded');return id;};
++   const channel=await add('slack:C0GENERAL'),thread=await add('slack:C0GENERAL:1712.55'),otherChannel=await add('slack:C0GENERAL2'),dm=await add('slack:D0DM');
++   await spine.authorize(project.id,{address:slack('T0ONE')},{kind:'owner'});
++   expect((await spine.sessions(project.id)).items).toEqual([]);          // not without being asked
++   await spine.authorize(project.id,{address:slack('T0ONE')},{kind:'owner'},{adoptExisting:true});
++   await spine.authorize(project.id,{address:slack('T0ONE')},{kind:'owner'},{adoptExisting:true});
++   const items=(await spine.sessions(project.id)).items;
++   expect(items.map(item=>[item.sessionId,item.source.kind==='origin'&&item.source.threadId,item.lastState]).sort()).toEqual([[channel,'','succeeded'],[thread,'1712.55','succeeded']].sort());
++   expect(items.map(item=>item.sessionId)).not.toContain(otherChannel);expect(items.map(item=>item.sessionId)).not.toContain(dm);
++   expect((await spine.openThread(slack('T0ONE'),'1712.55')).sessionId).toBe(thread);
++   expect(await count('native_runs')).toBe(4);
++  });
++ });
++
++ describe('CLI routes and the terminal\'s start',()=>{
++  const serve=async()=>{
++   const app=Fastify();let allowed=true;
++   app.setErrorHandler((error,_request,reply)=>error instanceof AppError?reply.code(error.status).send({error:{code:error.code,message:error.message}}):reply.code(422).send({error:{code:'invalid_input',message:'bad'}}));
++   registerCliWorkspaceRoutes(app,{local:()=>{if(!allowed)throw new AppError('unauthorized','no',401);},workspaces:spine,hostId:async()=>HOST});
++   const calls:string[]=[];
++   const client={call:async<T>(method:string,path:string,schema:{parse(value:unknown):T},body?:unknown):Promise<T>=>{
++    calls.push(method+' '+path);
++    const response=await app.inject({method:method as 'GET',url:path,...body===undefined?{}:{payload:body as object}});
++    if(response.statusCode>=300){const error=response.json().error;throw new ControlError(response.statusCode,error.code,error.message);}
++    return schema.parse(response.json());
++   }};
++   return {app,client:client as never,calls,deny:()=>{allowed=false;}};
++  };
++  it('tells the terminal its folder\'s project and that project\'s conversations from this folder, and never picks one',async()=>{
++   const {app,client,calls}=await serve();
++   try{
++    const env={AGENTOS_HOST_ID:HOST},main=await repo(join(dir,'tui')),elsewhere=await repo(join(dir,'tui-other'));
++    // Home: neutral without asking Control (nothing can be created).
++    expect(await startupWorkspace(client,{cwd:home,home,env})).toEqual({kind:'neutral',reason:'home'});
++    expect(await startupWorkspace(client,{cwd:join(dir,'absent'),home,env})).toEqual({kind:'neutral',reason:'missing'});
++    expect(calls).toEqual([]);
++    // Work going on in another folder's project, used most recently of all.
++    const away=await startupWorkspace(client,{cwd:elsewhere,home,env});
++    if(away.kind!=='project')throw new Error(away.kind);
++    const busy=await createProjectSession(client,away.project.id,{workspaceId:away.workspace.id,title:'다른 폴더의 작업',harness:'native'});
++    await run(busy.session.sessionId,'running');
++    const loose=(await agent.createSession({title:'프로젝트 없는 최근 대화'})).id;
++    // A new folder: its own project, with no conversation to attach to.
++    await mkdir(join(main,'src'));
++    const first=await startupWorkspace(client,{cwd:join(main,'src'),home,env});
++    expect(first).toMatchObject({kind:'project',created:true,project:{name:'tui'},workspace:{root:main},sessions:[]});
++    if(first.kind!=='project')throw new Error(first.kind);
++    const mine=await createProjectSession(client,first.project.slug,{workspaceId:first.workspace.id,harness:'claude-code',key:'start-'+randomUUID()});
++    now+=1000;
++    const again=await startupWorkspace(client,{cwd:main,home,env});
++    expect(again).toMatchObject({kind:'project',created:false,project:{id:first.project.id,lastHarness:'claude-code'}});
++    expect(again.kind==='project'&&again.sessions.map(item=>item.sessionId)).toEqual([mine.session.sessionId]);
++    expect(JSON.stringify(again)).not.toContain(busy.session.sessionId);expect(JSON.stringify(again)).not.toContain(loose);
++    expect((await resumeProjectSession(client,mine.session.sessionId,{harness:'native'})).project.lastHarness).toBe('native');
++    expect(await startupWorkspace(client,{cwd:join(dir,'look'),home,env,create:false}).catch(()=>null)).toEqual({kind:'neutral',reason:'missing'});
++    // The terminal on another machine: nothing is assumed about its path; the owner links it.
++    const far=await startupWorkspace(client,{cwd:main,home,env:{AGENTOS_HOST_ID:REMOTE}});
++    expect(far).toMatchObject({kind:'unbound',root:main,remote:true});
++    if(far.kind!=='unbound')throw new Error(far.kind);
++    expect(await linkWorkspace(client,far.location,first.project.slug)).toMatchObject({kind:'project',project:{id:first.project.id},workspace:{onControl:false},sessions:[]});
++    expect(await count('projects')).toBe(2);
++    // An older Control (no route) and a failing one are told apart from "no project".
++    const old={call:async()=>{throw new ControlError(404,'not_found','old');}} as never;
++    expect(await startupWorkspace(old,{cwd:main,home,env})).toMatchObject({kind:'unavailable',reason:'old-control'});
++    expect(await startupWorkspace({call:async()=>{throw new ControlError(0,'unreachable','down');}} as never,{cwd:main,home,env})).toMatchObject({kind:'unavailable',reason:'error'});
++   }finally{await app.close();}
++  });
++  it('checks the CLI token first, validates input and is denied to agents',async()=>{
++   const {app,deny}=await serve();
++   try{
++    const main=await repo(join(dir,'routes'));
++    const answer=await app.inject({method:'POST',url:'/api/cli/workspace/resolve',payload:here(main)});
++    expect(WorkspaceResolution.parse(answer.json())).toMatchObject({state:'bound',created:true});
++    const id=answer.json().project.id;
++    expect((await app.inject({method:'GET',url:'/api/cli/workspace/host'})).json()).toMatchObject({hostId:HOST});
++    expect((await app.inject({method:'POST',url:'/api/cli/workspace/resolve',payload:{location:{hostId:'laptop',cwd:main}}})).statusCode).toBe(422);
++    expect((await app.inject({method:'POST',url:'/api/cli/workspace/resolve',payload:{location:{hostId:HOST,cwd:'relative/path'}}})).statusCode).toBe(422);
++    expect((await app.inject({method:'POST',url:'/api/cli/projects/'+id+'/sessions',payload:{harness:'Bad Harness'}})).statusCode).toBe(422);
++    expect((await app.inject({method:'POST',url:'/api/cli/projects/'+id+'/sessions',payload:{}})).statusCode).toBe(201);
++    expect((await app.inject({method:'GET',url:'/api/cli/projects/'+id+'/sessions'})).json().items).toHaveLength(1);
++    expect((await app.inject({method:'GET',url:'/api/cli/projects/'+id+'/workspaces'})).json().items).toHaveLength(1);
++    const channel=await app.inject({method:'POST',url:'/api/cli/projects/'+id+'/channels',payload:{address:{platform:'slack',connectorId:'A0APP',teamId:'T0ONE',channelId:'C0GENERAL'},group:'ops'}});
++    expect(channel.statusCode).toBe(201);
++    expect((await app.inject({method:'GET',url:'/api/cli/projects/'+id+'/channels'})).json().groups.map((group:{name:string})=>group.name)).toEqual(['ops']);
++    expect((await app.inject({method:'DELETE',url:'/api/cli/project-channels/'+channel.json().id})).json().revokedAt).toBeTruthy();
++    expect((await app.inject({method:'GET',url:'/api/cli/projects/no-such/sessions'})).statusCode).toBe(404);
++    deny();
++    for(const [method,url] of [['GET','/api/cli/workspace/host'],['POST','/api/cli/workspace/resolve'],['POST','/api/cli/workspace/link'],['GET','/api/cli/projects/'+id+'/sessions'],['POST','/api/cli/projects/'+id+'/sessions'],['POST','/api/cli/project-sessions/'+randomUUID()+'/resume'],['GET','/api/cli/projects/'+id+'/channels']] as const)
++     expect((await app.inject({method,url,payload:{}})).statusCode,url).toBe(401);
++   }finally{await app.close();}
++   for(const [method,path] of [['GET','/api/cli/workspace/host'],['POST','/api/cli/workspace/resolve'],['POST','/api/cli/workspace/link'],['GET','/api/cli/projects/:id/workspaces'],['GET','/api/cli/projects/:id/sessions'],['POST','/api/cli/projects/:id/sessions'],
++    ['POST','/api/cli/projects/:id/sessions/adopt'],['POST','/api/cli/project-sessions/:id/resume'],['POST','/api/cli/project-sessions/:id/release'],['GET','/api/cli/projects/:id/channels'],['POST','/api/cli/projects/:id/channels'],['DELETE','/api/cli/project-channels/:id']] as const)
++    expect(agentRoutePolicy(method,path),path).toBe('deny');
++  });
++ });
++});

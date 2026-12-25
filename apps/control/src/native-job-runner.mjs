@@ -94,7 +94,7 @@ function leave(code,signal){
   process.exit(code??1);
  };
  // Everything written is flushed to Control before leaving (when nobody reads, the write fails at once).
- void finish(code,signal).finally(()=>{if(controlGone||!process.stdout.writable)end();else process.stdout.end(end);});
+ void finish(code,signal).finally(()=>{if(controlGone||!process.stdout.writable)end();else process.stderr.write('',()=>process.stdout.end(end));});
 }
 const add=chunk=>{
  total+=chunk.length;dirty=true;
@@ -106,10 +106,11 @@ function start(){
  startedAt=Date.now();
  child=spawn(header.file,header.args,{cwd:header.cwd,env:header.env,stdio:[header.stdin==='pipe'?'pipe':'ignore','pipe','pipe']});
  child.stdin?.on('error',()=>{});
- for(const stream of [child.stdout,child.stderr])stream?.on('data',chunk=>{
+ // A monitor reads stdout alone, so stderr stays apart; both are kept in the order they came.
+ for(const [stream,out] of [[child.stdout,process.stdout],[child.stderr,process.stderr]])stream?.on('data',chunk=>{
   add(chunk);
-  if(controlGone||!process.stdout.writable)return;
-  if(!process.stdout.write(chunk)){stream.pause();const resume=()=>{process.stdout.off('drain',resume);process.stdout.off('error',resume);stream.resume();};process.stdout.once('drain',resume);process.stdout.once('error',resume);}
+  if(controlGone||!out.writable)return;
+  if(!out.write(chunk)){stream.pause();const resume=()=>{out.off('drain',resume);out.off('error',resume);stream.resume();};out.once('drain',resume);out.once('error',resume);}
  });
  child.once('error',error=>{const text=Buffer.from(String(error.message)+'\n');add(text);if(!controlGone&&process.stdout.writable)process.stdout.write(text);leave(127,null);});
  child.once('close',(code,signal)=>leave(code,signal));

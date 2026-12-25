@@ -1,3 +1,5 @@
+import {withFileLock} from '../../apps/control/src/native-agent-tools.ts';
+import {loadavg} from 'node:os';
 import {mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -69,6 +71,31 @@ describe('a user message while a tool call is in progress',()=>{
   expect(result.finalText).toContain('나중-출력');
   expect(result.finalText).toContain(job+'  succeeded');
  },40_000);
+
+ it.each([false,true])('times owner input through handoff, a still-open sibling tool, provider and first visible token (releasable prefix: %s)',async(long)=>{
+  const sibling=Promise.withResolvers<void>(),provider=Promise.withResolvers<void>();
+  const lock=withFileLock(join(workspace,'sibling.txt'),()=>sibling.promise);
+  // Long enough for the normal streaming mask to release a safe prefix before stream end.
+  const reply=long?'updated: '+'safe streaming words '.repeat(64).trimEnd():'updated',times:Record<string,number>={};
+  const visible=(e:NativeEvent)=>e.type==='message.delta'&&(long?String(e.payload.text).startsWith('updated: '):e.payload.text==='updated');
+  const model=scriptedModel((request,call)=>{
+   if(call===0)return {tools:[{name:'exec',args:{command:'echo begin; sleep 3; echo end'}},{name:'write_file',args:{path:'sibling.txt',content:'ok'}}]};
+   times.modelRequest=Date.now();return {hold:provider.promise,text:hasMessage(request,'change direction')?reply:'missing',afterText:provider.promise.then(()=>new Promise<void>(r=>setTimeout(r,400)))};
+  });
+  try{
+   const service=await make(model),session=await service.createSession({}),live=watch(service,session.id);
+   const run=await send(service,session.id,'work');await until(()=>started(live,'exec')&&started(live,'write_file'),'parallel tools');
+   times.receipt=Date.now();expect((await send(service,session.id,'change direction')).steered).toBe(true);times.accepted=Date.now();
+   await until(()=>!!resultOf(live,'exec'),'exec handoff');expect(live.some(e=>e.type==='run.job'&&e.payload.handedOff===true)).toBe(true);
+   expect(model.requests.length).toBe(1);expect(resultOf(live,'write_file')).toBeUndefined();
+   await new Promise(r=>setTimeout(r,160));sibling.resolve();await lock;
+   await until(()=>!!times.modelRequest,'request with steer');await new Promise(r=>setTimeout(r,160));times.providerToken=Date.now();provider.resolve();
+   await until(()=>live.some(visible),'visible reply');
+   times.steered=live.find(e=>e.type==='run.steered')!.seen;times.handoff=resultOf(live,'exec')!.seen;times.siblingResult=resultOf(live,'write_file')!.seen;times.visible=live.find(visible)!.seen;
+   const outcome=await finish(service,run.runId);expect(outcome.state).toBe('succeeded');expect(live.filter(e=>e.type==='message.delta').map(e=>e.payload.text).join('')).toBe(reply);
+   if(process.env.AGENTOS_STEER_BENCH)console.log('STEER_MS',JSON.stringify({load:loadavg(),ms:Object.fromEntries(Object.entries(times).map(([key,value])=>[key,value-times.receipt!]))}));
+  }finally{sibling.resolve();provider.resolve();await lock;}
+ },30000);
 
  it('with the delay guard disabled, still hands off exec sleep 30 on steer and keeps the job',async()=>{
   await f.store.set('native-blocking-guard.txt','off');

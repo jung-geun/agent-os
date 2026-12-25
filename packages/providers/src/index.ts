@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { chatInput, providerInventory } from './catalog.ts';
-import { assertAuthority, connectionIdSchema, ProviderServiceError, providerIdSchema, type AssistantMessageEvent, type Authority, type ClaudeOAuthIdentity, type ConnectionInfo, type ConnectionIssue, type ConnectionInput, type ConnectionUsage, type Context, type Model, type OwnerInteraction, type OwnerNotice, type ProviderInventoryEntry, type SecretResolver, type StoredConnection, type StreamRequestOptions, secretReferenceKind } from './contracts.ts';
+import { assertAuthority, connectionIdSchema, ProviderServiceError, providerIdSchema, type AssistantMessageEvent, type Authority, type ClaudeOAuthIdentity, type ConnectionInfo, type ConnectionIssue, type ConnectionInput, type ConnectionUsage, type Context, type ModelAccessCheck, type Model, type OwnerInteraction, type OwnerNotice, type ProviderInventoryEntry, type SecretResolver, type StoredConnection, type StreamRequestOptions, secretReferenceKind } from './contracts.ts';
 import { workerMessageSchema, type WorkerMessage, type WorkerRequest, type WorkerResult } from './protocol.ts';
 import { parseCredentialImport } from './credential-import.ts';
 import { assertClaudeOAuthReconnect, describePlan, fetchClaudeOAuthUsage, fetchClaudeUsage, inspectClaudeAccount, refreshAnthropicCredential, sameClaudeOAuthIdentity, storedClaudeOAuthIdentity } from './anthropic-oauth.ts';
@@ -16,8 +16,8 @@ import { fetchCodexUsage } from './openai-codex-usage.ts';
 import { fetchClaudeResetPasses, fetchCodexResetPasses, redeemClaudeResetPass, redeemCodexResetPass, type ResetPassUse } from './reset-passes.ts';
 import { manifestCatalogFor, mergeManifestModels, type InheritedTransport, type ModelLifecycle } from './manifest-merge.ts';
 import { effectiveClaudeCodeVersion, installedClaudeCodeVersion } from './claude-code-version.ts';
-import { isAstra63, openAIAstra } from '@agent-os/contracts/openai-model-access';
-import { codexAstraReason, filterCodexAstra } from './openai-model-access.ts';
+import { gatedModel, gatedModels, isGatedModel } from '@agent-os/contracts/openai-model-access';
+import { codexAstraReason, filterCodexAstra, isChatGPT, modelAccessOutcome, recordModelAccessResult, storedModelAccess } from './openai-model-access.ts';
 import { sanitizeModels } from './model-sanitize.ts';
 import { diagnoseProviderError } from './provider-diagnosis.ts';
 import { parseProviderFailure } from './provider-errors.ts';
@@ -67,7 +67,7 @@ function storedSecretRef(row: StoredConnection): ConnectionInfo['secretRef'] {
 }
 function publicInfo(row: StoredConnection): ConnectionInfo {
   const secretRef = storedSecretRef(row);
-  return { id: row.id, providerId: row.providerId, label: row.label, methodId: row.methodId, status: row.status, verification: row.verification, createdAt: row.createdAt, verifiedAt: row.verifiedAt, plan: describePlan(row.providerId, row.profiles[0]?.credential), account: row.account, ...(row.claudeOAuthIdentity ? { claudeOAuthIdentity: row.claudeOAuthIdentity } : {}), ...(secretRef ? { secretRef } : {}) };
+  return { id: row.id, providerId: row.providerId, label: row.label, methodId: row.methodId, status: row.status, verification: row.verification, createdAt: row.createdAt, verifiedAt: row.verifiedAt, plan: describePlan(row.providerId, row.profiles[0]?.credential), account: row.account, ...(row.modelAccess && Object.keys(row.modelAccess).length ? { modelAccess: row.modelAccess } : {}), ...(row.claudeOAuthIdentity ? { claudeOAuthIdentity: row.claudeOAuthIdentity } : {}), ...(secretRef ? { secretRef } : {}) };
 }
 /** The fields of a stored connection that do not have the expected type ("id, profiles"), for the reason of an unreadable file. */
 function unreadableFields(raw: unknown): string {
@@ -258,8 +258,10 @@ export class ProviderCatalogRuntime {
       issues.push({ code: 'provider_manifest_unreadable', message: 'AgentOS 모델 매니페스트를 읽지 못해 저장된 모델 목록만 보여 줍니다' });
     }
     models = filterCodexAstra(row, models);
-    const reason = codexAstraReason(row, models);
-    if (reason) issues.push({code: 'openai_model_unconfirmed', modelId: openAIAstra, message: reason});
+    for (const {id} of gatedModels) {
+      const reason = codexAstraReason(row, models, id);
+      if (reason) issues.push({code: 'openai_model_unconfirmed', modelId: id, message: reason});
+    }
     return { models: models.map(publicModel), issues };
   }
   async resolveModel(id: string, modelId: string): Promise<Model> {
@@ -283,7 +285,7 @@ export class ProviderCatalogRuntime {
     if (metadata.name !== provider.packageName || metadata.version !== provider.packageVersion) throw new ProviderServiceError('provider_plugin_version_mismatch', 'The provider package does not match the pinned release');
     return [await realpath(dirname(path))];
   }
-  private async *run(operation: WorkerRequest['operation'], connection: StoredConnection, authority: Authority, interaction?: OwnerInteraction, modelId?: string, context?: Context, options?: StreamRequestOptions, diagnostics?: { onProgress(progress: ResponseProgress): void; onError(message: unknown): void }): AsyncGenerator<AssistantMessageEvent, WorkerResult> {
+  private async *run(operation: WorkerRequest['operation'], connection: StoredConnection, authority: Authority, interaction?: OwnerInteraction, modelId?: string, context?: Context, options?: StreamRequestOptions, diagnostics?: { onProgress(progress: ResponseProgress): void; onError(message: unknown): void }, probe?: boolean): AsyncGenerator<AssistantMessageEvent, WorkerResult> {
     await this.initialize(); await assertAuthority(authority);
     const generation = this.generations.get(connection.id) ?? 0;
     const callerAuthority = authority;
@@ -343,7 +345,7 @@ export class ProviderCatalogRuntime {
     const rearm = () => { if (operation !== 'stream') return; clearTimeout(timeout); timeout = setTimeout(idle, limit); };
     try {
       const claudeCodeVersion = operation === 'stream' && connection.providerId === 'anthropic' ? await this.claudeCodeVersion().catch(() => undefined) : undefined;
-      const request: WorkerRequest = { operation, root: dir, connection, pluginId: provider.pluginId, pluginPaths: await this.paths(provider), modelId, context, options, ...(claudeCodeVersion ? { claudeCodeVersion } : {}) };
+      const request: WorkerRequest = { operation, root: dir, connection, pluginId: provider.pluginId, pluginPaths: await this.paths(provider), modelId, context, options, ...(claudeCodeVersion ? { claudeCodeVersion } : {}), ...(probe ? { probe: true } : {}) };
       await assertAuthority(authority); child.send({ type: 'start', request });
       while (true) {
         await assertAuthority(authority);
@@ -653,9 +655,12 @@ export class ProviderCatalogRuntime {
     authority = this.connectionAuthority(id, generation, authority);
     try {
       const row = await this.read(id); if (row.status !== 'configured') throw new ProviderServiceError('provider_not_connected', 'Provider connection is disconnected');
-      const reason = isAstra63(modelId) ? codexAstraReason(row, await this.models(id), modelId) : undefined;
+      const reason = isGatedModel(modelId) ? codexAstraReason(row, await this.models(id), modelId) : undefined;
       if (reason) throw new ProviderServiceError('model_unavailable', reason);
       let progress: ResponseProgress | undefined, reported = false, started=false;
+      // A real request of a gated model on a sign-in is proof either way: an answer confirms, the provider's "not available on this account" refuses.
+      const gated = isGatedModel(modelId);
+      let outcome: 'confirmed' | 'refused' | undefined;
       const report = (type: string, classifiedStatus?: number) => {
         if (row.providerId !== 'anthropic' || reported || authority.signal?.aborted) return;
         reported = true;
@@ -673,7 +678,7 @@ export class ProviderCatalogRuntime {
         try{
           for(let item=await events.next();;item=await events.next()){
             if(item.done){result=item.value;break;}
-            started=true;yield item.value;
+            started=true;if(gated)outcome=modelAccessOutcome(item.value)??outcome;yield item.value;
           }
         }finally{await events.return(undefined as never);}
       } catch (error) {
@@ -687,7 +692,49 @@ export class ProviderCatalogRuntime {
         report(code === 'provider_timeout' ? 'timeout' : code === 'provider_worker_stopped' ? 'worker_stopped' : 'runtime_error');
         throw error;
       }
+      if (outcome) recordModelAccessResult(result.connection, modelId, outcome);
       await this.persist(result.connection, authority, generation);
+    } finally { release(); }
+  }
+  /**
+   * The owner's check of a gated model (GPT-6.3 Astra) on one ChatGPT sign-in: one minimal request through the connection's own
+   * route (never an API key). A confirmation or the provider's "not available on this account" answer is stored; a quota,
+   * network or sign-in error is returned and changes nothing. It never runs by itself: the caller is a button, a command or an explicit pick.
+   */
+  async checkModelAccess(id: string, modelId: string, authority: Authority): Promise<ModelAccessCheck> {
+    const release = await this.acquire(id);
+    const generation = this.generations.get(id) ?? 0;
+    authority = this.connectionAuthority(id, generation, authority);
+    try {
+      const row = await this.read(id);
+      const gated = gatedModel(modelId);
+      if (row.status !== 'configured') throw new ProviderServiceError('provider_not_connected', 'Provider connection is disconnected');
+      if (!gated || !isChatGPT(row)) throw new ProviderServiceError('model_access_not_applicable', 'Only a ChatGPT sign-in has to confirm this model');
+      await assertAuthority(authority);
+      const current = storedModelAccess(row,gated.id);
+      if (current.state === 'refused' || current.state === 'confirmed') return {modelId:gated.id,state:current.state,...current.at ? {at:current.at} : {}};
+      let outcome: 'confirmed' | 'refused' | undefined;
+      let result: WorkerResult | undefined;
+      try {
+        const context: Context = { messages: [{ role: 'user', content: 'Reply OK.', timestamp: Date.now() }] };
+        const events = this.run('stream', row, authority, undefined, gated.id, context, { maxTokens: 16 }, undefined, true);
+        for (let item = await events.next(); ; item = await events.next()) {
+          if (item.done) { result = item.value; break; }
+          outcome = modelAccessOutcome(item.value) ?? outcome;
+        }
+      } catch (error) {
+        if (error instanceof ProviderServiceError && error.code === 'provider_connection_changed') throw error;
+        await assertAuthority(authority);
+      }
+      if (!result || !outcome) return {modelId:gated.id,state:'unchanged'};
+      const base = result.connection;
+      if (outcome === 'confirmed' && result.models) {
+        // Preserve the usable Codex metadata even if this is the first request after importing a sign-in.
+        base.models = [...(base.models??[]).filter(model => model.id !== gated.id), ...result.models.filter(model => model.id === gated.id)];
+      }
+      recordModelAccessResult(base, gated.id, outcome);
+      await this.persist(base, authority, generation);
+      return {modelId:gated.id,state:outcome,at:base.modelAccess![gated.id]!.at};
     } finally { release(); }
   }
   async disconnect(id: string, authority: Authority): Promise<void> {
@@ -707,7 +754,7 @@ export class ProviderCatalogRuntime {
         for (const entry of await readdir(dir)) if (entry !== kept && !entry.startsWith('connection.unreadable-')) await rm(join(dir, entry), { recursive: true, force: true });
         return;
       }
-      row.status = 'disconnected'; row.environment = {}; row.profiles = []; row.config = {};
+      row.status = 'disconnected'; delete row.modelAccess; delete row.codexAstraConfirmed; row.environment = {}; row.profiles = []; row.config = {};
       await assertAuthority(authority);
       const dir = this.directory(id);
       for (const entry of await readdir(dir)) if (entry !== 'connection.json') await rm(join(dir, entry), { recursive: true, force: true });

@@ -137,7 +137,7 @@ export class NativeRunRows {
  /** Sessions with a running main run owned by another generation. */
  runningMainSessionsElsewhere(generation:unknown){return this.db.sql`SELECT session_id FROM native_runs WHERE state='running' AND role='main' AND owner_generation IS NOT NULL AND owner_generation<>${generation}`;}
  /** The oldest queued main runs. */
- nextQueuedMain(limit:unknown){return this.db.sql`SELECT * FROM native_runs WHERE state='queued' AND role='main' ORDER BY created_at,rowid LIMIT ${limit}`;}
+ nextQueuedMain(limit:unknown){return this.db.sql`SELECT id,session_id,parent_run_id,role,prompt,state,final_text,error_code,error_message,model,total_tokens,turns,created_at,started_at,finished_at,rewound_at,rewind_id,idempotency_key,prompt_hash,owner_generation FROM native_runs WHERE state='queued' AND role='main' ORDER BY created_at,rowid LIMIT ${limit}`;}
  /** Starts a queued run for a generation (when no other generation owns it). */
  claimFor(startedAt:unknown,generation:unknown,id:unknown){return this.db.sql`UPDATE native_runs SET state='running',started_at=${startedAt},owner_generation=${generation} WHERE id=${id} AND state='queued' AND (owner_generation IS NULL OR owner_generation=${generation}) RETURNING id,prompt`;}
  /** Starts a queued run. */
@@ -156,14 +156,15 @@ export class NativeRunRows {
  identity(id:unknown){return this.db.sql`SELECT id,session_id,parent_run_id,role FROM native_runs WHERE id=${id}`;}
  /** Whether a conversation has a succeeded main run that made a model call. */
  hasAnsweredMain(sessionId:unknown){return this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state='succeeded' AND turns>0 LIMIT 1`;}
+ // Keep wait_agent/list_agents projections stable while a newer Control adds columns.
  /** A child run of `parentId`, or of a sub-session of its session. */
- childInTree(id:unknown,parentId:unknown,parentSessionId:unknown){return this.db.sql`SELECT r.* FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.id=${id} AND r.parent_run_id IS NOT NULL AND (r.parent_run_id=${parentId} OR s.parent_session_id=${parentSessionId})`;}
+ childInTree(id:unknown,parentId:unknown,parentSessionId:unknown){return this.db.sql`SELECT r.id,r.session_id,r.parent_run_id,r.role,r.prompt,r.state,r.final_text,r.error_code,r.error_message,r.model,r.total_tokens,r.turns,r.created_at,r.started_at,r.finished_at,r.rewound_at,r.rewind_id,r.idempotency_key,r.prompt_hash,r.owner_generation FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.id=${id} AND r.parent_run_id IS NOT NULL AND (r.parent_run_id=${parentId} OR s.parent_session_id=${parentSessionId})`;}
  /** A child run of `parentId`. */
- childOf(id:unknown,parentId:unknown){return this.db.sql`SELECT * FROM native_runs WHERE id=${id} AND parent_run_id=${parentId}`;}
+ childOf(id:unknown,parentId:unknown){return this.db.sql`SELECT id,session_id,parent_run_id,role,prompt,state,final_text,error_code,error_message,model,total_tokens,turns,created_at,started_at,finished_at,rewound_at,rewind_id,idempotency_key,prompt_hash,owner_generation FROM native_runs WHERE id=${id} AND parent_run_id=${parentId}`;}
  /** A run's children and the runs listed in `idsJson`, in order. */
- childrenAnd(parentId:unknown,idsJson:unknown){return this.db.sql`SELECT * FROM native_runs WHERE parent_run_id=${parentId} OR id IN (SELECT value FROM json_each(${idsJson})) ORDER BY created_at,rowid`;}
+ childrenAnd(parentId:unknown,idsJson:unknown){return this.db.sql`SELECT id,session_id,parent_run_id,role,prompt,state,final_text,error_code,error_message,model,total_tokens,turns,created_at,started_at,finished_at,rewound_at,rewind_id,idempotency_key,prompt_hash,owner_generation FROM native_runs WHERE parent_run_id=${parentId} OR id IN (SELECT value FROM json_each(${idsJson})) ORDER BY created_at,rowid`;}
  /** A run's children in order. */
- children(parentId:unknown){return this.db.sql`SELECT * FROM native_runs WHERE parent_run_id=${parentId} ORDER BY created_at,rowid`;}
+ children(parentId:unknown){return this.db.sql`SELECT id,session_id,parent_run_id,role,prompt,state,final_text,error_code,error_message,model,total_tokens,turns,created_at,started_at,finished_at,rewound_at,rewind_id,idempotency_key,prompt_hash,owner_generation FROM native_runs WHERE parent_run_id=${parentId} ORDER BY created_at,rowid`;}
  /** Records the model a run uses. */
  setModel(model:unknown,id:unknown){return this.db.sql`UPDATE native_runs SET model=${model} WHERE id=${id}`;}
 }

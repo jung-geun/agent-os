@@ -1,4 +1,5 @@
-import {astraAccessReason} from '@agent-os/contracts/openai-model-access';
+import {gatedModels,isOpenAIChatGPT,modelAccessAction,modelAccessQuotaNotice,modelAccessState,modelAccessText} from '@agent-os/contracts/openai-model-access';
+import {refreshChoice} from './composer-refresh.ts';
 import {AntigravityEffortAliases} from '@agent-os/contracts/antigravity-gemini';
 import {useEffect,useId,useRef,useState,type MutableRefObject,type ReactNode,type ToggleEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
@@ -15,6 +16,7 @@ import {NeonPlannerChoice,useNeon} from './neon-plan.tsx';
 
 const Window=z.looseObject({usedPercent:z.number(),resetsAt:z.number().optional()});
 const Connections=z.object({items:z.array(z.looseObject({
+ methodId:z.string().optional(),modelAccess:z.record(z.string(),z.object({state:z.enum(['confirmed','refused']),at:z.string(),via:z.enum(['request','catalog']).optional()})).optional().catch(undefined),
  id:z.uuid(),label:z.string(),providerId:z.string(),status:z.string(),plan:z.looseObject({primary:z.string().optional()}).optional().catch(undefined),
  account:z.looseObject({usage:z.looseObject({checkedAt:z.string(),fiveHour:Window.optional(),sevenDay:Window.optional(),status:z.string().optional()}).optional()}).optional().catch(undefined),
  models:z.array(z.looseObject({id:z.string(),name:z.string().optional(),contextWindow:z.number().optional(),reasoning:z.boolean().optional(),efforts:z.array(z.string()).optional().catch(undefined),defaultEffort:z.string().optional().catch(undefined),antigravityEffortAliases:AntigravityEffortAliases.optional()})),
@@ -105,8 +107,11 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
  const presets=presetsQuery.data??{};
  const config=status?.config,all=connections.data?.items??[],ready=all.filter(item=>item.status==='configured');
  const groups=groupProviders(ready,{geminiFamily:true,first:selectorProviderOf(all,config?.connectionId)});
- const own=session?.connectionId&&session.model?{connectionId:session.connectionId,model:session.model}:null;
- const active=own??(config?{connectionId:config.connectionId,model:config.model}:null);
+ const [pending,setPending]=useState<{id:string|null;connectionId:string|null;model:string|null}|null>(null);
+ const preview=pending&&pending.id===(session?.sessionId??null)?pending:null;
+ const selected=session?(preview??session):null;
+ const own=selected?.connectionId&&selected.model?{connectionId:selected.connectionId,model:selected.model}:null;
+ const active=own??(!session?preview:null)??(config?{connectionId:config.connectionId,model:config.model}:null);
  /** The stored connection when it offers the model, else another signed-in account of its provider that does. */
  const find=(connectionId:string|null|undefined,modelId:string|null|undefined)=>{
   const key=providerOf(all,connectionId),offers=(entry:Connection)=>findCatalogModel(entry.models,modelId);
@@ -130,18 +135,30 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
  async function save(path:string,body:unknown,close=true){
   setSaving(true);setError('');
   try{await api(path,body,'PUT');if(close)picker.current?.hidePopover();
-   // Saved: every list of the chat is read again behind the closed picker, not before it closes.
-   void cache.invalidateQueries({queryKey:['native-agent']});}
+   await refreshChoice(cache,path.endsWith('/preset')?'preset':path.endsWith('/model')||path.endsWith('/model/cancel')?'model':'config',session?.sessionId??null);}
   catch(reason){setError(messageOf(reason));}
-  finally{setSaving(false);}
+  finally{setPending(null);setSaving(false);}
  }
  // In a conversation the choice is that conversation's own; before the first message it is the default for new conversations.
  // A choice is stored with one account of its provider (the one already stored when it offers the model).
  const choose=(connectionId:string|null,modelId:string|null)=>{
+  if(saving||(!session&&(!config||!connectionId||!modelId)))return;
+  setPending({id:session?.sessionId??null,connectionId,model:modelId});
   return session
    ?save('/api/native-agent/sessions/'+encodeURIComponent(session.sessionId)+'/model',{connectionId,model:connectionId?modelId:null})
    :config&&connectionId&&modelId?save('/api/native-agent/config',NativeConfig.parse({...config,connectionId,model:modelId})):undefined;
  };
+ async function checkAndChoose(connectionId:string,modelId:string){
+  if(saving)return;
+  setSaving(true);setError('');
+  try{
+   const result=await api<{state:string;message:string}>('/api/model-connections/'+encodeURIComponent(connectionId)+'/model-access',{modelId});
+   void cache.invalidateQueries({queryKey:['native-agent','connections']});
+   void cache.invalidateQueries({queryKey:['model-connections']});
+   if(result.state==='confirmed')await choose(connectionId,modelId);
+   else setError(result.message);
+  }catch(reason){setError(messageOf(reason));}finally{setSaving(false);}
+ }
  // The effort is one setting for every conversation; changing it keeps the picker open.
  const chooseEffort=(effort:NativeEffortSetting)=>config&&effort!==config.effort?save('/api/native-agent/config',NativeConfig.parse({...config,effort}),false):undefined;
  const makeDefault=()=>config&&own?save('/api/native-agent/config',NativeConfig.parse({...config,connectionId:own.connectionId,model:own.model})):undefined;
@@ -203,7 +220,10 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
      <button type="button" className="chat-model-back" onClick={()=>goTo(null)} aria-label="프로바이더 목록으로 돌아가기">‹ 프로바이더</button>
      <h3 title={shown.connections.map(item=>item.label).join('\n')}>{shown.label}{providerDetail(shown)&&<small>{providerDetail(shown)}</small>}</h3>
     </div>
-    {shown.connections.map(item=>astraAccessReason(item,'gpt-6.3-astra')).filter(Boolean).slice(0,1).map(reason=><p className="chat-model-note" key={reason}>{reason}</p>)}
+    {shown.connections.filter(isOpenAIChatGPT).flatMap(item=>gatedModels.map(gated=><div className="chat-model-note" key={item.id+gated.id}>
+     <p>{item.label}: {modelAccessText(item,gated.id)}</p>
+     {modelAccessState(item,gated.id).state==='unknown'&&<><p>{modelAccessQuotaNotice}</p><button type="button" disabled={saving||(!session&&!config)} onClick={()=>void checkAndChoose(item.id,gated.id)}>{gated.label} · {modelAccessAction} 후 선택</button></>}
+    </div>))}
     <ul>{selectorModelOptions(shown,active?.connectionId).map(({model:option,connectionId,value,transport,accounts})=>{
      const pinned=all.find(item=>item.id===picked?.connectionId);
      const current=pickedKey===shown.key&&canonicalCatalogModelId(pinned?.models??[],picked?.model)===option.id&&accounts.some(account=>account.id===pinned?.id);

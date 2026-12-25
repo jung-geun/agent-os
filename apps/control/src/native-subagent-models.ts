@@ -1,4 +1,4 @@
-import {astraAccessReason,isAstra63,isOpenAIApiKey,isOpenAIChatGPT} from '@agent-os/contracts/openai-model-access';
+import {astraAccessReason,isGatedModel,isOpenAIApiKey,isOpenAIChatGPT} from '@agent-os/contracts/openai-model-access';
 import {isOllamaProvider} from '@agent-os/contracts/ollama';
 import {antigravityGemini,isOrchestratorModel} from '@agent-os/contracts/antigravity-gemini';
 import {z} from 'zod';
@@ -249,7 +249,7 @@ export function tierLayers(connections:readonly RouterConnection[],tier:NativeTi
  const keepApi=(item:Candidate)=>item.pinned||setting.api==='mix'||item.provider!=='google'||
   (!!list&&explicitGeminiApi(String(list[entryOf.get(item)??-1]??'')))||
   (own?.providerId!==antigravityGemini.providerId&&![...subscription,...textOnly].some(item=>item.provider===antigravityGemini.providerId));
- const api=setting.api==='never'?[]:layer('api').filter(item=>keepApi(item)&&(item.pinned||!isAstra63(item.model)||item.provider!=='openai'||!connections.some(isOpenAIChatGPT)));
+ const api=setting.api==='never'?[]:layer('api').filter(item=>keepApi(item)&&(item.pinned||!isGatedModel(item.model)||item.provider!=='openai'||!connections.some(isOpenAIChatGPT)));
  const mixed=[...subscription,...api];
  if(list?.length)mixed.sort((a,b)=>(entryOf.get(a)??0)-(entryOf.get(b)??0));
  return {subscription,api,mixed,textOnly};
@@ -327,7 +327,7 @@ export function pickChildModel(connections:readonly RouterConnection[],options:C
  });
  if(options.model){
   const slash=options.model.indexOf('/'),scope=slash>0?options.model.slice(0,slash).trim().toLowerCase():'',asked=slash>0?options.model.slice(slash+1):options.model;
-  const apiAstra=scope==='openai-api'&&isAstra63(asked);
+  const apiAstra=scope==='openai-api'&&isGatedModel(asked);
   const astraSignIn=connections.find(item=>item.id===scope&&isOpenAIChatGPT(item))??(own&&isOpenAIChatGPT(own)?own:connections.find(isOpenAIChatGPT));
   const astraReason=astraAccessReason(astraSignIn,asked);
   if(astraReason&&!apiAstra)throw new AppError('invalid_input',astraReason,422);
@@ -346,7 +346,7 @@ export function pickChildModel(connections:readonly RouterConnection[],options:C
   const acceptsGeminiApi=setting.api==='mix'||explicitGeminiApi(options.model)||
    (own?.providerId!==antigravityGemini.providerId&&!subscriptions.some(item=>item.provider===antigravityGemini.providerId));
   if(apiAstra) subscriptions=[];
-  const offeredApis=on('api').filter(item=>!isAstra63(item.model)||item.provider!=='openai'||apiAstra&&isOpenAIApiKey(connections.find(c=>c.id===item.connectionId)?.methodId));
+  const offeredApis=on('api').filter(item=>!isGatedModel(item.model)||item.provider!=='openai'||apiAstra&&isOpenAIApiKey(connections.find(c=>c.id===item.connectionId)?.methodId));
   const apis=setting.api==='never'?[]:offeredApis.filter(item=>item.provider!=='google'||acceptsGeminiApi);
   if(!acceptsGeminiApi&&!subscriptions.length&&!apis.length&&offeredApis.some(item=>item.provider==='google'))
    throw new AppError('invalid_input','Gemini API is billed separately; explicitly choose google/<model> or select an Antigravity CLI model.',422);

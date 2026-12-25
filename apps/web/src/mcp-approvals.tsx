@@ -13,7 +13,7 @@ import {errorText} from './format.ts';
 export const mcpApprovalsKey=['mcp-approvals'] as const;
 export const mcpApprovalsQuery={queryKey:mcpApprovalsKey,queryFn:async()=>McpApprovalList.parse(await api('/api/mcp/approvals')),refetchInterval:5_000,retry:false};
 const statusText:Record<McpApprovalView['status'],string>={pending:'대기 중',approved:'승인됨',denied:'거부됨',expired:'만료됨',cancelled:'취소됨'};
-const originText=(origin:McpApprovalView['origin'])=>origin.kind==='owner'?'웹 콘솔':origin.kind==='unknown'?'알 수 없음':origin.kind+(origin.userId?' 사용자 '+origin.userId:'');
+export const mcpApprovalOriginText=(origin:McpApprovalView['origin'])=>origin.kind==='owner'?'웹 콘솔':origin.kind==='unknown'?'알 수 없음':origin.kind+(origin.userId?' 사용자 '+origin.userId:'');
 
 /** How many calls wait for a decision (0 while the list is unavailable): the bell's badge. */
 export function useMcpApprovalCount():number{
@@ -21,16 +21,18 @@ export function useMcpApprovalCount():number{
  return query.data?.items.length??0;
 }
 
-function ApprovalCard({item}:{item:McpApprovalView}){
+export const decideMcpApproval=(id:string,decision:McpApprovalDecision,reason='')=>api('/api/mcp/approvals/'+id+'/decision',{decision,...decision==='deny'&&reason.trim()?{reason:reason.trim()}:{}});
+
+export function ApprovalCard({item}:{item:McpApprovalView}){
  const client=useQueryClient(),id=useId();
  const [reason,setReason]=useState('');
  const decide=useMutation({retry:false,
-  mutationFn:async(decision:McpApprovalDecision)=>api('/api/mcp/approvals/'+item.id+'/decision',{decision,...decision==='deny'&&reason.trim()?{reason:reason.trim()}:{}}),
+  mutationFn:async(decision:McpApprovalDecision)=>decideMcpApproval(item.id,decision,reason),
   onSettled:()=>client.invalidateQueries({queryKey:mcpApprovalsKey})});
  const busy=decide.isPending;
  return <article id={'notification-approval-'+item.id} tabIndex={-1} className="notification-approval mcp-approval" aria-labelledby={id+'-title'}>
   <h4 id={id+'-title'}>MCP 도구 승인 · <code>{item.server}</code> / <code>{item.tool}</code></h4>
-  <p>요청자 {originText(item.origin)} · 만료 {new Date(item.expiresAt).toLocaleTimeString('ko-KR')}</p>
+  <p>요청자 {mcpApprovalOriginText(item.origin)} · 만료 {new Date(item.expiresAt).toLocaleTimeString('ko-KR')}</p>
   <details open><summary>인자 미리보기 · 비밀 값은 가려져 있습니다</summary><pre tabIndex={0}>{item.args}</pre></details>
   <label className="mcp-approval-reason">거부 사유 (선택)<input value={reason} maxLength={500} disabled={busy} autoComplete="off" onChange={event=>setReason(event.target.value)}/></label>
   <div className="notification-actions mcp-actions">

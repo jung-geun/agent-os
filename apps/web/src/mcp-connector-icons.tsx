@@ -1,3 +1,4 @@
+import type {McpConnectorId} from '@agent-os/contracts/mcp-connectors';
 import type {ReactNode} from 'react';
 
 /*
@@ -6,10 +7,14 @@ import type {ReactNode} from 'react';
  * The tiles keep their own light fill in both themes (like app icons), with a border token so they stand off a dark window.
  */
 
-export type ConnectorIconId='notion'|'gog'|'google-calendar'|'google-cloud'|'google-home'|'afterglow'|'apple-home'|'custom-remote'|'custom-stdio'|'custom-import'|'custom';
+export type ConnectorIconId=McpConnectorId|'custom-remote'|'custom-stdio'|'custom-import'|'custom';
 
 const tile=(fill:string,children:ReactNode)=><><rect x="0.5" y="0.5" width="39" height="39" rx="9" fill={fill}/>{children}</>;
+const letter=(label:string,color:string)=>tile(color,<text x="20" y="25" textAnchor="middle" fontSize="15" fontWeight="700" fontFamily="system-ui,sans-serif" fill="#fff">{label}</text>);
 const shapes:Record<ConnectorIconId,ReactNode>={
+ figma:letter('Fi','#94226a'),sentry:letter('Se','#533884'),supabase:letter('Su','#136145'),linear:letter('Li','#4146a9'),cloudflare:letter('Cf','#a04d08'),stripe:letter('St','#5345b0'),
+ 'google-workspace':tile('#fff',<><rect x="9" y="9" width="10" height="10" rx="2.5" fill="#4285f4"/><rect x="21" y="9" width="10" height="10" rx="2.5" fill="#ea4335"/><rect x="9" y="21" width="10" height="10" rx="2.5" fill="#34a853"/><rect x="21" y="21" width="10" height="10" rx="2.5" fill="#fbbc04"/></>),
+ 'google-ads':letter('Ad','#185abc'),adsense:letter('As','#14794a'),
  // A page with a bold N.
  notion:tile('#ffffff',<><rect x="9" y="7.5" width="22" height="25" rx="3" fill="#fff" stroke="#191919" strokeWidth="2.4"/><path d="M15 26V14l10 12V14" fill="none" stroke="#191919" strokeWidth="2.6" strokeLinejoin="round" strokeLinecap="round"/></>),
  // Four tiles in Google's colours: a suite of apps.

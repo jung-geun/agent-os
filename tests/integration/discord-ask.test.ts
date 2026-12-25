@@ -126,6 +126,8 @@ describe('Discord question choices',()=>{
   expect(agent.questions.open(session.id)).toHaveLength(1);
   expect((discord.messages.get(id)!.body.components as unknown[]).length).toBeGreaterThan(0);
   // A click later still answers it: the run has ended, so the answer starts the next one with its id.
+  const [askingRun]=(await agent.detail(session.id)).runs;
+  expect((await agent.completion(askingRun!.id,AbortSignal.timeout(6000))).state).toBe('succeeded');
   discord.interact(3,id,{custom_id:components[0]!.components[0]!.custom_id,component_type:3,values:['1']});
   await answered('받음: 질문: 무엇을 지울까요?');
   expect(userTexts(model.requests.at(-1)!).at(-1)).toContain('답변: Docker 옛 이미지');

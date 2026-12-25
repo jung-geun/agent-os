@@ -43,8 +43,10 @@ export const mcpToolPolicyLabels:Record<McpToolPolicy,string>={allow:'허용',ap
 /** Per-tool policies: the server's tool name → policy. A tool without an entry follows the server's default (requireApproval). */
 export const McpToolPolicies=z.record(z.string().min(1).max(200),McpToolPolicy).refine(value=>Object.keys(value).length<=mcpLimits.maxToolsPerServer*2,'도구별 정책이 너무 많습니다.');
 /** The policy of one tool: its own entry, else the server's default ("승인 필요" when the server requires approval, otherwise allowed). */
-export function mcpToolPolicy(server:{requireApproval:boolean;toolPolicies?:Readonly<Record<string,McpToolPolicy>>|undefined},tool:string):McpToolPolicy{
+export function mcpToolPolicy(server:{requireApproval:boolean;toolPolicies?:Readonly<Record<string,McpToolPolicy>>|undefined;args?:readonly string[]},tool:string):McpToolPolicy{
  const own=server.toolPolicies&&Object.hasOwn(server.toolPolicies,tool)?server.toolPolicies[tool]:undefined;
+ // Only the three documented, pinned Ads read operations can ever bypass approval.
+ if(own!=='block'&&server.args?.includes('google-ads-mcp')&&!['customers_list_accessible_customers','search_search','metadata_get_resource_metadata'].includes(tool))return 'approval';
  return own??(server.requireApproval?'approval':'allow');
 }
 

@@ -353,3 +353,13 @@ describe('agentos logs and agentos doctor',()=>{
   expect(ran).toEqual(['restart-services:재시작','fix-permissions:']);
  });
 });
+
+// Opt-in: this measures App.handle → App.frame, not terminal-emulator paint or network startup.
+it.skipIf(!process.env.AGENTOS_TUI_BENCH)('measures first history frame and key-to-frame with 400 completed turns',async()=>{
+ const {chat,press,frame}=await open();
+ const model=chat.session!.model;
+ for(let i=0;i<400;i++)model.runs.push({id:String(i),parentRunId:null,role:'main',prompt:'대화 '+i,sender:null,state:'succeeded',items:[{kind:'text',text:'A long **answer** with `markup` and 줄바꿈. '.repeat(8)}],streaming:'',finalText:null,errorMessage:null,status:newRunStatus(),startedAt:null,endedAt:null});
+ chat.aside('End of history');const start=performance.now();expect(frame()).toContain('End of history');const first=performance.now()-start;
+ const times:number[]=[];for(let i=0;i<25;i++){const t=performance.now();await press('x');const shown=frame();times.push(performance.now()-t);expect(shown).toContain('x'.repeat(i+1));}
+ times.sort((a,b)=>a-b);console.log('TUI ms',JSON.stringify({first,p50:times[12],p95:times[23],max:times[24]}));
+},60000);

@@ -1,0 +1,798 @@
+{
+  "beforeBatch": [
+    {
+      "offered": 1,
+      "sqlMs": 1179.7634069999885,
+      "topSql": [
+        {
+          "sql": "INSERT INTO native_events(session_id,run_id,type,payload) VALUES(?,?,?,?) RETURNING seq,created_at",
+          "ms": 481.4326299999966
+        },
+        {
+          "sql": "SELECT id FROM native_sessions WHERE id=? AND (title_manual=1 OR EXISTS(SELECT 1 FROM native_events WHERE session_id=? AND type='session.titled' AND json_extract(payload,'$.manual')=1))",
+          "ms": 208.83639399999993
+        },
+        {
+          "sql": "UPDATE native_sessions SET connection_id=?,model=? WHERE id=?",
+          "ms": 131.2396149999986
+        },
+        {
+          "sql": "UPDATE native_sessions SET permission_mode=?,full_access_until=NULL WHERE id=?",
+          "ms": 126.35571199999868
+        },
+        {
+          "sql": "UPDATE native_sessions SET title=? WHERE id=? AND title=? AND title<>? AND title_manual=0 AND NOT EXISTS(SELECT 1 FROM native_events WHERE session_id=? AND type='session.titled' AND json_extract(payload,'$.manual')=1) RETURNING id",
+          "ms": 73.94971999999962
+        }
+      ],
+      "peakLive": 1,
+      "modelRequests": 6,
+      "load": [
+        17.78,
+        17.99,
+        17.71
+      ],
+      "peakSampledRss": 405082112,
+      "peakSampledProcesses": 2,
+      "loopP99Ms": 149.946367,
+      "loopMaxMs": 203.816959,
+      "ms": {
+        "messageAccepted": {
+          "count": 1,
+          "p50": 49.88862400000016,
+          "p95": 49.88862400000016,
+          "p99": 49.88862400000016
+        },
+        "webDelivery": {
+          "count": 73,
+          "p50": 1.0048690000003262,
+          "p95": 22.742630000000645,
+          "p99": 168.62373200000002
+        },
+        "tuiDelivery": {
+          "count": 73,
+          "p50": 1.1798530000005485,
+          "p95": 24.042505000000347,
+          "p99": 169.5685599999997
+        },
+        "health": {
+          "count": 20,
+          "p50": 3.994556000000557,
+          "p95": 11.069910000000164,
+          "p99": 229.00348500000018
+        },
+        "fakeDiscordEdit": {
+          "count": 17,
+          "p50": 4.448295000000144,
+          "p95": 80.30402100000083,
+          "p99": 80.30402100000083
+        },
+        "dashboard": {
+          "count": 20,
+          "p50": 10.79188400000021,
+          "p95": 14.690969000000223,
+          "p99": 435.2267700000002
+        },
+        "sessions": {
+          "count": 20,
+          "p50": 18.253355000000738,
+          "p95": 24.51465399999961,
+          "p99": 437.73296799999935
+        },
+        "mode": {
+          "count": 20,
+          "p50": 19.075541000000158,
+          "p95": 25.212947999999415,
+          "p99": 489.7254409999996
+        },
+        "model": {
+          "count": 20,
+          "p50": 34.59698500000013,
+          "p95": 63.67597500000011,
+          "p99": 516.0943310000002
+        },
+        "stop": {
+          "count": 1,
+          "p50": 40.925984999999855,
+          "p95": 40.925984999999855,
+          "p99": 40.925984999999855
+        }
+      }
+    },
+    {
+      "offered": 10,
+      "sqlMs": 3116.6565059999994,
+      "topSql": [
+        {
+          "sql": "INSERT INTO native_events(session_id,run_id,type,payload) VALUES(?,?,?,?) RETURNING seq,created_at",
+          "ms": 1926.0669790000102
+        },
+        {
+          "sql": "INSERT INTO native_events(session_id,run_id,type,payload) VALUES(?,?,'model.usage',?)",
+          "ms": 376.88506299999244
+        },
+        {
+          "sql": "SELECT id FROM native_sessions WHERE id=? AND (title_manual=1 OR EXISTS(SELECT 1 FROM native_events WHERE session_id=? AND type='session.titled' AND json_extract(payload,'$.manual')=1))",
+          "ms": 202.1829119999975
+        },
+        {
+          "sql": "UPDATE native_sessions SET title=? WHERE id=? AND title=? AND title<>? AND title_manual=0 AND NOT EXISTS(SELECT 1 FROM native_events WHERE session_id=? AND type='session.titled' AND json_extract(payload,'$.manual')=1) RETURNING id",
+          "ms": 132.06395399999928
+        },
+        {
+          "sql": "UPDATE native_sessions SET connection_id=?,model=? WHERE id=?",
+          "ms": 126.15798099999938
+        }
+      ],
+      "peakLive": 10,
+      "modelRequests": 50,
+      "load": [
+        17.58,
+        17.92,
+        17.69
+      ],
+      "peakSampledRss": 402911232,
+      "peakSampledProcesses": 1,
+      "loopP99Ms": 216.924159,
+      "loopMaxMs": 225.705983,
+      "ms": {
+        "messageAccepted": {
+          "count": 10,
+          "p50": 259.96932000000015,
+          "p95": 771.6032619999996,
+          "p99": 771.6032619999996
+        },
+        "webDelivery": {
+          "count": 66,
+          "p50": 2.238962000000356,
+          "p95": 119.03886800000055,
+          "p99": 193.3074459999998
+        },
+        "tuiDelivery": {
+          "count": 66,
+          "p50": 2.364604999999756,
+          "p95": 119.31096299999899,
+          "p99": 194.09262000000035
+        },
+        "fakeDiscordEdit": {
+          "count": 27,
+          "p50": 18.89542799999981,
+          "p95": 124.9832609999994,
+          "p99": 153.28650800000014
+        },
+        "health": {
+          "count": 20,
+          "p50": 19.67963299999974,
+          "p95": 140.36498200000096,
+          "p99": 159.449294
+        },
+        "dashboard": {
+          "count": 20,
+          "p50": 19.643503000000237,
+          "p95": 140.294801,
+          "p99": 159.38817199999994
+        },
+        "sessions": {
+          "count": 20,
+          "p50": 27.02671199999986,
+          "p95": 147.53283799999917,
+          "p99": 277.11659599999984
+        },
+        "mode": {
+          "count": 20,
+          "p50": 27.800387999999657,
+          "p95": 148.20857199999955,
+          "p99": 304.6266970000006
+        },
+        "model": {
+          "count": 20,
+          "p50": 76.17945500000042,
+          "p95": 311.96367699999973,
+          "p99": 338.9525079999994
+        },
+        "stop": {
+          "count": 10,
+          "p50": 270.2824270000001,
+          "p95": 312.98292800000127,
+          "p99": 312.98292800000127
+        }
+      }
+    },
+    {
+      "offered": 30,
+      "sqlMs": 10134.90099800007,
+      "topSql": [
+        {
+          "sql": "INSERT INTO native_events(session_id,run_id,type,payload) VALUES(?,?,?,?) RETURNING seq,created_at",
+          "ms": 7306.665836000014
+        },
+        {
+          "sql": "INSERT INTO native_events(session_id,run_id,type,payload) VALUES(?,?,'model.usage',?)",
+          "ms": 1545.011132000005
+        },
+        {
+          "sql": "UPDATE native_sessions SET title=? WHERE id=? AND title=? AND title<>? AND title_manual=0 AND NOT EXISTS(SELECT 1 FROM native_events WHERE session_id=? AND type='session.titled' AND json_extract(payload,'$.manual')=1) RETURNING id",
+          "ms": 258.48433900000146
+        },
+        {
+          "sql": "SELECT id FROM native_sessions WHERE id=? AND (title_manual=1 OR EXISTS(SELECT 1 FROM native_events WHERE session_id=? AND type='session.titled' AND json_extract(payload,'$.manual')=1))",
+          "ms": 200.03315600000133
+        },
+        {
+          "sql": "UPDATE native_runs SET state=?,final_text=?,error_code=?,error_message=?,total_tokens=?,turns=?,finished_at=? WHERE id=? AND state IN ('queued','running') RETURNING id",
+          "ms": 194.25244399999428
+        }
+      ],
+      "peakLive": 30,
+      "modelRequests": 180,
+      "load": [
+        17.62,
+        17.9,
+        17.69
+      ],
+      "peakSampledRss": 395874304,
+      "peakSampledProcesses": 2,
+      "loopP99Ms": 460.062719,
+      "loopMaxMs": 540.016639,
+      "ms": {
+        "messageAccepted": {
+          "count": 30,
+          "p50": 1002.2398510000003,
+          "p95": 1965.0033239999993,
+          "p99": 2011.5044479999997
+        },
+        "webDelivery": {
+          "count": 80,
+          "p50": 38.89535000000069,
+          "p95": 197.50158600000213,
+          "p99": 589.0662269999993
+        },
+        "tuiDelivery": {
+          "count": 80,
+          "p50": 39.02860200000032,
+          "p95": 197.73293000000194,
+          "p99": 589.3890229999997
+        },
+        "fakeDiscordEdit": {
+          "count": 50,
+          "p50": 20.574392000000444,
+          "p95": 268.82974000000104,
+          "p99": 686.7269660000002
+        },
+        "health": {
+          "count": 20,
+          "p50": 24.234091000000262,
+          "p95": 199.4951629999996,
+          "p99": 721.1938399999999
+        },
+        "dashboard": {
+          "count": 20,
+          "p50": 24.261921000001166,
+          "p95": 199.48156200000085,
+          "p99": 721.1819299999988
+        },
+        "sessions": {
+          "count": 20,
+          "p50": 64.94082499999968,
+          "p95": 231.71033399999942,
+          "p99": 728.5784409999997
+        },
+        "mode": {
+          "count": 20,
+          "p50": 155.16420000000107,
+          "p95": 729.8943360000012,
+          "p99": 819.6435899999997
+        },
+        "model": {
+          "count": 20,
+          "p50": 255.86410200000046,
+          "p95": 834.4011709999995,
+          "p99": 1034.0829689999991
+        },
+        "stop": {
+          "count": 30,
+          "p50": 1506.9587890000003,
+          "p95": 1600.5174279999992,
+          "p99": 1602.3145719999993
+        }
+      }
+    },
+    {
+      "offered": 60,
+      "sqlMs": 11979.128407999897,
+      "topSql": [
+        {
+          "sql": "INSERT INTO native_events(session_id,run_id,type,payload) VALUES(?,?,?,?) RETURNING seq,created_at",
+          "ms": 8868.328519999997
+        },
+        {
+          "sql": "INSERT INTO native_events(session_id,run_id,type,payload) VALUES(?,?,'model.usage',?)",
+          "ms": 1769.6756780000005
+        },
+        {
+          "sql": "UPDATE native_runs SET state=?,final_text=?,error_code=?,error_message=?,total_tokens=?,turns=?,finished_at=? WHERE id=? AND state IN ('queued','running') RETURNING id",
+          "ms": 385.1112199999843
+        },
+        {
+          "sql": "UPDATE native_sessions SET title=? WHERE id=? AND title=? AND title<>? AND title_manual=0 AND NOT EXISTS(SELECT 1 FROM native_events WHERE session_id=? AND type='session.titled' AND json_extract(payload,'$.manual')=1) RETURNING id",
+          "ms": 238.87023200000203
+        },
+        {
+          "sql": "UPDATE native_runs SET state='running',started_at=? WHERE id=? AND state='queued' RETURNING id,prompt",
+          "ms": 199.7760699999999
+        }
+      ],
+      "peakLive": 32,
+      "modelRequests": 214,
+      "load": [
+        18.08,
+        18.06,
+        17.72
+      ],
+      "peakSampledRss": 434733056,
+      "peakSampledProcesses": 2,
+      "loopP99Ms": 442.761215,
+      "loopMaxMs": 581.959679,
+      "ms": {
+        "messageAccepted": {
+          "count": 60,
+          "p50": 1853.521221,
+          "p95": 2689.2368289999995,
+          "p99": 2751.4844939999994
+        },
+        "webDelivery": {
+          "count": 86,
+          "p50": 50.377691999998206,
+          "p95": 362.68658200000027,
+          "p99": 423.79152800000156
+        },
+        "tuiDelivery": {
+          "count": 86,
+          "p50": 50.52865499999825,
+          "p95": 362.98670800000036,
+          "p99": 424.01628300000084
+        },
+        "fakeDiscordEdit": {
+          "count": 61,
+          "p50": 65.19949199999974,
+          "p95": 259.3767889999999,
+          "p99": 595.8075309999986
+        },
+        "health": {
+          "count": 20,
+          "p50": 62.85468800000126,
+          "p95": 230.4540339999985,
+          "p99": 833.3664310000022
+        },
+        "dashboard": {
+          "count": 20,
+          "p50": 62.86264800000026,
+          "p95": 230.39536300000145,
+          "p99": 833.3845609999989
+        },
+        "sessions": {
+          "count": 20,
+          "p50": 94.26163000000088,
+          "p95": 300.40003199999956,
+          "p99": 840.9021130000001
+        },
+        "mode": {
+          "count": 20,
+          "p50": 143.71925499999998,
+          "p95": 409.39717999999993,
+          "p99": 842.1187559999998
+        },
+        "model": {
+          "count": 20,
+          "p50": 362.8517630000006,
+          "p95": 695.6863429999994,
+          "p99": 1179.0377640000006
+        },
+        "stop": {
+          "count": 60,
+          "p50": 1521.5997429999989,
+          "p95": 1587.8822059999984,
+          "p99": 1588.6830310000005
+        }
+      }
+    }
+  ],
+  "afterBatch": [
+    {
+      "offered": 1,
+      "sqlMs": 1317.767081999993,
+      "topSql": [
+        {
+          "sql": "INSERT INTO native_events(session_id,run_id,type,payload) VALUES(?,?,?,?) RETURNING seq,created_at",
+          "ms": 580.7223970000014
+        },
+        {
+          "sql": "SELECT id FROM native_sessions WHERE id=? AND (title_manual=1 OR EXISTS(SELECT 1 FROM native_events WHERE session_id=? AND type='session.titled' AND json_extract(payload,'$.manual')=1))",
+          "ms": 191.41383399999995
+        },
+        {
+          "sql": "UPDATE native_sessions SET connection_id=?,model=? WHERE id=?",
+          "ms": 174.60318799999914
+        },
+        {
+          "sql": "UPDATE native_sessions SET permission_mode=?,full_access_until=NULL WHERE id=?",
+          "ms": 137.8036949999996
+        },
+        {
+          "sql": "UPDATE native_sessions SET title=? WHERE id=? AND title=? AND title<>? AND title_manual=0 AND NOT EXISTS(SELECT 1 FROM native_events WHERE session_id=? AND type='session.titled' AND json_extract(payload,'$.manual')=1) RETURNING id",
+          "ms": 70.90528300000005
+        }
+      ],
+      "peakLive": 1,
+      "modelRequests": 6,
+      "load": [
+        17.36,
+        16.78,
+        17.09
+      ],
+      "peakSampledRss": 375783424,
+      "peakSampledProcesses": 2,
+      "loopP99Ms": 85.786623,
+      "loopMaxMs": 143.130623,
+      "ms": {
+        "messageAccepted": {
+          "count": 1,
+          "p50": 61.90426200000002,
+          "p95": 61.90426200000002,
+          "p99": 61.90426200000002
+        },
+        "webDelivery": {
+          "count": 73,
+          "p50": 0.7803009999997812,
+          "p95": 9.24830699999984,
+          "p99": 77.82223599999998
+        },
+        "tuiDelivery": {
+          "count": 73,
+          "p50": 0.9366999999992913,
+          "p95": 9.417956000000231,
+          "p99": 78.2876409999999
+        },
+        "health": {
+          "count": 20,
+          "p50": 3.7442790000004607,
+          "p95": 25.870003999999426,
+          "p99": 211.35299299999951
+        },
+        "dashboard": {
+          "count": 20,
+          "p50": 11.18834699999934,
+          "p95": 25.7669249999999,
+          "p99": 241.2072909999997
+        },
+        "fakeDiscordEdit": {
+          "count": 18,
+          "p50": 0.8069509999995716,
+          "p95": 64.53995300000042,
+          "p99": 64.53995300000042
+        },
+        "sessions": {
+          "count": 20,
+          "p50": 11.717861000000084,
+          "p95": 26.34957900000063,
+          "p99": 326.0933679999998
+        },
+        "mode": {
+          "count": 20,
+          "p50": 22.99179499999991,
+          "p95": 39.48958300000049,
+          "p99": 448.11267299999963
+        },
+        "model": {
+          "count": 20,
+          "p50": 44.641537999999855,
+          "p95": 72.5506779999996,
+          "p99": 477.16715999999997
+        },
+        "stop": {
+          "count": 1,
+          "p50": 51.93906799999968,
+          "p95": 51.93906799999968,
+          "p99": 51.93906799999968
+        }
+      }
+    },
+    {
+      "offered": 10,
+      "sqlMs": 1563.5828660000188,
+      "topSql": [
+        {
+          "sql": "INSERT INTO native_events(session_id,run_id,type,payload) VALUES(?,?,?,?) RETURNING seq,created_at",
+          "ms": 553.2573290000064
+        },
+        {
+          "sql": "SELECT id FROM native_sessions WHERE id=? AND (title_manual=1 OR EXISTS(SELECT 1 FROM native_events WHERE session_id=? AND type='session.titled' AND json_extract(payload,'$.manual')=1))",
+          "ms": 200.52207700000417
+        },
+        {
+          "sql": "UPDATE native_sessions SET connection_id=?,model=? WHERE id=?",
+          "ms": 189.37078299999848
+        },
+        {
+          "sql": "UPDATE native_sessions SET permission_mode=?,full_access_until=NULL WHERE id=?",
+          "ms": 186.12325699999838
+        },
+        {
+          "sql": "UPDATE native_sessions SET title=? WHERE id=? AND title=? AND title<>? AND title_manual=0 AND NOT EXISTS(SELECT 1 FROM native_events WHERE session_id=? AND type='session.titled' AND json_extract(payload,'$.manual')=1) RETURNING id",
+          "ms": 153.22536400000172
+        }
+      ],
+      "peakLive": 10,
+      "modelRequests": 50,
+      "load": [
+        17.83,
+        16.92,
+        17.13
+      ],
+      "peakSampledRss": 419315712,
+      "peakSampledProcesses": 1,
+      "loopP99Ms": 85.000191,
+      "loopMaxMs": 89.980927,
+      "ms": {
+        "messageAccepted": {
+          "count": 10,
+          "p50": 273.1636529999996,
+          "p95": 652.0076950000002,
+          "p99": 652.0076950000002
+        },
+        "webDelivery": {
+          "count": 66,
+          "p50": 1.4958349999997154,
+          "p95": 43.24622499999987,
+          "p99": 72.72739199999978
+        },
+        "tuiDelivery": {
+          "count": 66,
+          "p50": 1.6286629999995057,
+          "p95": 43.53566200000023,
+          "p99": 73.13969799999995
+        },
+        "fakeDiscordEdit": {
+          "count": 26,
+          "p50": 12.429744000000028,
+          "p95": 55.02064999999857,
+          "p99": 58.83922600000005
+        },
+        "health": {
+          "count": 20,
+          "p50": 9.088566999999784,
+          "p95": 37.61197600000014,
+          "p99": 148.18135899999925
+        },
+        "dashboard": {
+          "count": 20,
+          "p50": 16.834106999999676,
+          "p95": 37.585195999999996,
+          "p99": 148.1384390000003
+        },
+        "sessions": {
+          "count": 20,
+          "p50": 28.40740100000039,
+          "p95": 48.85472100000061,
+          "p99": 241.63140900000053
+        },
+        "mode": {
+          "count": 20,
+          "p50": 45.252997999999934,
+          "p95": 76.56530800000019,
+          "p99": 336.9546
+        },
+        "model": {
+          "count": 20,
+          "p50": 80.95021199999974,
+          "p95": 118.59843199999978,
+          "p99": 401.9016329999995
+        },
+        "stop": {
+          "count": 10,
+          "p50": 174.8722600000001,
+          "p95": 209.33240000000114,
+          "p99": 209.33240000000114
+        }
+      }
+    },
+    {
+      "offered": 30,
+      "sqlMs": 1699.6751980000117,
+      "topSql": [
+        {
+          "sql": "INSERT INTO native_events(session_id,run_id,type,payload) VALUES(?,?,?,?) RETURNING seq,created_at",
+          "ms": 400.4413150000173
+        },
+        {
+          "sql": "UPDATE native_sessions SET title=? WHERE id=? AND title=? AND title<>? AND title_manual=0 AND NOT EXISTS(SELECT 1 FROM native_events WHERE session_id=? AND type='session.titled' AND json_extract(payload,'$.manual')=1) RETURNING id",
+          "ms": 259.3478409999998
+        },
+        {
+          "sql": "UPDATE native_runs SET state=?,final_text=?,error_code=?,error_message=?,total_tokens=?,turns=?,finished_at=? WHERE id=? AND state IN ('queued','running') RETURNING id",
+          "ms": 216.4741170000052
+        },
+        {
+          "sql": "SELECT id FROM native_sessions WHERE id=? AND (title_manual=1 OR EXISTS(SELECT 1 FROM native_events WHERE session_id=? AND type='session.titled' AND json_extract(payload,'$.manual')=1))",
+          "ms": 206.3567469999998
+        },
+        {
+          "sql": "UPDATE native_runs SET state='running',started_at=? WHERE id=? AND state='queued' RETURNING id,prompt",
+          "ms": 190.04379599999902
+        }
+      ],
+      "peakLive": 30,
+      "modelRequests": 150,
+      "load": [
+        18.27,
+        17.09,
+        17.18
+      ],
+      "peakSampledRss": 402632704,
+      "peakSampledProcesses": 1,
+      "loopP99Ms": 56.590335,
+      "loopMaxMs": 75.628543,
+      "ms": {
+        "messageAccepted": {
+          "count": 30,
+          "p50": 714.0538969999998,
+          "p95": 1426.0311570000003,
+          "p99": 1467.8771020000004
+        },
+        "webDelivery": {
+          "count": 72,
+          "p50": 3.9751629999991565,
+          "p95": 32.89839900000061,
+          "p99": 45.08856399999968
+        },
+        "tuiDelivery": {
+          "count": 72,
+          "p50": 4.108991999999489,
+          "p95": 34.0636970000005,
+          "p99": 45.2717219999995
+        },
+        "fakeDiscordEdit": {
+          "count": 36,
+          "p50": 15.454575999999179,
+          "p95": 106.00527500000044,
+          "p99": 113.4070329999995
+        },
+        "health": {
+          "count": 20,
+          "p50": 40.67018999999982,
+          "p95": 52.255599999999504,
+          "p99": 87.09080099999937
+        },
+        "dashboard": {
+          "count": 20,
+          "p50": 40.603541999999834,
+          "p95": 52.238539999999375,
+          "p99": 87.21391900000071
+        },
+        "sessions": {
+          "count": 20,
+          "p50": 48.000692999999956,
+          "p95": 62.74322200000006,
+          "p99": 152.43904500000008
+        },
+        "mode": {
+          "count": 20,
+          "p50": 73.58041099999991,
+          "p95": 96.08431999999993,
+          "p99": 213.91820600000028
+        },
+        "model": {
+          "count": 20,
+          "p50": 128.33621299999868,
+          "p95": 170.92633899999964,
+          "p99": 255.2577769999998
+        },
+        "stop": {
+          "count": 30,
+          "p50": 399.6983080000009,
+          "p95": 520.4917110000006,
+          "p99": 528.1207910000012
+        }
+      }
+    },
+    {
+      "offered": 60,
+      "sqlMs": 1925.3965860000353,
+      "topSql": [
+        {
+          "sql": "UPDATE native_runs SET state=?,final_text=?,error_code=?,error_message=?,total_tokens=?,turns=?,finished_at=? WHERE id=? AND state IN ('queued','running') RETURNING id",
+          "ms": 510.5057070000021
+        },
+        {
+          "sql": "UPDATE native_sessions SET title=? WHERE id=? AND title=? AND title<>? AND title_manual=0 AND NOT EXISTS(SELECT 1 FROM native_events WHERE session_id=? AND type='session.titled' AND json_extract(payload,'$.manual')=1) RETURNING id",
+          "ms": 306.10430599999836
+        },
+        {
+          "sql": "UPDATE native_runs SET state='running',started_at=? WHERE id=? AND state='queued' RETURNING id,prompt",
+          "ms": 268.79819999999745
+        },
+        {
+          "sql": "INSERT INTO native_events(session_id,run_id,type,payload) VALUES(?,?,?,?) RETURNING seq,created_at",
+          "ms": 213.85328700000082
+        },
+        {
+          "sql": "UPDATE native_sessions SET connection_id=?,model=? WHERE id=?",
+          "ms": 209.85990800000127
+        }
+      ],
+      "peakLive": 32,
+      "modelRequests": 190,
+      "load": [
+        17.27,
+        16.73,
+        17.08
+      ],
+      "peakSampledRss": 440762368,
+      "peakSampledProcesses": 2,
+      "loopP99Ms": 65.273855,
+      "loopMaxMs": 336.855039,
+      "ms": {
+        "messageAccepted": {
+          "count": 60,
+          "p50": 1518.922509,
+          "p95": 2337.499506,
+          "p99": 2395.5088749999995
+        },
+        "webDelivery": {
+          "count": 76,
+          "p50": 5.152828000000227,
+          "p95": 19.413700000000972,
+          "p99": 51.74543999999969
+        },
+        "tuiDelivery": {
+          "count": 76,
+          "p50": 5.299055999999837,
+          "p95": 20.383759000000282,
+          "p99": 52.11013599999933
+        },
+        "fakeDiscordEdit": {
+          "count": 41,
+          "p50": 19.19438900000023,
+          "p95": 70.59152299999914,
+          "p99": 346.0218909999985
+        },
+        "health": {
+          "count": 20,
+          "p50": 45.58338199999889,
+          "p95": 51.50046300000031,
+          "p99": 60.8796080000011
+        },
+        "dashboard": {
+          "count": 20,
+          "p50": 45.6038609999996,
+          "p95": 51.73367099999996,
+          "p99": 60.87452799999846
+        },
+        "sessions": {
+          "count": 20,
+          "p50": 59.72276099999908,
+          "p95": 77.92084999999861,
+          "p99": 86.15337
+        },
+        "mode": {
+          "count": 20,
+          "p50": 88.82826600000044,
+          "p95": 112.13482199999999,
+          "p99": 114.49218700000074
+        },
+        "model": {
+          "count": 20,
+          "p50": 152.3463159999992,
+          "p95": 176.31162399999994,
+          "p99": 187.86260000000038
+        },
+        "stop": {
+          "count": 60,
+          "p50": 595.6158919999998,
+          "p95": 904.959793,
+          "p99": 905.7152350000015
+        }
+      }
+    }
+  ]
+}

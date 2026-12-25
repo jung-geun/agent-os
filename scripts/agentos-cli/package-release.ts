@@ -5,6 +5,7 @@ import {z} from 'zod';
 import {PackageManifest,PackageVersion,PlatformManifest,UpdateSettings,UpdateState,hostPackagePlatform,nativeBinaries,platformPackageName,updateDefaults,updateSettingsFile,type PackagePlatform} from '@agent-os/contracts/npm-package';
 
 import {GenerationsFile,generationsFileName} from '../control-generations.ts';
+import {ownReleasePath,releaseProcessUse,type ReleaseUse} from './process-paths.ts';
 
 /*
  * Releases of an npm-installed AgentOS (docs/install.md):
@@ -181,35 +182,62 @@ export async function pruneReleaseDownloads(home:string,name:string,downloaded:U
  }
 }
 
-/** Current and successful predecessors consume slots; live generations are extra temporary pins. Caller holds the update lock. */
-export async function pruneReleases(home:string,options:{keep?:number;protect?:readonly string[]}={}):Promise<string[]>{
- const current=await readCurrent(home),dir=releasesDir(home);
- if(!current||!PackageVersion.safeParse(current.version).success||!await ownedFolder(dir)||
-   current.root!==await realpath(releaseRoot(home,current.version,current.name)).catch(()=>null))return [];
- const state=await readState(home);
- const keep=options.keep??state.retentionKeep??(await readUpdateSettings(home)).keepReleases??updateDefaults.keepReleases;
- const kept=new Set([current.version,...state.successfulRuns.filter(item=>item!==current.version).slice(0,keep-1),...options.protect??[]]);
- // If the generation record is unreadable, fail closed: deletion is not worth interrupting a live generation.
+export interface ReleasePlanItem {version:string;path:string;reason:string|null;staging:boolean}
+interface ReleasePlanOpts {keep?:number;protect?:readonly string[];use?:ReleaseUse;readUse?:()=>Promise<ReleaseUse>}
+/** Current and successful predecessors consume slots; other live processes and generations are extra pins. */
+export async function releaseRetentionPlan(home:string,options:ReleasePlanOpts={}):Promise<ReleasePlanItem[]>{
+ home=await realpath(home);
+ const dir=releasesDir(home),current=await readCurrent(home);
+ if(!current||!PackageVersion.safeParse(current.version).success||await realpath(dir).catch(()=>null)!==dir||
+   current.root!==releaseRoot(home,current.version,current.name))return [];
+ // Unreadable state is not evidence an installed release can be removed.
+ const state=await readStateStrict(home),owner=await readUpdateSettingsStrict(home);
+ const keep=options.keep??owner.keepReleases??state.retentionKeep??updateDefaults.keepReleases;
+ const rollback=new Set(state.successfulRuns.filter(item=>item!==current.version).slice(0,keep-1));
  const generations=await generationReleaseVersions(home).catch(()=>null);
- const removed:string[]=[];
- if(generations)for(const entry of await readdir(dir,{withFileTypes:true})){
-  if(!entry.isDirectory())continue;
-  const version=entry.name,staging=/^(.+)\.staging-(\d+)$/.exec(version);
-  if(kept.has(version)||generations.has(version))continue;
-  if(staging&&PackageVersion.safeParse(staging[1]).success){
-   if(!alive(Number(staging[2])))await rm(join(dir,version),{recursive:true,force:true});
-   continue;
+ let use:ReleaseUse|null|undefined=options.use;
+ const output:ReleasePlanItem[]=[];
+ for(const entry of await readdir(dir,{withFileTypes:true})){
+  const version=entry.name,path=join(dir,version),stage=/^(.+)\.staging-(\d+)$/.exec(version);
+  if(!PackageVersion.safeParse(stage?.[1]??version).success||!entry.isDirectory())continue;
+  const info=await lstat(path).catch(()=>null);
+  if(!info?.isDirectory()||info.uid!==process.getuid?.()||await realpath(path).catch(()=>null)!==path)continue;
+  let reason=version===current.version?'현재 릴리스':rollback.has(version)?'이전 성공 릴리스 · 롤백용':options.protect?.includes(version)?'업데이트에서 사용 중':
+   !generations?'Control 세대를 확인할 수 없습니다.':generations.has(version)?'실행 중인 Control 세대':
+   stage&&alive(Number(stage[2]))||ownReleasePath().startsWith(path+sep)?'실행 중인 프로세스가 사용 중':null;
+  if(!reason){
+   if(use===undefined)use=await (options.readUse??releaseProcessUse)().catch(()=>null);
+   if(!use||use(path))reason=use?'실행 중인 프로세스가 사용 중':'실행 중인 프로세스를 확인할 수 없습니다.';
   }
-  if(!PackageVersion.safeParse(version).success)continue;
-  await rm(join(dir,version),{recursive:true,force:true});removed.push(version);
+  output.push({version,path,reason,staging:!!stage});
  }
- await pruneReleaseDownloads(home,current.name,state.downloaded);
+ return output;
+}
+
+/** Caller holds the update lock. The storage cleaner uses the same planner with its preview and history guards. */
+export async function pruneReleases(home:string,options:ReleasePlanOpts={}):Promise<string[]>{
+ const removed:string[]=[];
+ // Enumerate paths without a system scan; each potential removal gets a fresh process check.
+ for(const item of await releaseRetentionPlan(home,{...options,use:()=>false})){
+  if(item.reason)continue;
+  const first=await lstat(item.path).catch(()=>null);
+  const fresh=(await releaseRetentionPlan(home,options)).find(row=>row.path===item.path);
+  const now=await lstat(item.path).catch(()=>null);
+  if(!fresh||fresh.reason||!first||!now?.isDirectory()||first.dev!==now.dev||first.ino!==now.ino||first.ctimeMs!==now.ctimeMs)continue;
+  await rm(item.path,{recursive:true,force:true});if(!item.staging)removed.push(item.version);
+ }
+ const current=await readCurrent(home);if(current)await pruneReleaseDownloads(home,current.name,(await readStateStrict(home)).downloaded);
  return removed;
 }
 const alive=(pid:number)=>{try{process.kill(pid,0);return true;}catch(error){return (error as NodeJS.ErrnoException).code==='EPERM';}};
 
 // ---- state and settings ----
 const statePath=(home:string)=>join(updateDir(home),'state.json');
+async function readJsonOrEmpty(file:string){
+ try{return JSON.parse(await readFile(file,'utf8'));}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return {};throw error;}
+}
+const readStateStrict=async(home:string)=>UpdateState.parse(await readJsonOrEmpty(statePath(home)));
+const readUpdateSettingsStrict=async(home:string)=>UpdateSettings.parse(await readJsonOrEmpty(join(home,'private',updateSettingsFile)));
 export async function readState(home:string):Promise<UpdateState>{
  try{return UpdateState.parse(JSON.parse(await readFile(statePath(home),'utf8')));}catch{return UpdateState.parse({});}
 }
@@ -232,7 +260,7 @@ export async function writeUpdateSettings(home:string,change:Partial<UpdateSetti
 }
 
 /** Called by the supervisor only after this exact current release is ready. Retry on the next tick if an update owns the lock. */
-export async function reconcileReadyRelease(home:string,readyRoot:string):Promise<boolean>{
+export async function reconcileReadyRelease(home:string,readyRoot:string,options:Pick<ReleasePlanOpts,'readUse'>={}):Promise<boolean>{
  return await withUpdateLock(home,async()=>{
   const current=await readCurrent(home);
   if(!current||current.root!==readyRoot||!PackageVersion.safeParse(current.version).success||
@@ -242,7 +270,7 @@ export async function reconcileReadyRelease(home:string,readyRoot:string):Promis
    await updateState(home,value=>({...withCurrentRelease(recordSuccessfulRun(value,current.version),current.version),
     last:value.last?.outcome==='checked'&&value.last.to===current.version?{...value.last,at:new Date().toISOString(),outcome:'succeeded'}:value.last}));
   }
-  await pruneReleases(home);
+  await pruneReleases(home,options);
   return true;
  });
 }

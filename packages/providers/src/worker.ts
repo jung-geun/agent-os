@@ -17,8 +17,8 @@ import { chatInput, providerInventory } from './catalog.ts';
 import { streamSimple as streamSdkSimple } from 'openclaw/plugin-sdk/llm';
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 import { configOnlyPlugin } from './config-only.ts';
-import { isAstra63 } from '@agent-os/contracts/openai-model-access';
-import { codexAstraReason, filterCodexAstra, recordCodexAstraAccess } from './openai-model-access.ts';
+import { gatedModel, isGatedModel } from '@agent-os/contracts/openai-model-access';
+import { codexAstraReason, filterCodexAstra, isChatGPT, recordCodexAstraAccess } from './openai-model-access.ts';
 import { manifestCatalogFor, mergeManifestModels } from './manifest-merge.ts';
 import { providerErrorCategory } from './error-category.ts';
 import { anthropicSafetyFailure, type AnthropicStop, classifyProviderError, formatProviderFailure, providerErrorMessage } from './provider-errors.ts';
@@ -204,6 +204,10 @@ async function execute(request: WorkerRequest): Promise<void> {
   if (!apiKey && typeof configuredApiKey === 'string') apiKey = await resolveSecret(configuredApiKey);
   if (!apiKey && !['no-auth', 'service-account', 'aws-credentials'].includes(connection.methodId)) for (const name of plugin.envVars ?? []) { if (/(?:_API_KEY|_TOKEN)$/.test(name) && process.env[name]) { apiKey = process.env[name]; break; } }
   const authMode = credential?.type ?? (connection.methodId === 'aws-credentials' ? 'aws-sdk' : connection.methodId === 'no-auth' ? 'none' : 'api_key');
+  const gatedSignIn = request.operation === 'stream' && isGatedModel(request.modelId ?? '') && isChatGPT(connection);
+  if ((request.probe || gatedSignIn) && (!gatedSignIn || authMode !== 'oauth' || !apiKey)) {
+    throw new ProviderServiceError('model_access_not_applicable', 'Gated ChatGPT requests require the selected sign-in OAuth profile');
+  }
   const catalogContext = { config, agentDir, workspaceDir: request.root, env: process.env, signal: abort.signal, providerIds: [connection.providerId],
     // Official non-secret eligibility marker is discovery-only; no synthetic bearer is sent to inference.
     resolveProviderApiKey: () => ({ apiKey: connection.methodId === 'no-auth' ? CUSTOM_LOCAL_AUTH_MARKER : apiKey, discoveryApiKey: apiKey, profileId: selected?.profileId, mode: credential?.type }),
@@ -259,8 +263,10 @@ async function execute(request: WorkerRequest): Promise<void> {
     // Normalization hooks and the manifest merge can bring back kinds this runtime cannot send (e.g. Gemini video input); keep the chat kinds.
     models[i] = { ...normalized, input: chatInput(normalized.input), api: transport?.api ?? normalized.api, baseUrl: transport?.baseUrl ?? normalized.baseUrl };
   }
-  if (request.operation === 'discover' || request.operation === 'stream' && isAstra63(request.modelId ?? '')) recordCodexAstraAccess(connection, live, catalog?.outcomes);
-  models = filterCodexAstra(connection, models);
+  if (request.operation === 'discover') recordCodexAstraAccess(connection, live, catalog?.outcomes);
+  // One user-started check of a gated model: the filter and the gate below see it as confirmed for this request only; the stored row is not touched.
+  const gateRow: StoredConnection = request.probe && request.modelId && isGatedModel(request.modelId) ? { ...connection, modelAccess: { ...connection.modelAccess, [gatedModel(request.modelId)!.id]: { state: 'confirmed', at: new Date().toISOString(), via: 'request' } } } : connection;
+  models = filterCodexAstra(gateRow, models);
   if (request.operation !== 'stream') {
     // Listing success is not proof of inference, and static fallbacks are not account verification.
     if (request.operation === 'discover' && live && models.length) { connection.verification = 'discovered'; connection.verifiedAt = new Date().toISOString(); }
@@ -269,7 +275,7 @@ async function execute(request: WorkerRequest): Promise<void> {
   if (!request.context || !request.modelId) throw new ProviderServiceError('model_request_invalid', 'Model and context are required');
   if (connection.providerId === 'llmman' && connection.methodId === 'no-auth' && /^(?:llmman\.hybrid|llmman\.provider)\//.test(request.modelId)) throw new ProviderServiceError('provider_explicit_hosted_credentials_required', 'Hosted and hybrid llmman routes require an explicit hosted-provider credential connection');
   const modelId = plugin.normalizeModelId?.({ provider: connection.providerId, modelId: request.modelId }) ?? request.modelId;
-  const reason = codexAstraReason(connection, models, modelId);
+  const reason = codexAstraReason(gateRow, models, modelId);
   if (reason) throw new ProviderServiceError('model_unavailable', reason);
   const registry = { getAll: () => models, getAvailable: () => models, find: (p: string, m: string) => models.find(row => row.provider === p && row.id === m), hasConfiguredAuth: () => true };
   const dynamicContext = { config, agentDir, workspaceDir: request.root, provider: connection.providerId, modelId, modelRegistry: registry, providerConfig, authProfileId: selected?.profileId, authProfileMode: authMode as 'api_key' | 'oauth' | 'token' | 'aws-sdk' };
@@ -292,6 +298,9 @@ async function execute(request: WorkerRequest): Promise<void> {
     const prepared = await plugin.prepareRuntimeAuth({ ...hook, model, env: process.env, apiKey, authMode, profileId: selected?.profileId });
     await ask('effect', {});
     assertCurrent(); if (prepared) { apiKey = prepared.apiKey; if (prepared.baseUrl) model = { ...model, baseUrl: prepared.baseUrl }; }
+  }
+  if (gatedSignIn && model.api !== 'openai-chatgpt-responses') {
+    throw new ProviderServiceError('model_access_not_applicable', 'Gated ChatGPT requests require the Codex transport');
   }
   const runtime = createNodeLlmRuntime();
   registerBuiltInApiProviders(runtime.registry);
@@ -326,7 +335,7 @@ async function execute(request: WorkerRequest): Promise<void> {
       await gate.promise;
       if (event.type === 'done') { connection.verification = 'inference_succeeded'; connection.verifiedAt = new Date().toISOString(); }
     }
-    await send({ type: 'result', result: { connection } });
+    await send({ type: 'result', result: { connection, ...(request.probe ? {models:[model]} : {}) } });
   } finally { await runtime.cleanupSessionResources(request.options?.sessionId); }
 }
 

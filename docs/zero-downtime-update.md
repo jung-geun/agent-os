@@ -155,6 +155,8 @@
   - `CREATE TABLE`, `CREATE INDEX`(유일 아님), `ADD COLUMN`(NULL 허용 또는 DEFAULT 있음), 새 테이블에 대한 `CREATE UNIQUE INDEX` 는 expand.
 - 업데이트 때: 새 릴리스에만 있는 마이그레이션 중 하나라도 breaking 이면 → **기존 방식(drain 후 재시작)으로 자동 대체**, 이유 표시.
 - 테스트: 0042 이후 모든 파일에 표식이 있고, 표식과 검사 결과가 일치하는지(`tests/integration/zero-downtime-migrations.test.ts`).
+- 세대가 공존하는 동안 쓰는 조회(특히 위치로 해석하는 결과)는 `SELECT *` 대신 필요한 컬럼을 명시한다.
+  준비된 쿼리를 가진 옛 연결에서 새 연결이 `ADD COLUMN` 을 적용한 뒤에도 기존 조회를 다시 실행해 확인한다.
 - 옛 세대가 모르는 새 컬럼: 옛 코드는 `INSERT` 에 컬럼을 안 넣으므로 NULL/DEFAULT. 새 코드는 NULL 을 견뎌야 한다(규칙으로 문서화, 검토 항목).
 
 ---
