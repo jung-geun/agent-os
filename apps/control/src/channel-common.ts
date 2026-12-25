@@ -1,3 +1,5 @@
+import {channelDeadline} from './channel-deadline.ts';
+import {deliveryDraft,DeliveryMessageMissing,type DeliveryRoute} from './channel-delivery.ts';
 import {safety} from './safety-runtime.ts';
 import {guestSessionKey} from './channel-guest.ts';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -196,32 +198,41 @@ export function slackMrkdwn(markdown:string):string{
  * second per channel). Live views coalesce, so a slow lane only skips intermediate views.
  */
 export class ChatLane {
- #tail:Promise<unknown>=Promise.resolve();
+ #normal:(()=>Promise<void>)[]=[];
+ #final:(()=>Promise<void>)[]=[];
  #last=0;
  #times:number[]=[];
- #pending=0;
- constructor(readonly gapMs:number,readonly signal:AbortSignal,readonly window?:{limit:number;ms:number}|undefined){}
- run<T>(task:()=>Promise<T>):Promise<T>{
-  this.#pending++;
-  const next=this.#tail.then(async()=>{
-   for(;;){
+ #pending=new Set<Promise<unknown>>();
+ #running=false;
+ constructor(readonly gapMs:number,readonly signal:AbortSignal,readonly window?:{limit:number;ms:number}|undefined,readonly deadlineMs=20_000){}
+ run<T>(task:()=>Promise<T>,priority:'normal'|'final'='normal'):Promise<T>{
+  const next=new Promise<T>((resolve,reject)=>{
+   (priority==='final'?this.#final:this.#normal).push(async()=>{
+    try{resolve(await channelDeadline(this.deadlineMs,this.signal,task));}catch(error){reject(error);}
+   });
+  });
+  this.#pending.add(next);
+  const settled=()=>{this.#pending.delete(next);};void next.then(settled,settled);
+  if(!this.#running){this.#running=true;void this.#drain();}
+  return next;
+ }
+ async #drain(){
+  while(this.#final.length||this.#normal.length){
+   if(!this.signal.aborted){
     const now=Date.now();
     this.#times=this.#times.filter(at=>now-at<(this.window?.ms??0));
     const windowWait=this.window&&this.#times.length>=this.window.limit?this.#times[this.#times.length-this.window.limit]!+this.window.ms-now:0;
     const wait=Math.max(this.#last+this.gapMs-now,windowWait);
-    if(wait<=0)break;
-    await delay(wait,undefined,{signal:this.signal});
+    if(wait>0)await delay(wait,undefined,{signal:this.signal}).catch(()=>undefined);
    }
-   this.signal.throwIfAborted();
-   try{return await task();}finally{this.#last=Date.now();if(this.window)this.#times.push(this.#last);}
-  });
-  this.#tail=next.catch(()=>{}).finally(()=>{this.#pending--;});
-  return next;
+   const task=this.#final.shift()??this.#normal.shift()!;
+   await task();this.#last=Date.now();if(this.window&&!this.signal.aborted)this.#times.push(this.#last);
+  }
+  this.#running=false;
  }
- get busy(){return this.#pending>0;}
- /** Requests sent within the window right now (for tests and status). */
+ get busy(){return this.#pending.size>0;}
  get recent(){return this.#times.length;}
- idle(){return this.#tail.then(()=>undefined);}
+ async idle(){await Promise.allSettled([...this.#pending]);}
 }
 
 /** A message that follows the newest view (Markdown): views that arrive while one is on its way replace each other. */
@@ -231,7 +242,7 @@ export class LiveView {
  #shown='';
  #desired='';
  #scheduled=false;
- constructor(readonly io:{send(markdown:string):Promise<string>;edit(id:string,markdown:string):Promise<void>},readonly lane:ChatLane,readonly limit:number,readonly report:(message:string)=>void){}
+ constructor(readonly io:{send(markdown:string):Promise<string>;edit(id:string,markdown:string):Promise<void>;posted?:(id:string)=>void},readonly lane:ChatLane,readonly limit:number,readonly report:(message:string)=>void){}
  set(markdown:string){
   this.#desired=clipFenced(boxTables(markdown).trim()||'…',this.limit);
   if(this.#scheduled)return;
@@ -240,7 +251,7 @@ export class LiveView {
    this.#scheduled=false;
    const content=this.#desired;
    if(content===this.#shown||this.failed)return;
-   if(this.id===null)this.id=await this.io.send(content);
+   if(this.id===null){this.id=await this.io.send(content);this.io.posted?.(this.id);}
    else await this.io.edit(this.id,content);
    this.#shown=content;
   }).catch(error=>{
@@ -382,10 +393,11 @@ export const finalReactionState:Record<NativeRunState,ReactionState>={queued:'qu
 export interface PendingChatAsk {requesterId?:string|undefined;token:string;target:ChatTarget;runId:string;question:NativeQuestion;messageId:string|null;selected:number[];
  /** Asked while the run goes on (ask_user, waiting in its call or with wait:false): answered by its buttons only, never closed by a newer question. */live?:boolean|undefined;
  /** The open question it shows (native-async.ts): when that closes without an answer (its run ended), so does the card. */askId?:string|undefined;
- /** The message asking for a typed answer (Telegram ForceReply), whose reply is the answer. */promptId?:string|undefined}
+ /** The message asking for a typed answer (Telegram ForceReply), whose reply is the answer. */promptId?:string|undefined;
+ /** A file posted under the card with the whole call (Telegram). */fileId?:string|undefined}
 
 /** What a channel does on its platform; everything here takes Markdown and converts it itself. */
-export interface ChatSendOptions {replyTo?:string|undefined;retry?:string|undefined;silent?:boolean;mentionUserId?:string|undefined}
+export interface ChatSendOptions {replyTo?:string|undefined;retry?:string|undefined;silent?:boolean;mentionUserId?:string|undefined;signal?:AbortSignal}
 
 export interface ChatTransport {
  readonly platform:Exclude<NativeChatPlatform,'discord'>;
@@ -396,7 +408,7 @@ export interface ChatTransport {
  lane(chatId:string):ChatLane;
  /** `retry`: the owner message a "🔁 다시 시도" button under this message handles again (chat-retry.ts). */
  send(target:ChatTarget,markdown:string,options?:ChatSendOptions):Promise<string>;
- edit(target:ChatTarget,messageId:string,markdown:string):Promise<void>;
+ edit(target:ChatTarget,messageId:string,markdown:string,options?:Pick<ChatSendOptions,'retry'|'signal'>):Promise<void>;
  /** Deletes a message the bot sent; without it (or when it fails) a moved live view is cut down to a pointer instead. */
  remove?(target:ChatTarget,messageId:string):Promise<void>;
  /** Puts the state reaction on an owner message (replacing the previous one); never throws. */
@@ -407,6 +419,7 @@ export interface ChatTransport {
  readonly typingEveryMs?:number;
  /** Posts the question with its buttons; returns its message id. */
  postAsk(ask:PendingChatAsk):Promise<string>;
+ publishAsk(ask:PendingChatAsk,signal:AbortSignal):Promise<void>;
  /** Shows the question as answered (`answer`), closed (`note`) or, with neither, with its current ticks. */
  updateAsk(ask:PendingChatAsk,change:{answer?:string;note?:string}):Promise<void>;
  redact(text:string):string;
@@ -469,13 +482,13 @@ export class ChatCore {
  async idle(timeoutMs=30_000){for(let waited=0;this.active>0&&waited<timeoutMs;waited+=200)await delay(200,undefined,{ref:false});}
 
  /** Sends Markdown as one or more messages in the chat's lane; the first replies to `replyTo` (and carries the retry button for `retry`). */
- async reply(target:ChatTarget,markdown:string,replyTo?:string,retry?:string,guest=false,silent=false,mentionUserId?:string){
+ async reply(target:ChatTarget,markdown:string,replyTo?:string,retry?:string,guest=false,silent=false,mentionUserId?:string,priority:'normal'|'final'='normal'){
   const t=this.transport;
   let first=true,id='';
   // Masked before it is split, so a secret never straddles two messages; a guest's answer also loses secret shapes and paths.
   const masked=guest?safety.guestRedact(t.redact(markdown)):t.redact(markdown);
   for(const chunk of chunkMarkdown(masked,t.limits.message)){
-   const sent=await t.lane(target.chatId).run(()=>t.send(target,chunk,{replyTo:first?replyTo:undefined,silent:silent||!first,mentionUserId:first?mentionUserId:undefined,...first&&retry?{retry}:{}}));
+   const sent=await t.lane(target.chatId).run(()=>t.send(target,chunk,{replyTo:first?replyTo:undefined,silent:silent||!first,mentionUserId:first?mentionUserId:undefined,...first&&retry?{retry}:{}}),priority);
    if(first)id=sent;
    first=false;
   }
@@ -652,6 +665,57 @@ export class ChatCore {
   if(item.follow&&(item.mode??'queued')==='queued')await this.follow(target,item.runId,'',item.notifyFinal);
  }
 
+ /** The persistent final delivery runs even when there is no live subscriber. */
+ async durable(target:ChatTarget,runId:string,replyTo?:string,notifyFinal=false,retry?:string,ref=target.ref,deliverySignal?:AbortSignal){
+  const t=this.transport,delivery=this.agent.delivery;
+  if(!delivery)return;
+  const signal=deliverySignal??t.signal(),route:DeliveryRoute={platform:t.platform,runId,ref};
+  return delivery.attempt(route,signal,{
+   plan:async result=>{
+    const query=result.ask&&result.ask.audience!=='everyone'?'질문이 있습니다. 웹 대화에서 확인하세요.':result.question??result.ask?.question;
+    const ask=result.state==='succeeded'&&result.ask?.audience!=='private'&&!ref.includes('#guest:')?result.ask:null;
+    const text=result.state==='succeeded'?[result.finalText?.trim(),ask?null:query].filter(Boolean).join('\n\n')||(ask?'':'에이전트가 답변을 남기지 않았습니다.'):failure(result.state,result.errorMessage,value=>t.redact(value));
+    const safe=ref.includes('#guest:')?safety.guestRedact(t.redact(text)):t.redact(text);
+    const chunks=safe.trim()?chunkMarkdown(safe,t.limits.message).map(text=>({text})):[];
+    return [...chunks,...ask?[{text:clip(t.redact(query??ask.question),t.limits.message),ask}]:[]].map((chunk,slot)=>({...chunk,...!slot&&replyTo?{replyTo}:{},...!slot&&retry?{retry}:{},silent:slot>0||!replyTo&&!notifyFinal}));
+   },
+   reserve:(chunk,_slot,task)=>t.lane(target.chatId).run(()=>{task.throwIfAborted();return t.send(target,deliveryDraft,{replyTo:chunk.replyTo,signal:task,...chunk.silent?{silent:true}:{}});},'final'),
+   publish:(id,chunk,task)=>t.lane(target.chatId).run(async()=>{
+    task.throwIfAborted();
+    if(chunk.ask){
+     try{
+      const question=singleAnswerQuestion(chunk.ask),token=runId.replaceAll('-','').slice(0,16);
+      const ask=await channelDeadline(6_000,task,async signal=>{
+       const requesterId=question.audience==='everyone'||chunk.ask?.kind==='poll'||chunk.ask?.kind==='survey'?undefined:this.#requesters.get(runId)??await this.agent.requesterOf?.(runId).then(who=>who.requester?.kind===t.platform?who.requester.userId:undefined).catch(()=>undefined);
+       if(question.audience==='requester'&&!requesterId)throw new Error('Question requester unavailable');
+       const ask:PendingChatAsk=this.#asks.get(token)??{requesterId,token,target,runId,question,messageId:id,selected:[]};
+       signal.throwIfAborted();
+       await t.publishAsk(ask,signal);
+       return ask;
+      });
+      const earlier=this.#askByRef.get(target.ref);
+      if(earlier&&earlier!==token)this.#expire(earlier,'새 질문이 아래에 있습니다.');
+      this.#rememberAsk(ask);
+      return;
+     }catch(error){if(error instanceof DeliveryMessageMissing)throw error;task.throwIfAborted();}
+    }
+    await t.edit(target,id,chunk.text,{retry:chunk.retry,signal:task});
+   },'final'),
+   close:(liveId,answerId,_guild,task)=>t.lane(target.chatId).run(()=>{
+    task.throwIfAborted();
+    const url=t.platform==='slack'?`https://app.slack.com/archives/${target.chatId}/p${answerId.replace('.','')}`:target.chatId.startsWith('-100')?`https://t.me/c/${target.chatId.slice(4)}/${answerId}`:null;
+    return t.edit(target,liveId,url?`작업 종료 · [답변 보기](${url})`:'작업 종료 · 답변은 아래에 있습니다.',{signal:task});
+   },'final'),
+  });
+ }
+ deliveryReady(targetOf:(ref:string)=>ChatTarget|null,ready:()=>boolean){
+  const t=this.transport;
+  return this.agent.delivery?.wake(t.platform,t.signal(),ready,async (route,signal)=>{
+   const target=targetOf(route.ref.split('#')[0]!);
+   if(target)await this.durable(target,route.runId,undefined,false,undefined,route.ref,signal);
+  });
+ }
+
  /** The final answer (or failure) as new messages replying to the newest owner message, then the question with its buttons. */
  async #answer(target:ChatTarget,runId:string,messageId:string,result:NativeCompletion,notice='',shown:string|null=null,notifyFinal=false){
   const t=this.transport;
@@ -667,7 +731,9 @@ export class ChatCore {
   this.#retryable.delete(runId);
   if(owner&&result.state==='failed')void this.options.failures?.record({chatId:target.chatId,threadId:target.threadId,messageId:owner.messageId,userId:owner.userId,reason:answer});
   else if(owner&&result.state==='succeeded')void this.options.failures?.resolve(target.chatId,owner.messageId);
-  const answerId=text.trim()?await this.reply(target,text,replyTo,owner&&result.state==='failed'?owner.messageId:undefined,this.#guestRuns.has(runId),!replyTo&&!notifyFinal):null;
+  const durable=await this.durable(target,runId,replyTo,notifyFinal,owner&&result.state==='failed'?owner.messageId:undefined,this.#guestRuns.has(runId)&&this.#requesters.get(runId)?guestSessionKey(target.ref,this.#requesters.get(runId)!):target.ref);
+  if(durable?.tracked)return durable.id;
+  const answerId=text.trim()?await this.reply(target,text,replyTo,owner&&result.state==='failed'?owner.messageId:undefined,this.#guestRuns.has(runId),!replyTo&&!notifyFinal,undefined,'final'):null;
   if(asked)await this.postAsk(target,runId,asked,result.question??asked.question);
   return answerId;
  }
@@ -676,6 +742,7 @@ export class ChatCore {
  async #live(target:ChatTarget,runId:string,messageId:string,notice:string,typing:AbortController,notifyFinal=false){
   const t=this.transport,signal=t.signal(),lane=t.lane(target.chatId);
   this.#followed.add(runId);
+  try{
   if(messageId)this.#latest.set(runId,messageId);
   const main=new RunFold(runId,'main');
   main.notice=notice;
@@ -686,7 +753,7 @@ export class ChatCore {
   const report=(message:string)=>{if(!signal.aborted)t.report(t.redact(message));};
   const shield=(markdown:string)=>this.#guestRuns.has(runId)?safety.guestRedact(t.redact(markdown)):markdown;
   const io={send:(markdown:string)=>t.send(target,shield(markdown),{silent:true}),edit:(id:string,markdown:string)=>t.edit(target,id,shield(markdown))};
-  let view=new LiveView(io,lane,t.limits.live,report);
+  let view=new LiveView({...io,posted:id=>{void this.agent.delivery?.view(runId,target.ref,id).catch(()=>{});}},lane,t.limits.live,report);
   const childTitle=(id:string)=>children.get(id)?.title;
   let drawn=0;
   const refresh=()=>{if(!main.terminal){drawn=Date.now();statusSource.warm(target.ref);view.set(renderLive(main,links(),{childTitle,context:statusSource.context()}));}};
@@ -704,12 +771,13 @@ export class ChatCore {
     for(const steer of interim.steers)if(steer)this.#answerSteer(target,runId,steer);
     if(main.terminal)return;
     const old=view;
-    view=new LiveView(io,lane,t.limits.live,report);
+    view=new LiveView({...io,posted:id=>{void this.agent.delivery?.view(runId,target.ref,id).catch(()=>{});}},lane,t.limits.live,report);
     refresh();
     await view.flush();
     if(old.id===null||old.failed)return;
     const removed=t.remove?await t.remove(target,old.id).then(()=>true,()=>false):false;
-    if(!removed){old.set('-# ↪ 진행 상황은 아래에서 이어집니다');await old.flush();}
+    if(removed)void this.agent.delivery?.removedView(runId,target.ref,old.id).catch(()=>{});
+    else if(!main.terminal){old.set('-# ↪ 진행 상황은 아래에서 이어집니다');await old.flush();}
    }).catch(()=>{report('중간 답변을 보내지 못했습니다.');});
   };
   const batcher=new InterimBatcher(postInterim);
@@ -744,23 +812,28 @@ export class ChatCore {
    if(event.type==='run.started'||event.type==='run.finished')refresh();
   };
   refresh();
-  const unwatch=await this.agent.watch!(runId,listener);
+  let unwatch=()=>{};
+  const stopWatching=(stop:()=>void)=>{try{stop();}catch{report('진행 구독을 끝내지 못했습니다.');}};
+  const watching=Promise.resolve().then(()=>this.agent.watch!(runId,event=>{
+   if(!signal.aborted)try{listener(event);}catch{report('진행 이벤트를 표시하지 못했습니다.');}
+  }));
+  try{unwatch=await channelDeadline(4_000,signal,()=>watching);}catch{void watching.then(stopWatching,()=>{});}
   const tick=this.options.liveTickMs??10_000;
-  const ticker=setInterval(()=>{if(Date.now()-drawn>=tick-50)refresh();},tick);
+  const ticker=setInterval(()=>{try{if(Date.now()-drawn>=tick-50)refresh();}catch{report('진행 상황을 갱신하지 못했습니다.');}},tick);
   ticker.unref?.();
   let result:NativeCompletion;
-  try{result=await this.agent.completion(runId,signal);batcher.flush();await interimWork;}
-  finally{batcher.flush();clearInterval(ticker);unwatch();}
+  try{result=await this.agent.completion(runId,signal);batcher.flush();await channelDeadline(4_000,signal,()=>interimWork).catch(()=>undefined);}
+  finally{batcher.flush();clearInterval(ticker);stopWatching(unwatch);}
   typing.abort();
   if(!main.terminal||main.state!==result.state){main.state=result.state;main.tools.clear();main.pending='';}
   try{
-   await view.flush();
+   if(view.id)void this.agent.delivery?.view(runId,target.ref,view.id).catch(()=>{});
    const asked=result.state==='succeeded'&&!!result.ask;
    let answerId:string|null=null;
    try{answerId=await this.#answer(target,runId,messageId,result,'',shown,notifyFinal);}
    catch(error){if(signal.aborted)throw error;report('답변을 보내지 못했습니다.');}
    this.#runReaction(runId,finalReactionState[result.state]);
-   if(view.id!==null){
+   if(view.id!==null&&!(await this.agent.delivery?.tracked(runId))){
     const done=main.todos.filter(todo=>todo.status==='completed').length;
     // Nothing new was sent because the answer is the intermediate reply above: the status points up at it.
     const above=answerId===null&&result.state==='succeeded'&&!!shown&&result.finalText?.trim()===shown;
@@ -769,8 +842,10 @@ export class ChatCore {
     await view.flush();
    }
   }finally{
-   this.#followed.delete(runId);this.#latest.delete(runId);
    this.#runReaction(runId,finalReactionState[result.state]);
+  }
+  }finally{
+   this.#followed.delete(runId);this.#latest.delete(runId);
    this.#runs.delete(runId);
   }
  }
@@ -805,6 +880,13 @@ export class ChatCore {
  // --- Questions (ask_user) ---
 
  /** Posts a question with its buttons; when that fails, as numbered text. Closes the question waiting in the same conversation. */
+ /** An answered card shows the answer and then leaves the chat (AgentOS keeps the record); one the platform keeps stays without buttons. */
+ async #settleAsk(ask:PendingChatAsk,change:{answer:string}){
+  await this.transport.lane(ask.target.chatId).run(async()=>{
+   await this.transport.updateAsk(ask,change).catch(()=>undefined);
+   for(const id of [ask.messageId,ask.promptId,ask.fileId])if(id)await this.transport.remove?.(ask.target,id).catch(()=>undefined);
+  }).catch(()=>undefined);
+ }
  /** Cards whose question closed with its run (closeAsk): a late click is told the work is over. */
  #ended=new Map<string,string>();
  #unclosed:(()=>void)|undefined;
@@ -822,7 +904,7 @@ export class ChatCore {
    if(this.#ended.size>200)this.#ended.delete(this.#ended.keys().next().value!);
    // Answered by a typed message (native-chat-answer.ts): the card says so, with what was said.
    const shown=via==='chat'?chatAnswerShown(clip(oneLine(answer),200))+' · '+by:by+': '+clip(oneLine(answer),200);
-   if(ask.messageId)void this.transport.lane(ask.target.chatId).run(()=>this.transport.updateAsk(ask,{answer:ask.live?shown+' · '+answeredCardTail(ask.question,answer):shown})).catch(()=>undefined);
+   if(ask.messageId)void this.#settleAsk(ask,{answer:ask.live?shown+' · '+answeredCardTail(ask.question,answer):shown});
   }
  }
  /** The question `askId` closed without an answer (its run ended or timed out): its card loses its buttons and shows `note`. */
@@ -846,13 +928,16 @@ export class ChatCore {
   const ask:PendingChatAsk={requesterId,token:newAskToken(),target,runId,question,messageId:null,selected:[],...live?{live:true}:{},...askId?{askId}:{}};
   try{
    ask.messageId=await t.lane(target.chatId).run(()=>t.postAsk(ask));
-   this.#asks.set(ask.token,ask);if(!live)this.#askByRef.set(target.ref,ask.token);
-   if(this.#asks.size>200){const oldest=this.#asks.keys().next().value!;const item=this.#asks.get(oldest)!;this.#asks.delete(oldest);if(this.#askByRef.get(item.target.ref)===oldest)this.#askByRef.delete(item.target.ref);}
+   this.#rememberAsk(ask);
   }catch{
    if(t.signal().aborted)return;
    t.report('선택지 버튼을 올리지 못해 질문을 글로 보냅니다.');
    await this.reply(target,fallback,undefined,undefined,false,!requesterId,requesterId).catch(()=>undefined);
   }
+ }
+ #rememberAsk(ask:PendingChatAsk){
+  this.#asks.set(ask.token,ask);if(!ask.live)this.#askByRef.set(ask.target.ref,ask.token);
+  if(this.#asks.size>200){const oldest=this.#asks.keys().next().value!;const item=this.#asks.get(oldest)!;this.#asks.delete(oldest);if(this.#askByRef.get(item.target.ref)===oldest)this.#askByRef.delete(item.target.ref);}
  }
  ask(token:string){return this.#asks.get(token);}
  /** The question whose typed-answer prompt is `messageId` (Telegram ForceReply). */
@@ -893,7 +978,7 @@ export class ChatCore {
   this.#asks.delete(token);
   if(this.#askByRef.get(ask.target.ref)===token)this.#askByRef.delete(ask.target.ref);
   const shown=[...chosen,...other?[other]:[]].map(item=>clip(oneLine(item),200)).join(', ');
-  void this.transport.lane(chatId).run(()=>this.transport.updateAsk(ask,{answer:ask.live?shown+' · '+answeredCardTail(ask.question,chosen[0]??other):shown})).catch(()=>undefined);
+  void this.#settleAsk(ask,{answer:ask.live?shown+' · '+answeredCardTail(ask.question,chosen[0]??other):shown});
   if(!this.admit(()=>this.deliver({target:ask.target,messageId:ask.messageId??'',userId:user.id,userName:user.name,text:answerText(ask.question,chosen,other),key})))
    void this.reply(ask.target,ChatCore.busyText).catch(()=>undefined);
   return {answered:shown};

@@ -1,7 +1,7 @@
 import type {Database} from '@agent-os/db';
 import type {NativeBackgroundCounts,NativeBackgroundItem,NativeSessionBackground} from '@agent-os/contracts/native-agent';
 import type {TerminalWork} from './agent-terminals.ts';
-import type {BackgroundJob} from './native-async.ts';
+import {jobMarks,type BackgroundJob} from './native-async.ts';
 import {redactSecretText} from './secret-patterns.ts';
 
 /*
@@ -59,7 +59,7 @@ export async function sessionBackground(source:BackgroundSource,id:string):Promi
   ...own.map(({work})=>({kind:'terminal' as const,id:'terminal:'+work.address,label:work.label,startedAt:work.startedAt,sessionId:null,address:work.address,attach:work.attach})),
   ...agents.map(row=>({kind:'agent' as const,id:'agent:'+String(row.id),label:line(row.title)||'하위 에이전트',startedAt:at(row.started),sessionId:String(row.id),address:null,attach:null})),
   ...graphs.map(row=>({kind:'job' as const,id:'graph:'+String(row.id),label:'작업 그래프 '+line(row.title,90)+' · '+Number(row.done)+'/'+Number(row.nodes),startedAt:at(row.created_at),sessionId:null,address:null,attach:null})),
-  ...jobs.map(({job,parentRunId})=>({kind:'job' as const,id:'job:'+parentRunId+':'+job.id,label:line(job.label)||job.tool,startedAt:new Date(job.startedAt).toISOString(),sessionId:null,address:null,attach:null})),
+  ...jobs.map(({job,parentRunId})=>({kind:'job' as const,id:'job:'+parentRunId+':'+job.id,label:(line(job.label)||job.tool)+jobMarks(job),startedAt:new Date(job.startedAt).toISOString(),sessionId:null,address:null,attach:null})),
  ];
  return {jobs:jobs.length+graphs.length,agents:agents.length,terminals:own.length,items:items.slice(0,itemLimit)};
 }

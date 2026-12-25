@@ -1,7 +1,7 @@
 import {randomBytes} from 'node:crypto';
 import {AppError} from '@agent-os/contracts';
 import type {RemoteVmImageChoice,RemoteVmNetworkChoice,RemoteVmSizeChoice,RemoteVmState} from '@agent-os/contracts/remote-vm';
-import {checkedBaseUrl,cleanCloudText,cloudRequest,guessLoginUser,ipOrNull,joinUrl,parseJson,sshCidrsOf,tagValue,type CloudCreateSpec,type CloudCreated,type CloudDriver,type CloudFloatingAttached,type CloudFloatingDetached,type CloudRemoveReport,type CloudVm,type Fetcher} from './remote-vm-common.ts';
+import {checkedBaseUrl,cleanCloudText,cloudRequest,guessLoginUser,ipOrNull,joinUrl,responseJson,sshCidrsOf,tagValue,type CloudCreateSpec,type CloudCreated,type CloudDriver,type CloudFloatingAttached,type CloudFloatingDetached,type CloudRemoveReport,type CloudVm,type Fetcher} from './remote-vm-common.ts';
 
 /*
  * OpenStack: Keystone v3 token + service catalog, then Nova (compute), Glance (image) and Neutron (network) REST APIs.
@@ -53,7 +53,7 @@ export class OpenStackDriver implements CloudDriver{
   if(this.session&&this.session.expires-60_000>this.now())return this.session;
   const url=joinUrl(keystoneV3(this.config.authUrl),'auth/tokens');
   const response=await cloudRequest(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(this.authBody())},{fetch:this.options.fetch});
-  const body=parseJson(response.text) as {token?:{expires_at?:string;catalog?:CatalogEntry[];project?:{id?:string}};error?:{message?:string}};
+  const body=responseJson(response,url,'OpenStack 인증(Keystone)',this.secrets) as {token?:{expires_at?:string;catalog?:CatalogEntry[];project?:{id?:string}};error?:{message?:string}};
   const token=response.headers.get('x-subject-token');
   if(response.status>=400||!token)throw new AppError('remote_vm_auth_failed','OpenStack 인증 실패 ('+response.status+')'+(body.error?.message?': '+cleanCloudText(body.error.message,this.secrets):''),401);
   const expires=Date.parse(body.token?.expires_at??'');
@@ -72,8 +72,8 @@ export class OpenStackDriver implements CloudDriver{
   if(type==='image'&&!/\/v2(\.\d+)?$/.test(base))base+='/v2';
   if(type==='network'&&!/\/v2\.0$/.test(base))base+='/v2.0';
   const session=await this.auth();
-  const response=await cloudRequest(joinUrl(base,path),{method,headers:{'x-auth-token':session.token,accept:'application/json',...body===undefined?{}:{'content-type':'application/json'}},...body===undefined?{}:{body:JSON.stringify(body)}},{fetch:this.options.fetch});
-  const value=parseJson(response.text) as Record<string,unknown>;
+  const url=joinUrl(base,path),response=await cloudRequest(url,{method,headers:{'x-auth-token':session.token,accept:'application/json',...body===undefined?{}:{'content-type':'application/json'}},...body===undefined?{}:{body:JSON.stringify(body)}},{fetch:this.options.fetch});
+  const value=responseJson(response,url,'OpenStack '+type,this.secrets) as Record<string,unknown>;
   if(response.status>=400){
    if(response.status===401)this.session=null;
    const first=Object.values(value)[0] as {message?:string}|undefined,message=cleanCloudText(String(first?.message??(value as {NeutronError?:{message?:string}}).NeutronError?.message??''),this.secrets);

@@ -1,0 +1,7 @@
+.chat-reply-meta{min-width:0;max-width:100%;margin:.45rem 0;font-size:.83rem;overflow-wrap:anywhere;color:inherit}
+.chat-reply-meta summary{cursor:pointer;line-height:1.5;padding:.22rem .35rem}
+.chat-reply-meta summary:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.chat-reply-meta[data-change=true]{border-block-start:1px solid color-mix(in srgb,currentColor 32%,transparent);padding-block-start:.3rem}
+.chat-external-reply{border-inline-start:2px solid color-mix(in srgb,currentColor 45%,transparent);padding-inline:.4rem}
+.chat-external-reply p{white-space:pre-wrap;margin:.4rem .35rem}
+.chat-reply-meta ul{margin:.3rem 0;padding-inline-start:1.5rem}

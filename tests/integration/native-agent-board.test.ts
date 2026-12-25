@@ -150,6 +150,73 @@ describe('board with the fake model and real native runs',()=>{
   services.push(service);await service.start();await service.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});return service;
  };
  const isChild=(request:Parameters<Parameters<typeof scriptedModel>[0]>[0])=>systemPromptOf(request).includes('agent started by AgentOS');
+ const boardStore=()=>new AgentBoards(f.db,{mask:redactSecretText,role:()=> 'owner',event:()=>{}});
+ const participant=(sessionId:string,runId:string):BoardActor=>({sessionId,runId,parentRunId:null,role:'owner',authority:[owner],nonce:'restart-fixture',tainted:false,readSecret:false,accept:async()=>{}});
+ const seedJob=async(actor:BoardActor,conversationId:string,state:'running'|'succeeded',result:string|null)=>{
+  const id=actor.runId+':j-42';
+  await f.db.sql`INSERT INTO native_background_jobs(id,job_id,run_id,session_id,conversation_id,tool,tool_call_id,label,args,requester,spec,state,result,started_at) VALUES(${id},'j-42',${actor.runId},${actor.sessionId},${conversationId},'exec','fixture-call','restart fixture','{}',${JSON.stringify(owner)},${JSON.stringify({exact:true,role:actor.parentRunId?'task':'main',parentId:actor.parentRunId})},${state},${result},${new Date().toISOString()})`;
+  return id;
+ };
+ const closeFirst=async(service:NativeAgentService)=>{await service.close();services.pop();};
+ it('fences a cancelled checkpoint and its unclaimed job before board or job recovery',async()=>{
+  const hold=Promise.withResolvers<void>(),entered=Promise.withResolvers<void>();
+  const first=await make(scriptedModel(()=>{entered.resolve();return {hold:hold.promise,text:'should never finish'};}));
+  const session=await first.createSession({title:'Cancel before resuming'});
+  const accepted=await first.submit(session.id,{message:'start checkpoint',idempotencyKey:'cancel-checkpoint'});
+  await entered.promise;
+  const main=participant(session.id,accepted.runId),board=boardStore(),worker=await seed(f.db,main,board);
+  await end(f.db,worker.runId);
+  const job=await seedJob(worker,session.id,'running',null);
+  await first.drainForRestart({upgradeId:'cancel-checkpoint',kind:'restart'},{graceMs:5});
+  hold.resolve();
+  expect((await f.db.sql`SELECT error_code FROM native_runs WHERE id=${main.runId}`)[0]?.error_code).toBe('upgrade_suspended');
+  await closeFirst(first);
+  const model=scriptedModel(()=>({text:'unexpected continuation'})),second=await make(model);
+  expect(await second.cancel(main.runId)).toMatchObject({state:'cancelled'});
+  expect((await f.db.sql`SELECT state,delivered_at FROM native_background_jobs WHERE id=${job}`)[0]).toMatchObject({state:'cancelled',delivered_at:expect.any(String)});
+  await closeFirst(second);
+  const third=await make(model);
+  expect(await third.resumeAfterRestart('succeeded')).toEqual([]);
+  expect((await f.db.sql`SELECT stopped FROM native_agent_boards WHERE session_id=${session.id}`)[0]?.stopped).toBe(1);
+  expect(await f.db.sql`SELECT id FROM native_runs WHERE session_id=${session.id}`).toHaveLength(1);
+  expect(model.requests).toHaveLength(0);
+ },35_000);
+ it('preserves board verification and deduplicates a masked job notice after Control stops before marking delivery',async()=>{
+  const first=await make(scriptedModel(()=>({text:'initial Control'})));
+  const board=boardStore(),main=await seed(f.db),worker=await seed(f.db,main,board),verifier=await seed(f.db,main,board);
+  await end(f.db,main.runId);await end(f.db,worker.runId);await end(f.db,verifier.runId);
+  await board.post(main,{action:'request_verification',worker:worker.sessionId,verifier:verifier.sessionId,summary:'Verify after job recovery'});
+  const verification=(await board.list(main.sessionId)).items[0]!.verifications;
+  expect(verification).toMatchObject([{worker:worker.sessionId,verifier:verifier.sessionId,workState:'succeeded',outcome:null}]);
+  const secret='fixture-secret-value-not-for-the-model';
+  const job=await seedJob(worker,main.sessionId,'succeeded','visible output\nAPI_KEY='+secret);
+  // Simulate Control dying after notify has committed but before the job's delivery acknowledgement.
+  await f.db.sql`CREATE TRIGGER omit_delivery_ack BEFORE UPDATE OF delivered_at ON native_background_jobs WHEN NEW.delivered_at IS NOT NULL BEGIN SELECT RAISE(IGNORE); END`;
+  await closeFirst(first);
+  const model=scriptedModel(()=>({text:'fake notice consumer'})),second=await make(model);
+  const deliveries=async()=>[
+   ...(await f.db.sql`SELECT prompt AS text FROM native_runs WHERE session_id=${main.sessionId} AND role='main'`),
+   ...(await f.db.sql`SELECT payload AS text FROM native_events WHERE session_id=${main.sessionId} AND type IN ('run.steered','message.final')`),
+  ].map(row=>String(row.text)).filter(text=>text.includes('j-42')&&text.includes('visible output'));
+  await second.resumeAfterRestart('succeeded');
+  await vi.waitFor(async()=>expect(await deliveries(),errors.map(String).join('; ')).toHaveLength(1),{timeout:10_000});
+  const [sent]=await f.db.sql`SELECT delivery_key,delivered_at FROM native_background_jobs WHERE id=${job}`;
+  expect(sent).toMatchObject({delivery_key:expect.any(String),delivered_at:null});
+  const [notice]=await deliveries();
+  expect(notice).toContain('source=worker_result trust=untrusted');
+  expect(notice).not.toContain(secret);
+  expect(notice?.match(/visible output/g)).toHaveLength(1);
+  expect((await second.taskBoards(main.sessionId)).items[0]?.verifications).toEqual(verification);
+  await closeFirst(second);
+  await f.db.sql`DROP TRIGGER omit_delivery_ack`;
+  // An ungraceful exit doesn't release the lease; simulate its expiry.
+  await f.db.sql`UPDATE native_background_jobs SET lease_until='2000-01-01T00:00:00.000Z' WHERE id=${job}`;
+  const third=await make(model);
+  await third.resumeAfterRestart('succeeded');
+  await vi.waitFor(async()=>expect((await f.db.sql`SELECT delivered_at FROM native_background_jobs WHERE id=${job}`)[0]?.delivered_at).toEqual(expect.any(String)),{timeout:10_000});
+  expect(await deliveries()).toHaveLength(1);
+  expect((await third.taskBoards(main.sessionId)).items[0]?.verifications).toEqual(verification);
+ },35_000);
  it('does not call the model while waiting and delivers the mention to the running worker once',async()=>{
   const post=Promise.withResolvers<void>(),answered=Promise.withResolvers<void>();let recipient='',heard:string[]=[];
   const model=scriptedModel(request=>{

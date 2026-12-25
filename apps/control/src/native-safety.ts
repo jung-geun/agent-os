@@ -26,7 +26,7 @@ import {pathInside as inside} from './path-inside.ts';
  * a secret path read still counts for the exfiltration rule (TaintTracker.readSecret).
  */
 /** `artifact_quote`: a message that carries an artifact's text (contracts/studio.ts quotesStudioContent). */
-const externalSources=new Set(['web_fetch','web_search','browser','chat_history','remote_agent','artifact_read','artifact_quote','neon_plan','board']);
+const externalSources=new Set(['web_fetch','web_search','browser','chat_history','remote_agent','artifact_read','artifact_quote','neon_plan','a2a_send','board']);
 export function taintsRun(tool:string):boolean{
  if(externalSources.has(tool))return true;
  if(tool==='parent_run')return true;
@@ -65,6 +65,7 @@ export function taintRiskOf(tool:string,args:unknown,context:{root:string;readSe
  // OpenClaw parity tools (native-tools-openclaw/): a patch writes files, a snippet runs code, a message or another conversation's run goes out.
  if(tool==='apply_patch')return {risk:'write',summary:short((typeof input.input==='string'?input.input:'').split('\n').filter(line=>/^\*\*\* (Add|Update|Delete) File: |^\+\+\+ /.test(line)).join(', ')),outsideWorkspace:false};
  if(tool==='code_execution')return {risk:'exec',summary:short(String(input.language??'')+': '+String(input.code??''))};
+ if(tool==='a2a_send')return {risk:'network',summary:'외부 A2A 에이전트에 메시지 보내기'};
  if(tool==='message')return {risk:'network',summary:short(String(input.target??'')+': '+String(input.text??''))};
  if(tool==='sessions_send')return {risk:'admin',summary:short(String(input.sessionId??input.newTitle??'')+': '+String(input.message??''))};
  // Words the agent chose, to a provider of the owner's own: sending only counts after a secret path was read.

@@ -256,8 +256,10 @@ ol.chat-source-results>li::before{content:counter(result);padding-top:5px;color:
 /* narrower windows: the side panel column narrows, under 900px (data-narrow, measured by the chat) it covers the conversation, then the thread list becomes a drawer */
 @container app-window (max-width:1099px){
  .agent-chat[data-side="open"]:not([data-narrow]){grid-template-columns:272px minmax(0,1fr) 296px}
+ .agent-chat[data-side="open"]:not([data-narrow]):has(>.chat-panel-side[data-view="browser"]){grid-template-columns:272px minmax(0,1fr) 320px}
 }
 .agent-chat[data-narrow] .chat-panel-side{position:absolute;top:0;right:0;bottom:0;z-index:6;width:min(380px,100%);box-sizing:border-box;box-shadow:-8px 0 24px #0002}
+.agent-chat[data-narrow] .chat-panel-side[data-view="browser"]{width:min(320px,100%)}
 @container app-window (max-width:759px){
  .agent-chat,.agent-chat[data-side="open"]:not([data-narrow]){grid-template-columns:minmax(0,1fr)}
  .chat-sidebar{position:absolute;top:0;bottom:0;left:0;z-index:7;width:min(300px,86%);transform:translateX(-102%);transition:transform .15s;box-shadow:8px 0 24px #0002}

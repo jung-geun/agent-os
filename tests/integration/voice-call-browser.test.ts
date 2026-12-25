@@ -1,3 +1,5 @@
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {mkdir} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {createServer,type ViteDevServer} from 'vite';
@@ -30,7 +32,7 @@ describe.skipIf(chrome===null)('the composer voice call in a real browser',()=>{
  beforeAll(async()=>{
   browser=chrome!;
   await mkdir(shots,{recursive:true});
-  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:'/tmp/agentos-voice-call-vite',
+  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:join(tmpdir(),'agentos-voice-call-vite'),
    server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});
   await server.listen();base=server.resolvedUrls!.local[0]!.replace(/\/$/,'');
  },120_000);

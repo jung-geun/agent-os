@@ -89,6 +89,7 @@ export interface ConnectionUsage {
   /** The reset passes ("초기화권") the subscription holds, read with the quota (reset-passes.ts); absent when never asked. */
   resetPasses?: import('./reset-passes.ts').ResetPassReading;
 }
+export type ClaudeOAuthIdentity = { accountId: string; organizationId: string };
 export type ConnectionInfo = {
   id: string; providerId: string; label: string; methodId: string;
   status: 'configured' | 'disconnected'; verification: 'unverified' | 'discovered' | 'inference_succeeded';
@@ -97,6 +98,8 @@ export type ConnectionInfo = {
   plan?: ConnectionPlan;
   /** What the provider answered when AgentOS last asked which account a stored token belongs to. */
   account?: ConnectionAccount;
+  /** Internal identity from a Claude browser sign-in, never from imported metadata or a quota reading. */
+  claudeOAuthIdentity?: ClaudeOAuthIdentity;
   /** The kind of SecretRef the stored credential points to (env/file/keychain/op); absent for a literal secret. Never the value. */
   secretRef?: SecretReferenceKind;
   /** What could not be read or was left out of this connection (an unreadable connection file, a model row that does not parse). */

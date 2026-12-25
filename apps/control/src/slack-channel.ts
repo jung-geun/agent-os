@@ -1,3 +1,4 @@
+import {DeliveryMessageMissing} from './channel-delivery.ts';
 import {safety} from './safety-runtime.ts';
 import {readInterimSettings} from './interim-messages.ts';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -141,6 +142,7 @@ export class SlackChannelService implements ChatTransport {
  /** Socket connections opened so far (tests and status). */
  connections=0;
  readonly core:ChatCore;
+ #deliveryWake:(()=>void)|undefined;
  readonly sightings:ChatSightings;
  readonly reactions:StateReactions;
  /** Failed messages (retry button, /retry), messages accepted per channel (catch-up) and the history for chat_history (slack-history.ts). */
@@ -338,6 +340,7 @@ export class SlackChannelService implements ChatTransport {
   this.#state='connecting';
   const connection:Connection={botToken:this.#botToken,appToken:this.#appToken,controller:new AbortController(),botUserId:null,botId:null,teamId:null,teamName:null,redact:redactor([this.#botToken,this.#appToken]),catchUp:true};
   this.#connection=connection;
+  this.#deliveryWake=this.core.deliveryReady(ref=>this.#targetOf(ref),()=>this.#connection===connection&&this.#state==='ready');
   void this.#loop(connection);
  }
  #live(){const connection=this.#connection;if(!connection||this.#closed)throw new Error('Slack에 연결되어 있지 않습니다.');return connection;}
@@ -358,7 +361,7 @@ export class SlackChannelService implements ChatTransport {
    throw new SlackError(code,response.status,'Slack '+method+': '+code);
   }
  }
- async #api(connection:Connection,method:string,params:Record<string,unknown>={},options:{timeoutMs?:number}={}):Promise<Record<string,unknown>>{
+ async #api(connection:Connection,method:string,params:Record<string,unknown>={},options:{timeoutMs?:number;signal?:AbortSignal}={}):Promise<Record<string,unknown>>{
   return (await this.#request(connection.botToken,method,params,{signal:connection.controller.signal,...options})).data;
  }
 
@@ -434,7 +437,7 @@ export class SlackChannelService implements ChatTransport {
     alive=true;
     let envelope:z.infer<typeof Envelope>;
     try{envelope=Envelope.parse(JSON.parse(String(data)));}catch{return;}
-    if(envelope.type==='hello'){this.#state='ready';this.#error=null;onHello();return;}
+    if(envelope.type==='hello'){this.#state='ready';this.#error=null;this.#deliveryWake?.();onHello();return;}
     if(envelope.type==='disconnect'){finish(envelope.reason==='link_disabled'?'disabled':'refresh');return;}
     if(!envelope.envelope_id)return;
     // Acknowledged first (Slack waits three seconds), then handled.
@@ -717,16 +720,18 @@ export class SlackChannelService implements ChatTransport {
   }
   return {...body,unfurl_links:false,unfurl_media:false,link_names:false};
  }
+ #retryButton(id?:string){
+  return id&&tsPattern.test(id)?[{type:'actions',block_id:'retry-'+id,elements:[{type:'button',text:{type:'plain_text',text:retryLabel,emoji:true},action_id:'retry:'+id,value:id}]}]:[];
+ }
  async send(target:ChatTarget,markdown:string,options:ChatSendOptions={}){
-  const connection=this.#live();
-  const retry=options.retry&&tsPattern.test(options.retry)?[{type:'actions',block_id:'retry-'+options.retry,elements:[{type:'button',text:{type:'plain_text',text:retryLabel,emoji:true},action_id:'retry:'+options.retry,value:options.retry}]}]:[];
+  const connection=this.#live(),retry=this.#retryButton(options.retry);
   // Replies go in the conversation's thread (channels); a DM answers in place.
-  const sent=await this.#api(connection,'chat.postMessage',{channel:target.chatId,...target.threadId?{thread_ts:target.threadId}:{},...this.#postBody(markdown,retry,options.mentionUserId)});
+  const sent=await this.#api(connection,'chat.postMessage',{channel:target.chatId,...target.threadId?{thread_ts:target.threadId}:{},...this.#postBody(markdown,retry,options.mentionUserId)},{...options.signal?{signal:options.signal}:{}});
   if(target.threadId&&!target.dm)this.#threads.add(target.ref);
   return z.object({ts:z.string()}).loose().parse(sent).ts;
  }
- async edit(target:ChatTarget,messageId:string,markdown:string){
-  await this.#api(this.#live(),'chat.update',{channel:target.chatId,ts:messageId,...this.#body(markdown)});
+ async edit(target:ChatTarget,messageId:string,markdown:string,options:Pick<ChatSendOptions,'retry'|'signal'>={}){
+  await this.#edit(target.chatId,messageId,this.#body(markdown,this.#retryButton(options.retry)),options.signal);
  }
  async remove(target:ChatTarget,messageId:string){await this.#api(this.#live(),'chat.delete',{channel:target.chatId,ts:messageId});}
  react(target:ChatTarget,messageId:string,state:ReactionState){if(tsPattern.test(messageId))this.reactions.set(target,messageId,state);}
@@ -735,6 +740,14 @@ export class SlackChannelService implements ChatTransport {
   const connection=this.#live();
   const sent=await this.#api(connection,'chat.postMessage',{channel:ask.target.chatId,...ask.target.threadId?{thread_ts:ask.target.threadId}:{},...this.#postBody(this.#askBody(ask),this.#buttons(ask),ask.requesterId)});
   return z.object({ts:z.string()}).loose().parse(sent).ts;
+ }
+ async publishAsk(ask:PendingChatAsk,signal:AbortSignal){
+  const {text,blocks}=this.#postBody(this.#askBody(ask),this.#buttons(ask),ask.requesterId);
+  await this.#edit(ask.target.chatId,ask.messageId!,{text,blocks},signal);
+ }
+ async #edit(channel:string,ts:string,body:object,signal?:AbortSignal){
+  try{await this.#api(this.#live(),'chat.update',{channel,ts,...body},{...signal?{signal}:{}});}
+  catch(error){if(error instanceof SlackError&&error.code==='message_not_found')throw new DeliveryMessageMissing();throw error;}
  }
  async updateAsk(ask:PendingChatAsk,change:{answer?:string;note?:string}){
   const connection=this.#live();

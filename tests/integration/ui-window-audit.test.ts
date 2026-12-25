@@ -1,3 +1,5 @@
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {readFileSync} from 'node:fs';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
@@ -53,13 +55,15 @@ const accepted:{window?:string;kind:string;text?:RegExp;element?:RegExp;reason:s
  {window:'task-console',kind:'inconsistent-title',reason:'The agent chat is a full-bleed messenger layout (thread list, conversation, composer): its 16px conversation title sits in a compact chat header, not a page header.'},
  {window:'task-console',kind:'inconsistent-heading',text:/^14px\/600$/,reason:'In a wide window the chat opens with the side panel view the owner left open (세션 정보 by default), titled in its compact 14px header.'},
  {window:'task-console',kind:'inconsistent-padding',reason:'The agent chat fills the whole window edge to edge; its panes carry their own inner padding.'},
- ...['subagents','tasks','project-todo','sources','questions','context','session','browser','repos','resume','resume-note','card-open','card-done','plus-menu','mode-menu','full-dialog','long','suggestions'].flatMap(view=>[
+ ...['subagents','tasks','project-todo','sources','questions','context','session','browser','repos','resume','resume-note','card-open','card-done','plus-menu','mode-menu','full-dialog','long','suggestions','replies'].flatMap(view=>[
   {window:'task-console-'+view,kind:'inconsistent-title',reason:'The agent chat with one side panel view open: the same compact chat header as task-console.'},
   {window:'task-console-'+view,kind:'inconsistent-heading',text:/^14px\/600$/,reason:'The side panel titles its one view (출처, 태스크, 컨텍스트, 세션 정보, 브라우저) in its compact 14px header, one step below the 16px conversation title.'},
   {window:'task-console-'+view,kind:'inconsistent-padding',reason:'The agent chat with a side panel view open fills the window edge to edge, like task-console.'},
  ]),
  ...['task-console-resume','task-console-resume-note','task-console-card-open','task-console-card-done'].map(window=>({window,kind:'inconsistent-button',text:/^(?:30px 13px r5px|3\dpx 13px r8px)$/,reason:'"이어서 진행" is a compact action inside a chat message (like the chat\'s own 30–36px controls), not a page action button; the messenger layout has no page buttons it could match.'})),
  ...['task-console-long','task-console-project-todo','task-console-questions','task-console-browser','task-console-subagents'].map(window=>({window,kind:'inconsistent-button',text:/^30px 13px r5px$/,reason:'This is a compact messenger control (new activity, side panel or question action), not a page-level action button.'})),
+ // The chat opens at its end; the audit then unfolds every <details> (the model lines of the answers), the text grows and "새 활동 ↓" appears.
+ ...['task-console',...['replies','repos','suggestions','tasks','sources','context','session','plus-menu','mode-menu','full-dialog','background','background-tasks'].map(view=>'task-console-'+view)].map(window=>({window,kind:'inconsistent-button',text:/^30px 13px r5px$/,reason:'"새 활동 ↓" is the compact control over the conversation, as in task-console-long, not a page-level action button.'})),
  ...['task-console-background','task-console-background-tasks','task-console-background-failed'].flatMap(window=>[
   {window,kind:'inconsistent-title',text:/^1[56]px\/700$/,reason:'The agent chat while background work runs: the same compact chat header as task-console.'},
   {window,kind:'inconsistent-heading',text:/^14px\/600$/,reason:'The side panel beside this chat titles its view in the same compact 14px header as task-console.'},
@@ -236,7 +240,8 @@ describe.skipIf(chrome===null&&!merge.length)('every desktop window at every wid
  beforeAll(async()=>{
   if(merge.length){await mkdir(outDir,{recursive:true});return;}
   browser=chrome!;
-  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:'/tmp/agentos-ui-audit-vite',
+  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:join(tmpdir(),'agentos-ui-audit-vite'), // lanes on one machine have a TMPDIR each: a shared cache is rebuilt under a running lane
+  
    server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});
   await server.listen();base=server.resolvedUrls!.local[0]!.replace(/\/$/,'');
   await mkdir(outDir,{recursive:true});

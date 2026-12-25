@@ -134,6 +134,8 @@ describe('confirmation cards in step on every surface',()=>{
   expect(await agent.submit(session.id,{message:answerOf(question,'한 번 허용'),idempotencyKey:'web-1-answer'})).toMatchObject({runId:run.runId});
   await expect(agent.submit(session.id,{message:answerOf(question,'한 번 허용'),idempotencyKey:'web-1-again'})).rejects.toMatchObject({code:'question_answered',status:409});
   expect(await runCount(session.id)).toBe(runsBefore);
+  // Answered: the card leaves the channel, the journal keeps it (below).
+  await until(()=>discord!.deleted.some(item=>item.message===cardId),'the answered card deleted');
   // A late click on the Discord card hears it was answered.
   const button=(card.body.components as {components:{custom_id:string}[]}[])[0]!.components[0]!.custom_id;
   discord!.interact(3,cardId,{custom_id:button,component_type:2});

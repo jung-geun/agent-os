@@ -146,8 +146,11 @@ describe('Discord channel mirror of messages sent from the web',()=>{
   expect(await agent.submit(conversation.id,{message:'질문: '+pick.question+'\n답변: '+pick.options[0]!.label,idempotencyKey:'web-answer'})).toMatchObject({runId:run.runId,steered:true});
   expect((await agent.completion(run.runId)).state).toBe('succeeded');
   await until(()=>count(CHANNEL,'받음: Question q-')===1,'answer of the run');
+  // Asked once; answered, the card leaves the channel.
+  await until(()=>cards().length===0,'answered card gone');
   await settle();
-  expect(cards()).toHaveLength(1);
+  expect(cards()).toHaveLength(0);
+  expect(discord.deleted.filter(item=>item.channel===CHANNEL)).toHaveLength(1);
   expect(count(CHANNEL,'🌐 웹에서 소유자: 질문해 줘')).toBe(1);
  },60000);
 

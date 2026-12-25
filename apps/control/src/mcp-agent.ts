@@ -1,3 +1,4 @@
+import {ModelReply,ReportedReply,withoutAccountEmail} from '@agent-os/contracts/native-reply';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {createHash,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import {stat} from 'node:fs/promises';
@@ -529,7 +530,7 @@ export class McpAgentTasks {
  }
  close(){for(const done of [...this.watching.values()])done();}
 
- async status(client:McpClient,input:z.infer<typeof McpToolInputs.task_status>){
+ async status(client:McpClient,input:z.infer<typeof McpToolInputs.task_status>,{includeReply=false}={}){
   const {session,mine,outputSchema}=await this.task(client,input.taskId,false);
   const runs=await this.sql`SELECT id,state,final_text,error_code,error_message,model,total_tokens,turns,created_at,started_at,finished_at FROM native_runs WHERE session_id=${session.id} AND role='main' ORDER BY created_at DESC,rowid DESC LIMIT 50`;
   const run=input.runId?runs.find(row=>String(row.id)===input.runId)
@@ -541,7 +542,7 @@ export class McpAgentTasks {
   const working=runs.find(row=>row.state==='running');
   const state=this.stateOf(input.runId?runState:working?'running':runState,questions.length);
   let progress=null as null|{todos:unknown;lastTool:{name:string;brief:string;ok:boolean|null}|null;toolCalls:number;changedFiles:string[]};
-  let answer:string|null=null,output:unknown,outputErrors:string[]|undefined;
+  let answer:string|null=null,output:unknown,outputErrors:string[]|undefined,reportedReply:ReportedReply|undefined;
   if(run){
    const rows=await this.sql`SELECT e.type,e.payload FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE (r.id=${String(run.id)} OR r.parent_run_id=${String(run.id)}) AND e.type IN ('tool.start','tool.result') ORDER BY e.seq LIMIT 5000`;
    let todos:unknown=null,last:{name:string;brief:string;ok:boolean|null;id:string}|null=null,calls=0;const files=new Set<string>();
@@ -558,6 +559,16 @@ export class McpAgentTasks {
    progress={todos,lastTool:last?{name:last.name,brief:last.brief,ok:last.ok}:null,toolCalls:calls,changedFiles:[...files]};
    const final=run.final_text===null||run.final_text===undefined?null:String(run.final_text);
    answer=final===null?null:this.guard(final);
+   if(includeReply&&final&&run.state==='succeeded'){
+    const [message]=await this.sql`SELECT payload FROM native_events WHERE run_id=${String(run.id)} AND type IN ('message.final','message.interim') ORDER BY seq DESC LIMIT 1`;
+    const payload=runPayload(message?.payload);
+    if(payload.text===final){
+     const native=ModelReply.safeParse(payload.reply).data,reported=ReportedReply.safeParse(payload.reportedReply).data;
+     const safe=(value:string)=>withoutAccountEmail(this.guard(value));
+     if(native&&native.stopReason!=='error'&&native.stopReason!=='aborted')reportedReply={model:safe(native.model),effort:native.effort?safe(native.effort):undefined,tokens:native.tokens,durationMs:native.durationMs};
+     else if(reported)reportedReply={...reported,model:reported.model?safe(reported.model):undefined,effort:reported.effort?safe(reported.effort):undefined};
+    }
+   }
    if(final!==null&&outputSchema&&run.state==='succeeded'){
     const checked=checkStructuredAnswer(final,outputSchema);
     if(checked.ok)output=checked.value;else outputErrors=checked.errors;
@@ -568,7 +579,7 @@ export class McpAgentTasks {
    run:run?{runId:String(run.id),state:runState,model:run.model===null?null:String(run.model),turns:Number(run.turns??0),tokens:Number(run.total_tokens??0),
     createdAt:iso(run.created_at),startedAt:iso(run.started_at),finishedAt:iso(run.finished_at),error:run.error_message?this.guard(String(run.error_message)):null}:null,
    done:runState!==null&&nativeTerminalStates.includes(runState)&&!questions.length,
-   answer,...output!==undefined?{output}:{},...outputErrors?{outputErrors}:{},
+   answer,...reportedReply?{reportedReply}:{},...output!==undefined?{output}:{},...outputErrors?{outputErrors}:{},
    progress,questions,queuedRuns:queued,
    cursor:await this.deps.agent.lastSeq(session.id),
    hint:state==='waiting_for_answer'?'태스크가 답을 기다립니다: questions를 보고 agentos_task_answer로 답하세요 (확인 카드는 신뢰 클라이언트 또는 소유자만).'

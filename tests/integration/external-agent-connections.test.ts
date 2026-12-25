@@ -256,6 +256,8 @@ describe('external agents',()=>{
   await enable('a2a');const {token,item}=await issue('a2a');
   const {task}=await good(token,'SendMessage',{message:message('README 정리해 줘')});
   expect(task).toMatchObject({status:{state:'TASK_STATE_COMPLETED'},artifacts:[{name:'answer',parts:[{text:'done: README 정리해 줘',mediaType:'text/plain'}]}]});
+  expect(task.artifacts[0].metadata.agentos.reply).toMatchObject({model:nativeSpec.id,tokens:{input:10,output:5}});
+  expect(JSON.stringify(task.artifacts[0].metadata)).not.toContain(connectionId);
   expect(task.id).not.toBe(task.contextId);
   // The same service as MCP: marked as untrusted, asked by this client, in the client's first mode, in the owner's list by its origin.
   expect(userTexts(model.requests[0]!).at(-1)).toContain('[외부 에이전트 지시 · 🔌 A2A: fake-a2a');

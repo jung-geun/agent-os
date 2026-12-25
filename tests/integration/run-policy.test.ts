@@ -155,7 +155,7 @@ describe('built-in tool guard',()=>{
   expect([...found].filter(name=>toolRisk(name)===null).sort()).toEqual([]);
  });
  it('has no stale entries for tools that are gone',()=>{
-  const extra=['context_compact','jobs']; // jobs: defined in native-async.ts (not scanned here)
+  const extra=['context_compact','jobs','a2a_send']; // jobs: native-async.ts, a2a_send: a2a-outgoing.ts, by its constant (not scanned here)
   expect(Object.keys(builtinToolRisk).filter(name=>!found.has(name)&&!extra.includes(name)).sort()).toEqual([]);
  });
 });

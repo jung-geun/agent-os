@@ -1,3 +1,4 @@
+import {ExternalModelSummary,ModelReply,ModelReplySummary,ReportedReply,ReplyPurpose,externalToolReply,externalToolSource,sumModelReplies} from '@agent-os/contracts/native-reply';
 import {z} from 'zod';
 import {NativeAttachment,NativeEvent,NativeQuestion,NativeRunState,NativeSessionDetail,NativeToolSources,NativeWorktreeInfo,nativeTerminalStates,type NativeRun} from '@agent-os/contracts/native-agent';
 import {NativeCompactionFailure,NativeCompactionRecord} from '@agent-os/contracts/native-compaction';
@@ -5,29 +6,31 @@ import {StudioSavedEvent} from '@agent-os/contracts/studio';
 import {handoffNotice} from '@agent-os/contracts/native-activity';
 
 const count=z.number().int().nonnegative();
-const text=z.object({text:z.string()});
+const replyField=z.unknown().optional();
+const text=z.object({text:z.string(),reply:replyField});
 const tool=z.object({toolCallId:z.string(),name:z.string()});
 /** Fields a newer server may add to a payload: kept as they come and read leniently (see `textOf`), so a malformed one never drops the event. */
 const extra=z.unknown().optional();
 /** The envelope is the shared contract; each type's payload is checked on top of it so a malformed step is dropped, not rendered. */
 export const ConsoleEvent=NativeEvent.and(z.discriminatedUnion('type',[
  z.object({type:z.literal('run.queued'),payload:z.object({position:count})}),
- z.object({type:z.literal('run.started'),payload:z.object({model:z.string().nullable(),effort:extra,tier:extra,connectionLabel:extra,auto:extra})}),
+ z.object({type:z.literal('run.started'),payload:z.object({model:z.string().nullable(),engine:extra,effort:extra,tier:extra,connectionLabel:extra,auto:extra})}),
  z.object({type:z.literal('message.delta'),payload:text}),
  // Reasoning the model showed: `final` closes it, `redacted` says the provider kept it hidden.
  z.object({type:z.literal('message.thinking'),payload:z.object({text:z.string(),final:extra,redacted:extra})}),
  z.object({type:z.literal('message.final'),payload:text}),
  // What the agent said before its tools in the same reply: its own bubble in the conversation (`web:false`: the owner switched it off).
- z.object({type:z.literal('message.interim'),payload:z.object({text:z.string(),web:extra})}),
+ z.object({type:z.literal('message.interim'),payload:z.object({text:z.string(),web:extra,reply:replyField})}),
  z.object({type:z.literal('tool.start'),payload:tool.extend({input:z.unknown()})}),
- z.object({type:z.literal('tool.result'),payload:tool.extend({isError:z.boolean(),durationMs:count.nullable(),summary:z.string(),sources:z.unknown().optional(),exitCode:extra,hook:extra})}),
- z.object({type:z.literal('run.usage'),payload:z.object({contextTokens:count,contextWindow:count,totalTokens:count,turns:count})}),
+ z.object({type:z.literal('tool.result'),payload:tool.extend({isError:z.boolean(),durationMs:count.nullable(),summary:z.string(),sources:z.unknown().optional(),exitCode:extra,hook:extra,reply:replyField,reportedReply:extra,externalName:extra,externalFailed:extra})}),
+ z.object({type:z.literal('run.usage'),payload:z.object({contextTokens:count,contextWindow:count,totalTokens:count,turns:count,reply:replyField,changeReason:extra})}),
+ z.object({type:z.literal('run.aux_reply'),payload:z.object({reply:extra,purpose:extra})}),
  z.object({type:z.literal('run.steered'),payload:z.object({text:z.string(),attachments:z.array(NativeAttachment).optional().catch(undefined),sender:z.string().max(100).optional().catch(undefined)})}),
  z.object({type:z.literal('session.titled'),payload:z.object({title:z.string()})}),
  // A child agent's failed attempt starting again: every field is optional, a malformed one is left out of what is shown.
- z.object({type:z.literal('run.retry'),payload:z.object({attempt:extra,of:extra,reason:extra,model:extra,effort:extra,tier:extra,connectionLabel:extra,ladder:extra})}),
+ z.object({type:z.literal('run.retry'),payload:z.object({attempt:extra,of:extra,reason:extra,model:extra,effort:extra,tier:extra,connectionLabel:extra,ladder:extra,kind:extra,change:extra})}),
  // A run moving to the next model of its fallback chain (native-failover.ts): `text` is the one-line notice shown in the conversation.
- z.object({type:z.literal('run.failover'),payload:z.object({text:extra,model:extra,reason:extra,from:extra,to:extra,kind:extra,tier:extra})}),
+ z.object({type:z.literal('run.failover'),payload:z.object({text:extra,model:extra,reason:extra,from:extra,to:extra,kind:extra,tier:extra,change:extra})}),
  // The conversation's model (or the effort) changed while the run works (native-model-switch.ts): pending, applied from a turn, cancelled, failed.
  z.object({type:z.literal('run.model_changed'),payload:z.object({state:extra,text:extra,from:extra,to:extra,effort:extra,turn:extra,reason:extra})}),
  // The four counts are required. The rest of a compaction record is optional and read on its own when the timeline is built (a
@@ -48,7 +51,7 @@ export const ConsoleEvent=NativeEvent.and(z.discriminatedUnion('type',[
  z.object({type:z.literal('run.queue_changed'),payload:z.object({action:z.string(),text:z.string().optional().catch(undefined)})}),
  z.object({type:z.literal('run.finished'),payload:z.object({
   state:NativeRunState.refine(state=>nativeTerminalStates.includes(state)),
-  errorCode:z.string().optional(),errorMessage:z.string().optional(),totalTokens:count,turns:count,
+  errorCode:z.string().optional(),errorMessage:z.string().optional(),totalTokens:count,turns:count,replies:extra,
  })}),
 ]));
 export type ConsoleEvent=z.infer<typeof ConsoleEvent>;
@@ -70,9 +73,9 @@ export function parseSessionDetail(raw:unknown):z.infer<typeof NativeSessionDeta
 const textOf=(value:unknown,max=200)=>typeof value==='string'&&value.trim()?(value.trim().length>max?value.trim().slice(0,max-1)+'…':value.trim()):undefined;
 const countOf=(value:unknown)=>typeof value==='number'&&Number.isInteger(value)&&value>=0?value:undefined;
 /** The model, reasoning effort, tier and account a run (or its latest retry) works with, as far as its events said. */
-export interface RunAttempt {model?:string;effort?:string;tier?:string;connectionLabel?:string;/** Set after a retry: this attempt's number of how many. */attempt?:number;of?:number;/** A child's model ladder so far (agent.modelEscalation): "haiku·low → effort high → sonnet·medium". */ladder?:string;/** Why the start model was picked from the task: "자동: 난이도 moderate · 중요도 high → sonnet·high" (optional, native-task-class.ts). */auto?:string}
+export interface RunAttempt {model?:string;engine?:string;effort?:string;tier?:string;connectionLabel?:string;/** Set after a retry: this attempt's number of how many. */attempt?:number;of?:number;/** A child's model ladder so far (agent.modelEscalation): "haiku·low → effort high → sonnet·medium". */ladder?:string;/** Why the start model was picked from the task: "자동: 난이도 moderate · 중요도 high → sonnet·high" (optional, native-task-class.ts). */auto?:string}
 function attemptOf(payload:Record<string,unknown>):RunAttempt{
- const fields:RunAttempt={model:textOf(payload.model,120),effort:textOf(payload.effort,40),tier:textOf(payload.tier,40),connectionLabel:textOf(payload.connectionLabel,120),attempt:countOf(payload.attempt),of:countOf(payload.of),ladder:textOf(payload.ladder,240),auto:textOf(payload.auto,240)};
+ const fields:RunAttempt={model:textOf(payload.model,120),engine:textOf(payload.engine,60),effort:textOf(payload.effort,40),tier:textOf(payload.tier,40),connectionLabel:textOf(payload.connectionLabel,120),attempt:countOf(payload.attempt),of:countOf(payload.of),ladder:textOf(payload.ladder,240),auto:textOf(payload.auto,240)};
  return Object.fromEntries(Object.entries(fields).filter(([,value])=>value!==undefined)) as RunAttempt;
 }
 /** The step a retry shows in its run: which attempt, with what, and why the one before failed. */
@@ -120,7 +123,7 @@ function foldRun(current:NativeRun|undefined,event:ConsoleEvent):NativeRun{
 }
 
 /** Events that can come after a run ended (worktreeChanged, retitleChild, a card closed or answered later). */
-const lateEvent=(event:ConsoleEvent)=>event.type==='run.worktree'||event.type==='session.titled'||event.type==='run.question'&&event.payload.state!=='asked';
+const lateEvent=(event:ConsoleEvent)=>event.type==='run.worktree'||event.type==='session.titled'||event.type==='run.aux_reply'||event.type==='run.question'&&event.payload.state!=='asked';
 /** How far a run has come: waiting, working, ended. A view never moves a run back. */
 const stateRank=(state:NativeRun['state'])=>nativeTerminalStates.includes(state)?2:state==='running'?1:0;
 /**
@@ -183,10 +186,12 @@ export interface OwnerStep {kind:'owner';id:string;text:string;attachments?:Nati
 /** A context compaction at the point it happened (or an attempt that failed): shown as a notice in the conversation. */
 export interface CompactionStep {kind:'compaction';id:string;at:string;record?:NativeCompactionRecord;failure?:NativeCompactionFailure}
 /** A notice in the conversation where it happened: a switch to another model after errors ("⚠️ Opus 5.5 오류로 GPT-6.2 Sol로 전환"), with why. */
-export interface NoticeStep {kind:'notice';id:string;text:string;at:string;detail?:string;/** Shown as a folded line whose detail opens on a click (the advisor's note). */fold?:boolean}
+export interface NoticeStep {kind:'notice';id:string;text:string;at:string;detail?:string;/** Shown as a folded line whose detail opens on a click (the advisor's note). */fold?:boolean;external?:ExternalStep}
 /** An artifact the run created or saved a new version of (docs/artifacts.md): a card that opens it. */
 export interface ArtifactStep {kind:'artifact';id:string;at:string;saved:StudioSavedEvent}
-export type TimelineStep=TextStep|ToolStep|OwnerStep|CompactionStep|ThinkingStep|NoticeStep|ArtifactStep;
+export interface ReplyStretch {kind:'reply';id:string;reason?:string;turns:ModelReply[]}
+export interface ExternalStep {kind:'external';id:string;source:'advisor'|'mcp'|'a2a'|'neon'|'worker'|'cli';state:'running'|'done'|'failed';body?:string;sourceName?:string;reply?:ModelReply;reportedModel?:string;reported?:ReportedReply;durationMs?:number|null}
+export type TimelineStep=ReplyStretch|ExternalStep|TextStep|ToolStep|OwnerStep|CompactionStep|ThinkingStep|NoticeStep|ArtifactStep;
 /** A question asked with ask_user (waiting in its call or with wait:false): waiting while nobody answered, then where its answer went ("run": into the working run, "next": it started the next run). */
 export interface AsyncAskView {askId:string;state:'waiting'|'answered'|'closed';delivered?:'run'|'next';refused?:number;
  /** The question as asked (a confirmation card has no ask_user step of its own, so the conversation draws it from here). */question?:NativeQuestion;
@@ -194,7 +199,7 @@ export interface AsyncAskView {askId:string;state:'waiting'|'answered'|'closed';
  /** Where a confirmation card comes from (conversation, sub-agent, run), and once answered what was chosen and by whom. */source?:string;answer?:string;by?:string;
  /** Answered by a typed chat message, not on the card (native-chat-answer.ts). */via?:'chat'}
 /** A tool call made with background:true, as its newest `run.job` said. */
-export interface JobView {detached?:boolean;jobId:string;tool:string;label:string;state:'running'|'succeeded'|'failed'|'cancelled';startedAt:string;durationMs?:number;summary?:string;runId:string;/** A command that moved here from the foreground because a message arrived (native-async.ts). */handedOff?:boolean}
+export interface JobView {detached?:boolean;jobId:string;tool:string;label:string;state:'running'|'succeeded'|'failed'|'cancelled';startedAt:string;durationMs?:number;summary?:string;runId:string;/** A command that moved here from the foreground because a message arrived (native-async.ts). */handedOff?:boolean;/** After a restart of AgentOS: taken over, ended by it, or run again (native-durable-jobs.ts). */recovered?:boolean;interrupted?:boolean;reruns?:number}
 export interface RunView {
  run:NativeRun;
  /** What the agent said and did, in order. */
@@ -202,6 +207,10 @@ export interface RunView {
  /** Reply text still arriving; empty once the run is terminal. */
  streaming:string;
  children:RunView[];
+ replies?:ModelReplySummary[];
+ externalReplies?:ExternalModelSummary[];
+ reportedReply?:ReportedReply;
+ finalReply?:ModelReply;
  /** What the run works with: from `run.started`, then from its newest `run.retry`. Absent when no event said. */
  attempt?:RunAttempt;
  /** The child's isolated worktree (branch, changed files, the diff once it ended), from its newest `run.worktree`. */
@@ -218,7 +227,7 @@ export const maxThinkingShown=20_000;
 function closeThinking(timeline:TimelineStep[]){const last=timeline.at(-1);if(last?.kind==='thinking')last.live=false;}
 /** Folds the retained events into per-run timelines and nests child agents under the run that started them. */
 export function buildRunTree(history:ConsoleHistory):RunView[]{
- const folds=new Map<string,{timeline:TimelineStep[];pending:string;tools:Map<string,number>;attempt?:RunAttempt;worktree?:NativeWorktreeInfo;asks?:Record<string,AsyncAskView>;jobs?:Map<string,JobView>}>();
+ const folds=new Map<string,{timeline:TimelineStep[];pending:string;tools:Map<string,number>;attempt?:RunAttempt;worktree?:NativeWorktreeInfo;asks?:Record<string,AsyncAskView>;jobs?:Map<string,JobView>;stretch?:ReplyStretch;reason?:string;changeNotice?:string;replacedNotices?:Set<string>;finishedReplies?:ModelReplySummary[];externalReplies?:ExternalModelSummary[];reportedReply?:ReportedReply;answer?:{text:string;reply?:ModelReply};aux?:{reply:ModelReply;purpose:typeof ReplyPurpose._output}[]}>();
  for(const run of history.runs.values())folds.set(run.id,{timeline:[],pending:'',tools:new Map()});
  for(const event of history.events){
   const fold=folds.get(event.runId);
@@ -226,24 +235,30 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
   switch(event.type){
    case 'run.started':{const attempt=attemptOf(event.payload);if(Object.keys(attempt).length)fold.attempt=attempt;break;}
    case 'run.retry':{
+    if(event.payload.change==='account')fold.reason=event.payload.kind==='quota'?'한도':'연결 문제';
+    if(event.payload.change==='model')fold.reason='대체 모델';
     // What the first attempt said streaming is dropped: the new attempt starts its reply again.
     fold.attempt={...attemptOf(event.payload),...fold.attempt?.auto?{auto:fold.attempt.auto}:{}};fold.pending='';
     fold.timeline.push({kind:'tool',id:'retry-'+event.seq,name:'run_retry',state:'done',summary:retrySummary(event.payload),durationMs:null});
     break;
    }
    case 'run.failover':{
+    const target=event.payload.to as {model?:unknown}|undefined;
+    const switchedModel=event.payload.change==='model'||(typeof target?.model==='string'&&target.model!==fold.stretch?.turns[0]?.model&&event.payload.change!=='account');
+    fold.reason=switchedModel?'대체 모델':event.payload.kind==='quota'?'한도':'연결 문제';
     // The run goes on with another model: what the failed attempt said streaming is dropped, and the run shows its new model.
     const text=textOf(event.payload.text,200),reason=textOf(event.payload.reason,300),model=textOf(event.payload.model,120);
     fold.pending='';if(model)fold.attempt={...fold.attempt,model};
-    if(text)fold.timeline.push({kind:'notice',id:'failover-'+event.seq,text,at:event.at,...reason?{detail:reason}:{}});
+    if(text){const id='failover-'+event.seq;fold.changeNotice=id;fold.timeline.push({kind:'notice',id,text,at:event.at,...reason?{detail:reason}:{}});}
     break;
    }
    case 'run.model_changed':{
     // Applied from a turn (or refused): a notice where it happened, and the run shows its new model. A pending one is the model button's.
     const state=textOf(event.payload.state,20),text=textOf(event.payload.text,200),reason=textOf(event.payload.reason,300);
     const to=event.payload.to&&typeof event.payload.to==='object'?textOf((event.payload.to as {model?:unknown}).model,120):undefined;
+    if(state==='applied')fold.reason='소유자 변경';
     if(state==='applied'&&to)fold.attempt={...fold.attempt,model:to};
-    if((state==='applied'||state==='failed')&&text)fold.timeline.push({kind:'notice',id:'model-'+event.seq,text,at:event.at,...reason?{detail:reason}:{}});
+    if((state==='applied'||state==='failed')&&text){const id='model-'+event.seq;if(state==='applied')fold.changeNotice=id;fold.timeline.push({kind:'notice',id,text,at:event.at,...reason?{detail:reason}:{}});}
     break;
    }
    case 'run.goal':{
@@ -259,8 +274,36 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
     break;
    }
    case 'run.advice':{
-    const text=textOf(event.payload.text,200),advice=textOf(event.payload.advice,2000);
-    if(text)fold.timeline.push({kind:'notice',id:'advice-'+event.seq,text,at:event.at,fold:true,...advice?{detail:advice}:{}});
+    const body=textOf(event.payload.advice,2000)??textOf(event.payload.text,200);
+    const {data:reply}=ModelReply.safeParse(event.payload.reply);
+    if(body){
+     const id='advice-'+event.seq;
+     fold.timeline.push({kind:'notice',id,text:textOf(event.payload.text,200)??body,at:event.at,fold:true,detail:body,external:{kind:'external',id,source:event.payload.source==='neon'?'neon':'advisor',state:'done',body,reply,reportedModel:textOf(event.payload.model)}});
+    }
+    break;
+   }
+   case 'run.usage':{
+    const {data:reply}=ModelReply.safeParse(event.payload.reply);
+    if(!reply||reply.stopReason==='error'||reply.stopReason==='aborted')break;
+    const last=fold.stretch?.turns[0];
+    if(last&&last.model===reply.model&&last.provider===reply.provider&&last.connectionId===reply.connectionId&&last.connectionLabel===reply.connectionLabel&&last.effort===reply.effort)fold.stretch!.turns.push(reply);
+    else{
+     closeThinking(fold.timeline);
+     const reason=last?(textOf(event.payload.changeReason)??fold.reason??(reply.requestedModel?'공급자 응답 모델 변경':'응답 경로 변경')):undefined;
+     if(last&&fold.changeNotice)(fold.replacedNotices??=new Set()).add(fold.changeNotice);
+     fold.stretch={kind:'reply',id:'reply-'+event.seq,reason,turns:[reply]};fold.timeline.push(fold.stretch);
+    }
+    delete fold.reason;delete fold.changeNotice;
+    break;
+   }
+   case 'run.aux_reply':{
+    const {data:reply}=ModelReply.safeParse(event.payload.reply),{data:purpose}=ReplyPurpose.safeParse(event.payload.purpose);
+    if(reply&&purpose)(fold.aux??=[]).push({reply,purpose});
+    break;
+   }
+   case 'run.finished':{
+    fold.finishedReplies=z.array(ModelReplySummary).safeParse(event.payload.replies).data;
+    fold.externalReplies=z.array(ExternalModelSummary).safeParse(event.payload.externalReplies).data;
     break;
    }
    case 'artifact.saved':{const saved=StudioSavedEvent.safeParse(event.payload);if(saved.success)fold.timeline.push({kind:'artifact',id:'artifact-'+event.seq,at:event.at,saved:saved.data});break;}
@@ -275,21 +318,30 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
     if(final===true)step.live=false;
     break;
    }
-   case 'message.final':closeThinking(fold.timeline);fold.timeline.push({kind:'text',id:'text-'+event.seq,text:event.payload.text});fold.pending='';break;
-   case 'message.interim':closeThinking(fold.timeline);if(event.payload.web!==false&&event.payload.text.trim())fold.timeline.push({kind:'text',id:'text-'+event.seq,text:event.payload.text});fold.pending='';break;
+   case 'message.final':case 'message.interim':{
+    const {text}=event.payload;
+    const reply=ModelReply.safeParse(event.payload.reply).data;
+    if(text.trim())fold.answer={text,reply:reply?.stopReason==='error'||reply?.stopReason==='aborted'?undefined:reply};
+    if(event.type==='message.final')fold.reportedReply=ReportedReply.safeParse(event.payload.reportedReply).data;
+    closeThinking(fold.timeline);
+    if(event.type==='message.final'||event.payload.web!==false&&text.trim())fold.timeline.push({kind:'text',id:'text-'+event.seq,text});
+    fold.pending='';break;
+   }
    case 'run.steered':fold.timeline.push({kind:'owner',id:'owner-'+event.seq,text:event.payload.text,at:event.at,...event.payload.attachments?.length?{attachments:event.payload.attachments}:{},...event.payload.sender?{sender:event.payload.sender}:{}});break;
    case 'tool.start':{
     const {toolCallId:id,name,input}=event.payload;
     closeThinking(fold.timeline);
-    if(!fold.tools.has(id)){fold.tools.set(id,fold.timeline.length);fold.timeline.push({kind:'tool',id,name,input,state:'running',startedAt:event.at});}
+    const source=externalToolSource(name);
+    if(!fold.tools.has(id)){fold.tools.set(id,fold.timeline.length);fold.timeline.push(source?{kind:'external',id,source,state:'running',sourceName:source==='a2a'?textOf((input as {peer?:unknown}|null)?.peer,32):undefined}:{kind:'tool',id,name,input,state:'running',startedAt:event.at});}
     break;
    }
    case 'tool.result':{
     // Malformed web sources are dropped on their own; the step they came with is still shown.
     const {toolCallId:id,name,isError,summary,durationMs}=event.payload,sources=NativeToolSources.safeParse(event.payload.sources),at=fold.tools.get(id),raw=event.payload.exitCode,hook=typeof event.payload.hook==='string'?event.payload.hook.slice(0,400):'',exitCode=typeof raw==='number'&&Number.isInteger(raw)?raw:undefined;
-    const step:ToolStep={kind:'tool',id,name,summary,durationMs,state:isError?'failed':'done',...hook?{hook}:{},...sources.success?{sources:sources.data}:{},...exitCode!==undefined?{exitCode}:{}};
+    const meta=externalToolReply(event.payload);
+    const step:ToolStep|ExternalStep=meta?{kind:'external',id,source:meta.source,body:summary,durationMs,state:isError||event.payload.externalFailed===true?'failed':'done',reply:meta.reply,reported:meta.reportedReply,sourceName:meta.sourceName}:{kind:'tool',id,name,summary,durationMs,state:isError?'failed':'done',...hook?{hook}:{},...sources.success?{sources:sources.data}:{},...exitCode!==undefined?{exitCode}:{}};
     if(at===undefined){fold.tools.set(id,fold.timeline.length);fold.timeline.push(step);}
-    else fold.timeline[at]={...fold.timeline[at]!,...step};
+    else {const previous=fold.timeline[at]!;fold.timeline[at]=previous.kind==='tool'&&step.kind==='tool'?{...previous,...step}:step;}
     break;
    }
    case 'run.compacted':{
@@ -326,7 +378,8 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
     if(!jobId||!(state==='running'||state==='succeeded'||state==='failed'||state==='cancelled'))break;
     const jobs=fold.jobs??=new Map(),before=jobs.get(jobId),durationMs=countOf(event.payload.durationMs),summary=textOf(event.payload.summary,400);
     const handedOff=event.payload.handedOff===true||before?.handedOff===true;
-    jobs.set(jobId,{...event.payload.detached===true||before?.detached?{detached:true}:{},jobId,runId:event.runId,tool:textOf(event.payload.tool,60)??before?.tool??'tool',label:textOf(event.payload.label,200)??before?.label??'',state,startedAt:before?.startedAt??event.at,...durationMs!==undefined?{durationMs}:{},...summary?{summary}:{},...handedOff?{handedOff}:{}});
+    const recovered=event.payload.recovered===true||before?.recovered===true,interrupted=event.payload.interrupted===true||before?.interrupted===true,reruns=countOf(event.payload.reruns)??before?.reruns;
+    jobs.set(jobId,{...event.payload.detached===true||before?.detached?{detached:true}:{},jobId,runId:event.runId,tool:textOf(event.payload.tool,60)??before?.tool??'tool',label:textOf(event.payload.label,200)??before?.label??'',state,startedAt:before?.startedAt??event.at,...durationMs!==undefined?{durationMs}:{},...summary?{summary}:{},...handedOff?{handedOff}:{},...recovered?{recovered}:{},...interrupted?{interrupted}:{},...reruns?{reruns}:{}});
     // Said in the conversation where it happened: the run moved its command aside to read the message that just arrived.
     if(handedOff&&!before&&state==='running')fold.timeline.push({kind:'notice',id:'handoff-'+event.seq,text:handoffNotice(textOf(event.payload.label,200)??'명령',jobId),at:event.at});
     break;
@@ -341,13 +394,19 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
  }
  const views=new Map<string,RunView>();
  for(const run of history.runs.values()){
-  const {timeline,pending,attempt,worktree,asks,jobs}=folds.get(run.id)!;
+  const {timeline:steps,pending,attempt,worktree,asks,jobs,finishedReplies,externalReplies,aux,reportedReply,answer,replacedNotices}=folds.get(run.id)!;
+  const terminal=nativeTerminalStates.includes(run.state);
+  const timeline=(replacedNotices?steps.filter(step=>!replacedNotices.has(step.id)):steps).map(step=>terminal&&step.kind==='external'&&step.state==='running'?{...step,state:'failed' as const,body:'응답을 받기 전에 실행이 끝났습니다.'}:step);
+  const replies=[...finishedReplies??sumModelReplies(timeline.flatMap(step=>step.kind==='reply'?step.turns.map(reply=>({reply})):[]))].filter(entry=>!entry.purpose);
+  const auxiliary=sumModelReplies(aux??[]);
+  for(const item of finishedReplies??[])if(item.purpose&&!auxiliary.some(entry=>entry.provider===item.provider&&entry.model===item.model&&entry.purpose===item.purpose))auxiliary.push(item);
   // The run row carries the final answer even when its event was trimmed away. A final answer that adds to the agent's last message
   // (the line about questions still waiting, native-async.ts) takes that message's place instead of repeating it.
   const missingFinal=run.finalText!==null&&!timeline.some(step=>step.kind==='text'&&step.text===run.finalText);
   const lastText=missingFinal?timeline.findLastIndex(step=>step.kind==='text'):-1,extended=lastText>=0&&nativeTerminalStates.includes(run.state)&&run.finalText!.startsWith((timeline[lastText] as TextStep).text+'\n\n');
   if(extended)timeline[lastText]={...timeline[lastText] as TextStep,text:run.finalText!};
-  views.set(run.id,{run,timeline:missingFinal&&!extended?[...timeline,{kind:'text',id:'final-'+run.id,text:run.finalText!}]:timeline,streaming:nativeTerminalStates.includes(run.state)?'':pending,children:[],...attempt?{attempt}:{},...worktree?{worktree}:{},...asks?{asks}:{},...jobs?{jobs:[...jobs.values()]}:{}});
+  const finalReply=answer?.reply&&(run.finalText===answer.text||run.finalText?.startsWith(answer.text+'\n\n'))?answer.reply:undefined;
+  views.set(run.id,{run,timeline:missingFinal&&!extended?[...timeline,{kind:'text',id:'final-'+run.id,text:run.finalText!}]:timeline,streaming:nativeTerminalStates.includes(run.state)?'':pending,children:[],replies:[...replies,...auxiliary],...externalReplies?{externalReplies}:{},...reportedReply?{reportedReply}:{},...finalReply?{finalReply}:{},...attempt?{attempt}:{},...worktree?{worktree}:{},...asks?{asks}:{},...jobs?{jobs:[...jobs.values()]}:{}});
  }
  const roots:RunView[]=[];
  for(const view of views.values()){

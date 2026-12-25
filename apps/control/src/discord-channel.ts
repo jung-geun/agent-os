@@ -1,3 +1,5 @@
+import {deliveryDraft,DeliveryMessageMissing,type DeliveryChunk,type DeliveryRoute} from './channel-delivery.ts';
+import {channelDeadline} from './channel-deadline.ts';
 import {safety} from './safety-runtime.ts';
 import {guestSessionKey} from './channel-guest.ts';
 import {randomBytes} from 'node:crypto';
@@ -27,7 +29,7 @@ import {applicationCommands,CommandInteraction,pairingButtons,readPairingButton,
 import {isNeonButton,neonButtons,readNeonButton} from './discord-neon-card.ts';
 import {isResumePick,noResumeChoices,readResumeAction,resumeMenu,switchedMessage} from './discord-resume-picker.ts';
 import {isModelPick,modelMenu,pickedMessage,providerMenu,readModelPick} from './discord-model-picker.ts';
-import {balanceFences,discordTables} from './discord-tables.ts';
+import {balanceFences,discordTables,formatTable,tableLinks} from './discord-tables.ts';
 import {sendAnswer,tableAnswer,type AnswerImage,type AnswerPart,type AnswerSender} from './discord-answer.ts';
 import type {TableRenderer} from './discord-table-image.ts';
 import {readInterimSettings} from './interim-messages.ts';
@@ -235,6 +237,8 @@ export class DiscordChannelService {
  #lanes=new Map<string,Lane>();
  /** Runs whose live view is being kept in some channel. */
  #followed=new Set<string>();
+ #deliveryWake:(()=>void)|undefined;
+ #refollow=new Map<string,{channelId:string;messageId:string;guild:boolean;guildId?:string|undefined;notifyFinal:boolean;retryable?:{userId?:string|undefined}|undefined;previous:string[]}>();
  /** The newest owner message of each followed run (the instruction, then every steered message): the final answer replies to it. */
  #latest=new Map<string,string>();
  /** Per followed run: moves its live status message under a newly steered owner message (see #live). */
@@ -298,7 +302,7 @@ export class DiscordChannelService {
   * `threadTitleWaitMs`: how long a child's thread waits for the model's first title before it is created (default 4 s).
   * `renameWindowMs`: the sliding window in which a thread is renamed at most twice (Discord's limit; default ten minutes).
   */
- constructor(readonly store:PrivateStore,readonly agent:NativeChannelGateway,readonly options:{/** Draws the tables of final answers as images (discord-table-image.ts, given by main.ts); without it they are sent as text. */tables?:TableRenderer;/** Speech-to-text and spoken answers (native-voice.ts). */voice?:NativeVoice;/** Channel, category and server names as Discord has them now (chat-place-names.ts), shared with the session list; one of its own when left out. */places?:DiscordPlaceNames;/** After a channel, category or server was renamed and the allowed channels' labels follow (main.ts tells the web). */onNamesChanged?:(ids:ReadonlySet<string>)=>void;fetch?:typeof fetch;WebSocket?:typeof WebSocket;apiBase?:string;onError?:(error:unknown)=>void;now?:()=>number;editGapMs?:number;liveTickMs?:number;reactionGapMs?:number;titleWaitMs?:number;threadTitleWaitMs?:number;renameWindowMs?:number;/** How often open polls and surveys are checked for their closing time (default 5 s). */formTickMs?:number;/** How often the typing indicator is sent while an agent works (default 8 s; Discord shows it for 10 s). */typingEveryMs?:number;/** The least time between two moves of a live status message to the bottom of its channel (default 20 s). */moveGapMs?:number;/** Pairing codes for strangers who write in a DM, approved with /pairing (channel-pairing.ts). */pairing?:ChannelPairing;/** Generation mode (control-generation.ts): the service stays stopped until start() — only the leader generation connects, and a settings save meanwhile only saves. */startStopped?:boolean;/** Ceiling of automatic answers per channel (default 8 per 60 s). */replyLimit?:{limit:number;ms:number};/** Voice channel calls (`/voice join`), on when `voice` is given; false switches them off. */voiceCalls?:false|VoiceCallOptions;/** The owner's voice-call layer (voice-calls.ts): consent, engines, limits. */voiceSessions?:VoiceSessionGate}={}){
+ constructor(readonly store:PrivateStore,readonly agent:NativeChannelGateway,readonly options:{/** Draws the tables of final answers as images (discord-table-image.ts, given by main.ts); without it they are sent as text. */tables?:TableRenderer;/** Speech-to-text and spoken answers (native-voice.ts). */voice?:NativeVoice;/** Channel, category and server names as Discord has them now (chat-place-names.ts), shared with the session list; one of its own when left out. */places?:DiscordPlaceNames;/** After a channel, category or server was renamed and the allowed channels' labels follow (main.ts tells the web). */onNamesChanged?:(ids:ReadonlySet<string>)=>void;fetch?:typeof fetch;WebSocket?:typeof WebSocket;apiBase?:string;onError?:(error:unknown)=>void;now?:()=>number;editGapMs?:number;requestDeadlineMs?:number;finishGraceMs?:number;liveTickMs?:number;reactionGapMs?:number;titleWaitMs?:number;threadTitleWaitMs?:number;renameWindowMs?:number;/** How often open polls and surveys are checked for their closing time (default 5 s). */formTickMs?:number;/** How often the typing indicator is sent while an agent works (default 8 s; Discord shows it for 10 s). */typingEveryMs?:number;/** The least time between two moves of a live status message to the bottom of its channel (default 20 s). */moveGapMs?:number;/** Pairing codes for strangers who write in a DM, approved with /pairing (channel-pairing.ts). */pairing?:ChannelPairing;/** Generation mode (control-generation.ts): the service stays stopped until start() — only the leader generation connects, and a settings save meanwhile only saves. */startStopped?:boolean;/** Ceiling of automatic answers per channel (default 8 per 60 s). */replyLimit?:{limit:number;ms:number};/** Voice channel calls (`/voice join`), on when `voice` is given; false switches them off. */voiceCalls?:false|VoiceCallOptions;/** The owner's voice-call layer (voice-calls.ts): consent, engines, limits. */voiceSessions?:VoiceSessionGate}={}){
   this.#budget=new ReplyBudget(options.replyLimit?.limit,options.replyLimit?.ms);
   this.failures=new ChatFailures(store,'native-discord-failures.json',options.now);this.#seen=new ChatCatchUpLog(store,'native-discord-seen.json',options.now);
   this.calls=options.voice&&options.voiceCalls!==false?this.#voiceCalls(options.voice,options.voiceCalls||{}):undefined;
@@ -532,6 +536,7 @@ export class DiscordChannelService {
 
  async close():Promise<void> {
   this.#closed=true;
+  this.#refollow.clear();
   this.#unpaired?.();this.#unpaired=undefined;
   this.#unresumed?.();this.#unresumed=undefined;
   this.#unoutside?.();this.#unoutside=undefined;
@@ -644,6 +649,7 @@ export class DiscordChannelService {
   // Known to the output guard, so the token is masked wherever it would leave (docs/guest-safety.md §5.2).
   safety.registerSecrets([this.#token]);
   this.#connection=connection;
+  this.#deliveryWake=this.agent.delivery?.wake('discord',connection.controller.signal,()=>this.#state==='ready',async (route,signal)=>{await this.#durableDiscord(connection,route,undefined,signal);});
   void this.#connect(connection);
   // The first message needs only the REST API, so a gateway that cannot connect does not hold it back.
   if(greet)void this.#greetAll(connection).catch(()=>{if(!connection.controller.signal.aborted)this.#report('Discord 첫 메시지를 보내지 못했습니다.');});
@@ -746,6 +752,8 @@ export class DiscordChannelService {
       this.#botName=ready.user.username.replaceAll(connection.token,'[삭제됨]');
       this.#botId=ready.user.id;
       this.#state='ready';
+      this.#refollowReady(connection);
+      this.#deliveryWake?.();
       connection.attempts=0;
       clearTimeout(handshake);
       this.#applicationId=ready.application?.id??ready.user.id;
@@ -757,6 +765,8 @@ export class DiscordChannelService {
       if(this.#config.botProfile!==false){send(3,botPresence);void this.#setProfile(connection,ready.user.id);}
      }else if(op===0&&t==='RESUMED'&&connection.session){
       this.#state='ready';
+      this.#refollowReady(connection);
+      this.#deliveryWake?.();
       connection.attempts=0;
       clearTimeout(handshake);
      }else if(op===0&&t==='MESSAGE_CREATE'&&connection.session){
@@ -963,15 +973,21 @@ export class DiscordChannelService {
    files.forEach((file,index)=>form.set('files['+index+']',new Blob([file.content],{type:file.type??'text/plain;charset=utf-8'}),file.name));
    requestBody=form;
   }
-  for(let attempt=0;;attempt++){
-   signal.throwIfAborted();
-   const response=await fetcher(apiBase+path,{method:method??(getPaths.has(path)?'GET':'POST'),headers,body:requestBody,redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(15_000)])});
-   if(response.status!==429||rateLimited==='return')return response;
-   if(attempt===3){await response.body?.cancel();throw new Error('Discord 요청 제한을 초과했습니다.');}
-   const limit=RateLimit.safeParse(await response.json());
-   if(!limit.success||limit.data.retry_after*1000>2_147_483_647)throw new Error('Discord 요청 제한 응답이 올바르지 않습니다.');
-   await delay(Math.ceil(limit.data.retry_after*1000),undefined,{signal});
-  }
+  // Own a single budget for headers, the body, and every rate-limit retry.
+  const budget=this.options.requestDeadlineMs??15_000,end=Date.now()+budget;
+  return channelDeadline(budget,signal,async requestSignal=>{
+   for(let attempt=0;;attempt++){
+    requestSignal.throwIfAborted();
+    const remote=await fetcher(apiBase+path,{method:method??(getPaths.has(path)?'GET':'POST'),headers,body:requestBody,redirect:'error',signal:requestSignal});
+    const bytes=remote.body?await remote.arrayBuffer():null;
+    const response=new Response(bytes,{status:remote.status,statusText:remote.statusText,headers:remote.headers});
+    if(response.status!==429||rateLimited==='return')return response;
+    const limit=RateLimit.safeParse(await response.json());
+    const wait=limit.success?Math.ceil(limit.data.retry_after*1000):Infinity;
+    if(attempt===3||wait>=end-Date.now())throw new Error('Discord 요청 제한을 초과했습니다.');
+    await delay(wait,undefined,{signal:requestSignal});
+   }
+  });
  }
 
  /** Opens a DM with each allowed user who has not been greeted by this bot yet and sends them the first message. */
@@ -1397,6 +1413,7 @@ export class DiscordChannelService {
     const connection=this.#connection;if(!connection||this.#closed)return;
     await this.#lane(connection,channelId).run(()=>this.#poster(connection).edit(channelId,messageId,body));
    },
+   remove:async(channelId,messageId)=>{const connection=this.#connection;return !!connection&&!this.#closed&&this.#deleteMessage(connection,channelId,messageId);},
    respond:(interaction,body)=>{const connection=this.#connection;if(!connection)return Promise.reject(new Error('Discord에 연결되어 있지 않습니다.'));return this.#callback(connection,interaction,body);},
    allowed:userId=>this.#config.allowedUserIds.includes(userId),
    manager:userId=>this.isManager(userId),
@@ -1419,6 +1436,11 @@ export class DiscordChannelService {
   },{tickMs:this.options.formTickMs});
  }
 
+ /** Deletes a message the bot posted; false when Discord refused. */
+ async #deleteMessage(connection:Connection,channelId:string,messageId:string):Promise<boolean>{
+  try{const response=await this.#lane(connection,channelId).run(()=>this.#rest(connection,`/channels/${channelId}/messages/${messageId}`,undefined,connection.controller.signal,'DELETE'));await response.body?.cancel();return response.ok;}
+  catch{return false;}
+ }
  /** Answers Discord within its three seconds: a form to open, the question message updated, or a note only the clicker sees. */
  async #callback(connection:Connection,interaction:Interaction,body:Record<string,unknown>){
   const response=await this.#rest(connection,`/interactions/${interaction.id}/${interaction.token}/callback`,body);
@@ -1660,6 +1682,7 @@ export class DiscordChannelService {
    available:()=>!this.#closed&&!!this.#connection&&this.#state==='ready',
    allowedUsers:()=>[...this.#config.allowedUserIds],
    send:(channelId,body)=>{const connection=live();return this.#lane(connection,channelId).run(()=>this.#poster(connection).send(channelId,redact(connection,body)));},
+   remove:(channelId,messageId)=>this.#deleteMessage(live(),channelId,messageId),
    edit:(channelId,messageId,body)=>{const connection=live();return this.#lane(connection,channelId).run(()=>this.#poster(connection).edit(channelId,messageId,redact(connection,body)));},
    openDm:async userId=>{
     const connection=live(),response=await this.#rest(connection,'/users/@me/channels',{recipient_id:userId});
@@ -2264,14 +2287,20 @@ export class DiscordChannelService {
  }
 
  #poster(connection:Connection):DiscordPoster{
-  const call=async(path:string,body:Record<string,unknown>,method?:'PATCH')=>{
-   const response=await this.#rest(connection,path,body,connection.controller.signal,method);
-   if(!response.ok){await response.body?.cancel();throw new Error('Discord 메시지 요청에 실패했습니다(HTTP '+response.status+').');}
+  const call=async(path:string,body:Record<string,unknown>,method?:'PATCH',signal=connection.controller.signal)=>{
+   const response=await this.#rest(connection,path,body,signal,method);
+   if(!response.ok){
+    if(method==='PATCH'&&response.status===404){
+     const missing=z.object({code:z.literal(10008)}).safeParse(await response.json().catch(()=>null));
+     if(missing.success)throw new DeliveryMessageMissing();
+    }else await response.body?.cancel();
+    throw new DiscordRefusal(response.status);
+   }
    return response;
   };
   return {
-   send:async(channelId,body)=>Created.parse(await(await call(`/channels/${channelId}/messages`,body)).json()).id,
-   edit:async(channelId,messageId,body)=>{await(await call(`/channels/${channelId}/messages/${messageId}`,body,'PATCH')).body?.cancel();},
+   send:async(channelId,body,signal)=>Created.parse(await(await call(`/channels/${channelId}/messages`,body,undefined,signal)).json()).id,
+   edit:async(channelId,messageId,body,signal)=>{await(await call(`/channels/${channelId}/messages/${messageId}`,body,'PATCH',signal)).body?.cancel();},
   };
  }
 
@@ -2280,7 +2309,8 @@ export class DiscordChannelService {
  /** An answer with its tables drawn as images, or null when it goes out as text (no table, no renderer, no permission, not drawn in time). */
  async #tableAnswer(channelId:string,text:string,redact:(value:string)=>string):Promise<AnswerPart[]|null>{
   if(!this.options.tables||(this.#filesRefused.get(channelId)??0)>Date.now())return null;
-  return tableAnswer(text,this.options.tables,redact).catch(()=>null);
+  const renderer=this.options.tables;
+  return channelDeadline(this.options.finishGraceMs??4_000,undefined,()=>tableAnswer(text,renderer,redact)).catch(()=>null);
  }
  #imageFailed(channelId:string,error:unknown){
   if(error instanceof DiscordRefusal&&error.status===403){
@@ -2301,11 +2331,12 @@ export class DiscordChannelService {
    const body={content,...slot===0?first:{allowed_mentions:{parse:[]},flags:suppressNotifications},nonce:nonce+'-'+slot,enforce_nonce:true,...image?{attachedFiles:DiscordChannelService.#imageFile(image)}:{}};
    for(let attempt=0;;attempt++){
     try{
-     const message=await lane.run(async()=>{
-      const response=await this.#rest(connection,`/channels/${channelId}/messages`,body,image?AbortSignal.any([signal,AbortSignal.timeout(imageUploadMs)]):signal);
+     const message=await lane.run(async taskSignal=>{
+      const request=(requestSignal:AbortSignal)=>this.#rest(connection,`/channels/${channelId}/messages`,body,requestSignal);
+      const response=await (image?channelDeadline(imageUploadMs,taskSignal,request):request(taskSignal));
       if(!response.ok){await response.body?.cancel();throw new DiscordRefusal(response.status);}
       return Posted.parse(await response.json());
-     });
+     },'final');
      if(slot===0)posted(message.id);
      return !!image||!!message.attachments?.length;
     }catch(error){
@@ -2392,6 +2423,7 @@ export class DiscordChannelService {
   // A conversation this channel no longer talks to (`/new` archived it) is left out: a click would answer the channel's current one.
   const {runId}=item,channelId=item.externalRef!;
   if(channelId.includes('#'))return;
+  if(await this.agent.delivery?.tracked(runId))return;
   for(let waited=0;!this.#closed&&(this.#followed.has(runId)||this.#handling.has(runId))&&waited<3_600_000;waited+=250)await delay(250,undefined,{ref:false});
   for(let waited=0;waited<120_000&&!this.#closed&&!this.#askPosted.has(runId)&&!(this.#state==='ready'&&this.#connection);waited+=1_000)await delay(1_000,undefined,{ref:false});
   const connection=this.#state==='ready'?this.#connection:undefined;
@@ -2407,10 +2439,92 @@ export class DiscordChannelService {
    await this.#postAsk(connection,poster,{channelId,guild:!!(info?.success&&info.data.guild_id),guildId:info?.success?info.data.guild_id:undefined,runId,question:item.ask,fallback:item.question??item.ask.question});
   });
  }
- async #live(connection:Connection,{channelId,messageId,runId,guild,guildId,reply,notice='',retryable,notifyFinal=false}:{channelId:string;messageId:string;runId:string;guild:boolean;guildId?:string|undefined;reply:(value:string,interim?:boolean,ping?:boolean)=>Promise<void>;notice?:string;notifyFinal?:boolean;/** An owner message started it: a failure gets the retry button. */retryable?:{userId?:string|undefined}}){
+ async #durableDiscord(connection:Connection,route:DeliveryRoute,head?:{messageId:string;guild:boolean;retry?:string|undefined;notify:boolean},signal=connection.controller.signal){
+  const channelId=route.ref.split('#')[0]!;
+  if(!/^\d{5,25}$/.test(channelId))return;
+  const redact=(text:string)=>this.#mask(connection,text,route.ref.includes('#guest:'));
+  const lane=this.#lane(connection,channelId),poster=this.#poster(connection);
+  return this.agent.delivery?.attempt(route,signal,{
+   plan:async result=>{
+    const query=result.ask&&result.ask.audience!=='everyone'?'질문이 있습니다. 웹 대화에서 확인하세요.':result.question??result.ask?.question;
+    const ask=result.state==='succeeded'&&!route.ref.includes('#guest:')?result.ask:null;
+    const text=result.state==='succeeded'?[result.finalText?.trim(),ask?null:query].filter(Boolean).join('\n\n')||(ask?'':'에이전트가 답변을 남기지 않았습니다.'):`에이전트 실행 ${result.state==='cancelled'?'취소':result.state==='interrupted'?'중단':'실패'}${result.errorMessage?': '+result.errorMessage:'.'}`;
+    const safe=redact(text),chunks:DeliveryChunk[]=[];
+    // Keep the journal's plan small. If drawing or an upload fails, the same slot contains the full table as text.
+    const parts=await channelDeadline(2_500,signal,()=>this.#tableAnswer(channelId,safe,redact)).catch(()=>null);
+    let budget=2*1024*1024;
+    const add=(text:string)=>{if(text.trim())chunks.push(...[...replyChunks(text)].map(text=>({text})));};
+    for(const part of parts??[{type:'text' as const,text:safe}]){
+     if(part.type==='text'){add(part.text);continue;}
+     const table=part.table,images=part.images,total=images?.reduce((sum,item)=>sum+item.data.length,0)??Infinity;
+     const fallbacks=images?.map((item,index)=>{
+      const slice={...table,rows:table.rows.slice(item.from,index+1===images.length?undefined:item.to)};
+      return [...replyChunks(formatTable(slice))];
+     });
+     if(!images?.length||total>budget||!fallbacks?.every(chunks=>chunks.length===1)){add(formatTable(table));continue;}
+     budget-=total;
+     for(const [index,item] of images.entries())chunks.push({text:index===images.length-1?clip(tableLinks(table).join('\n')||'-# 표',1900):'-# 표',image:{name:item.name,base64:item.data.toString('base64'),description:item.description,fallback:fallbacks[index]![0]!}});
+    }
+    if(ask)chunks.push({text:clip(redact(query??ask.question),1900),ask});
+    return chunks.map((chunk,slot)=>({...chunk,...slot===0&&head?.messageId?{replyTo:head.messageId,guild:head.guild}:{},...slot===0&&head?.retry?{retry:head.retry}:{},silent:slot>0||!head?.notify}));
+   },
+   reserve:(chunk,slot,signal,revision)=>lane.run(async()=>{
+    signal.throwIfAborted();
+    const nonce=route.runId.replaceAll('-','').slice(0,15)+'-'+slot.toString(36)+'-'+revision.toString(36);
+    // Text goes out as it is, so the notification shows the answer: sent again with the same nonce, Discord returns the first message.
+    return poster.send(channelId,{content:chunk.ask||chunk.image?deliveryDraft:chunk.text,nonce,enforce_nonce:true,
+     allowed_mentions:{parse:[],...chunk.replyTo&&chunk.guild?{replied_user:true}:{}},...chunk.replyTo?{message_reference:{message_id:chunk.replyTo,fail_if_not_exists:false}}:chunk.silent?{flags:suppressNotifications}:{}},signal);
+   },'final'),
+   publish:(id,chunk,signal)=>lane.run(async()=>{
+    signal.throwIfAborted();
+    const body={content:chunk.text,allowed_mentions:{parse:[]},...chunk.retry?{components:retryRow(chunk.retry)}:{}};
+    if(chunk.ask){
+     try{
+      const ask=chunk.ask;
+      await channelDeadline(6_000,signal,async task=>{
+       const info=this.#facts.known(channelId);
+       const who=await this.agent.requesterOf?.(route.runId).catch(()=>null);
+       const requester=who?.requester?.kind==='discord'&&who.requester.userId?{id:who.requester.userId,name:who.sender?.slice(0,100)??null}:null;
+       if(ask.audience&&ask.audience!=='everyone'&&!requester)throw new Error('Question requester unavailable');
+       await this.forms.post({deliveryId:id,runId:route.runId,channelId,guild:chunk.guild??!!info?.guild_id,guildId:info?.guild_id??undefined,question:ask,requester,
+        send:async body=>{task.throwIfAborted();await poster.edit(channelId,id,JSON.parse(redact(JSON.stringify(body))) as Record<string,unknown>,task);return id;}});
+      });
+      return;
+     }catch(error){if(error instanceof DeliveryMessageMissing)throw error;signal.throwIfAborted();}
+    }
+    if(chunk.image){
+     const file=new Blob([Buffer.from(chunk.image.base64,'base64')],{type:'image/png'});
+     try{
+      await channelDeadline(4_000,signal,task=>poster.edit(channelId,id,{...body,attachedFiles:[{name:chunk.image!.name,content:file,type:'image/png',description:chunk.image!.description}]},task));
+      return;
+     }catch(error){if(error instanceof DeliveryMessageMissing)throw error;signal.throwIfAborted();this.#imageFailed(channelId,error);}
+    }
+    await poster.edit(channelId,id,chunk.image?{...body,content:chunk.image.fallback,attachments:[]}:chunk.ask?{...body,components:[],embeds:[],attachments:[]}:body,signal);
+   },'final'),
+   close:async(liveId,answerId,guildId,signal)=>{
+    const guild=guildId??this.#facts.known(channelId)?.guild_id??'@me';
+    const content=`-# 작업 종료 · [답변 보기](https://discord.com/channels/${guild}/${channelId}/${answerId})`;
+    await lane.run(async()=>{signal.throwIfAborted();await poster.edit(channelId,liveId,{content,allowed_mentions:{parse:[]}},signal);},'final');
+   },
+  });
+ }
+
+ #refollowReady(connection:Connection){
+  if(this.#closed||this.#state!=='ready'||this.#connection!==connection||connection.controller.signal.aborted)return;
+  for(const [runId,options] of this.#refollow){
+   if(this.#followed.has(runId))continue;
+   this.#refollow.delete(runId);
+   const reply=async(content:string)=>{await this.#lane(connection,options.channelId).run(signal=>this.#poster(connection).send(options.channelId,{content,allowed_mentions:{parse:[]},flags:suppressNotifications},signal),'final');};
+   void this.#live(connection,{...options,runId,reply}).catch(()=>{if(!connection.controller.signal.aborted)this.#report('Discord에서 이어서 진행하는 작업을 표시하지 못했습니다.');});
+  }
+ }
+
+ async #live(connection:Connection,{channelId,messageId,runId,guild,guildId,reply,notice='',retryable,notifyFinal=false,previous=[]}:{previous?:string[];channelId:string;messageId:string;runId:string;guild:boolean;guildId?:string|undefined;reply:(value:string,interim?:boolean,ping?:boolean)=>Promise<void>;notice?:string;notifyFinal?:boolean;/** An owner message started it: a failure gets the retry button. */retryable?:{userId?:string|undefined}|undefined}){
   const {signal}=connection.controller;
   this.#followed.add(runId);
   this.#latest.set(runId,messageId);
+  let delivered=false,viewId=()=>null as string|null;
+  try{
   // Where the conversation sits (discord-forum.ts): a forum post shows its state in its title and tags, and children of a forum post
   // or of a text channel's thread get sibling posts or threads, since Discord has no thread inside a thread.
   const place:Promise<Place>=guild?placeOf(this.#facts,channelId).catch(():Place=>({kind:'channel'})):Promise.resolve({kind:'channel'});
@@ -2435,8 +2549,8 @@ export class DiscordChannelService {
   };
   const redact=(value:string)=>this.#mask(connection,value,this.#guestRuns.has(runId));
   const report=(message:string)=>{if(!signal.aborted)this.#report(redact(message));};
-  const poster=this.#poster(connection),used=new Set<Lane>();
-  const lane=(id:string)=>{const value=this.#lane(connection,id);used.add(value);return value;};
+  const poster=this.#poster(connection);
+  const lane=(id:string)=>this.#lane(connection,id);
   type Child=ChildLink&{message?:LiveMessage;ready:Promise<void>;channelId:string;
    /** The thread's name as Discord has it, and when it was renamed (Discord allows about two renames per ten minutes per thread). */
    named:string|null;renames:number[];
@@ -2462,7 +2576,9 @@ export class DiscordChannelService {
   main.notice=notice;
   const statusSource=new RunStatusSource(this.agent);
   statusSource.warm(channelId);
-  let mainMessage=new LiveMessage(poster,lane(channelId),channelId,{redact,report}),lastMoveAt=Date.now();
+  const posted=(id:string)=>{void this.agent.delivery?.view(runId,channelId,id,guildId).catch(()=>this.#report('Discord 진행 메시지 상태를 기록하지 못했습니다.'));};
+  let mainMessage=new LiveMessage(poster,lane(channelId),channelId,{redact,report,posted}),lastMoveAt=Date.now();
+  viewId=()=>mainMessage.id;
   const links=()=>[...children.values()];
   /** Set once the run's final status is shown: it shows that status again, e.g. when a child's title changed afterwards. */
   let ended:(()=>void)|null=null;
@@ -2675,12 +2791,13 @@ export class DiscordChannelService {
    const before=mainMessage;
    // What the steered message does now, from the tools running as it arrived (waits stop, a long command moves to the background).
    const pointer=old==='point'?'-# '+steeredLine([...main.toolKinds.values()])+' · 진행 상황은 아래에서 이어집니다':'-# ↪ 진행 상황은 아래에서 이어집니다';
-   mainMessage=new LiveMessage(poster,lane(channelId),channelId,{redact,report});
+   mainMessage=new LiveMessage(poster,lane(channelId),channelId,{redact,report,posted});
    refresh();
    return (async()=>{
     await mainMessage.flush();
-    if(before.id===null||before.failed)return;
-    if(old==='remove'&&await removeMessage(channelId,before.id))return;
+    if(movesStopped||before.id===null||before.failed)return;
+    if(old==='remove'&&await removeMessage(channelId,before.id)){void this.agent.delivery?.removedView(runId,channelId,before.id).catch(()=>{});return;}
+    if(movesStopped)return;
     const link=mainMessage.id?' · [이동](https://discord.com/channels/'+(guildId??'@me')+'/'+channelId+'/'+mainMessage.id+')':'';
     before.set(pointer+link);
     await before.flush();
@@ -2691,7 +2808,7 @@ export class DiscordChannelService {
    * push it up, and then it moves below them. Moves are debounced: at most one per `moveGapMs`, and many events make one move.
    */
   const moveGap=this.options.moveGapMs??20_000;
-  let moveTimer:NodeJS.Timeout|undefined,dirtyAt=0,moving:Promise<void>=Promise.resolve(),movesStopped=false;
+  let moveTimer:NodeJS.Timeout|undefined,dirtyAt=0,movesStopped=false;
   const scheduleMove=()=>{
    if(movesStopped||main.terminal||signal.aborted)return;
    dirtyAt=Date.now();
@@ -2700,7 +2817,7 @@ export class DiscordChannelService {
     moveTimer=undefined;
     // Moved for another reason since (a steered message, an intermediate reply): it is at the bottom already.
     if(movesStopped||main.terminal||signal.aborted||lastMoveAt>=dirtyAt||mainMessage.id===null)return;
-    moving=moveMain('remove');
+    void moveMain('remove');
    },Math.max(0,lastMoveAt+moveGap-Date.now()));
    moveTimer.unref?.();
   };
@@ -2785,15 +2902,19 @@ export class DiscordChannelService {
   this.#relive.set(runId,()=>{void moveMain('point');});
   refresh();
   let unwatch:(()=>void)|undefined;
-  try{unwatch=await this.agent.watch!(runId,listener);}
-  catch{report('Discord에서 에이전트 진행을 구독하지 못했습니다.');}
+  const stopWatching=(stop?:()=>void)=>{try{stop?.();}catch{report('Discord에서 에이전트 진행 구독을 끝내지 못했습니다.');}};
+  const watching=Promise.resolve().then(()=>this.agent.watch!(runId,event=>{
+   if(!signal.aborted)try{listener(event);}catch{report('Discord 진행 이벤트를 표시하지 못했습니다.');}
+  }));
+  try{unwatch=await channelDeadline(this.options.finishGraceMs??4_000,signal,()=>watching);}
+  catch{void watching.then(stopWatching,()=>{});report('Discord에서 에이전트 진행을 구독하지 못했습니다.');}
   // The elapsed time of running steps moves on without events: a view that no event redrew for `liveTickMs` is redrawn, so a quiet
   // view is edited at most that often and a busy one no more often than before.
   const tick=this.options.liveTickMs??10_000;
   const ticker=setInterval(()=>{
    const now=Date.now();
-   if(now-(drawn.get(main)??0)>=tick-50)refresh();
-   for(const child of children.values())if(now-(drawn.get(child.fold)??0)>=tick-50)refreshChild(child);
+   try{if(now-(drawn.get(main)??0)>=tick-50)refresh();}catch{report('Discord 진행 상황을 갱신하지 못했습니다.');}
+   for(const child of children.values())try{if(now-(drawn.get(child.fold)??0)>=tick-50)refreshChild(child);}catch{report('Discord 하위 에이전트 진행 상황을 갱신하지 못했습니다.');}
   },tick);
   ticker.unref?.();
   let result:NativeCompletion,followed=false;
@@ -2801,22 +2922,23 @@ export class DiscordChannelService {
    result=await this.agent.completion(runId,signal);
    movesStopped=true;clearTimeout(moveTimer);stopMainTyping();
    for(const child of links())child.stopTyping?.();
-   // Children end with their parent; their last steps may still be on the way.
-   for(let attempt=0;attempt<30&&links().some(child=>!child.fold.terminal);attempt++)await delay(100,undefined,{signal});
-   // A failed child setup is reported at its source; still drain pending work in order.
-   await Promise.all(links().map(child=>child.ready));
-   // Intermediate replies still being posted go out before the answer and the children's results.
-   batcher.flush();
-   await Promise.all([interimWork,...links().map(child=>child.interimWork)]);
+   // Give already queued progress only a short grace period; a failed child cannot suppress the main answer.
+   await channelDeadline(this.options.finishGraceMs??4_000,signal,async grace=>{
+    for(let attempt=0;attempt<30&&links().some(child=>!child.fold.terminal);attempt++)await delay(100,undefined,{signal:grace});
+    await Promise.allSettled(links().map(child=>child.ready));
+    grace.throwIfAborted();
+    batcher.flush();
+    await Promise.allSettled([interimWork,...links().map(child=>child.interimWork)]);
+   }).catch(()=>undefined);
    followed=true;
   }finally{
    batcher.flush();
    clearInterval(ticker);
    movesStopped=true;clearTimeout(moveTimer);stopMainTyping();
    for(const child of links())child.stopTyping?.();
-   if(!followed)unwatch?.();
+   if(!followed)stopWatching(unwatch);
    // Followed a little longer when it ended normally: a child's title written from its answer arrives after the run, and its thread is renamed with it.
-   else if(unwatch)void Promise.race([Promise.all(links().map(child=>child.finalizing)),delay(titleWait+20_000,undefined,{signal,ref:false})]).catch(()=>undefined).finally(unwatch);
+   else if(unwatch)void Promise.race([Promise.all(links().map(child=>child.finalizing)),delay(titleWait+20_000,undefined,{signal,ref:false})]).catch(()=>undefined).finally(()=>stopWatching(unwatch));
   }
   if(!main.terminal||main.state!==result.state){main.state=result.state;main.tools.clear();main.pending='';}
   const failure=(state:string,error:string|null)=>{
@@ -2856,19 +2978,20 @@ export class DiscordChannelService {
    const retryHere=retryable&&messageId&&result.state==='failed'?messageId:null;
    if(retryHere)void this.failures.record({chatId:channelId,messageId:retryHere,userId:retryable?.userId,reason:answer});
    else if(retryable&&messageId&&result.state==='succeeded')void this.failures.resolve(channelId,messageId);
+   const durable=this.agent.delivery?await this.#durableDiscord(connection,{platform:'discord',runId,ref:this.#guestRuns.has(runId)&&retryable?.userId?guestSessionKey(channelId,retryable.userId):channelId},{messageId:target,guild,retry:retryHere??undefined,notify:notifyFinal}):undefined;
+   if(durable?.tracked)answerId=durable.id;
+   else {
    // Its tables are drawn while the live view settles; without one this is over at once.
    const drawing=this.#tableAnswer(channelId,redact(answer),redact);
    let parts:AnswerPart[]|null=null;
    try{
-    await moving;
-    await mainMessage.flush();
     parts=await drawing;
     const head={allowed_mentions:{parse:[],...target&&guild?{replied_user:true}:{}},...(target?{message_reference:{message_id:target,fail_if_not_exists:false}}:notifyFinal?{}:{flags:suppressNotifications}),...(retryHere?{components:retryRow(retryHere)}:{})};
     if(parts)await sendAnswer(parts,answerChunks,this.#answerSender(connection,channelId,mainLane,head,id=>{answerId=id;}),error=>this.#imageFailed(channelId,error));
     else{
      let first=true;
      for(const content of replyChunks(redact(answer))){
-      const id=await mainLane.run(()=>poster.send(channelId,{content,...first?head:{allowed_mentions:{parse:[]},flags:suppressNotifications}}));
+      const id=await mainLane.run(taskSignal=>poster.send(channelId,{content,...first?head:{allowed_mentions:{parse:[]},flags:suppressNotifications}},taskSignal),'final');
       if(first)answerId=id;
       first=false;
      }
@@ -2879,21 +3002,24 @@ export class DiscordChannelService {
     if(parts)report('Discord에 답변의 나머지를 올리지 못했습니다. 전체 답변은 웹 대화에 있습니다.');
     if(answerId===null)await reply(answer,false,true);
    }
+   }
+   delivered=!durable?.tracked||!!durable.id;
    this.#runReaction(connection,runId,finalReaction[result.state]);
    // The post's title and tags show how the run ended (a question waits for its answer).
    void place.then(where=>this.#postState(connection,channelId,where,asked?'asked':result.state));
-   if(mainMessage.id!==null){
+   if(mainMessage.id!==null&&(!durable?.tracked||answerId!==null)){
     const done=main.todos.filter(todo=>todo.status==='completed').length;
     // Nothing new posted because the answer is the intermediate reply already above: the status points up at it.
     const above=repeated&&answerId===null,shownId=above?lastInterim?.id??null:answerId;
     const link=shownId?' · [답변 보기](https://discord.com/channels/'+(guildId??'@me')+'/'+channelId+'/'+shownId+')':'';
     const status=()=>stateLine(main)+(main.todos.length?' · 할 일 '+done+'/'+main.todos.length:'')+(result.state==='succeeded'?above?' · 답변은 위 ↑':' · 답변은 아래 ↓':'')+link+(main.notice?'\n'+main.notice:'')+(activeChildren(links()).length?'\n'+activeChildren(links()).map(childLine).join('\n'):'')+(statusSubtext(main,statusSource.context())?'\n'+statusSubtext(main,statusSource.context()):'');
     mainMessage.set(status());
+    for(const id of previous)void mainLane.run(taskSignal=>poster.edit(channelId,id,{content:stateLine(main)+link,allowed_mentions:{parse:[]}},taskSignal)).catch(()=>{});
     ended=()=>mainMessage.set(status());
     await mainMessage.flush();
    }
    // The question goes in a message of its own right below the answer, in the same lane so it never overtakes it.
-   if(asked)await lane(channelId).run(()=>this.#postAsk(connection,poster,{channelId,guild,guildId,runId,question:asked,fallback:result.question??asked.question}));
+   if(asked&&!durable?.tracked)await lane(channelId).run(()=>this.#postAsk(connection,poster,{channelId,guild,guildId,runId,question:asked,fallback:result.question??asked.question}));
    for(const child of links()){
     if(!child.message)continue;
     const fold=child.fold,last=fold.lastText.trim();
@@ -2903,11 +3029,17 @@ export class DiscordChannelService {
     catch{report('Discord에 하위 에이전트 결과를 올리지 못했습니다.');}
    }
   }finally{
-   this.#followed.delete(runId);this.#latest.delete(runId);this.#relive.delete(runId);this.#below.delete(runId);
    this.#runReaction(connection,runId,finalReaction[result.state]);
+  }
+  }finally{
+   if(signal.aborted&&!this.#closed&&!delivered){
+    const id=viewId();
+    this.#refollow.set(runId,{channelId,messageId:this.#latest.get(runId)??messageId,guild,guildId,notifyFinal,retryable,previous:id?[...previous,id]:previous});
+   }
+   this.#followed.delete(runId);this.#latest.delete(runId);this.#relive.delete(runId);this.#below.delete(runId);
    this.#runs.delete(runId);
-   await Promise.all([...used].map(item=>item.idle()));
-   for(const item of used)if(!item.busy)for(const [key,value] of this.#lanes)if(value===item)this.#lanes.delete(key);
+   for(const [key,value] of this.#lanes)if(!value.busy)this.#lanes.delete(key);
+   if(this.#connection&&this.#connection!==connection)this.#refollowReady(this.#connection);
   }
  }
 }

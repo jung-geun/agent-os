@@ -58,6 +58,8 @@ export interface DiscordBridge {
  allowedUsers():readonly string[];
  send(channelId:string,body:Record<string,unknown>):Promise<string>;
  edit(channelId:string,messageId:string,body:Record<string,unknown>):Promise<void>;
+ /** Deletes a message of the bot; false when Discord refused. */
+ remove?(channelId:string,messageId:string):Promise<boolean>;
  /** The DM channel with a user. */
  openDm(userId:string):Promise<string>;
  /** The interaction's first response (within Discord's three seconds). */

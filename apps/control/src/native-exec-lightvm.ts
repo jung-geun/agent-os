@@ -1,3 +1,4 @@
+import {execLoadEnv,execWorkers} from './exec-load.ts';
 import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {homedir} from 'node:os';
@@ -89,9 +90,9 @@ export async function lightVmLauncher(request:ContainerRequest,signal?:AbortSign
   '--uid',String(process.getuid?.()??1000),'--gid',String(process.getgid?.()??1000),'--cpus',String(containerLimits.cpus),'--memory',containerLimits.memory.toUpperCase(),
   ...plan.binds.flatMap(bind=>['--mount','type=bind,'+mountField('source='+bind.path)+','+mountField('target='+bind.path)+(bind.readonly?',readonly':'')]),
   ...plan.masks.flatMap(mask=>['--tmpfs',mask]),
-  '-w',request.cwd,...Object.entries(containerEnv(plan.home)).flatMap(([key,value])=>['-e',key+'='+value]),
+  '-w',request.cwd,...Object.entries({...containerEnv(plan.home),...execLoadEnv(Math.min(execWorkers(),containerLimits.cpus))}).flatMap(([key,value])=>['-e',key+'='+value]),
   '--entrypoint','/bin/bash',request.image,'-c',request.command];
- return {file:bin,args,env,name,label:'Apple container '+request.image,cleanup:containerCleanup(()=>run(bin,['delete','--force',name],30_000))};
+ return {file:bin,args,env,name,label:'Apple container '+request.image,remove:{file:bin,args:['delete','--force',name],env},cleanup:containerCleanup(()=>run(bin,['delete','--force',name],30_000))};
 }
 const appleImages=new Map<string,Promise<void>>();
 function ensureAppleImage(bin:string,image:string,signal?:AbortSignal):Promise<void>{

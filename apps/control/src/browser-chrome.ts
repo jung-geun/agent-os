@@ -1,12 +1,15 @@
 import {spawn,type ChildProcess} from 'node:child_process';
-import {createHash,randomBytes} from 'node:crypto';
+import {createHash,randomBytes,randomInt} from 'node:crypto';
 import {access,constants,mkdir,readFile,readdir,rename,rm,writeFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {dirname,isAbsolute,join,relative,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
-import {AgentBrowserAction,BrowserAction,type BrowserRef} from '@agent-os/contracts/browser';
+import {AgentBrowserAction,BrowserAction,BrowserControl,BrowserOwnerRequest,type BrowserRef,type LiveBrowserEngine} from '@agent-os/contracts/browser';
+
+import {BrowserStreamHub,type BrowserViewer} from './browser-stream.ts';
+import {ChromeStream} from './browser-chrome-stream.ts';
 
 /**
  * The native agent's browser engine: Vercel's agent-browser CLI driving the real Google Chrome installed on this Mac.
@@ -52,6 +55,12 @@ const unavailable=(message:string)=>new AppError('runtime_unavailable',message,5
 const invalid=(message:string)=>new AppError('invalid_input',message,422);
 const cancelled=()=>new AppError('operation_cancelled','브라우저 작업이 취소되었습니다.',409);
 const short=(value:string,max:number)=>value.length>max?value.slice(0,max)+'…':value;
+/** CLI/Chrome errors can echo the local debug endpoint; tool results and settings are visible in the web app. */
+function safeDebugError(message:string,port?:number){
+ const redacted=message.replace(/\b(?:wss?|https?):\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/devtools\/[^\s"'<>]+/gi,'[Chrome DevTools]')
+  .replace(/(--cdp|--remote-debugging-port)(?:=|\s+)\d+\b/g,'$1=[hidden]');
+ return port===undefined?redacted:redacted.replace(new RegExp(`(?:127\\.0\\.0\\.1|localhost|\\[::1\\]):${port}(?!\\d)`,'gi'),'[Chrome DevTools]');
+}
 
 /** Plain JSON beside the profile: no secrets live here. Unknown or broken files read as defaults. */
 export class BrowserEngineStore{
@@ -133,7 +142,7 @@ export function sandboxAction(input:AgentBrowserAction):BrowserAction|null{
 }
 
 const BatchItem=z.looseObject({success:z.boolean(),result:z.unknown().nullable().optional(),error:z.string().nullable().optional()});
-const Tab=z.looseObject({tabId:z.string(),title:z.string().catch(''),url:z.string().catch(''),active:z.boolean().catch(false),type:z.string().optional()});
+const Tab=z.looseObject({tabId:z.string(),title:z.string().catch(''),url:z.string().catch(''),active:z.boolean().catch(false),type:z.string().optional(),targetId:z.string().optional()});
 const TabList=z.looseObject({tabs:z.array(Tab)});
 const Text=(key:string)=>z.looseObject({[key]:z.string()});
 const Version=z.looseObject({Browser:z.string(),'User-Agent':z.string().optional()});
@@ -168,12 +177,88 @@ export class RealChromeBrowser{
  private paused=false;private closed=false;private used=false;private lastError:string|null=null;
  private readonly namespace:string;private readonly session:string;
  private readonly blocked:Set<string>;
+ private readonly hub:BrowserStreamHub;
+ private streamControl:{mode:'agent'|'owner';epoch:number}={mode:'agent',epoch:randomInt(1,2**31)};
+ private stream?:ChromeStream;
+ private ownerTarget:string|null=null;
+ private effectiveEngine?:LiveBrowserEngine;
+ private readonly engineListeners=new Set<(engine:LiveBrowserEngine)=>void>();
+ private agentTarget?:{port:number;id:string};
  private version:{path:string;value:string|null}|null=null;
  constructor(private readonly options:RealChromeOptions){
   this.store=options.store??new BrowserEngineStore(join(options.home,'browser','settings.json'));
   this.namespace='agentos-'+createHash('sha256').update(options.home).digest('hex').slice(0,10);
   this.session=options.session??'agentos';
   this.blocked=new Set((options.blockedOrigins??[]).flatMap(origin=>{try{return [new URL(origin).origin];}catch{return [];}}));
+  this.hub=new BrowserStreamHub({discover:true,running:async()=>false,control:()=>this.streamControl,activity:()=>{},spawn:async()=>this.stream=new ChromeStream({
+   port:()=>this.streamPort(),
+   preferred:port=>this.streamControl.mode==='owner'?this.ownerTarget:this.agentTarget?.port===port?this.agentTarget.id:null,
+   select:target=>{this.ownerTarget=target;},
+   owns:epoch=>this.ownsStream(epoch),
+   allowed:url=>this.streamAllowed(url),
+  })});
+ }
+ joinViewer(viewer:BrowserViewer):Promise<()=>void>{return this.hub.join(viewer);}
+ viewerInput(viewer:BrowserViewer,raw:unknown):void{this.hub.input(viewer,raw);}
+ private ownsStream(epoch:number){return !this.closed&&!this.paused&&this.streamControl.mode==='owner'&&this.streamControl.epoch===epoch;}
+ assertAgentControl():void{
+  if(this.streamControl.mode==='owner')throw new AppError('browser_owner_control','소유자가 실제 Chrome을 직접 제어 중입니다. 제어권을 돌려줄 때까지 화면 읽기, 스냅샷, 스크린샷과 조작을 할 수 없습니다. 자동으로 재시도하지 않습니다.',409);
+ }
+ async ownerControl(raw:unknown){
+  const request=BrowserControl.parse(raw);
+  return this.serial(async()=>{
+   if(request.action!=='takeover'&&request.action!=='release')throw invalid('이 화면에서는 실제 Chrome을 시작하거나 중지하지 않습니다.');
+   if(request.expectedEpoch!==this.streamControl.epoch||this.streamControl.mode===(request.action==='takeover'?'owner':'agent'))
+    throw new AppError('revision_conflict','브라우저 제어권이 변경되었습니다. 화면을 확인한 뒤 다시 시도하세요.',409);
+   if(request.action==='takeover'&&(this.paused||this.closed||await this.liveEngine()!=='chrome'||!this.stream?.running))
+    throw new AppError('browser_not_running','실제 Chrome의 실시간 연결을 먼저 기다려 주세요.',409);
+   this.ownerTarget=request.action==='takeover'?this.stream?.activeTab??null:null;
+   this.streamControl={mode:request.action==='takeover'?'owner':'agent',epoch:this.streamControl.epoch+1};
+   if(request.action==='release')await this.stream?.drainInput();
+   this.hub.controlChanged();
+   return {control:{...this.streamControl}};
+  });
+ }
+ async ownerInput(raw:unknown){
+  const request=BrowserOwnerRequest.parse(raw);
+  return this.serial(async()=>{
+   if(!this.ownsStream(request.expectedEpoch))throw new AppError('revision_conflict','브라우저 제어권을 먼저 가져오세요. 이전 입력은 다시 보내지 않습니다.',409);
+   if(request.input.kind==='navigate'||(request.input.kind==='new'&&request.input.url)){
+    const url=checkedUrl(request.input.url!);this.refuseBlocked(url);
+   }
+   if(!await this.stream?.toolbar(request.input,request.expectedEpoch))throw new AppError('browser_command_failed','현재 Chrome 탭에서 명령을 보낼 수 없습니다. 화면을 확인해 주세요.',409);
+   return {dispatched:true,control:{...this.streamControl}};
+  });
+ }
+ async liveEngine():Promise<LiveBrowserEngine>{
+  const settings=await this.store.read();
+  return this.effectiveEngine??settings.engine;
+ }
+ onLiveEngine(listener:(engine:LiveBrowserEngine)=>void):()=>void{
+  this.engineListeners.add(listener);return ()=>this.engineListeners.delete(listener);
+ }
+ useLiveEngine(engine:LiveBrowserEngine):void{
+  if(this.effectiveEngine===engine)return;
+  this.effectiveEngine=engine;
+  for(const listener of this.engineListeners)listener(engine);
+ }
+ private async streamPort():Promise<number|null>{
+  if(this.closed||this.paused)return null;
+  const settings=await this.store.read();
+  if(settings.engine!=='chrome')return null;
+  const profileDir=await this.profileDir(settings);
+  return (this.chrome?.profileDir===profileDir&&this.chrome.owned?this.chrome.port:null)??await this.activePort(profileDir);
+ }
+ private streamAllowed(url:string):boolean{
+  try{this.refuseBlocked(url);return true;}catch{return false;}
+ }
+ private trackAgentTarget(port:number,results:Record<string,unknown>[]):void{
+  for(const result of results){
+   const tabs=TabList.safeParse(result);
+   const active=tabs.data?.tabs.find(tab=>tab.active&&(!tab.type||tab.type==='page'));
+   if(active){const id=active.targetId??active.tabId;this.agentTarget={port,id};}
+   else if(typeof result.targetId==='string')this.agentTarget={port,id:result.targetId};
+  }
  }
  private get dir(){return join(this.options.home,'browser');}
  defaultProfileDir(){return join(this.dir,'chrome-profile');}
@@ -258,7 +343,7 @@ export class RealChromeBrowser{
   try{
    while(Date.now()<deadline){
     if(signal?.aborted)throw cancelled();
-    if(gone)throw unavailable('Chrome이 바로 종료되었습니다. 같은 프로필로 원격 디버깅 없이 열린 Chrome 창이 있으면 닫고 다시 시도하세요.'+(stderr.trim()?' ('+short(stderr.trim().split('\n').at(-1)!,200)+')':''));
+    if(gone)throw unavailable('Chrome이 바로 종료되었습니다. 같은 프로필로 원격 디버깅 없이 열린 Chrome 창이 있으면 닫고 다시 시도하세요.'+(stderr.trim()?' ('+short(safeDebugError(stderr.trim().split('\n').at(-1)!,settings.port),200)+')':''));
     const port=await this.activePort(profileDir);
     if(port&&await this.probe(port)){record.port=port;this.chrome=record;return record;}
     await delay(200);
@@ -314,11 +399,13 @@ export class RealChromeBrowser{
   const result=await this.cli(binary,['--session',this.session,'--namespace',this.namespace,'--cdp',String(port),'batch','--json','--bail','--omit-command'],{input:JSON.stringify(commands),timeoutMs:timeoutMs??this.options.commandTimeoutMs??45_000,signal});
   let items:z.infer<typeof BatchItem>[];
   try{items=z.array(BatchItem).parse(JSON.parse(result.stdout));}
-  catch{throw unavailable('agent-browser가 알 수 없는 응답을 보냈습니다'+(result.stderr.trim()?': '+short(result.stderr.trim(),300):'.'));}
+  catch{throw unavailable('agent-browser가 알 수 없는 응답을 보냈습니다'+(result.stderr.trim()?': '+short(safeDebugError(result.stderr.trim(),port),300):'.'));}
   const failed=items.find(item=>!item.success);
-  if(failed)throw new AppError('browser_command_failed',short(failed.error??'브라우저 명령이 실패했습니다.',500),422);
+  if(failed)throw new AppError('browser_command_failed',short(safeDebugError(failed.error??'브라우저 명령이 실패했습니다.',port),500),422);
   if(items.length!==commands.length)throw unavailable('agent-browser가 일부 명령의 결과를 돌려주지 않았습니다.');
-  return items.map(item=>{const value=item.result&&typeof item.result==='object'?{...item.result as Record<string,unknown>}:{};delete value.lifecycle;return value;});
+  const results=items.map(item=>{const value=item.result&&typeof item.result==='object'?{...item.result as Record<string,unknown>}:{};delete value.lifecycle;return value;});
+  this.trackAgentTarget(port,results);
+  return results;
  }
  private refuseBlocked(url:string){
   let origin:string;try{origin=new URL(url).origin;}catch{return;}
@@ -327,8 +414,10 @@ export class RealChromeBrowser{
 
  /** The native agent's browser tool. */
  async agentAction(raw:unknown,signal?:AbortSignal):Promise<unknown>{
+  this.assertAgentControl();
   const input=AgentBrowserAction.parse(raw);
   return this.serial(async()=>{
+   this.assertAgentControl();
    if(this.closed)throw unavailable('브라우저 서비스가 종료되었습니다.');
    if(this.paused&&input.action!=='status'&&input.action!=='skills')throw unavailable('AgentOS가 유지보수 중이라 브라우저를 시작하지 않습니다.');
    signal?.throwIfAborted();
@@ -343,6 +432,7 @@ export class RealChromeBrowser{
    if(settings.engine==='sandbox')return this.viaSandbox(input,signal,null);
    const problem=!chromePath?'Google Chrome을 찾지 못했습니다':!binary?'agent-browser CLI를 찾지 못했습니다':null;
    if(problem)return this.viaSandbox(input,signal,problem);
+   this.useLiveEngine('chrome');
    try{return await this.viaChrome(input,settings,chromePath!,binary!,signal);}
    catch(error){this.lastError=error instanceof Error?short(error.message,300):'unknown';throw error;}
   });
@@ -352,6 +442,7 @@ export class RealChromeBrowser{
   if(!this.options.fallback)throw unavailable((problem??'샌드박스 엔진이 선택되었지만')+' 사용할 수 있는 브라우저가 없습니다.');
   const legacy=sandboxAction(input);
   if(!legacy)throw unavailable((problem?problem+'. ':'')+'이 동작('+input.action+')은 agent-browser + 실제 Chrome 엔진에서만 됩니다. 샌드박스 브라우저의 ref는 숫자입니다.');
+  this.useLiveEngine('sandbox');
   const result=await this.options.fallback(legacy,signal);
   return note&&result&&typeof result==='object'?{...result as Record<string,unknown>,engine:'sandbox',note}:result;
  }
@@ -360,7 +451,7 @@ export class RealChromeBrowser{
   if(input.action==='status'){
    const running=await this.current(settings);
    const tabs=running?tabsOf((await this.batch(binary,running.port,[['tab','list']],signal))[0]!):[];
-   return {action:'status',outcome:'observed',...meta,state:running?'running':'stopped',chrome:running?{port:running.port,owned:running.owned,headless:running.headless,profileDir:running.profileDir}:null,tabs};
+   return {action:'status',outcome:'observed',...meta,state:running?'running':'stopped',chrome:running?{owned:running.owned,headless:running.headless,profileDir:running.profileDir}:null,tabs};
   }
   if(input.action==='open'||input.action==='goto')this.refuseBlocked(checkedUrl(input.url));
   if(input.action==='read'&&input.url)this.refuseBlocked(checkedUrl(input.url));
@@ -389,6 +480,10 @@ export class RealChromeBrowser{
   try{
    const results=await this.batch(binary,chrome.port,commands,signal,input.action==='wait'?60_000:undefined);
    const last=results.at(-1)??{};
+   if(tab||['open','goto','activate','close','click','key'].includes(input.action)){
+    // Observe the daemon's chosen tab, not /json/list order (which is not a focus API).
+    await this.batch(binary,chrome.port,[['tab','list']],signal,2000).catch(()=>undefined);
+   }
    switch(input.action){
     case 'tabs':return {action:'tabs',outcome:'observed',...meta,tabs:tabsOf(last)};
     case 'snapshot':{
@@ -437,11 +532,13 @@ export class RealChromeBrowser{
  async updateSettings(patch:unknown){
   const changes=BrowserEnginePatch.parse(patch);
   return this.serial(async()=>{
+   this.assertAgentControl();
    const current=await this.store.read(),next:Record<string,unknown>={...current};
    for(const [key,value] of Object.entries(changes)){if(value===null)delete next[key];else if(value!==undefined)next[key]=value;}
    const value=BrowserEngineSettings.parse(next);
    if(value.profileDir!==undefined)this.checkProfile(resolve(value.profileDir));
    await this.store.write(value);
+   if(changes.engine!==undefined)this.useLiveEngine(value.engine);
    // A different profile or mode takes effect at the next launch; a Chrome this process launched for the old one is closed.
    if(this.chrome?.owned&&(this.chrome.profileDir!==await this.profileDir(value)||this.chrome.headless!==this.effectiveHeadless(value)||value.engine!=='chrome'))await this.stopChrome();
   }).then(()=>this.engineStatus());
@@ -451,7 +548,7 @@ export class RealChromeBrowser{
  async resume():Promise<void>{this.paused=false;}
  /** Shutdown: detach agent-browser's session daemon (an attached Chrome survives `close`), then end only a Chrome this process launched. */
  async close():Promise<void>{
-  this.closed=true;
+  this.closed=true;this.hub.dispose();
   await this.serial(async()=>{
    const binary=this.used?await this.agentBrowserPath(await this.store.read()).catch(()=>null):null;
    if(binary)await this.cli(binary,['--session',this.session,'--namespace',this.namespace,'close'],{timeoutMs:5000}).catch(()=>undefined);

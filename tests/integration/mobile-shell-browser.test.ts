@@ -1,3 +1,5 @@
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {mkdir} from 'node:fs/promises';
 import type {IncomingMessage,ServerResponse} from 'node:http';
 import {fileURLToPath} from 'node:url';
@@ -85,7 +87,7 @@ describe.skipIf(chrome===null)('mobile shell (≤1024px) and desktop (1280px)',(
  let browser:Browser,base:string;
  beforeAll(async()=>{
   browser=chrome!;
-  server=await createServer({root:appRoot,configFile:false,logLevel:'error',cacheDir:'/tmp/agentos-mobile-shell-vite',plugins:[backend],
+  server=await createServer({root:appRoot,configFile:false,logLevel:'error',cacheDir:join(tmpdir(),'agentos-mobile-shell-vite'),plugins:[backend],
    server:{host:'127.0.0.1',port:0,fs:{allow:[repoRoot]},hmr:false,watch:null},optimizeDeps:{entries:['src/main.tsx']}});
   await server.listen();base=server.resolvedUrls!.local[0]!.replace(/\/$/,'');
   if(shots)await mkdir(shots,{recursive:true});

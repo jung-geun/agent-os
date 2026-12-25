@@ -1,4 +1,6 @@
-import {execFile,spawn} from 'node:child_process';
+import {execLoadEnv,lowerPriority} from './exec-load.ts';
+import {execLink,JobReleased,releaseRunner,spawnUnderRunner,type ExecLink} from './native-job-process.ts';
+import {execFile,spawn,type ChildProcess} from 'node:child_process';
 import {exportPrefix} from './git-relay.ts';
 import {randomUUID} from 'node:crypto';
 import {lstat,mkdir,open,readdir,realpath,rename,unlink} from 'node:fs/promises';
@@ -217,7 +219,10 @@ async function remoteExec(context:NativeToolContext,host:string,input:{command:s
  await context.audit('native_agent.exec',{scope:context.scope,host,cwd:plan.cwd,command:input.command.slice(0,500)});
  plan.signal?.throwIfAborted();
  // stdin stays an open pipe that is never written: the remote wrapper stops the command when it closes (ssh ended).
- const child=spawn(plan.file,plan.args,{env:plan.env,cwd:plan.localCwd,detached:true,stdio:['pipe','pipe','pipe']});
+ const link=execLink.getStore();
+ if(link&&git)link.hide=Object.values(git.env).filter(value=>git.mask(value)!==value);
+ const child=link?spawnUnderRunner(link,{file:plan.file,args:plan.args,env:plan.env,cwd:plan.localCwd,stdin:'pipe',timeoutMs}):spawn(plan.file,plan.args,{env:plan.env,cwd:plan.localCwd,detached:true,stdio:['pipe','pipe','pipe']});
+ if(link&&child.pid!==undefined)link.started({pid:child.pid,root:context.root,cwd:plan.cwd,scope:context.scope,host,command:input.command,timeoutMs});
  const head:Buffer[]=[],tail:Buffer[]=[];let headBytes=0,tailBytes=0,total=0,timedOut=false;
  const keep=(chunk:Buffer)=>{
   total+=chunk.length;
@@ -225,11 +230,12 @@ async function remoteExec(context:NativeToolContext,host:string,input:{command:s
   tail.push(chunk);tailBytes+=chunk.length;
   while(tail.length>1&&tailBytes-tail[0]!.length>=outputBytes){tailBytes-=tail.shift()!.length;}
  };
- child.stdout.on('data',keep);child.stderr.on('data',keep);child.stdin.on('error',()=>{});
+ child.stdout!.on('data',keep);child.stderr!.on('data',keep);child.stdin!.on('error',()=>{});
  const stop=()=>{if(child.pid===undefined)return;try{process.kill(-child.pid,'SIGTERM');}catch{}setTimeout(()=>{try{process.kill(-child.pid!,'SIGKILL');}catch{}},3000).unref();};
  const timer=setTimeout(()=>{timedOut=true;stop();},timeoutMs);
- signal?.addEventListener('abort',stop,{once:true});plan.signal?.addEventListener('abort',stop,{once:true});
- const [exitCode,exitSignal]=await new Promise<[number|null,NodeJS.Signals|null]>((done,fail)=>{child.once('error',fail);child.once('close',(code,sig)=>done([code,sig]));}).finally(()=>{clearTimeout(timer);signal?.removeEventListener('abort',stop);child.stdin.destroy();plan.signal?.removeEventListener('abort',stop);});
+ const left=leftForRestart(link,child,signal,stop);
+ plan.signal?.addEventListener('abort',stop,{once:true});
+ const [exitCode,exitSignal]=await Promise.race([new Promise<[number|null,NodeJS.Signals|null]>((done,fail)=>{child.once('error',fail);child.once('close',(code,sig)=>done([code,sig]));}),left.released]).finally(()=>{clearTimeout(timer);left.off();if(!left.is())child.stdin!.destroy();plan.signal?.removeEventListener('abort',stop);});
  signal?.throwIfAborted();plan.signal?.throwIfAborted();
  const raw=bounded([...head,...tail],total),out=git?{...raw,text:git.mask(raw.text)}:raw;
  const changed=await dev.settle(host,exitCode,out.text);
@@ -238,6 +244,17 @@ async function remoteExec(context:NativeToolContext,host:string,input:{command:s
  const compacted=await compactOutput(out.text,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024,save:toolOutputSaver(context)});
  const truncated=out.truncated||compacted.cut;
  return {content:[{type:'text',text:'$ ['+host+'] '+input.command.slice(0,300)+'\n'+compacted.text+gitNotes(git)+'\n['+status+(truncated?'; output truncated':'')+(compacted.savedTo?'; full output: '+compacted.savedTo:'')+']'}],details:{host,cwd:plan.cwd,exitCode,signal:exitSignal,timedOut,truncated,...compacted.savedTo?{savedTo:compacted.savedTo}:{}},isError:timedOut||exitCode!==0};
+}
+/**
+ * An abort stops the command, except for a restart of a job (ExecLink.releasing): the runner is let go and the call ends with
+ * JobReleased while the command goes on.
+ */
+function leftForRestart(link:ExecLink|undefined,child:ChildProcess,signal:AbortSignal|undefined,stop:()=>void){
+ let left=false,reject:(error:Error)=>void=()=>{};
+ const released=new Promise<never>((_done,fail)=>{reject=fail;});released.catch(()=>{});
+ const abort=()=>{if(!link?.releasing()){stop();return;}left=true;releaseRunner(child);reject(new JobReleased());};
+ signal?.addEventListener('abort',abort,{once:true});
+ return {released,is:()=>left,off:()=>signal?.removeEventListener('abort',abort)};
 }
 /** exec with a Git 소스 relay session around it when the run has one (opened before the command, revoked as soon as it ended). */
 async function execCommand(context:NativeToolContext,input:{command:string;cwd?:string;timeoutMs?:number;host?:string},signal:AbortSignal|undefined):Promise<ToolOutput>{
@@ -263,12 +280,17 @@ async function execCommandWith(context:NativeToolContext,input:{command:string;c
  signal?.throwIfAborted();
  await context.audit('native_agent.exec',{scope:context.scope,cwd,command:input.command.slice(0,500)});
  // Control's own environment carries credentials; the command gets a minimal one. In workspace scope HOME is the workspace.
- const env:Record<string,string>={PATH:process.env.PATH??'/usr/bin:/bin:/usr/sbin:/sbin',HOME:context.scope==='workspace'?context.root:homedir(),LANG:process.env.LANG??'en_US.UTF-8',TERM:'dumb',TMPDIR:tmp};
+ const env:Record<string,string>={PATH:process.env.PATH??'/usr/bin:/bin:/usr/sbin:/sbin',HOME:context.scope==='workspace'?context.root:homedir(),LANG:process.env.LANG??'en_US.UTF-8',TERM:'dumb',TMPDIR:tmp,...execLoadEnv()};
  // Git 소스: git config that sends the registered hosts through the relay on this machine's loopback (a container cannot reach it).
  if(git&&!container)Object.assign(env,git.env);
  // Both sandboxes apply themselves and exec bash in place, so the pid and process group stay the command's own.
  // A container launcher is the docker/container CLI: it gets its own minimal environment, and the command only the one it passes on.
- const child=spawn(launcher.file,launcher.args,{cwd,env:container?.env??env,detached:true,stdio:['ignore','pipe','pipe']});
+ // A run that keeps its jobs starts it under the runner, so a background command outlives Control (native-job-process.ts).
+ const link=execLink.getStore(),remove=container?.remove;
+ if(link&&git&&!container)link.hide=Object.values(git.env).filter(value=>git.mask(value)!==value);
+ const child=link?spawnUnderRunner(link,{file:launcher.file,args:launcher.args,env:container?.env??env,cwd,stdin:'ignore',timeoutMs,remove}):spawn(launcher.file,launcher.args,{cwd,env:container?.env??env,detached:true,stdio:['ignore','pipe','pipe']});
+ lowerPriority(child.pid);
+ if(link&&child.pid!==undefined)link.started({pid:child.pid,root:context.root,cwd,scope:context.scope,command:input.command,timeoutMs,remove});
  const head:Buffer[]=[],tail:Buffer[]=[];let headBytes=0,tailBytes=0,total=0,timedOut=false;
  const keep=(chunk:Buffer)=>{
   total+=chunk.length;
@@ -276,13 +298,13 @@ async function execCommandWith(context:NativeToolContext,input:{command:string;c
   tail.push(chunk);tailBytes+=chunk.length;
   while(tail.length>1&&tailBytes-tail[0]!.length>=outputBytes){tailBytes-=tail.shift()!.length;}
  };
- child.stdout.on('data',keep);child.stderr.on('data',keep);
+ child.stdout!.on('data',keep);child.stderr!.on('data',keep);
  let stopped=false;
  // Killing the CLI does not stop a container: it is removed as well (and once more after the CLI exited, in case it was not up yet).
  const stop=()=>{stopped=true;void container?.cleanup();if(child.pid===undefined)return;try{process.kill(-child.pid,'SIGTERM');}catch{}setTimeout(()=>{try{process.kill(-child.pid!,'SIGKILL');}catch{}},3000).unref();};
  const timer=setTimeout(()=>{timedOut=true;stop();},timeoutMs);
- signal?.addEventListener('abort',stop,{once:true});
- const [exitCode,exitSignal]=await new Promise<[number|null,NodeJS.Signals|null]>((done,fail)=>{child.once('error',fail);child.once('close',(code,sig)=>done([code,sig]));}).finally(()=>{clearTimeout(timer);signal?.removeEventListener('abort',stop);});
+ const left=leftForRestart(link,child,signal,stop);
+ const [exitCode,exitSignal]=await Promise.race([new Promise<[number|null,NodeJS.Signals|null]>((done,fail)=>{child.once('error',fail);child.once('close',(code,sig)=>done([code,sig]));}),left.released]).finally(()=>{clearTimeout(timer);left.off();});
  // A stopped or failed container run may leave its container behind (docker exit 125: the CLI failed); it is gone before exec returns.
  if(container&&(stopped||exitSignal!==null||exitCode===125))await container.cleanup();
  signal?.throwIfAborted();
@@ -294,9 +316,13 @@ async function execCommandWith(context:NativeToolContext,input:{command:string;c
  return {content:[{type:'text',text:'$ '+input.command.slice(0,300)+'\n'+compacted.text+(container?'':gitNotes(git))+'\n['+status+(truncated?'; output truncated':'')+(compacted.savedTo?'; full output: '+compacted.savedTo:'')+']'}],details:{cwd,exitCode,signal:exitSignal,timedOut,truncated,...container?{sandbox:container.label,container:container.name}:{},...compacted.savedTo?{savedTo:compacted.savedTo}:{}},isError:timedOut||exitCode!==0};
 }
 
-const ExecInput=z.object({command:z.string().min(1).max(20000),cwd:z.string().min(1).max(4096).optional(),timeoutMs:z.number().int().min(1000).max(900_000).optional(),host:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/).optional()}).strict();
+const ExecInput=z.object({command:z.string().min(1).max(20000),cwd:z.string().min(1).max(4096).optional(),timeoutMs:z.number().int().min(1000).max(900_000).optional(),host:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/).optional(),
+ // Read by the job record (native-durable-jobs.ts), not by the command.
+ onRestart:z.enum(['report','rerun']).optional().describe('Background job killed by a restart: "rerun" runs it again (idempotent local commands only); default "report".')}).strict();
 /** What the model is shown: without development computers exec keeps its earlier schema (the cached prompt prefix stays the same). */
 const ExecShown=ExecInput.omit({host:true});
+/** A sandbox conversation's command runs in its own remote shell, which no restart can re-run. */
+const ExecSandboxShown=ExecInput.omit({host:true,onRestart:true});
 const ExecHostShown=ExecInput.extend({host:z.string().optional().describe('Development computer alias from dev_hosts ("local" = this machine). cwd is then relative to its work root (~/agentos-work).')});
 const ReadInput=z.object({path:z.string().min(1).max(4096),offset:z.number().int().min(1).optional(),limit:z.number().int().min(1).max(2000).optional()}).strict();
 const WriteInput=z.object({path:z.string().min(1).max(4096),content:z.string().max(fileWriteBytes)}).strict();
@@ -357,7 +383,7 @@ export function workspaceTools(context:NativeToolContext):AgentTool[]{
    let r:Awaited<ReturnType<typeof box.exec>>;try{r=await box.exec((git?exportPrefix(git.env):'')+input.command,input.cwd,input.timeoutMs??120000,signal);}finally{git?.close();}
    const out=await compactOutput(git?git.mask(r.output):r.output,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024});
    return {...text(out.text+gitNotes(git)+'\n[exit code '+r.code+(r.truncated?'; output capped':'')+']',{host:box.alias,exitCode:r.code,truncated:r.truncated||out.cut}),isError:r.code!==0};
-  },z.toJSONSchema(ExecShown)),nativeTool('read_file','Read a remote UTF-8 file with line numbers.',ReadInput,file('read_file')),nativeTool('write_file','Write a remote UTF-8 file.',WriteInput,file('write_file')),nativeTool('edit_file','Replace exact text in a remote file.',EditInput,file('edit_file')),nativeTool('list_dir','List a remote directory.',ListInput,file('list_dir')),
+  },z.toJSONSchema(ExecSandboxShown)),nativeTool('read_file','Read a remote UTF-8 file with line numbers.',ReadInput,file('read_file')),nativeTool('write_file','Write a remote UTF-8 file.',WriteInput,file('write_file')),nativeTool('edit_file','Replace exact text in a remote file.',EditInput,file('edit_file')),nativeTool('list_dir','List a remote directory.',ListInput,file('list_dir')),
    nativeTool('read_document',documentToolDescription,DocumentInput,doc),nativeTool('read_pdf','Read a document from the sandbox.',DocumentInput,doc),
    nativeTool('view_image','View a PNG, JPEG, GIF or WebP in the sandbox.',z.object({path:z.string().min(1).max(4096)}).strict(),async({path},signal)=>{
     const data=await bytes(path,openClawFileLimits.imageBytes,signal),mimeType=sniffImage(data);if(!mimeType)throw new AppError('invalid_input','Unsupported image format',422);

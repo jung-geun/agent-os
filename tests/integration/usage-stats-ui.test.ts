@@ -1,3 +1,5 @@
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {createServer,type ViteDevServer} from 'vite';
 import {chromium,type Browser,type Page} from 'playwright';
@@ -21,7 +23,7 @@ describe.skipIf(chrome===null)('사용량 통계 window in a real browser',()=>{
  let browser:Browser,base:string;
  beforeAll(async()=>{
   browser=chrome!;
-  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:'/tmp/agentos-ui-audit-vite',
+  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:join(tmpdir(),'agentos-ui-audit-vite'),
    server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});
   await server.listen();base=server.resolvedUrls!.local[0]!.replace(/\/$/,'');
  },120_000);

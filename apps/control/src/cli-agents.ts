@@ -1,3 +1,4 @@
+import {ReportedReply} from '@agent-os/contracts/native-reply';
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {constants,existsSync} from 'node:fs';
@@ -111,7 +112,14 @@ export function runBounded(params:{file:string;args:readonly string[];cwd:string
 }
 
 export interface CliProgress {kind:'text'|'tool';text?:string;tool?:{name:string;input?:Record<string,unknown>;output?:string;isError?:boolean}}
-interface Parsed {text:string;error:string|null;failed:boolean;totalTokens:number|null;conversationId:string|null}
+interface Parsed {text:string;error:string|null;failed:boolean;totalTokens:number|null;conversationId:string|null;reportedReply?:ReportedReply}
+const reportedModel=(value:unknown)=>typeof value==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}$/.test(value)?value:undefined;
+function cliReply(result:Record<string,unknown>):ReportedReply|undefined{
+ const usage=record(result.usage),model=reportedModel(result.model),effort=reportedModel(result.reasoning_effort??result.effort);
+ const counts={input:usage.input_tokens??usage.inputTokens,output:usage.output_tokens??usage.outputTokens,cacheRead:usage.cache_read_input_tokens,cacheWrite:usage.cache_creation_input_tokens,reasoning:usage.reasoning_tokens,total:usage.total_tokens??usage.totalTokens};
+ const tokens=Object.fromEntries(Object.entries(counts).filter(([,n])=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0));
+ return model||effort||Object.keys(tokens).length?{...model?{model}:{},...effort?{effort}:{},...Object.keys(tokens).length?{tokens}:{}}:undefined;
+}
 const jsonLines=(stdout:string)=>stdout.split('\n').flatMap(line=>{const trimmed=line.trim();if(!trimmed.startsWith('{'))return [];try{return [JSON.parse(trimmed) as unknown];}catch{return [];}});
 const tokensOf=(usage:unknown)=>{const value=record(usage),total=value.total_tokens??value.totalTokens;return typeof total==='number'&&Number.isFinite(total)&&total>=0?Math.round(total):null;};
 /** Text of a content field: a string, or text blocks. */
@@ -132,8 +140,8 @@ function parseAgy(stdout:string,onProgress?:(progress:CliProgress)=>void):Parsed
   }
  }
  if(!result)return deltas?{text:deltas,error:null,failed:false,totalTokens:null,conversationId:null}:null;
- const status=str(result.status),error=str(result.error);
- return {text:str(result.response)||deltas,error:error||(status&&status!=='SUCCESS'?'상태: '+status:null),failed:!!status&&status!=='SUCCESS',totalTokens:tokensOf(result.usage),conversationId:str(result.conversation_id)||null};
+ const status=str(result.status),error=str(result.error),reportedReply=cliReply(result);
+ return {text:str(result.response)||deltas,error:error||(status&&status!=='SUCCESS'?'상태: '+status:null),failed:!!status&&status!=='SUCCESS',totalTokens:tokensOf(result.usage),conversationId:str(result.conversation_id)||null,...reportedReply?{reportedReply}:{}};
 }
 /**
  * JSONL events whose schema the vendor does not document (`muse exec --json`): the final result's text when an event looks like
@@ -142,6 +150,7 @@ function parseAgy(stdout:string,onProgress?:(progress:CliProgress)=>void):Parsed
 function parseJsonl(stdout:string,onProgress?:(progress:CliProgress)=>void):Parsed|null{
  const events=jsonLines(stdout);if(!events.length)return null;
  let final='',assistant='',deltas='',error:string|null=null,failed=false,totalTokens:number|null=null,conversationId:string|null=null;
+ let finalReport:ReportedReply|undefined,assistantReport:ReportedReply|undefined;
  for(const raw of events){
   const event=record(raw),kind=(str(event.type)||str(event.event)||str(event.kind)).toLowerCase(),payload={...event,...record(event.data),...record(event.payload)};
   totalTokens=tokensOf(payload.usage)??totalTokens;
@@ -149,13 +158,26 @@ function parseJsonl(stdout:string,onProgress?:(progress:CliProgress)=>void):Pars
   if(/error|fail/.test(kind)){error=short(str(payload.message)||str(payload.error)||contentText(payload.content)||kind,600);failed=true;continue;}
   if(/delta/.test(kind)){const text=str(payload.delta)||str(payload.text)||str(payload.text_delta);if(text){deltas+=text;onProgress?.({kind:'text',text});}continue;}
   if(/tool/.test(kind)&&/(end|result|done|complete)/.test(kind)){onProgress?.({kind:'tool',tool:{name:str(payload.name)||str(payload.tool)||str(payload.tool_name)||'tool',output:short(str(payload.output)||contentText(payload.content),2000),isError:payload.is_error===true||payload.isError===true}});continue;}
-  if(/result|final|complete|done|finish/.test(kind)){const text=str(payload.result)||str(payload.response)||str(payload.output)||str(payload.text)||str(payload.final_text)||contentText(payload.content)||contentText(record(payload.message).content);if(text)final=text;const status=str(payload.status).toLowerCase();if(status&&/error|fail|cancel/.test(status)){failed=true;error??=short(str(payload.error)||status,600);}continue;}
+  if(/result|final|complete|done|finish/.test(kind)){
+   const text=str(payload.result)||str(payload.response)||str(payload.output)||str(payload.text)||str(payload.final_text)||contentText(payload.content)||contentText(record(payload.message).content);
+   if(text){final=text;finalReport=cliReply(payload);}
+   const status=str(payload.status).toLowerCase();
+   if(status&&/error|fail|cancel/.test(status)){failed=true;error??=short(str(payload.error)||status,600);}
+   continue;
+  }
   const message=record(payload.message);
-  if(payload.role==='assistant'||message.role==='assistant'){const text=contentText(payload.role==='assistant'?payload.content:message.content);if(text)assistant=text;}
+  if(payload.role==='assistant'||message.role==='assistant'){
+   const said=message.role==='assistant'?message:payload,text=contentText(said.content);
+   if(text){assistant=text;assistantReport=cliReply(said);}
+  }
  }
  const text=final||assistant||deltas;
  if(!text&&!error)return null;
- return {text,error,failed,totalTokens,conversationId};
+ // A preceding assistant message may be a different model's intermediate answer. Borrow only from the same final text.
+ const matched=assistant&&assistant.trim()===text.trim()?assistantReport:undefined;
+ const compatible=finalReport?.model&&matched?.model&&finalReport.model!==matched.model?undefined:matched;
+ const report=final?(finalReport?{...compatible,...finalReport}:matched):assistantReport;
+ return {text,error,failed,totalTokens,conversationId,...report?{reportedReply:report}:{}};
 }
 export function parseCliOutput(format:CliOutputFormat,stdout:string,onProgress?:(progress:CliProgress)=>void):Parsed{
  const plain={text:stdout.trim(),error:null,failed:false,totalTokens:null,conversationId:null};
@@ -182,7 +204,7 @@ export async function runCliAgent(definition:CliAgentDefinition,settings:CliAgen
   const stderr=short(result.stderr,600);
   const error=result.cancelled?'취소되었습니다.':result.timedOut?Math.round((input.timeoutMs??settings.timeoutMs)/1000)+'초 시간 한도를 넘어 중단했습니다.':result.truncated?'출력이 '+settings.maxOutputBytes+'바이트 한도를 넘어 중단했습니다.'
    :parsed.error??(result.exitCode!==0?'종료 코드 '+(result.exitCode??result.signal)+(stderr?': '+stderr:''):!text?'응답이 비어 있습니다'+(stderr?': '+stderr:'.'):null);
-  return {ok:!error&&result.exitCode===0&&!parsed.failed,exitCode:result.exitCode,signal:result.signal,timedOut:result.timedOut,truncated:result.truncated,cancelled:result.cancelled,text,error,totalTokens:parsed.totalTokens,conversationId:parsed.conversationId,durationMs:result.durationMs};
+  return {ok:!error&&result.exitCode===0&&!parsed.failed,exitCode:result.exitCode,signal:result.signal,timedOut:result.timedOut,truncated:result.truncated,cancelled:result.cancelled,text,error,totalTokens:parsed.totalTokens,conversationId:parsed.conversationId,durationMs:result.durationMs,...parsed.reportedReply?{reportedReply:parsed.reportedReply}:{}};
  }finally{await rm(scratch,{recursive:true,force:true}).catch(()=>undefined);}
 }
 
@@ -491,7 +513,7 @@ export async function runCliChild(runner:CliAgentRunner|undefined,input:{engine:
  }});
  await pending;
  if(result.cancelled)throw input.signal.reason??new DOMException('Aborted','AbortError');
- if(result.text)await input.emit('message.final',{text:result.text});
+ if(result.text)await input.emit('message.final',{text:result.text,reportedReply:{...result.reportedReply,...result.totalTokens!=null&&!result.reportedReply?.tokens?{tokens:{total:result.totalTokens}}:{},durationMs:result.durationMs}});
  return {state:result.ok?'succeeded' as const:'failed' as const,finalText:result.text||null,question:null,
   errorCode:result.ok?null:result.timedOut?'timeout':'cli_agent_failed',errorMessage:result.ok?null:label+': '+(result.error??'실패'),
   tokens:result.totalTokens??0,turns:1,progressed:true};

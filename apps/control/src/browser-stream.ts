@@ -1,4 +1,4 @@
-import {BrowserStreamEvent,BrowserStreamMessage,type BrowserStreamInput} from '@agent-os/contracts/browser';
+import {BrowserStreamEvent,BrowserStreamMessage} from '@agent-os/contracts/browser';
 
 const MiB=1024*1024;
 const maxViewers=4,maxBuffered=Math.floor(1.5*MiB),maxPacket=8*MiB,maxMessagesPerSecond=600,moveIntervalMs=16,graceMs=3000,flushMs=100,retryMs=1000,maxRetries=5;
@@ -16,6 +16,8 @@ export interface StreamHost {
  spawn():Promise<StreamProcess>;
  control():{mode:'agent'|'owner';epoch:number};
  activity():void;
+ /** A discovery relay can wait for its engine; it must not linger without a viewer. */
+ discover?:boolean;
 }
 
 /** Splits the relay's byte stream into `[type u8][length u32 BE][payload]` packets. */
@@ -49,6 +51,7 @@ export class BrowserStreamHub {
  private generation=0;private starting=false;private disposed=false;
  private latestFrame:Buffer|null=null;private latestTabs:BrowserStreamEvent|null=null;
  private retries:number[]=[];
+ private discoveredRunning=false;
  private idleTimer?:NodeJS.Timeout;private flushTimer?:NodeJS.Timeout;private retryTimer?:NodeJS.Timeout;
  private pendingMove?:string;private moveTimer?:NodeJS.Timeout;
 
@@ -61,16 +64,17 @@ export class BrowserStreamHub {
   if(this.disposed||this.viewers.size>=maxViewers){viewer.close(1013,'Too many browser viewers');return ()=>undefined;}
   this.viewers.set(viewer,{windowStart:Date.now(),count:0});
   clearTimeout(this.idleTimer);
-  const running=await this.host.running().catch(()=>false);
+  const running=this.host.discover?this.discoveredRunning:await this.host.running().catch(()=>false);
   viewer.sendEvent({type:'hello',control:this.host.control(),running});
   if(this.latestTabs)viewer.sendEvent(this.latestTabs);
-  if(this.latestFrame)viewer.sendFrame(this.latestFrame);
-  if(running)void this.startRelay();
+  if(this.latestFrame&&viewer.buffered()<=maxBuffered)viewer.sendFrame(this.latestFrame);
+  if(running||this.host.discover)void this.startRelay();
   return ()=>this.leave(viewer);
  }
  private leave(viewer:BrowserViewer){
   this.viewers.delete(viewer);this.deferred.delete(viewer);
   if(this.viewers.size===0){
+   if(this.host.discover){this.stopRelay();this.latestTabs=null;this.clearFrames();this.discoveredRunning=false;return;}
    clearTimeout(this.idleTimer);
    this.idleTimer=setTimeout(()=>this.stopRelay(),graceMs);this.idleTimer.unref();
   }
@@ -84,17 +88,19 @@ export class BrowserStreamHub {
  /** The container is gone: end the relay and tell every viewer. */
  stopped(reason:'stopped'|'failed'='stopped'):void{
   this.stopRelay();
-  this.latestFrame=null;this.latestTabs=null;
+  this.clearFrames();this.latestTabs=null;
   this.broadcast({type:'ended',reason});
  }
  controlChanged():void{
+  // Never replay a coalesced move after an ownership transition.
+  clearTimeout(this.moveTimer);this.moveTimer=undefined;this.pendingMove=undefined;
   this.broadcast({type:'control',control:this.host.control()});
  }
  dispose():void{
   this.disposed=true;
   this.stopRelay();
   for(const viewer of this.viewers.keys())viewer.close(1001,'Browser service closed');
-  this.viewers.clear();this.deferred.clear();
+  this.viewers.clear();this.latestTabs=null;this.clearFrames();clearTimeout(this.idleTimer);
  }
 
  /** One viewer message. Input is forwarded only while the owner holds control at the epoch the viewer last saw. */
@@ -108,10 +114,11 @@ export class BrowserStreamHub {
   const control=this.host.control();
   if(control.mode!=='owner'||control.epoch!==message.epoch||!this.relay){viewer.sendEvent({type:'rejected',reason:'owner_control_required'});return;}
   this.host.activity();
-  this.forward(message.input);
+  this.forward(message);
  }
- private forward(input:BrowserStreamInput){
-  const line=JSON.stringify(input)+'\n';
+ private forward(message:BrowserStreamMessage){
+  const {input}=message;
+  const line=JSON.stringify(this.host.discover?message:input)+'\n';
   // Pointer moves are coalesced to one per frame interval; every other event flushes the pending move first, so order is kept.
   if(input.t==='m'&&input.type==='move'){
    this.pendingMove=line;
@@ -146,11 +153,12 @@ export class BrowserStreamHub {
  private async read(process:StreamProcess,generation:number){
   const parser=new PacketParser();
   try{
-   for await(const chunk of process.output)for(const packet of parser.push(chunk))this.packet(packet.type,packet.payload);
+   for await(const chunk of process.output)for(const packet of parser.push(chunk)){if(this.relay?.generation!==generation)return;this.packet(packet.type,packet.payload);}
   }catch{process.kill();}
   await process.exited.catch(()=>undefined);
   if(this.relay?.generation!==generation)return;
-  this.relay=null;this.latestFrame=null;
+  this.relay=null;this.clearFrames();
+  if(this.host.discover){this.discoveredRunning=false;this.latestTabs=null;}
   this.broadcast({type:'ended',reason:'failed'});
   this.scheduleRetry();
  }
@@ -160,7 +168,7 @@ export class BrowserStreamHub {
   if(this.disposed||this.viewers.size===0||this.retries.length>=maxRetries)return;
   this.retries.push(now);
   clearTimeout(this.retryTimer);
-  this.retryTimer=setTimeout(()=>{void this.host.running().then(running=>{if(running)return this.startRelay();},()=>undefined);},retryMs);this.retryTimer.unref();
+  this.retryTimer=setTimeout(()=>{void this.host.running().then(running=>{if(running||this.host.discover)return this.startRelay();},()=>undefined);},retryMs);this.retryTimer.unref();
  }
  private packet(type:number,payload:Buffer){
   if(type===1){
@@ -174,8 +182,20 @@ export class BrowserStreamHub {
   }
   if(type===2){
    const event=BrowserStreamEvent.safeParse(JSON.parse(payload.toString('utf8')));
-   if(event.success&&event.data.type==='tabs'){this.latestTabs=event.data;this.broadcast(event.data);}
+   if(!event.success)return;
+   const value=event.data;
+   if(value.type==='tabs'){this.latestTabs=value;this.broadcast(value);}
+   else if(this.host.discover){
+    if(value.type==='started')this.discoveredRunning=true;
+    else if(value.type==='ended'){this.discoveredRunning=false;this.latestTabs=null;this.clearFrames();}
+    else if(value.type==='frame_reset')this.clearFrames();
+    else return;
+    this.broadcast(value);
+   }
   }
+ }
+ private clearFrames(){
+  this.latestFrame=null;this.deferred.clear();clearInterval(this.flushTimer);this.flushTimer=undefined;
  }
  private defer(viewer:BrowserViewer,frame:Buffer){
   this.deferred.set(viewer,frame);

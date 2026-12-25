@@ -1,3 +1,5 @@
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {createServer,type ViteDevServer} from 'vite';
 import {chromium,type Browser,type Page} from 'playwright';
@@ -20,7 +22,7 @@ describe.skipIf(chrome===null)('작업 관리자 in a browser',()=>{
  let browser:Browser,server:ViteDevServer,base:string;
  beforeAll(async()=>{
   browser=chrome!;
-  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:'/tmp/agentos-task-manager-ui-vite',server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});
+  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:join(tmpdir(),'agentos-task-manager-ui-vite'),server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});
   await server.listen();base=server.resolvedUrls!.local[0]!.replace(/\/$/,'');
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();});

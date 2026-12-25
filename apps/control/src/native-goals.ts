@@ -1,3 +1,4 @@
+import type {ModelReply} from '@agent-os/contracts/native-reply';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {AgentMessage} from '@earendil-works/pi-agent-core';
@@ -33,7 +34,7 @@ import {billingKind,groupsBy,resolveModelName} from './native-subagent-models.ts
 type Store={get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
 type Identity={id:string;sessionId:string;parentId:string|null;role:NativeRole};
 /** What one short request to the evaluator or the advisor gave: the text ('' when no model answered), the model, its API-equivalent cost. */
-export interface AuxReply {text:string;model:string|null;cost:number;problem:string|null}
+export interface AuxReply {text:string;model:string|null;cost:number;problem:string|null;reply?:ModelReply}
 /** A model to ask: a connection and one of its models. */
 export interface AuxCandidate {connectionId:string;model:string}
 /** What NativeAgentService lends this module. */
@@ -571,7 +572,7 @@ export class NativeGoals {
    const text=reply.text.trim();
    if(!text||/^none\.?$/i.test(text)||signal?.aborted)return null;
    count.given++;
-   await this.host.emit(run,'run.advice',{text:'🧭 조언 ('+(reply.model??'advisor')+' · '+money(reply.cost)+'): '+clip(line(text),140),advice:clip(text,2000),model:reply.model,turn:count.turns,cost:Math.round(reply.cost*1e6)/1e6}).catch(error=>this.host.onError(error));
+   await this.host.emit(run,'run.advice',{text:'🧭 조언 ('+(reply.model??'advisor')+' · '+money(reply.cost)+'): '+clip(line(text),140),advice:clip(text,2000),model:reply.model,...reply.reply?{reply:reply.reply}:{},turn:count.turns,cost:Math.round(reply.cost*1e6)/1e6}).catch(error=>this.host.onError(error));
    return {role:'user',content:[{type:'text',text:'[AgentOS advisor] 다른 모델('+(reply.model??'advisor')+')이 지금까지의 진행을 검토한 조언입니다. 참고만 하세요: 맞지 않으면 따르지 않아도 되고, 소유자의 지시가 우선합니다.\n'+clip(text,2000)}],timestamp:Date.now()} as AgentMessage;
   }catch(error){
    if(!signal?.aborted)this.host.onError(error);

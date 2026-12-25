@@ -1,3 +1,4 @@
+import {externalToolHeading} from '@agent-os/contracts/native-reply';
 import {ui} from './tui-style.ts';
 import {NativeQuestion} from '@agent-os/contracts/native-agent';
 import {shortDuration,thinkingHidden,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
@@ -19,11 +20,12 @@ export interface Aside {afterRuns:number;text:string;tone?:Tone|undefined;
  rows?:readonly string[]|undefined}
 export interface TranscriptOptions {width:number;paint:Paint;showThinking:boolean;expandTools:boolean;now?:number|undefined;asides?:readonly Aside[]|undefined}
 
-const groupable=(item:ChatItem):item is Tool=>item.kind==='tool'&&item.state==='done'&&!['ask_user','todo_write','spawn_agent'].includes(item.name);
+const groupable=(item:ChatItem):item is Tool=>item.kind==='tool'&&!item.external&&item.state==='done'&&!['ask_user','todo_write','spawn_agent'].includes(item.name);
 const bulletTone=(state:Tool['state']):Tone=>state==='failed'?'error':state==='running'?'accent':'ok';
 
 /** One tool call folded to one line: "● 명령 실행 ls -la · 1초 → exit 0". */
 export function toolHead(item:Tool,width:number,paint:Paint,indent=''):string{
+ if(item.external)return indent+paint(bulletTone(item.state),ui('● '))+paint('muted',clip(externalToolHeading(item.external,item.state,item.durationMs),Math.max(8,width-textWidth(indent)-2)));
  const brief=toolBrief(item.name,item.input,{max:Math.max(20,width)});
  const duration=item.durationMs!==null&&item.durationMs!==undefined&&item.state!=='running'?shortDuration(item.durationMs):'';
  const outcome=item.state==='running'?ui('…'):toolOutcome(item.name,item.summary,item.state==='failed',item.exitCode,60);
@@ -114,7 +116,7 @@ export function renderTranscript(model:ChatModel,options:TranscriptOptions):stri
      // One empty row between calls of the conversation itself; a sub-agent's unfolded calls stay close together.
      if(main)gap();
      out.push(toolHead(item,width,paint,indent));
-     if(options.expandTools||item.state==='failed')out.push(...toolBody(item,width,paint,indent,options.expandTools?12:2));
+     if(options.expandTools||item.state==='failed')out.push(...toolBody(item.external?{...item,input:undefined}:item,width,paint,indent,options.expandTools?12:2));
      if(item.name==='spawn_agent')for(const sub of children(run.id))if(!shownChildren.has(sub.id)){child(sub,indent+'  ');break;}
      break;
     }

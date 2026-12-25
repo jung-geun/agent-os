@@ -29,6 +29,7 @@ agentos restart --help
    `drainForRestart(kind 'restart')`로 실행 중인 메인 실행과 하위 에이전트를 멈추고(기본 3초 유예), 대기 중인 메시지와 함께
    `private/native-agent-resume.json`에 기록합니다(같은 재시작 id면 합침). 멈춘 실행은 "AgentOS 재시작으로 잠시 멈췄습니다(사유: restart)"로
    끝나고, Discord 등 진행 표시도 그 문구로 바뀝니다. `--graceful`이면 먼저 새 작업을 받지 않고 진행 중 작업이 끝나길 기다립니다.
+   [백그라운드 작업](#백그라운드-작업)은 멈추지 않고 새 Control이 이어받습니다(`--no-resume`이면 함께 멈춥니다).
 3. **정지**: `services.down`(사유 `restart`) — supervisor 일시 정지, 격리 실행 취소(기본; `--graceful`은 거절/STOP 확인),
    drain 중인 세대·Control·host-bridge·게이트웨이·Mem0 정지, 세대 기록 비움.
 4. **서비스 관리자**: 이 홈의 LaunchAgent / systemd 사용자 유닛이 있으면 `launchctl kickstart -k` / `systemctl --user restart`로
@@ -40,6 +41,40 @@ agentos restart --help
    "하위 에이전트 N개를 이어서 실행했습니다" 또는 실패 이유 한 줄이 붙습니다. 대기 중이던 메시지는 그 뒤에 처리됩니다.
    채널(Discord·Telegram·Slack)은 다시 연결되어 "🔄 AgentOS 재시작 후 이어서 진행 중입니다"로 이어받기 실행을 따라갑니다.
 7. **결과**: 소요 시간과 저장·재개한 작업 수를 출력하고 `last-restart.json`을 `done`(또는 `failed`와 이유)으로 바꿉니다.
+
+## 백그라운드 작업
+
+`background:true`로 시작했거나 메시지·시간 예산 때문에 백그라운드로 넘어간 도구 호출(jobs)은 일을 시작하기 전에 DB에 기록한다
+(`native_background_jobs`: 도구, 인자, 대화, 실행, 요청자, 프로세스, 상태, lease). 비밀값은 자리표시자로만 저장한다. 업데이트·재시작·
+Control 종료·강제 종료(SIGKILL)·재부팅 뒤에는 다음 Control이 기록을 이어받는다(`apps/control/src/native-durable-jobs.ts`).
+
+- **백그라운드 `exec`**는 별도 프로세스(`native-job-runner.mjs`) 아래에서 돌아 Control이 없어도 계속된다. 새 Control은 pid와 명령줄의
+  작업 토큰이 모두 맞을 때만 그 프로세스를 다시 지켜보고, 결과를 같은 대화에 한 번 알린다. 재사용된 pid는 이어받지도 신호를 보내지도
+  않는다. 명령의 시간 한도(최대 15분)는 Control이 없는 동안에도 지켜진다.
+- **프로세스가 사라진 작업**(재부팅 등)은 `중단됨`으로 한 번 알리고, 남은 출력의 끝부분을 함께 준다. 어떻게 할지는 대화가 정한다.
+- **컴퓨터를 정상 종료·재부팅**하면 모든 프로세스가 종료 신호를 받는다. 이렇게 끊긴 명령은 `실패`가 아니라 `중단됨`이다. Control은 신호를
+  받는 즉시 작업을 내려놓고, runner는 자신이 보내지 않은 종료 신호로 명령이 끝났는지를 기록한다. 신호를 무시한 하위 프로세스가 아직 남아
+  있으면 `onRestart:"rerun"`이어도 다시 실행하지 않고 알린다.
+- **자동 다시 실행**은 `web_search`·`web_fetch`·`memory_search`·`wait_agent`와, `exec`에 `onRestart:"rerun"`을 준 호출(이 컴퓨터에서
+  실행한 것만)에 한한다. 작업 하나당 최대 3번이며 감사 로그(`native_agent.job_rerun`)에 남는다. 지금의 권한 모드에서 확인이 필요하거나,
+  거부 규칙·PreToolUse 훅이 걸리거나, 처음에 확인 카드를 거쳤거나, 비밀값을 밖으로 보내거나 되살릴 수 없으면 다시 실행하지 않고
+  알린다. 게스트·멤버의 실행은 다시 실행하지 않는다.
+- 그 밖의 도구(`browser`, `session_search`, `read_pdf`, `read_document`, `dev_sync`)는 `중단됨`으로 알린다. 전경에서 실행 중이던
+  호출(작업이 아닌 것)은 예전처럼 실행과 함께 멈춘다. 작업으로 넘어갈 수 있던 전경 `exec`는 Control이 강제 종료돼도 runner가 멈춘다.
+- 대화 `/stop`, 실행 중단, 보관·삭제, `agentos restart --no-resume`은 작업을 멈추고 알리지 않는다. 기록은 7일 뒤 지운다.
+- 이 기록이 없는 이전 버전에서 시작한 작업은 이 버전으로 올리는 업데이트에서는 이어받지 못한다.
+- **`agentos down`은 실행 중인 백그라운드 `exec`를 죽이지 않는다.** 명령은 자기 시간 한도까지 계속 돌고 결과는 다음 `agentos up`에
+  전해진다. 멈추려면 내리기 전에 그 대화에서 `/stop`을 보낸다.
+- 비용: 작업으로 넘어갈 수 있는 `exec`는 모두 runner를 거친다. 명령마다 Node 프로세스 하나(Mac mini에서 시작 약 36ms, Linux에서 상주
+  메모리(RSS) 약 70MB)가 더 든다.
+- 터미널(`terminal` 도구, herdr-core)은 이 기록과 무관하다. 자체 서버 프로세스에서 돈다.
+
+| 종류 | 실행이 정상 종료 | 무중단 세대 교체 | `agentos restart` | Control SIGKILL | 재부팅 |
+|---|---|---|---|---|---|
+| `exec background:true`, 넘겨진 `exec` | 분리되어 계속(대상이 아니면 취소) | 계속 실행, 결과 전달 | 계속 실행, 결과 전달 | 계속 실행, 결과 전달 | 중단됨 알림(opt-in이면 다시 실행) |
+| `host`(개발 컴퓨터) `exec` 작업 | 같음 | 계속(ssh 유지) | 계속(ssh 유지) | 계속(ssh 유지) | 중단됨 알림(다시 실행 안 함) |
+| `web_search`·`web_fetch`·`memory_search` 작업 | 분리되어 계속 | 다시 실행 | 다시 실행 | 다시 실행 | 다시 실행 |
+| `wait_agent` 작업 | 취소(하위가 직접 알림) | 다시 대기 | 다시 대기 | 다시 대기 | 다시 대기 |
 
 ## 실패와 복구
 

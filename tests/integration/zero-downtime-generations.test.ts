@@ -6,6 +6,10 @@ import Fastify,{type FastifyInstance} from 'fastify';
 import {afterEach,beforeEach,describe,expect,it} from 'vitest';
 import {appendEvent} from '@agent-os/db';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
+import {ChannelDelivery} from '../../apps/control/src/channel-delivery.ts';
+import {DiscordChannelService} from '../../apps/control/src/discord-channel.ts';
+import {NativeRunRows} from '../../apps/control/src/native-rows.ts';
+import {CHANNEL,FakeDiscord,OWNER,TOKEN} from './fake-discord.ts';
 import {ControlGeneration,GenerationClient,generationToken,registerGenerationRoutes,waitFor} from '../../apps/control/src/control-generation.ts';
 import {ControlRouter} from '../../scripts/control-router.ts';
 import {GenerationSwitcher,type GenerationDeps,type GenerationProcess,type GenerationsFile} from '../../scripts/control-generations.ts';
@@ -217,6 +221,57 @@ describe('zero-downtime update: two Control generations',()=>{
   expect((await runRow(a.runId)).owner_generation).toBe(fresh.id);
   holds.get('d')!.open();
  },60000);
+
+ it('moves the Discord live view to the new leader and posts the old generation’s final exactly once even without its finish event',async()=>{
+  const discord=new FakeDiscord();await discord.listen();
+  const services:DiscordChannelService[]=[];
+  const wire=(harness:Harness)=>{
+   harness.agent.delivery=new ChannelDelivery(f.db);
+   const service=new DiscordChannelService(f.store,harness.agent,{apiBase:discord.apiBase,startStopped:true,editGapMs:10});
+   harness.gen.gate.add({name:'discord',start:()=>service.start(),stop:()=>service.close()});services.push(service);
+   return service;
+  };
+  try{
+   const old=await startOld(),byId=new Map([[old.id,old]]),oldDiscord=wire(old);
+   await oldDiscord.update({enabled:true,token:TOKEN,allowedUserIds:[OWNER]});
+   await expect.poll(()=>oldDiscord.status().state).toBe('ready');
+   holds.set('handoff',gate());discord.message('hold:handoff');
+   const find=async()=>String((await f.db.sql`SELECT id FROM native_runs WHERE state='running' AND owner_generation=${old.id}`)[0]?.id??'');
+   await expect.poll(find).not.toBe('');
+   const runId=await find();
+   const viewIds=async()=>(await f.db.sql`SELECT message_id FROM native_channel_delivery_views WHERE run_id=${runId} ORDER BY rowid`).map(row=>String(row.message_id));
+   await expect.poll(viewIds,{timeout:4500}).toHaveLength(1);
+   const [oldView]=await viewIds();
+   expect(discord.messages.get(oldView!)?.content).not.toContain('답변 보기');
+   let freshDiscord!:DiscordChannelService;
+   const result=await new GenerationSwitcher(deps(byId,{spawn:async input=>{
+    const fresh=await generation(input.id,input.role,input.port);byId.set(input.id,fresh);freshDiscord=wire(fresh);
+    return {id:input.id,version:input.version,root:input.root,port:input.port,pid:process.pid};
+   }}),fileFor(old)).switchTo({version:'2.0.0',root:'/fake/new'},fast);
+   if(result.outcome!=='promoted')throw new Error(JSON.stringify(result));
+   const fresh=byId.get(result.active.id)!;
+   await expect.poll(()=>freshDiscord.status().state,{timeout:5000}).toBe('ready');
+   await expect.poll(viewIds,{timeout:5000}).toHaveLength(2);
+   const [,newView]=await viewIds();
+   expect(discord.messages.get(newView!)?.content).toContain('새 버전으로 넘어가는 중');
+   // Neither the tail nor the completion callback of the owner can notify the new generation.
+   const native=fresh.agent as unknown as {waiters:Map<string,Set<unknown>>;generationTimers:NodeJS.Timeout[]};
+   await expect.poll(()=>native.waiters.has(runId)).toBe(true);
+   clearInterval(native.generationTimers[1]);
+   const question={question:'계속 진행할까요?',kind:'single',audience:'everyone',options:[{label:'계속'},{label:'정지'}]};
+   await new NativeRunRows(f.db).finish('succeeded','전환 뒤 완료',null,null,0,1,new Date().toISOString(),runId,question.question,question);
+   await expect.poll(()=>native.waiters.has(runId),{timeout:4500}).toBe(false);
+   await expect.poll(()=>discord.in(CHANNEL).filter(m=>m.content==='전환 뒤 완료').length,{timeout:4500}).toBe(1);
+   const saved=async()=>(await f.db.sql`SELECT first_id,posted_at,closed_at,live_id FROM native_channel_deliveries WHERE run_id=${runId}`)[0];
+   await expect.poll(async()=>(await saved())?.closed_at,{timeout:4500}).toEqual(expect.any(Number));
+   const row=await saved();
+   await expect.poll(()=>discord.messages.get(String(row?.live_id))?.content,{timeout:4500}).toContain('/'+row?.first_id);
+   expect(row?.live_id).not.toBe(oldView);
+   await expect.poll(()=>discord.messages.get(oldView!)?.content,{timeout:4500}).toContain('/'+row?.first_id);
+   expect(discord.edits.filter(edit=>JSON.stringify(edit.body).includes(question.question))).toHaveLength(1);
+   expect((await f.db.sql`SELECT count(*) AS n FROM native_events WHERE run_id=${runId} AND type='run.finished'`)[0]?.n).toBe(0);
+  }finally{for(const service of services)await service.close();await discord.close();}
+ },60_000);
 
  it('rolls back when the new generation fails its health check, or dies right after promotion: the old one stays (or is again) active',async()=>{
   const old=await startOld(),byId=new Map([[old.id,old]]);

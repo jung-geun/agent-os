@@ -1,7 +1,7 @@
 import {refreshRejection} from './oauth-refresh-error.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { ProviderServiceError, type ConnectionAccount, type ConnectionPlan, type ConnectionUsage, type Credential, type UsageWindow } from './contracts.ts';
+import { ProviderServiceError, type ClaudeOAuthIdentity, type ConnectionInfo, type ConnectionAccount, type ConnectionPlan, type ConnectionUsage, type Credential, type UsageWindow } from './contracts.ts';
 
 // Claude Code's public OAuth client, the same one pi-ai ships for "Claude Pro/Max" sign-in. The copy-code redirect makes the
 // login work from any browser, including one on another machine than the one running AgentOS.
@@ -14,14 +14,15 @@ const REDIRECT_URI = 'https://platform.claude.com/oauth/code/callback';
 export const ANTHROPIC_OAUTH_SCOPE = 'org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload';
 
 export type OAuthCredential = Extract<Credential, { type: 'oauth' }>;
+const oauthId = z.string().trim().min(1).max(256).optional().catch(undefined);
 const tokenResponse = z.object({
   access_token: z.string().min(1), refresh_token: z.string().min(1), expires_in: z.number().positive(), scope: z.string().optional(),
-  account: z.object({ uuid: z.string().optional(), email_address: z.string().optional() }).partial().optional(),
-  organization: z.object({ uuid: z.string().optional(), name: z.string().optional() }).partial().optional(),
+  account: z.object({ uuid: oauthId, email_address: z.string().optional() }).partial().optional(),
+  organization: z.object({ uuid: oauthId, name: z.string().optional() }).partial().optional(),
 });
 const text = z.string().optional().catch(undefined);
 const profileResponse = z.object({
-  account: z.object({ uuid: text, email: text, has_claude_max: z.boolean().optional().catch(undefined), has_claude_pro: z.boolean().optional().catch(undefined) }).partial().optional().catch(undefined),
+  account: z.object({ uuid: oauthId, email: text, has_claude_max: z.boolean().optional().catch(undefined), has_claude_pro: z.boolean().optional().catch(undefined) }).partial().optional().catch(undefined),
   organization: z.object({ organization_type: text, rate_limit_tier: text }).partial().optional().catch(undefined),
 });
 
@@ -78,9 +79,37 @@ async function postToken(body: Record<string, string>, signal?: AbortSignal) {
   return parsed.data;
 }
 
-export interface AnthropicTokens { access: string; refresh: string; expires: number; grantedScope?: string; accountId?: string; email?: string; organizationName?: string }
+export interface AnthropicTokens { access: string; refresh: string; expires: number; grantedScope?: string; accountId?: string; email?: string; organizationId?: string; organizationName?: string }
 function tokens(data: z.infer<typeof tokenResponse>): AnthropicTokens {
-  return { access: data.access_token, refresh: data.refresh_token, expires: Date.now() + data.expires_in * 1000, grantedScope: data.scope, accountId: data.account?.uuid, email: data.account?.email_address, organizationName: data.organization?.name };
+  return { access: data.access_token, refresh: data.refresh_token, expires: Date.now() + data.expires_in * 1000, grantedScope: data.scope, accountId: data.account?.uuid, email: data.account?.email_address, organizationId: data.organization?.uuid, organizationName: data.organization?.name };
+}
+
+export function sameClaudeOAuthIdentity(a: ClaudeOAuthIdentity | undefined, b: ClaudeOAuthIdentity | undefined): boolean {
+  return !!a?.accountId && !!a.organizationId && !!b && a.accountId === b.accountId && a.organizationId === b.organizationId;
+}
+
+/** Older OAuth rows may have an organization from a successful model-list inspection. */
+export function storedClaudeOAuthIdentity(connection: ConnectionInfo | undefined): ClaudeOAuthIdentity | undefined {
+  if (connection?.providerId !== 'anthropic' || connection.methodId !== 'import-oauth') return undefined;
+  if (connection.claudeOAuthIdentity) return connection.claudeOAuthIdentity;
+  const accountId = connection.plan?.accountId, organizationId = connection.account?.organizationId;
+  return accountId && organizationId ? { accountId, organizationId } : undefined;
+}
+
+/** Replacing an OAuth sign-in must never change which account and organization a pinned connection uses. */
+export function assertClaudeOAuthReconnect(previous: ConnectionInfo, identity: ClaudeOAuthIdentity | undefined): void {
+  // Shown to the owner as it is (web, CLI, TUI): no ids or tokens.
+  const name = previous.plan?.organization?.replace(/\s+/g, ' ').trim().slice(0, 80);
+  const belongs = name ? `이 연결의 조직은 "${name}"입니다. ` : '';
+  const kept = '기존 연결은 바뀌지 않았습니다.';
+  // Keep the existing explicit setup-token upgrade, not an automatic match. API keys still cannot change billing route.
+  if (!['import-oauth', 'setup-token', 'import-token'].includes(previous.methodId))
+    throw new ProviderServiceError('provider_route_changed', `이 연결은 Claude 로그인으로 바꿀 수 없습니다. Claude 구독은 새 연결로 추가하세요. ${kept}`);
+  const stored = storedClaudeOAuthIdentity(previous);
+  if (!identity || (previous.methodId === 'import-oauth' && !stored))
+    throw new ProviderServiceError('provider_claude_identity_required', `이 연결과 같은 Claude 계정·조직인지 확인할 수 없어 다시 로그인하지 않았습니다. ${belongs}새 연결로 추가하고, Anthropic 로그인 화면에서 쓸 조직을 고르세요. ${kept}`);
+  if (previous.methodId === 'import-oauth' && !sameClaudeOAuthIdentity(stored, identity))
+    throw new ProviderServiceError('provider_claude_identity_mismatch', `이 연결과 다른 Claude 계정이나 조직으로 로그인했습니다. ${belongs}다시 로그인하면서 Anthropic 로그인 화면에서 그 조직을 고르거나, 방금 고른 조직은 새 연결로 추가하세요. ${kept}`);
 }
 
 export async function exchangeAnthropicCode(input: { code: string; state: string; verifier: string }, signal?: AbortSignal): Promise<AnthropicTokens> {

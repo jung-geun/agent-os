@@ -21,6 +21,7 @@ import {cloudInitConsole,startFake,type FakeServer} from './fake-cloud-common.ts
 import {startFakeAws} from './fake-cloud-aws.ts';
 import {startFakeGcp} from './fake-cloud-gcp.ts';
 import {OS_IMAGE,OS_NETWORK,startFakeOpenStack} from './fake-cloud-openstack.ts';
+import {responseJson} from '../../apps/control/src/remote-vm-common.ts';
 
 /** Until agent-route-policy.ts lists the remote VM routes (the parent adds the same rows), the test registers them the same way. */
 for(const row of remoteVmRoutePolicies)if(agentRoutePolicy(row[0],row[1])===undefined)(agentRoutePolicies as unknown as (readonly [string,string,string])[]).push(row);
@@ -209,6 +210,16 @@ test('OpenStack: Keystone password and application credential, catalog endpoints
   const text=JSON.stringify(await x.service.accounts(x.f.owner))+await x.events()+bad.detail;
   for(const value of [creds.password,creds.appSecret])assert.equal(text.includes(value),false);
  }finally{await os.close();await x.f.close();}
+});
+
+test('an answer that is not from the cloud API names the host and the proxy, not a format',()=>{
+ const headers=new Headers({'content-type':'text/html'}),url='https://nova.example.test/v2.1/servers?limit=1';
+ const said=(status:number,text:string)=>{try{responseJson({status,headers,text},url,'OpenStack compute',['hidden-value']);return null;}catch(error){return error as AppError;}};
+ const blocked=said(403,'<html><body><h1>403 Forbidden</h1>\nRequest forbidden by administrative rules. hidden-value\n</body></html>')!;
+ assert.equal(blocked.code,'remote_vm_blocked');assert.match(blocked.message,/nova\.example\.test, HTTP 403: 403 Forbidden Request forbidden by administrative rules/);
+ assert.match(blocked.message,/비밀번호 문제가 아닙니다/);assert.equal(/hidden-value|<h1>|limit=1/.test(blocked.message),false);
+ assert.equal(said(200,'<html>login</html>')!.code,'remote_vm_bad_response');
+ assert.deepEqual(responseJson({status:200,headers,text:'{"a":1}'},url,'x'),{a:1});assert.deepEqual(responseJson({status:204,headers,text:''},url,'x'),{});
 });
 
 test('agent tool: list/status and start/stop of AgentOS VMs only; without a run context create and delete are refused',async()=>{

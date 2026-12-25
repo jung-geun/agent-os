@@ -28,7 +28,7 @@ describe.skipIf(chrome===null)('Agent Vault graph and folder import in real Chro
  const folders:string[]=[];
  beforeAll(async()=>{
   browser=chrome!;
-  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:'/tmp/agentos-vault-graph-ui-vite',server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});
+  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:join(tmpdir(),'agentos-vault-graph-ui-vite'),server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});
   await server.listen();base=server.resolvedUrls!.local[0]!.replace(/\/$/,'');
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();for(const folder of folders)await rm(dirname(folder),{recursive:true,force:true});});

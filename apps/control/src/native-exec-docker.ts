@@ -1,3 +1,4 @@
+import {execLoadEnv,execWorkers} from './exec-load.ts';
 import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {constants} from 'node:fs';
@@ -44,6 +45,7 @@ export interface ContainerRequest {
 }
 /** What execCommand spawns instead of bash, plus how to remove the container whatever happened to the CLI. */
 export interface ContainerLauncher {file:string;args:string[];env:Record<string,string>;cleanup:()=>Promise<void>;label:string;
+ /** The command that removes the container, for a job taken over after a restart. */remove:{file:string;args:string[];env:Record<string,string>};
  /** The container's name (agentos-exec-…), labelled ai.agent-os.exec=1. */
  name:string}
 
@@ -209,14 +211,15 @@ export async function dockerLauncher(request:ContainerRequest,signal?:AbortSigna
  const args=[...base,'run','--rm','--name',name,'--label','ai.agent-os.exec=1','--label','ai.agent-os.exec.started='+Date.now(),
   '--pull','never','--init','--read-only','--tmpfs','/tmp:rw,nosuid,nodev,size='+containerLimits.tmp,
   '--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit',String(containerLimits.pids),
-  '--memory',containerLimits.memory,'--memory-swap',containerLimits.memory,'--cpus',String(Math.min(containerLimits.cpus,cli.cpus)),
+  '--memory',containerLimits.memory,'--memory-swap',containerLimits.memory,'--cpus',String(Math.min(containerLimits.cpus,cli.cpus)),'--cpu-shares','512',
   '--user',uid+':'+gid,'--network',request.network,'--log-driver','none','--hostname','agentos-exec',
   ...runtime?['--runtime',runtime]:[],
   ...plan.binds.flatMap(bind=>['--mount','type=bind,'+mountField('source='+bind.path)+','+mountField('target='+bind.path)+(bind.readonly?',readonly':'')]),
   ...plan.masks.flatMap(mask=>['--mount','type=tmpfs,'+mountField('target='+mask)+',tmpfs-size=4k,tmpfs-mode=0500']),
   '-w',request.cwd,
-  ...Object.entries(containerEnv(plan.home)).flatMap(([key,value])=>['-e',key+'='+value]),
+  ...Object.entries({...containerEnv(plan.home),...execLoadEnv(Math.min(execWorkers(),containerLimits.cpus))}).flatMap(([key,value])=>['-e',key+'='+value]),
   '--entrypoint','/bin/bash',request.image,'-c',request.command];
  return {file:cli.bin,args,env:cli.env,name,label:(runtime?runtime+' ':'')+'docker '+request.image+(request.scope==='host'?' (home '+(plan.homeWritable?'rw':'ro')+')':''),
+  remove:{file:cli.bin,args:[...base,'rm','-f',name],env:cli.env},
   cleanup:containerCleanup(()=>run(cli.bin,[...base,'rm','-f',name],{env:cli.env,timeout:30_000}))};
 }

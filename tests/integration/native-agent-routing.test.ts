@@ -227,8 +227,14 @@ describe('native agent routing',()=>{
   const session=await service.createSession({});
   await service.completion((await service.submit(session.id,{message:'좋아하는 색은 파란색이야',idempotencyKey:'r5'})).runId,AbortSignal.timeout(20_000));
   // The first answer names the conversation in the background; wait for it so it is not counted below.
-  for(let attempt=0;attempt<200&&!(await service.detail(session.id)).events.some(event=>event.type==='session.titled');attempt++)await new Promise(resolve=>setTimeout(resolve,10));
-  const before=await service.detail(session.id);
+  for(let attempt=0;attempt<200&&!(await service.detail(session.id)).events.some(event=>event.type==='run.aux_reply'&&event.payload.purpose==='title');attempt++)await new Promise(resolve=>setTimeout(resolve,10));
+  // Naming may take a second small request: its record comes later still, so the journal has to be quiet first.
+  let before=await service.detail(session.id);
+  for(let quiet=0,tries=0;quiet<10&&tries<200;tries++){
+   await new Promise(resolve=>setTimeout(resolve,50));
+   const next=await service.detail(session.id);quiet=next.lastSeq===before.lastSeq?quiet+1:0;before=next;
+  }
+  expect(before.events.some(event=>event.type==='session.titled')).toBe(true);
   const usage=await service.sideCommand({message:'/usage',sessionId:session.id});
   expect(usage.command).toBe('usage');
   expect(usage.text).toContain('컨텍스트');

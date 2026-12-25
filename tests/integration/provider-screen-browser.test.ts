@@ -1,3 +1,5 @@
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {createServer} from 'vite';
 import {chromium,type Browser,type Page} from 'playwright';
@@ -36,7 +38,7 @@ describe.skipIf(chrome===null)('AI 프로바이더 tiles and accounts table',()=
  let browser:Browser,base:string,close=async()=>{};
  beforeAll(async()=>{
   browser=chrome!;
-  const vite=await createServer({root,configFile:false,logLevel:'error',cacheDir:'/tmp/agentos-ui-audit-vite',
+  const vite=await createServer({root,configFile:false,logLevel:'error',cacheDir:join(tmpdir(),'agentos-ui-audit-vite'),
    server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});
   await vite.listen();base=vite.resolvedUrls!.local[0]!.replace(/\/$/,'');close=()=>vite.close();
  },120_000);

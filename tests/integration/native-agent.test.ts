@@ -208,10 +208,16 @@ describe('native Pi agent service',()=>{
   expect(detail.runs).toHaveLength(1);
   expect(detail.runs[0]).toMatchObject({role:'main',state:'succeeded',prompt:'echo 해줘',totalTokens:30,turns:2,model:nativeSpec.id});
   const types=detail.events.map(event=>event.type);
-  expect(types.filter(type=>type!=='session.titled')).toEqual(['run.queued','run.started','run.usage','tool.start','tool.result','message.delta','run.usage','message.final','run.finished']);
+  // The title and the small model's reply that wrote it come at no fixed point.
+  expect(types.filter(type=>type!=='session.titled'&&type!=='run.aux_reply')).toEqual(['run.queued','run.started','run.usage','tool.start','tool.result','message.delta','run.usage','message.final','run.finished']);
   expect(types.filter(type=>type==='session.titled')).toHaveLength(1);
   // Each model reply reports how full the conversation is (input plus output of that reply) against the model's window, and the totals so far.
-  expect(detail.events.filter(event=>event.type==='run.usage').map(event=>event.payload)).toEqual([{contextTokens:15,contextWindow:200000,totalTokens:15,turns:1},{contextTokens:15,contextWindow:200000,totalTokens:30,turns:2}]);
+  // `reply` says which model really answered that turn, and with how many tokens.
+  const by=(turn:number)=>expect.objectContaining({model:nativeSpec.id,provider:'anthropic',turn,tokens:expect.objectContaining({input:10,output:5,total:15})});
+  expect(detail.events.filter(event=>event.type==='run.usage').map(event=>event.payload)).toEqual([{contextTokens:15,contextWindow:200000,totalTokens:15,turns:1,reply:by(1)},{contextTokens:15,contextWindow:200000,totalTokens:30,turns:2,reply:by(2)}]);
+  const aux=detail.events.filter(event=>event.type==='run.aux_reply').map(event=>event.payload);
+  expect(aux.length).toBeGreaterThan(0);
+  for(const payload of aux)expect(payload).toMatchObject({purpose:'title',reply:{model:nativeLightSpec.id}});
   expect(detail.events.map(event=>event.seq)).toEqual([...detail.events.map(event=>event.seq)].sort((a,b)=>a-b));
   expect(detail.lastSeq).toBe(detail.events.at(-1)!.seq);
   expect(detail.events.find(event=>event.type==='tool.start')!.payload).toMatchObject({name:'exec',input:{command:'echo native-ok'}});
@@ -857,10 +863,14 @@ describe('native Pi agent service',()=>{
   it('folds a conversation into turns: the instruction, steps in order, the message sent meanwhile, the todo list and the answer',async()=>{
    const {input}=await conversation(),[turn]=buildTurns(input);
    expect(buildTurns(input)).toHaveLength(1);
-   expect(turn!.steps.map(step=>step.kind)).toEqual(['owner','tool','say']);
+   // The notes name the model of each reply, and at the end every model with its turns.
+   expect(turn!.steps.map(step=>step.kind)).toEqual(['owner','note','tool','note','say','note']);
+   const notes=turn!.steps.flatMap(step=>step.kind==='note'?[step.text]:[]);
+   expect(notes[0]).toMatch(/^Fixture native model · .*1턴 · 입력 10 · 출력 5/);expect(notes[1]).toMatch(/^Fixture native model · .*2턴 · 입력 10 · 출력 5/);
+   expect(notes[2]).toMatch(/^모델별 · Fixture native model · .*2턴 · 입력 20 · 출력 10/);
    expect(turn!.steps[0]).toMatchObject({kind:'owner',text:'조용히 해줘'});
-   expect(turn!.steps[1]).toMatchObject({kind:'tool',name:'write_file',state:'done',detail:'report.txt'});
-   expect(turn!.steps[2]).toEqual({kind:'say',text:'끝 <script>alert(1)</script>'});
+   expect(turn!.steps[2]).toMatchObject({kind:'tool',name:'write_file',state:'done',detail:'report.txt'});
+   expect(turn!.steps[4]).toEqual({kind:'say',text:'끝 <script>alert(1)</script>'});
    expect(turn!.todos).toEqual([{content:'파일 확인',status:'completed'},{content:'보고',status:'completed'}]);
   });
 

@@ -105,16 +105,20 @@ export const BrowserStreamInput = z.discriminatedUnion('t', [
   z.object({t: z.literal('x'), text}).strict(),
 ]);
 export type BrowserStreamInput = z.infer<typeof BrowserStreamInput>;
-export const BrowserStreamMessage = z.object({type: z.literal('input'), epoch: z.number().int().nonnegative(), input: BrowserStreamInput}).strict();
+export const BrowserStreamMessage = z.object({type: z.literal('input'), epoch: z.number().int().nonnegative(), tab: tabId.optional(), input: BrowserStreamInput}).strict();
 export type BrowserStreamMessage = z.infer<typeof BrowserStreamMessage>;
+
+export const LiveBrowserEngine = z.enum(['chrome', 'sandbox']);
+export type LiveBrowserEngine = z.infer<typeof LiveBrowserEngine>;
 
 const controlState = z.object({mode: z.enum(['agent', 'owner']), epoch: z.number().int().nonnegative()}).strict();
 /** JSON events pushed to the viewer. Frames are separate binary messages: 0x01, u16 BE meta length, meta JSON, JPEG. */
 export const BrowserStreamEvent = z.discriminatedUnion('type', [
-  z.object({type: z.literal('hello'), control: controlState, running: z.boolean()}).strict(),
+  z.object({type: z.literal('hello'), control: controlState, running: z.boolean(), engine: LiveBrowserEngine.optional()}).strict(),
   z.object({type: z.literal('control'), control: controlState}).strict(),
   z.object({type: z.literal('tabs'), active: tabId.nullable(), tabs: z.array(z.object({id: tabId, title: z.string().max(2000), url: z.string().max(4096)}).strict()).max(64)}).strict(),
   z.object({type: z.literal('started')}).strict(),
+  z.object({type: z.literal('frame_reset')}).strict(),
   z.object({type: z.literal('ended'), reason: z.enum(['stopped', 'failed'])}).strict(),
   z.object({type: z.literal('rejected'), reason: z.enum(['owner_control_required', 'rate_limited'])}).strict(),
 ]);

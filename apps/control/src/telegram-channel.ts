@@ -1,3 +1,4 @@
+import {DeliveryMessageMissing} from './channel-delivery.ts';
 import {safety} from './safety-runtime.ts';
 import {readInterimSettings} from './interim-messages.ts';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -101,6 +102,7 @@ export class TelegramChannelService implements ChatTransport {
  #unoutside:(()=>void)|undefined;
  #unpaired:(()=>void)|undefined;
  readonly core:ChatCore;
+ #deliveryWake:(()=>void)|undefined;
  readonly sightings:ChatSightings;
  readonly reactions:StateReactions;
  /** Failed messages (retry button, /retry) and the messages received (telegram-history.ts: chat_history, retries). */
@@ -288,6 +290,7 @@ export class TelegramChannelService implements ChatTransport {
   this.#state='connecting';
   const connection:Connection={token:this.#token,controller:new AbortController(),botId:null,username:null,offset:0,redact:redactor([this.#token])};
   this.#connection=connection;
+  this.#deliveryWake=this.core.deliveryReady(ref=>this.#targetOf(ref),()=>this.#connection===connection&&this.#state==='ready');
   void this.#poll(connection);
  }
  #live(){const connection=this.#connection;if(!connection||this.#closed)throw new Error('Telegram에 연결되어 있지 않습니다.');return connection;}
@@ -303,7 +306,7 @@ export class TelegramChannelService implements ChatTransport {
    if(parsed.success&&parsed.data.ok)return parsed.data.result;
    const code=parsed.success?parsed.data.error_code??response.status:response.status;
    const retry=parsed.success?parsed.data.parameters?.retry_after:undefined;
-   if(code===429&&attempt<3&&retry!==undefined&&retry<=60){await delay(Math.ceil(retry*1000),undefined,{signal:connection.controller.signal});continue;}
+   if(code===429&&attempt<3&&retry!==undefined&&retry<=60){await delay(Math.ceil(retry*1000),undefined,{signal:options.signal??connection.controller.signal});continue;}
    throw new TelegramError(code,connection.redact(parsed.success?parsed.data.description??'HTTP '+response.status:'HTTP '+response.status).slice(0,300));
   }
  }
@@ -316,13 +319,13 @@ export class TelegramChannelService implements ChatTransport {
     if(connection.botId===null){
      const me=Me.parse(await this.#call(connection,'getMe'));
      connection.botId=me.id;connection.username=me.username;
-     this.#botName='@'+me.username;this.#state='ready';this.#error=null;
+     this.#botName='@'+me.username;this.#state='ready';this.#error=null;this.#deliveryWake?.();
      void this.#call(connection,'setMyCommands',{commands:telegramCommands}).catch(()=>{if(!signal.aborted)this.#report('Telegram 명령 메뉴를 등록하지 못했습니다.');});
     }
     const timeout=this.options.pollTimeoutSec??25;
     const updates=z.array(Update).parse(await this.#call(connection,'getUpdates',{offset:connection.offset,timeout,allowed_updates:['message','callback_query']},{timeoutMs:(timeout+15)*1000}));
     if(signal.aborted)return;
-    this.#state='ready';this.#error=null;attempts=0;
+    this.#state='ready';this.#error=null;this.#deliveryWake?.();attempts=0;
     for(const update of updates){
      connection.offset=Math.max(connection.offset,update.update_id+1);
      try{this.#handle(connection,update);}catch{this.#report('Telegram 업데이트를 처리하지 못했습니다.');}
@@ -511,6 +514,7 @@ export class TelegramChannelService implements ChatTransport {
     const sent=await this.lane(chatId).run(()=>this.#call(connection,'sendMessage',body));
     return String(z.object({message_id:z.number().int()}).loose().parse(sent).message_id);
    },
+   remove:(chatId,messageId)=>this.lane(chatId).run(()=>this.#call(live(),'deleteMessage',{chat_id:chatId,message_id:Number(messageId)})).then(()=>true,()=>false),
    edit:async(chatId,messageId,text,keyboard)=>{await this.lane(chatId).run(()=>this.#call(live(),'editMessageText',{chat_id:chatId,message_id:Number(messageId),text:live().redact(clip(text,4000)),reply_markup:{inline_keyboard:keyboard}})).catch(error=>{if(!(error instanceof TelegramError&&/not modified/i.test(error.message)))throw error;});},
    answer:async(id,text)=>{await this.#call(live(),'answerCallbackQuery',{callback_query_id:id,...text?{text:clip(text,190),show_alert:false}:{}});},
   };
@@ -590,6 +594,7 @@ export class TelegramChannelService implements ChatTransport {
   const response=await fetcher(base+'/bot'+connection.token+'/sendDocument',{method:'POST',body:form,redirect:'error',signal:AbortSignal.any([connection.controller.signal,AbortSignal.timeout(30_000)])});
   const parsed=Reply.safeParse(await response.json().catch(()=>null));
   if(!parsed.success||!parsed.data.ok)throw new TelegramError(parsed.success?parsed.data.error_code??response.status:response.status,'sendDocument failed');
+  return z.object({message_id:z.number().int()}).loose().safeParse((parsed.data as {result?:unknown}).result).data?.message_id;
  }
 
  // --- ChatTransport ---
@@ -607,23 +612,26 @@ export class TelegramChannelService implements ChatTransport {
  }
  #where(target:ChatTarget){return {chat_id:target.chatId,...target.threadId?{message_thread_id:Number(target.threadId)}:{}};}
  /** Sends HTML; when Telegram cannot parse it, the same text goes out plain. */
- async #html(connection:Connection,method:'sendMessage'|'editMessageText',body:Record<string,unknown>,markdown:string,mention=''){
-  try{return await this.#call(connection,method,{...body,text:mention+telegramHtml(markdown),parse_mode:'HTML',link_preview_options:{is_disabled:true}});}
+ async #html(connection:Connection,method:'sendMessage'|'editMessageText',body:Record<string,unknown>,markdown:string,mention='',signal?:AbortSignal){
+  const options=signal?{signal}:{};
+  try{return await this.#call(connection,method,{...body,text:mention+telegramHtml(markdown),parse_mode:'HTML',link_preview_options:{is_disabled:true}},options);}
   catch(error){
    if(!(error instanceof TelegramError)||error.code!==400||!/parse entities|can't parse|unsupported start tag|can't find end/i.test(error.message))throw error;
-   return this.#call(connection,method,{...body,text:clip(markdown,4096),link_preview_options:{is_disabled:true}});
+   return this.#call(connection,method,{...body,text:clip(markdown,4096),link_preview_options:{is_disabled:true}},options);
   }
  }
+ #retryButton(id?:string){
+  return id&&/^\d{1,12}$/.test(id)?{reply_markup:{inline_keyboard:[[{text:retryLabel,callback_data:'r:'+id}]]}}:{};
+ }
  async send(target:ChatTarget,markdown:string,options:ChatSendOptions={}){
-  const connection=this.#live();
-  const retry=options.retry&&/^\d{1,12}$/.test(options.retry)?{reply_markup:{inline_keyboard:[[{text:retryLabel,callback_data:'r:'+options.retry}]]}}:{};
-  const sent=await this.#html(connection,'sendMessage',{...this.#where(target),...options.replyTo?{reply_parameters:{message_id:Number(options.replyTo),allow_sending_without_reply:true}}:{},...options.silent?{disable_notification:true}:{},...retry},markdown,this.#mention(target,options.mentionUserId));
+  const connection=this.#live(),retry=this.#retryButton(options.retry);
+  const sent=await this.#html(connection,'sendMessage',{...this.#where(target),...options.replyTo?{reply_parameters:{message_id:Number(options.replyTo),allow_sending_without_reply:true}}:{},...options.silent?{disable_notification:true}:{},...retry},markdown,this.#mention(target,options.mentionUserId),options.signal);
   return String(z.object({message_id:z.number().int()}).loose().parse(sent).message_id);
  }
- async edit(target:ChatTarget,messageId:string,markdown:string){
+ async edit(target:ChatTarget,messageId:string,markdown:string,options:Pick<ChatSendOptions,'retry'|'signal'>={}){
   const connection=this.#live();
-  try{await this.#html(connection,'editMessageText',{chat_id:target.chatId,message_id:Number(messageId)},markdown);}
-  catch(error){if(!(error instanceof TelegramError&&/not modified/i.test(error.message)))throw error;}
+  try{await this.#html(connection,'editMessageText',{chat_id:target.chatId,message_id:Number(messageId),...this.#retryButton(options.retry)},markdown,'',options.signal);}
+  catch(error){if(error instanceof TelegramError&&error.code===400&&/message to edit not found/i.test(error.message))throw new DeliveryMessageMissing();if(!(error instanceof TelegramError&&/not modified/i.test(error.message)))throw error;}
  }
  /** Deletes a message the bot sent (a live view that moved below an intermediate reply). */
  async remove(target:ChatTarget,messageId:string){await this.#call(this.#live(),'deleteMessage',{chat_id:target.chatId,message_id:Number(messageId)});}
@@ -638,8 +646,12 @@ export class TelegramChannelService implements ChatTransport {
   const sent=await this.#html(connection,'sendMessage',{...this.#where(ask.target),reply_markup:{inline_keyboard:this.#keyboard(ask)}},content.text,this.#mention(ask.target,ask.requesterId));
   const id=String(z.object({message_id:z.number().int()}).loose().parse(sent).message_id);
   // The whole call when the card could not hold it: a file under the card.
-  if(content.cut&&ask.question.call)await this.#document(connection,ask.target,callFileName,ask.question.call.input).catch(()=>this.#report('확인 카드의 전체 입력을 파일로 보내지 못했습니다.'));
+  if(content.cut&&ask.question.call)await this.#document(connection,ask.target,callFileName,ask.question.call.input).then(file=>{if(file!==undefined)ask.fileId=String(file);}).catch(()=>this.#report('확인 카드의 전체 입력을 파일로 보내지 못했습니다.'));
   return id;
+ }
+ async publishAsk(ask:PendingChatAsk,signal:AbortSignal){
+  try{await this.#html(this.#live(),'editMessageText',{chat_id:ask.target.chatId,message_id:Number(ask.messageId),reply_markup:{inline_keyboard:this.#keyboard(ask)}},this.#askContent(ask).text,this.#mention(ask.target,ask.requesterId),signal);}
+  catch(error){if(error instanceof TelegramError&&error.code===400&&/message to edit not found/i.test(error.message))throw new DeliveryMessageMissing();if(!(error instanceof TelegramError&&/not modified/i.test(error.message)))throw error;}
  }
  async updateAsk(ask:PendingChatAsk,change:{answer?:string;note?:string}){
   const connection=this.#live();

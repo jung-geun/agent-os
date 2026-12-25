@@ -1,3 +1,4 @@
+import {ExternalModelSummary,ModelReply,ModelReplySummary,withoutAccountEmail} from './native-reply.ts';
 import type {NativeUsages,NativeUsageWindow} from './native-agent.ts';
 import {ownWindows,windowLeft} from './stored-quota.ts';
 import {windowSpan as span} from './native-statusbar.ts';
@@ -13,6 +14,10 @@ import {PermissionMode,permissionModeInfo} from './permission-mode.ts';
  * that is not known is left out. Account names (mostly e-mail addresses) are only used to find the quota and are never printed.
  */
 export interface RunStatus {
+ reply?:ModelReply;
+ change?:string;
+ replies?:ModelReplySummary[];
+ externalReplies?:ExternalModelSummary[];
  sandbox?:{alias:string;state:string};
  /** The model id now serving the run, its readable name when an event carried one, and the effort applied to it. */
  model:string|null;name:string|null;effort:string|null;
@@ -52,6 +57,11 @@ export function applyRunStatus(status:RunStatus,event:RunStatusEvent):void{
   }
   case 'run.mode':status.mode=text(payload.permissionMode)??status.mode??null;break;
   case 'run.usage':{
+   const {data:reply}=ModelReply.safeParse(payload.reply),before=status.reply;
+   if(reply&&reply.stopReason!=='error'&&reply.stopReason!=='aborted'){
+    status.reply=reply;status.model=reply.model;status.name=reply.name;status.effort=reply.effort??null;status.connection=reply.connectionLabel??null;
+    if(before&&(before.model!==reply.model||before.provider!==reply.provider||before.connectionId!==reply.connectionId||before.effort!==reply.effort))status.change=(text(payload.changeReason)??'응답 경로 변경')+' · '+withoutAccountEmail(reply.name);
+   }
    const used=count(payload.contextTokens),window=count(payload.contextWindow);
    if(used!==null&&window!==null&&window>0)status.context={tokens:used,window};
    const turns=count(payload.turns),tokens=count(payload.totalTokens);
@@ -60,6 +70,8 @@ export function applyRunStatus(status:RunStatus,event:RunStatusEvent):void{
    break;
   }
   case 'run.finished':{
+   if(Array.isArray(payload.replies))status.replies=payload.replies.flatMap(value=>{const parsed=ModelReplySummary.safeParse(value);return parsed.success?[parsed.data]:[];});
+   if(Array.isArray(payload.externalReplies))status.externalReplies=payload.externalReplies.flatMap(value=>{const parsed=ExternalModelSummary.safeParse(value);return parsed.success?[parsed.data]:[];});
    // A change still pending when the run ended is the next run's model, not this run's.
    status.pending=null;
    const turns=count(payload.turns),tokens=count(payload.totalTokens);
@@ -227,4 +239,12 @@ export function runSummaryLine(status:RunStatus,options:RunSummaryOptions={}):st
  const took=options.elapsedMs!==undefined&&options.elapsedMs!==null?shortDuration(options.elapsedMs):'';
  if(took)parts.push(took);
  return parts.join(' · ');
+}
+
+/** Channel-safe final note, not shown for an account-only change. */
+export function modelBreakdown(status:RunStatus):string{
+ const rows=status.replies?.filter(row=>!row.purpose)??[],external=status.externalReplies??[];
+ if(rows.length<2&&new Set([...rows,...external].map(row=>row.model)).size<2)return '';
+ const labels=[...rows.map(row=>[row.name,row.turns+'턴']),...external.map(row=>[row.name,row.answers+'회'])];
+ return ' · 모델별 '+labels.slice(0,3).map(([name,count])=>withoutAccountEmail(name??'').slice(0,48)+' '+count).join(' / ')+(labels.length>3?' 외 '+(labels.length-3)+'개':'');
 }

@@ -58,7 +58,7 @@ export interface TitleHost {
  /** The owner's 먼저 쓰기 account for a request naming `choice` (NativeAgentService.firstAccount); the connection it names without one. */
  firstAccount?(choice:TitleBinding):Promise<string>;
  redactorFor(sessionId:string|null|undefined):Promise<Redactor|null>;
- noteUsage(owner:{id:string;sessionId:string}|null|undefined,source:NativeUsageSource,connectionId:string,label:string|undefined,spec:{id:string;provider:string;cost:{input:number;output:number;cacheRead:number;cacheWrite:number}},timer:ReturnType<typeof streamTimer>,message:unknown):Promise<unknown>;
+ noteUsage(owner:{id:string;sessionId:string}|null|undefined,source:NativeUsageSource,connectionId:string,label:string|undefined,spec:{id:string;provider:string;cost:{input:number;output:number;cacheRead:number;cacheWrite:number}},timer:ReturnType<typeof streamTimer>,message:unknown,effort?:string):Promise<unknown>;
 }
 
 export class NativeTitles {
@@ -254,12 +254,12 @@ export class NativeTitles {
   for await(const event of redactedStream(redactor,request,body=>this.host.options.models.streamApproved(connectionId,spec.id,body,{signal,assertCurrent:async()=>{if(this.host.isClosed())throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);}},this.host.outputLimit))){
    timer.see(event.type);
    if(event.type==='error'){
-    await this.host.noteUsage(owner,side?'side':'title',connectionId,undefined,spec,timer,event.error);
+    await this.host.noteUsage(owner,side?'side':'title',connectionId,undefined,spec,timer,event.error,lowest??(spec.reasoning?'off':undefined));
     const failed=HostAssistant.safeParse(event.error);
     return {text:'',problem:failed.success?(failed.data.errorCode?failed.data.errorCode+': ':'')+(failed.data.errorMessage??'error'):'error'};
    }
    if(event.type==='done'){
-    await this.host.noteUsage(owner,side?'side':'title',connectionId,undefined,spec,timer,event.message);
+    await this.host.noteUsage(owner,side?'side':'title',connectionId,undefined,spec,timer,event.message,lowest??(spec.reasoning?'off':undefined));
     const reply=HostAssistant.parse(event.message);
     if(!side&&reply.stopReason!=='stop')return {text:'',problem:'stop: '+reply.stopReason};
     text=reply.content.flatMap(block=>block.type==='text'?[block.text]:[]).join('').trim();

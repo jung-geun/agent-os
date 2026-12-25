@@ -1,4 +1,5 @@
 import {delayRefusal,shortWait,type ForegroundPolicy} from './native-foreground.ts';
+import {execLink,JobReleased,type ExecLink} from './native-job-process.ts';
 import {randomBytes} from 'node:crypto';
 import type {AgentTool,AgentToolResult} from '@earendil-works/pi-agent-core';
 import {Type} from 'typebox';
@@ -17,7 +18,8 @@ import {permissionCardChoices} from '@agent-os/contracts/tool-permissions';
  *   Kept in memory per conversation (AsyncQuestions); NativeAgentService.start restores the open ones from the journal after a restart.
  * - Background tool calls (`background:true` on the tools in `backgroundTools`): the call returns a job id at once and its result is
  *   put into the run between its steps when done; `jobs` lists, waits for and cancels them (BackgroundJobs, one per run). Eligible calls
- *   transfer to the conversation on normal completion; the rest stop with the run.
+ *   transfer to the conversation on normal completion; the rest stop with the run. Each job is recorded (JobRecorder,
+ *   native-durable-jobs.ts): a restart or update leaves it for the next Control instead of stopping it.
  * - A user message while the run works (Attention, human in the loop like Codex, Claude Code and pi): Pi reads a steered message only
  *   at the next turn boundary, after every tool call of the turn has returned. So calls that only wait (jobs wait, ask_wait,
  *   wait_agent) return at once, and a foreground command still running `handoffGraceMs` after the message (the tools in
@@ -307,17 +309,38 @@ export interface BackgroundJob {
  /** Whether the result was read by jobs wait (or the job was cancelled). */delivered:boolean;
  /** A foreground call that moved here when a user message arrived (handoffTools), not one started with background:true. */handedOff?:boolean;
  controller:AbortController;done:Promise<void>;
+ /** Its record (native-durable-jobs.ts). */record?:string;
+ /** Left for the next Control (a restart): still running as far as its record says. */released?:boolean;
+ /** Taken over after a restart; ended because of one; how often it ran again. */recovered?:boolean;interrupted?:boolean;reruns?:number;
+}
+/** Records the jobs of one run so they survive Control (DurableJobs.recorder). */
+export interface JobRecorder {
+ /** For a process exec starts: `keep` when it is a job from the start. */
+ link(keep:boolean):ExecLink;
+ /** Before the work starts (a handed-off command: as it becomes a job). */
+ open(job:BackgroundJob,args:Record<string,unknown>,link?:ExecLink):Promise<void>;
+ ended(job:BackgroundJob):void;
+ /** Its result went into the conversation. */
+ read(job:BackgroundJob):void;
+ /** The run is being stopped for a restart: jobs are left running, or for the next Control to run or report. */
+ releasing():boolean;
+ /** Control was told to stop: a job that fails now is left for the next one (its command may have had the same signal). */
+ exiting():boolean;
+ release(job:BackgroundJob):void;
 }
 export interface JobsHost {
  /** Puts a finished job's result into the run between its steps; false when the run takes no more (it is ending). */
  peers?():BackgroundJob[];
  readPeer?(job:BackgroundJob):void;
  cancelPeer?(job:BackgroundJob):boolean;
+ /** A cancel response must not race Control stopping before the durable write. */
+ flushCancellation?():Promise<void>;
  deliver(job:BackgroundJob,text:string):boolean;
  /** Takes back the notice of `deliver` when the model has not read it yet: `jobs wait` returned the result itself. */
  retract?(job:BackgroundJob):void;
  /** Journals the job's state (`run.job`). */
  changed(job:BackgroundJob):void;
+ record?:JobRecorder|undefined;
  /** The run's own signal: everything stops with the run. */
  signal:AbortSignal;
  /** User messages arriving while the run works: `jobs wait` returns, a long foreground call of `handoffTools` becomes a job. */
@@ -326,6 +349,11 @@ export interface JobsHost {
 }
 const JobsInput=z.object({action:z.enum(['list','wait','cancel']),id:z.string().min(3).max(20).optional(),ids:z.array(z.string().min(3).max(20)).min(1).max(asyncLimits.jobsPerRun).optional(),timeoutMs:z.number().int().min(1000).max(asyncLimits.maxWaitMs).optional(),any:z.boolean().optional()}).strict();
 export const jobsDescription='Background jobs (calls made with background:true): action list; wait (id or ids, any:true for the first, timeoutMs, default '+asyncLimits.waitMs+'; a user message ends it) returns finished results; cancel. Results also arrive by themselves between steps; keep working instead of waiting.';
+
+/** What a restart did to a job, after its line in lists. */
+export function jobMarks(job:Pick<BackgroundJob,'recovered'|'reruns'>):string{
+ return (job.recovered?' [recovered after restart]':'')+(job.reruns?' [re-run '+job.reruns+']':'');
+}
 
 /** What a job is about, for lists and the injected result: the tool and its query, url, command or action. */
 export function jobLabel(tool:string,args:unknown):string{
@@ -344,7 +372,7 @@ export class BackgroundJobs {
  #closed=false;
  constructor(readonly host:JobsHost){}
  list():BackgroundJob[]{return [...this.#jobs.values()];}
- running():BackgroundJob[]{return this.list().filter(job=>job.state==='running');}
+ running():BackgroundJob[]{return this.list().filter(job=>job.state==='running'&&!job.released);}
  /** The tool as the run gets it: with `background` in its parameters, and that call starting a job instead. */
  wrap(tool:AgentTool):AgentTool{
   const schema=(tool.parameters??{}) as Record<string,unknown>,properties=(schema.properties??{}) as Record<string,unknown>;
@@ -377,7 +405,16 @@ export class BackgroundJobs {
   if(refused)throw new Error(refused);
   const controller=new AbortController(),signal=AbortSignal.any([controller.signal,this.host.signal]);
   const job=this.#open(tool.name,toolCallId,args,controller,Date.now());
-  this.#follow(job,()=>tool.execute(toolCallId+':'+job.id,args as never,signal),signal);
+  const record=this.host.record,link=tool.name==='exec'?record?.link(true):undefined;
+  // A job released already (DetachedJobs.release) stays released, whatever the run it came from says by now.
+  if(link)link.releasing=()=>!!job.released||!!record?.releasing()&&job.state==='running';
+  const run=()=>tool.execute(toolCallId+':'+job.id,args as never,signal);
+  this.#follow(job,record?async()=>{
+   // Recorded before the work starts.
+   await record.open(job,args,link);
+   signal.throwIfAborted();
+   return link?execLink.run(link,run):run();
+  }:run,signal);
   return job;
  }
  #open(tool:string,toolCallId:string,args:Record<string,unknown>,controller:AbortController,startedAt:number,handedOff=false):BackgroundJob{
@@ -394,8 +431,11 @@ export class BackgroundJobs {
     const result=await call();
     text=textOf(result)||'(빈 결과)';failed=result.isError===true;
    }catch(error){text=error instanceof Error?error.message:String(error);failed=true;}
-   if(job.state!=='running')return;
+   if(job.state!=='running'||job.released)return;
+   // A restart cut it off: not an outcome. Its record stays running and the next Control takes it from there.
+   if(failed&&(signal.aborted||this.host.record?.exiting())&&this.host.record?.releasing()){job.released=true;this.host.record.release(job);return;}
    job.state=signal.aborted?'cancelled':failed?'failed':'succeeded';job.finishedAt=Date.now();job.text=text;
+   this.host.record?.ended(job);
    this.host.changed(job);
    if(job.state==='cancelled'||this.#waiting.has(job.id))return;
    this.host.deliver(job,this.#completionNotice(job));
@@ -417,7 +457,12 @@ export class BackgroundJobs {
   const message=attention.next();
   signal?.addEventListener('abort',stop,{once:true});
   try{
-   const running=tool.execute(toolCallId,args as never,own,onUpdate?partial=>{if(attached)onUpdate(partial);}:undefined);
+   const record=this.host.record,link=tool.name==='exec'?record?.link(false):undefined;
+   let handed:BackgroundJob|undefined;
+   // Only a job is left running by a restart; a command still in the foreground stops with its run.
+   if(link)link.releasing=()=>!!handed?.released||!!record?.releasing()&&handed?.state==='running';
+   const run=()=>tool.execute(toolCallId,args as never,own,onUpdate?partial=>{if(attached)onUpdate(partial);}:undefined);
+   const running=link?execLink.run(link,run):run();
    const settled=running.then(()=>'done' as const,()=>'done' as const);
    const steered=message.arrived.then(()=>new Promise<'message'>(resolve=>{grace=setTimeout(()=>resolve('message'),asyncLimits.handoffGraceMs);grace.unref?.();}));
    const due=new Promise<'budget'>(resolve=>{if(policy?.budgetMs){budget=setTimeout(()=>resolve('budget'),policy.budgetMs);budget.unref?.();}});
@@ -428,6 +473,11 @@ export class BackgroundJobs {
    // handedOff is the legacy user-message notice on all surfaces. A budget handoff is an ordinary job there.
    const job=this.#open(tool.name,toolCallId,args,controller,startedAt,why==='message');
    this.#follow(job,()=>running,own);
+   if(record){
+    // Recorded first, then the runner is told to outlive this Control.
+    await record.open(job,args,link).then(()=>{handed=job;if(link){link.keep=true;link.onKeep?.();}},()=>undefined);
+    if(job.state!=='running')record.ended(job);
+   }
    const text=why==='message'?handedOffText(job):'아직 진행 중 — 백그라운드 작업 '+job.id+'로 넘겼습니다. 끝나면 알려 드립니다. 결과 조회: jobs wait '+job.id+'.';
    return {content:[{type:'text',text}],details:{job:job.id,handedOff:true}};
   }finally{
@@ -441,7 +491,7 @@ export class BackgroundJobs {
   return '[AgentOS] 백그라운드 작업 '+job.id+' '+(job.state==='succeeded'?'완료':'실패')+' ('+seconds((job.finishedAt??Date.now())-job.startedAt)+'). 결과는 jobs action "wait" id "'+job.id+'"로 확인하세요.';
  }
  #visible(){return [...this.list(),...this.host.peers?.()??[]].filter((job,i,all)=>all.indexOf(job)===i);}
- #line(job:BackgroundJob){return job.id+'  '+job.state+'  '+job.label+'  ('+seconds((job.finishedAt??Date.now())-job.startedAt)+(job.state==='running'?' so far':'')+')';}
+ #line(job:BackgroundJob){return job.id+'  '+(job.interrupted?'interrupted':job.state)+'  '+job.label+'  ('+seconds((job.finishedAt??Date.now())-job.startedAt)+(job.state==='running'?' so far':'')+')'+jobMarks(job);}
  #pick(input:{id?:string|undefined;ids?:string[]|undefined},fallback:()=>BackgroundJob[]):BackgroundJob[]{
   const ids=input.ids??(input.id?[input.id]:undefined);
   if(!ids)return fallback();
@@ -470,7 +520,7 @@ export class BackgroundJobs {
   const finished=jobs.filter(job=>job.state!=='running'),running=jobs.length-finished.length;
   // Finished while waited for: the result is here, so nothing more is put into the run for it.
   // One that finished just before the wait began has its notice queued already: that is taken back.
-  for(const job of finished){job.delivered=true;if(job.detached)this.host.readPeer?.(job);else this.host.retract?.(job);}
+  for(const job of finished){job.delivered=true;if(job.detached||job.recovered)this.host.readPeer?.(job);else{this.host.record?.read(job);this.host.retract?.(job);}}
   // Jobs still running when a user message ended the wait announce completion when they finish.
   return (jobs.length>1?finished.length+'/'+jobs.length+' finished'+(running?'; '+running+' still running':'')+'\n\n':'')+jobs.map(job=>this.#line(job)+(job.state==='running'?'':'\n'+(job.text??''))).join('\n\n---\n\n')+(interrupted&&running?'\n\n'+interruptedNote+' 아직 실행 중인 작업은 끝나면 상태를 알려 드립니다. 결과는 jobs wait로 읽을 수 있습니다.':running&&this.host.foreground?'\n아직 진행 중 — 끝나면 알려 드립니다.':'');
  }
@@ -482,12 +532,27 @@ export class BackgroundJobs {
   if(job.state!=='running')return false;
   job.state='cancelled';job.finishedAt=Date.now();job.delivered=true;
   job.controller.abort(new DOMException('Background job cancelled','AbortError'));
+  this.host.record?.ended(job);
   this.host.changed(job);
   return true;
+ }
+ /** Its time apart from a run is up: stopped, and recorded as failed (not as cancelled: the conversation is still told). */
+ expire(job:BackgroundJob,why:string){
+  if(job.state!=='running')return;
+  job.state='failed';job.finishedAt=Date.now();job.text=why;
+  job.controller.abort(new DOMException('Background job timed out','AbortError'));
+  this.host.record?.ended(job);
+  this.host.changed(job);
+ }
+ /** For a restart: the job is not stopped, its record is left to the next Control. */
+ release(job:BackgroundJob){
+  if(job.state!=='running'||job.released)return;
+  job.released=true;job.controller.abort(new JobReleased());this.host.record?.release(job);
  }
  /** The run is ending: nothing new starts, and jobs still running are cancelled. Returns them. */
  close(keep?:(job:BackgroundJob)=>boolean):BackgroundJob[]{
   if(this.#closed)return [];this.#closed=true;
+  if(this.host.record?.releasing()){for(const job of this.running())this.release(job);return [];}
   return this.running().filter(job=>!keep?.(job)&&this.#stop(job));
  }
  /** The `jobs` tool of the run. */
@@ -497,6 +562,7 @@ export class BackgroundJobs {
     signal?.throwIfAborted();
     const input=JobsInput.parse(args);
     const text=input.action==='list'?(this.#visible().length?this.#visible().map(job=>this.#line(job)).join('\n'):'No background jobs in this run yet.'):input.action==='wait'?await this.wait(input,signal):this.cancel(input);
+    if(input.action==='cancel')await this.host.flushCancellation?.();
     return {content:[{type:'text',text}],details:null};
    }};
  }

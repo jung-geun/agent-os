@@ -1,3 +1,4 @@
+import {ChannelDelivery} from './channel-delivery.ts';
 import {configuredHostAliases} from './ssh-hosts.ts';
 import {createHousekeeping} from './housekeeping-inventory.ts';
 import {housekeepingTool,registerHousekeepingRoutes} from './housekeeping-routes.ts';
@@ -204,7 +205,7 @@ import {registerResetPassRoutes} from './reset-pass-routes.ts';
 import {QuotaControlService,windowOpenRecorder} from './quota-control.ts';
 import {registerQuotaControlRoutes} from './quota-control-routes.ts';
 import {WindowOpener,windowClaims} from './window-opener.ts';
-export interface Control { app:FastifyInstance;db:Database;auth:AuthService;config:AppConfig;agentPrincipals:AgentPrincipalService;shell:ShellService;shellScreen:ShellScreenService;/** Generation mode only (AGENTOS_GENERATION_ID): this Control's generation; it listens on generation.identity.port. */generation?:ControlGeneration;close():Promise<void> }
+export interface Control { app:FastifyInstance;db:Database;auth:AuthService;config:AppConfig;agentPrincipals:AgentPrincipalService;shell:ShellService;shellScreen:ShellScreenService;/** Generation mode only (AGENTOS_GENERATION_ID): this Control's generation; it listens on generation.identity.port. */generation?:ControlGeneration;/** A signal told Control to stop: called at once, before `close` (NativeAgentService.prepareExit). */prepareExit():void;close():Promise<void> }
 export async function createControl(config:AppConfig,options:{webRoot?:string}={}):Promise<Control>{
  requireSupportedNodeRuntime();
  if(await new PrivateStore(config.privateDir).get('main-restore-pending'))throw new AppError('restore_incomplete','Complete native main restoration before starting services',503);
@@ -365,7 +366,7 @@ const browserSandbox=new BrowserSandboxService({home:config.home,dockerContext:c
 if(effectors.ready)try{await browserSandbox.initialize();}catch(error){app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'AgentOS browser could not confirm a clean state; it is started only after a fresh image and capacity check');}
 // The native agent's browser: agent-browser driving the real Google Chrome (dedicated profile under <home>/browser), falling back to the sandbox.
 const realChrome=new RealChromeBrowser({home:config.home,protectedRoots:[config.privateDir],blockedOrigins:[config.origin,'http://127.0.0.1:'+config.controlPort,'http://localhost:'+config.controlPort],fallback:(input,signal)=>browserSandbox.agentAction({actor:{kind:'main',id:'native-agent'},assertCurrent:async()=>{}},input,signal)});
-registerBrowserRoutes(app,{browser:browserSandbox,engine:realChrome,auth,origin:config.origin});
+registerBrowserRoutes(app,{browser:browserSandbox,engine:realChrome,live:realChrome,auth,origin:config.origin});
 operator.add({pause:()=>browserSandbox.pause(),resume:()=>browserSandbox.resume()},{effector:true});
 operator.add({pause:()=>realChrome.pause(),resume:()=>realChrome.resume()},{effector:true});
 // Effectors this generation never owned (another generation used them the whole time) are not stopped by its shutdown.
@@ -393,6 +394,7 @@ pluginServices['host-bridge:package-update']={home:config.home,store:hostPrivate
 // Owner approvals (upgrade proposals) are also asked in Discord: in the conversation whose run proposed, else the owner's DM.
 const approvals=new DiscordApprovals(hostPrivate,upgrade,{publicUrl:config.publicUrl,sessionChannel:async id=>{const session=await nativeAgent.getSession(id).catch(()=>null);return session?.channel==='discord'&&!/^(telegram|slack):/.test(session.externalRef??'')?session.externalRef??null:null;},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord approvals reported a problem')});
 const nativeAgent=new NativeAgentService(db,{home:config.home,workspaceRoot:agentWorkspace,memory:memoryFacade,protectedRoots:[await realpath(config.privateDir)],environment:await detectEnvironmentKind(),models,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},browser:(input,signal)=>{effectors.assert();return realChrome.agentAction(input,signal);},...generation?{generation}:{},onError:error=>app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Native agent could not record an event')});
+nativeAgent.delivery=new ChannelDelivery(db,()=>app.log.warn('Chat final delivery pending or unconfirmed'));
 // Plugins start once every service they get exists, before the agent takes runs (memory provider, plugin tools), so a run continued
 // after an upgrade restart already has agentos_upgrade. Their tools and prompt guides (agentos_upgrade in dev mode, agentos_update everywhere).
 await plugins.start();installPluginAgent(nativeAgent,plugins);
@@ -419,7 +421,9 @@ registerRestartRoutes(app,{restart,auth,store:hostPrivate});
 {
  const stopped=nativeAgent.pendingUpgrade();
  // Once everything is installed (projects for their workers, plugins' tools), not before: Fastify's onReady, never awaited by listen.
- if(stopped?.kind==='restart')app.addHook('onReady',async()=>{void nativeAgent.resumeAfterRestart('restart').then(resumed=>restart.resumed(stopped.upgradeId,resumed.length)).catch(error=>app.log.error({reason:error instanceof Error?error.message:'unknown'},'Could not continue the work stopped for the restart'));});
+ // Background jobs of the Controls before (native-durable-jobs.ts); after a restart's or upgrade's continuations.
+ if(!stopped)app.addHook('onReady',async()=>{void nativeAgent.recoverJobs();});
+ else if(stopped.kind==='restart')app.addHook('onReady',async()=>{void nativeAgent.resumeAfterRestart('restart').then(resumed=>restart.resumed(stopped.upgradeId,resumed.length)).catch(error=>app.log.error({reason:error instanceof Error?error.message:'unknown'},'Could not continue the work stopped for the restart'));});
  else if(stopped)void (async()=>{
   let state:string|null=null;
   for(let waited=0;waited<300_000;waited+=3_000){
@@ -648,7 +652,7 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await s
  if(effectors.ready)await vzSandbox.initialize();
  agents.dependencies.vz=vzSandbox;
  operator.add({pause:()=>vzSandbox.pause(),resume:()=>vzSandbox.resume()},{effector:true});
- const standaloneControl=new StandaloneControlService(new PrivateStore(config.privateDir),shell,metrics,{revokeVmActor,afterAuthorityRevoke:invalidateControlEvidence,computer:screenOverlay.observeScreen(()=>({kind:'screen',id:'external'}),(authority,input,signal)=>shellScreen.externalComputer(authority,input,signal)),macosVm:(authority,input,signal)=>vzSandbox.agentAction(input,{kind:'agent',...authority},signal),browser:(authority,input,signal)=>browserSandbox.agentAction(authority,input,signal),subagents:(authority,input,signal)=>agents.orchestration.main(authority,input,signal),remote:{sshHosts:()=>sshHosts.agentHosts(),sshExec:(authority,input,signal)=>sshHosts.agentExec(authority,input,signal),candidates:()=>remoteProposals.candidates(),propose:(authority,input)=>remoteProposals.propose(authority,input)},memory:(authority,input)=>mainMemoryAction(knowledge,db,authority,input),source:(authority,input,signal)=>sourceDev.agentAction(authority,input,signal)});registerStandaloneControlRoutes(app,{control:standaloneControl,controlPort:config.controlPort,auth});
+ const standaloneControl=new StandaloneControlService(new PrivateStore(config.privateDir),shell,metrics,{revokeVmActor,afterAuthorityRevoke:invalidateControlEvidence,computer:screenOverlay.observeScreen(()=>({kind:'screen',id:'external'}),(authority,input,signal)=>shellScreen.externalComputer(authority,input,signal)),macosVm:(authority,input,signal)=>vzSandbox.agentAction(input,{kind:'agent',...authority},signal),browser:(authority,input,signal)=>{realChrome.assertAgentControl();realChrome.useLiveEngine('sandbox');return browserSandbox.agentAction(authority,input,signal);},subagents:(authority,input,signal)=>agents.orchestration.main(authority,input,signal),remote:{sshHosts:()=>sshHosts.agentHosts(),sshExec:(authority,input,signal)=>sshHosts.agentExec(authority,input,signal),candidates:()=>remoteProposals.candidates(),propose:(authority,input)=>remoteProposals.propose(authority,input)},memory:(authority,input)=>mainMemoryAction(knowledge,db,authority,input),source:(authority,input,signal)=>sourceDev.agentAction(authority,input,signal)});registerStandaloneControlRoutes(app,{control:standaloneControl,controlPort:config.controlPort,auth});
  const systemMemory=registerSystemMemoryRoutes(app,{auth,origin:config.origin,db,privateDir:config.privateDir});
  registerVzSandboxRoutes(app, {service: vzSandbox, auth:ownerAuth,agentPrincipals});
  operator.add(systemMemory,{effector:true});
@@ -712,7 +716,7 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await s
   app.addHook('preClose',async()=>{clearInterval(watch);await settleShutdown(()=>generation.close(process.exitCode?'failed':'retired'));});
   await generation.start();
  }
- app.addHook('onClose',async()=>{for(const close of [...effectors.ready?[()=>agents.shutdown(),()=>compute.close()]:[],()=>models.close(),()=>knowledge.stop(),()=>db.close()])await settleShutdown(close);if(shutdownFailures.length)throw new AggregateError(shutdownFailures,'Control shutdown joined cleanup but encountered unconfirmed operations');});return {app,db,auth,config,agentPrincipals,shell,shellScreen,...generation?{generation}:{},close:()=>app.close()};
+ app.addHook('onClose',async()=>{for(const close of [...effectors.ready?[()=>agents.shutdown(),()=>compute.close()]:[],()=>models.close(),()=>knowledge.stop(),()=>db.close()])await settleShutdown(close);if(shutdownFailures.length)throw new AggregateError(shutdownFailures,'Control shutdown joined cleanup but encountered unconfirmed operations');});return {app,db,auth,config,agentPrincipals,shell,shellScreen,...generation?{generation}:{},prepareExit:()=>nativeAgent.prepareExit(),close:()=>app.close()};
  }catch(error){await app.close().catch(()=>{});await db.close().catch(()=>{});throw error;}
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const host=controlListenHost();const control=await createControl(await loadConfig());await control.app.listen({host,port:control.generation?.identity.port??control.config.controlPort});let closing=false;for(const signal of ['SIGINT','SIGTERM'] as const)process.on(signal,()=>{if(closing)return;closing=true;void control.close().then(()=>process.exit(0),()=>{console.error('Control cleanup failed; owned process shutdown is unconfirmed');closing=false;process.exitCode=1;});});}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const host=controlListenHost();const control=await createControl(await loadConfig());await control.app.listen({host,port:control.generation?.identity.port??control.config.controlPort});let closing=false;for(const signal of ['SIGINT','SIGTERM'] as const)process.on(signal,()=>{if(closing)return;closing=true;control.prepareExit();void control.close().then(()=>process.exit(0),()=>{console.error('Control cleanup failed; owned process shutdown is unconfirmed');closing=false;process.exitCode=1;});});}

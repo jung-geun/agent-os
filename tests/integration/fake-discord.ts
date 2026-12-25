@@ -15,6 +15,13 @@ export class FakeDiscord {
  readonly uploads:{channel:string;filename:string;size:number;payload:Record<string,unknown>}[]=[];
  /** What happens to messages with files: refused with a status, or `lost` — posted, but answered with a 500 as if they had failed. */
  files:number|'ok'|'lost'='ok';
+ /** Flush response headers, but never finish the response body. */
+ hangBodyOnce?: (method:string,path:string)=>boolean;
+ hungBodiesClosed=0;
+ /** Apply an edit once, but return 500 instead of acknowledging it. */
+ loseEditOnce?: (content:string)=>boolean;
+ /** Return a long retry_after once, without actually blocking other endpoints. */
+ limitOnce?: (method:string,path:string)=>boolean;
  readonly messages=new Map<string,{channel:string;content:string;history:string[];body:OutgoingDiscord}>();
  readonly deletedTargets=new Set<string>();
  /** Threads the bot opened: `created` is the name it was opened with, `name` the name it has now (after renames); `tags` the forum tags applied to it. */
@@ -221,6 +228,12 @@ export class FakeDiscord {
   }
   info=/^\/guilds\/(\d+)$/.exec(url);
   if(info&&method==='GET'){const name=this.guildNames.get(info[1]!);if(name===undefined){this.json(response,404,{code:10004});return;}this.json(response,200,{id:info[1],name});return;}
+  if(this.hangBodyOnce?.(method,url)){
+   delete this.hangBodyOnce;response.once('close',()=>{this.hungBodiesClosed++;});response.writeHead(200,{'Content-Type':'application/json'});response.write('{');return;
+  }
+  if(this.limitOnce?.(method,url)){
+   delete this.limitOnce;this.json(response,429,{retry_after:120});return;
+  }
   const callback=/^\/interactions\/(\d+)\/([^/]+)\/callback$/.exec(url);
   if(callback&&method==='POST'){this.callbacks.push({id:callback[1]!,token:callback[2]!,body:body as {type:number}});response.writeHead(204).end();return;}
   const commands=/^\/applications\/(\d+)\/commands$/.exec(url);
@@ -274,7 +287,9 @@ export class FakeDiscord {
   if(match&&method==='PATCH'){
    const message=this.messages.get(match[2]!);
    if(!message||message.channel!==match[1]){this.json(response,404,{code:10008});return;}
-   message.content=String(body?.content);message.history.push(message.content);this.edits.push({channel:match[1]!,message:match[2]!,body:body!});this.json(response,200,{id:match[2]});return;
+   message.content=String(body?.content);message.history.push(message.content);this.edits.push({channel:match[1]!,message:match[2]!,body:body!});
+   if(this.loseEditOnce?.(message.content)){delete this.loseEditOnce;this.json(response,500,{});return;}
+   this.json(response,200,{id:match[2]});return;
   }
   if(match&&method==='DELETE'){
    const message=this.messages.get(match[2]!);

@@ -1,3 +1,4 @@
+import {ModelReplySummary} from '@agent-os/contracts/native-reply';
 import {mkdir,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {afterEach,beforeEach,describe,expect,it} from 'vitest';
@@ -243,6 +244,13 @@ describe('model failover: runs',()=>{
   expect(served).toEqual([{connectionId:A,model:'claude-opus-5-5'},{connectionId:A,model:'claude-opus-5-5'},{connectionId:B,model:'claude-opus-5-5'}]);
   expect(await eventsOf(service,session.id,'run.retry')).toMatchObject([{change:'account',kind:'quota'}]);
   expect(await eventsOf(service,session.id,'tool.start')).toHaveLength(1);
+  expect((await eventsOf(service,session.id,'run.usage')).filter(item=>item.reply)).toMatchObject([
+   {reply:{model:'claude-opus-5-5',connectionId:A,turn:1,stopReason:'toolUse'}},
+   {reply:{model:'claude-opus-5-5',connectionId:A,turn:2,stopReason:'error'}},
+   {changeReason:'한도',reply:{model:'claude-opus-5-5',connectionId:B,turn:3,stopReason:'stop'}},
+  ]);
+  const [done]=await eventsOf(service,session.id,'run.finished');
+  expect(ModelReplySummary.array().parse(done!.replies).filter(reply=>!reply.purpose)).toMatchObject([{model:'claude-opus-5-5',turns:2,tokens:{input:20,output:10}}]);
  },30000);
 
  it('tries another Fable login, then subscribed Opus without repeating a completed tool',async()=>{
@@ -274,6 +282,13 @@ describe('model failover: runs',()=>{
   expect(await ask(service,session.id,'check files')).toMatchObject({state:'succeeded',finalText:'continued elsewhere'});
   expect(served.map(item=>item.connectionId)).toEqual([A,A,C]);
   expect(await eventsOf(service,session.id,'tool.start')).toHaveLength(1);
+  expect((await eventsOf(service,session.id,'run.usage')).filter(item=>item.reply)).toMatchObject([
+   {reply:{model:'claude-opus-5-5',connectionId:A,turn:1,stopReason:'toolUse'}},
+   {reply:{model:'claude-opus-5-5',connectionId:A,turn:2,stopReason:'error'}},
+   {changeReason:'대체 모델',reply:{model:'gpt-6.2-sol',connectionId:C,turn:3,stopReason:'stop'}},
+  ]);
+  const [done]=await eventsOf(service,session.id,'run.finished');
+  expect(ModelReplySummary.array().parse(done!.replies).filter(reply=>!reply.purpose)).toMatchObject([{model:'claude-opus-5-5',turns:1,tokens:{input:10,output:5}},{model:'gpt-6.2-sol',turns:1,tokens:{input:10,output:5}}]);
   expect(await eventsOf(service,session.id,'run.failover')).toMatchObject([{kind:'quota',reason:expect.stringContaining('credit balance')}]);
   expect(userTexts(requests.at(-1)!.request).join('\n')).toContain('[AgentOS: result of list_dir]');
   expect(await ask(service,session.id,'check again')).toMatchObject({state:'succeeded'});

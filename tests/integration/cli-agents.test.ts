@@ -180,6 +180,13 @@ describe('CLI agents: headless runs',()=>{
   expect(parseCliOutput('jsonl','just text\n').text).toBe('just text');
   expect(parseCliOutput('agy-json','{"conversation_id":"x","status":"SUCCESS","response":"hello","usage":{"total_tokens":3}}')).toMatchObject({text:'hello',failed:false,totalTokens:3});
   expect(parseCliOutput('jsonl','{"role":"assistant","content":[{"type":"text","text":"from message"}]}').text).toBe('from message');
+  const interim={type:'assistant',message:{role:'assistant',model:'interim-model',content:[{type:'text',text:'First thought'}]}};
+  const final={type:'result',result:'Actual answer',usage:{input_tokens:10,output_tokens:5}};
+  const lines=(...events:unknown[])=>events.map(event=>JSON.stringify(event)).join('\n');
+  expect(parseCliOutput('jsonl',lines(interim,final)).reportedReply).toEqual({tokens:{input:10,output:5}});
+  expect(parseCliOutput('jsonl',lines(interim,{...final,model:'served-model',reasoning_effort:'medium'})).reportedReply).toEqual({model:'served-model',effort:'medium',tokens:{input:10,output:5}});
+  expect(parseCliOutput('jsonl',lines(interim,{...final,result:'First thought'})).reportedReply).toEqual({model:'interim-model',tokens:{input:10,output:5}});
+  expect(parseCliOutput('jsonl',lines(interim,{type:'assistant',message:{role:'assistant',content:[{type:'text',text:'Actual answer'}]}})).reportedReply).toBeUndefined();
  });
 });
 

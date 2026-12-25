@@ -1,3 +1,4 @@
+import {ExternalModelSummary,ExternalToolReply,ReportedReply,ModelReply,ModelReplySummary,ReplyPurpose} from './native-reply.ts';
 import {z} from 'zod';
 import {NativeEffortSetting} from './native-agent.ts';
 import {PermissionMode} from './permission-mode.ts';
@@ -54,6 +55,8 @@ export const ExecResult=z.object({
  errors:z.array(z.string()).optional(),
  turns:z.number().int().nonnegative(),tokens:z.number().int().nonnegative(),
  error:z.string().nullable(),
+ replies:z.array(ModelReplySummary).optional(),
+ externalReplies:z.array(ExternalModelSummary).optional(),
 }).strict();
 export type ExecResult=z.infer<typeof ExecResult>;
 
@@ -61,10 +64,12 @@ const runId=z.uuid();
 /** One line of the `--json` stream. Event names follow the run's own events (native-agent.ts), trimmed to what a script needs. */
 export const ExecEvent=z.discriminatedUnion('type',[
  z.object({type:z.literal('started'),sessionId:z.uuid(),runId,mode:PermissionMode,model:z.string().nullable(),continued:z.boolean()}).strict(),
- z.object({type:z.literal('text'),runId,text:z.string(),final:z.boolean()}).strict(),
+ z.object({type:z.literal('text'),runId,text:z.string(),final:z.boolean(),reportedReply:ReportedReply.optional()}).strict(),
  z.object({type:z.literal('tool.start'),runId,toolCallId:z.string(),name:z.string(),brief:z.string()}).strict(),
- z.object({type:z.literal('tool.end'),runId,toolCallId:z.string(),name:z.string(),ok:z.boolean(),summary:z.string(),durationMs:z.number().nullable()}).strict(),
- z.object({type:z.literal('turn'),runId,turns:z.number().int().nonnegative(),tokens:z.number().int().nonnegative()}).strict(),
+ z.object({type:z.literal('tool.end'),runId,toolCallId:z.string(),name:z.string(),ok:z.boolean(),summary:z.string(),durationMs:z.number().nullable(),external:ExternalToolReply.optional()}).strict(),
+ z.object({type:z.literal('turn'),runId,turns:z.number().int().nonnegative(),tokens:z.number().int().nonnegative(),reply:ModelReply.optional(),changeReason:z.string().optional()}).strict(),
+ z.object({type:z.literal('advice'),runId,source:z.enum(['advisor','neon']),text:z.string(),reply:ModelReply.optional()}).strict(),
+ z.object({type:z.literal('aux_reply'),runId,purpose:ReplyPurpose,reply:ModelReply}).strict(),
  z.object({type:z.literal('retry'),reason:z.literal('output_schema'),runId,errors:z.array(z.string())}).strict(),
  z.object({type:z.literal('blocked'),runId,reason:z.enum(['confirmation_required','question']),question:z.string()}).strict(),
  z.object({type:z.literal('result')}).extend(ExecResult.shape).strict(),

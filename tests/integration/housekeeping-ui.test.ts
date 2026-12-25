@@ -1,3 +1,5 @@
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {createServer,type ViteDevServer} from 'vite';
 import {chromium,type Browser} from 'playwright';
@@ -5,7 +7,7 @@ import {beforeAll,afterAll,it,expect} from 'vitest';
 import {exampleHousekeeping} from './housekeeping-fixtures.ts';
 import {answer} from './ui-window-audit-fixtures.ts';
 const root=fileURLToPath(new URL('../..',import.meta.url));let server:ViteDevServer,browser:Browser,base:string;
-beforeAll(async()=>{browser=await chromium.launch({channel:'chrome'}).catch(()=>chromium.launch());server=await createServer({root,configFile:false,logLevel:'error',cacheDir:'/tmp/housekeeping-ui-vite',server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});await server.listen();base=server.resolvedUrls!.local[0]!;},120000);
+beforeAll(async()=>{browser=await chromium.launch({channel:'chrome'}).catch(()=>chromium.launch());server=await createServer({root,configFile:false,logLevel:'error',cacheDir:join(tmpdir(),'housekeeping-ui-vite'),server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});await server.listen();base=server.resolvedUrls!.local[0]!;},120000);
 afterAll(async()=>{await browser?.close();await server?.close();});
 it('420px 설정 창: 종류별 선택, 확인 후 삭제, 보관함에서 되돌리기',async()=>{const v=exampleHousekeeping(),p=await browser.newPage(),calls:string[]=[];
  await p.route(u=>u.pathname==='/audit.html',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><meta charset="utf-8"><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script>'}));

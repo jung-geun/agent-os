@@ -229,6 +229,8 @@ agentos_task_result {taskId, runId, wait:true}        → 최종 답(구조화 �
 
 ## A2A
 
+이 절은 AgentOS가 작업을 **받는** 설정입니다. 대화에서 원격 에이전트에 **보내려면** [A2A 발신 설정](model-replies.md#대화에서-외부-a2a-에이전트에-묻기)을 참고하세요.
+
 [Agent2Agent 프로토콜](https://a2a-protocol.org/latest/specification/) **1.0**, JSON-RPC/HTTP + SSE. 구현은 `apps/control/src/a2a-agent.ts`이고 태스크 만들기·상태·답하기·
 취소·한도·확인 카드는 MCP와 같은 `McpAgentTasks`가 처리합니다. 켜기 `agentos a2a enable`, 토큰 `agentos a2a token create 이름`.
 
