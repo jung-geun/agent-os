@@ -1,3 +1,4 @@
+import {replyAttribution,type ModelReply} from '@agent-os/contracts/native-reply';
 import {randomUUID} from 'node:crypto';
 import type {AgentTool} from '@earendil-works/pi-agent-core';
 import {z} from 'zod';
@@ -60,11 +61,11 @@ export interface NeonHost {
  onError(error:unknown):void;
 }
 
-export type NeonAnswer=
+export type NeonAnswer=(
  |{kind:'plan';plan:NeonPlan;tokens:number|null}
  |{kind:'draft';text:string;reason:string;tokens:number|null}
- |{kind:'failed';reason:string;cancelled:boolean;tokens:number|null};
-type Reply={text:string;tokens:number|null}|{reason:string;tokens:number|null};
+ |{kind:'failed';reason:string;cancelled:boolean;tokens:number|null})&{reply?:ModelReply};
+type Reply=({text:string;tokens:number|null}|{reason:string;tokens:number|null})&{reply?:ModelReply};
 
 const actionsText='`/neon run` 실행 · `/neon edit <번호> <할 일>` 고치기 · `/neon discard` 버리기';
 export const neonManagersOnly='`/neon`은 소유자·관리자만 쓸 수 있습니다.';
@@ -153,7 +154,8 @@ export class NeonPlans {
     if(event.type==='done'){
      const tokens=await note(event.message),reply=HostAssistant.safeParse(event.message);
      const text=reply.success?reply.data.content.flatMap(block=>block.type==='text'?[block.text]:[]).join('').trim():'';
-     return text?{text,tokens}:{reason:'Neon이 빈 답을 돌려주었습니다.',tokens};
+     const meta=reply.success?replyAttribution({provider:reply.data.provider,model:neonModelId,name:neonModelId,connectionId:planner.connectionId,connectionLabel:planner.label},reply.data,Date.now()-startedAt):undefined;
+     return text?{text,tokens,reply:meta}:{reason:'Neon이 빈 답을 돌려주었습니다.',tokens};
     }
    }
    return {reason:'Neon의 답이 끝나기 전에 연결이 끊겼습니다.',tokens:null};
@@ -179,14 +181,14 @@ export class NeonPlans {
    if(input.signal.aborted)return failed('',first.tokens);
    if('reason' in first)return failed(first.reason,first.tokens);
    const read=readNeonPlan(first.text);
-   if(read.ok)return {kind:'plan',plan:read.plan,tokens:first.tokens};
+   if(read.ok)return {kind:'plan',plan:read.plan,tokens:first.tokens,reply:first.reply};
    const second=await this.request(planner,neonRepairPrompt(prompt,neonMask(first.text,known),read.problem),input.signal,limits.repairTimeoutMs,owner);
    const tokens=first.tokens===null||second.tokens===null?null:first.tokens+second.tokens;
    if(input.signal.aborted)return failed('',tokens);
-   if('reason' in second)return {kind:'draft',text:clip(neonVisible(first.text),limits.draftChars),reason:'정해진 형식의 계획이 아니어서 한 번 고쳐 달라고 했지만 실패했습니다: '+second.reason,tokens};
+   if('reason' in second)return {kind:'draft',text:clip(neonVisible(first.text),limits.draftChars),reason:'정해진 형식의 계획이 아니어서 한 번 고쳐 달라고 했지만 실패했습니다: '+second.reason,tokens,reply:first.reply};
    const again=readNeonPlan(second.text);
-   if(again.ok)return {kind:'plan',plan:again.plan,tokens};
-   return {kind:'draft',text:clip(neonVisible(second.text),limits.draftChars),reason:'정해진 형식의 계획이 아닙니다. 한 번 고쳐 달라고 했지만 여전히 맞지 않습니다.',tokens};
+   if(again.ok)return {kind:'plan',plan:again.plan,tokens,reply:second.reply};
+   return {kind:'draft',text:clip(neonVisible(second.text),limits.draftChars),reason:'정해진 형식의 계획이 아닙니다. 한 번 고쳐 달라고 했지만 여전히 맞지 않습니다.',tokens,reply:second.reply};
   }finally{this.asking--;}
  }
 
@@ -227,7 +229,7 @@ export class NeonPlans {
     if(entry.card?.id!==id)return false;
     if(answer.kind==='failed'&&answer.cancelled){delete entry.card;return false;}
     const result=answer.kind==='plan'?{state:'ready' as const,plan:answer.plan}:answer.kind==='draft'?{state:'draft' as const,draft:answer.text,reason:answer.reason}:{state:'failed' as const,reason:answer.reason};
-    entry.card={...entry.card,...kept,...result,durationMs:Date.now()-startedAt,tokens:answer.tokens};
+    entry.card={...entry.card,...kept,...result,durationMs:Date.now()-startedAt,tokens:answer.tokens,reply:answer.reply};
     return true;
    });
    if(mine&&answer.kind==='failed')await this.fallback(sessionId,id,shown,requester);
@@ -366,9 +368,9 @@ export class NeonPlans {
    const answer=await this.ask({sessionId:run.sessionId,runId:run.runId,goal:input.goal,context:input.context??'',signal});
    signal.throwIfAborted();
    await this.host.audit('native_agent.neon_tool',{sessionId:run.sessionId,runId:run.runId,result:answer.kind});
-   if(answer.kind==='failed')return 'No plan from Neon: '+answer.reason+' Nothing else was tried (no other model, account or API). Tell the requester in one sentence and plan it yourself.';
-   if(answer.kind==='draft')return 'Neon answered, but not with a valid plan. Its text, as a draft only:\n'+answer.text;
-   return JSON.stringify(answer.plan);
+   if(answer.kind==='failed')return {text:'No plan from Neon: '+answer.reason+' Nothing else was tried (no other model, account or API). Tell the requester in one sentence and plan it yourself.',failed:true};
+   if(answer.kind==='draft')return {text:'Neon answered, but not with a valid plan. Its text, as a draft only:\n'+answer.text,reply:answer.reply};
+   return {text:JSON.stringify(answer.plan),reply:answer.reply};
   });
  }
  /** Stops the plans being made (Control closes). */

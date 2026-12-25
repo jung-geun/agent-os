@@ -41,6 +41,11 @@ describe('/resume in a Discord channel',()=>{
   await service.update({enabled:true,token:TOKEN,allowedUserIds:[OWNER]});
   await until(()=>service.status().state==='ready','ready');
  };
+ /** The live view shows an answer before its run is recorded as ended: waits for the end, then for its journaling. */
+ const ended=async()=>{
+  await until(async()=>(await f.db.sql`SELECT 1 FROM native_runs WHERE state IN ('queued','running') LIMIT 1`).length===0,'runs to end');
+  await agent.whenIdle();
+ };
  const says=(text:string)=>[...discord.messages.values()].filter(message=>message.content.includes(text)).length;
  const fail=async()=>{
   discord.message('실패할 질문');
@@ -136,13 +141,13 @@ describe('/resume in a Discord channel',()=>{
   await start();
   discord.message('첫 대화');
   await until(()=>says('답: 첫 대화')>=1,'first');
-  await agent.whenIdle();
+  await ended();
   const [old]=(await agent.listSessions()).items.filter(item=>item.channel==='discord');
   discord.message('/new');
   await until(()=>says('🆕')===1,'new');
   discord.message('둘째 대화');
   await until(()=>says('답: 둘째 대화')>=1,'second');
-  await agent.whenIdle();
+  await ended();
   const current=await boundTo();
   expect(current).not.toBe(old!.id);
   const {menu,body}=await openList();

@@ -34,7 +34,7 @@ export const taskOpen=(state:CliTask['state'])=>state==='running'||state==='queu
 
 export async function readTasks({agent,now=Date.now}:Omit<CliTaskDeps,'local'>,session:string|null):Promise<CliTasks>{
  const {sql}=agent.db,since=new Date(now()-taskLimits.recentHours*3600_000).toISOString(),shown=session??'';
- const [agents,jobs,terminals,graphs]=await Promise.all([
+ const [agents,jobs,terminals,durable,graphs]=await Promise.all([
   sql`WITH recent AS (SELECT r.id,r.session_id,r.role,r.state,r.model,r.error_message,r.created_at,r.started_at,r.finished_at,s.title,s.parent_session_id AS parent, (SELECT coalesce(v.outcome,'pending') FROM native_agent_board_verifications v JOIN native_agent_board_workers w ON w.board_id=v.board_id AND w.session_id=v.worker WHERE w.session_id=r.session_id AND w.parent_run_id=r.parent_run_id ORDER BY v.request_seq DESC LIMIT 1) AS verification,(SELECT b.last_seq FROM native_agent_board_workers w JOIN native_agent_boards b ON b.id=w.board_id WHERE w.session_id=s.id AND w.parent_run_id=r.parent_run_id) AS board_messages,
     row_number() OVER (PARTITION BY r.session_id ORDER BY r.created_at DESC,r.rowid DESC) AS n
     FROM native_runs r JOIN native_sessions s ON s.id=r.session_id
@@ -52,10 +52,12 @@ export async function readTasks({agent,now=Date.now}:Omit<CliTaskDeps,'local'>,s
    WHERE n=1 AND job IS NOT NULL AND coalesce(json_extract(events.payload,'$.tool'),'')<>'wait_agent' AND coalesce(p.archived_at,s.archived_at) IS NULL
    ORDER BY (events.state='running') DESC,(coalesce(s.parent_session_id,s.id)=${shown}) DESC,events.created_at DESC LIMIT ${taskLimits.max}`,
   agent.sessionTerminals?.()??[],
+  sql`SELECT run_id,job_id FROM native_background_jobs WHERE state='running'`,
   sql`SELECT g.*,s.title AS main_title,(SELECT json_group_array(json_object('id',n.node_id,'state',n.state)) FROM (SELECT node_id,state FROM native_task_graph_nodes WHERE graph_id=g.id ORDER BY position) n) AS nodes,(SELECT count(*) FROM native_agent_board_verifications v WHERE v.board_id=g.id AND v.outcome IS NULL) AS verifying
    FROM native_task_graphs g JOIN native_sessions s ON s.id=g.session_id WHERE s.archived_at IS NULL AND (g.state='running' OR g.finished_at>=${since})
    ORDER BY (g.state='running') DESC,(g.session_id=${shown}) DESC,coalesce(g.finished_at,g.created_at) DESC LIMIT ${taskLimits.max}`,
  ]);
+ const recorded=new Set(durable.map(row=>String(row.run_id)+':'+String(row.job_id)));
  const items:CliTask[]=[
   ...agents.map((row):CliTask=>{
    const child=String(row.session_id),state=String(row.state),error=row.error_message?line(row.error_message,taskLimits.errorMax):'';
@@ -68,12 +70,13 @@ export async function readTasks({agent,now=Date.now}:Omit<CliTaskDeps,'local'>,s
   ...jobs.map((row):CliTask=>{
    const payload=payloadOf(row.payload),runId=String(row.run_id),jobId=String(row.job),tool=line(payload.tool,60);
    // Control writes the end of every job; one still "running" whose run is over and that no process holds ended with a restart.
-   const lost=row.state==='running'&&row.run_state!=='running'&&row.run_state!=='queued'&&!agent.jobAlive(runId,jobId);
+   // A recorded job that still runs is taken over after a restart, or looked after by another generation.
+   const lost=row.state==='running'&&row.run_state!=='running'&&row.run_state!=='queued'&&!agent.jobAlive(runId,jobId)&&!recorded.has(runId+':'+jobId);
    const known=z.enum(['running','succeeded','failed','cancelled']).safeParse(row.state),state=lost||!known.success?'failed':known.data;
    return {id:'job:'+runId+':'+line(jobId,60),kind:'job',title:line(payload.label,taskLimits.titleMax)||tool||'백그라운드 작업',state,
     sessionId:String(row.main),sessionTitle:line(row.main_title,taskLimits.titleMax),childSessionId:null,runId:null,model:null,
     startedAt:at(row.first_at),finishedAt:state==='running'||lost?null:at(row.created_at),
-    detail:[tool,payload.detached===true?'분리 실행':'',lost?'끝난 기록이 없습니다 (Control이 다시 시작되면서 끊김)':''].filter(Boolean).join(' · ')||null};
+    detail:[tool,payload.detached===true?'분리 실행':'',payload.recovered===true?'재시작 뒤 복구':'',payload.interrupted===true?'중단됨':'',typeof payload.reruns==='number'?'다시 실행 '+payload.reruns+'회':'',lost?'끝난 기록이 없습니다 (Control이 다시 시작되면서 끊김)':''].filter(Boolean).join(' · ')||null};
   }),
   // So is a task graph: running while tasks are left, blocked while it only waits for the owner.
   ...graphs.map((row):CliTask=>{

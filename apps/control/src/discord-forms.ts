@@ -49,6 +49,8 @@ export interface FormsHost {
  ready():boolean;
  send(channelId:string,body:Record<string,unknown>):Promise<string>;
  edit(channelId:string,messageId:string,body:Record<string,unknown>):Promise<void>;
+ /** Deletes a message of the bot; false when Discord refused or it is not connected. */
+ remove?(channelId:string,messageId:string):Promise<boolean>;
  /** Answers an interaction (Discord's callback). */
  respond(interaction:Interaction,body:Record<string,unknown>):Promise<void>;
  allowed(userId:string):boolean;
@@ -108,6 +110,15 @@ export class DiscordForms {
   if(!form.messageId)return;
   void this.host.edit(form.channelId,form.messageId,{content:'',...body,allowed_mentions:{parse:[]}}).catch(()=>undefined);
  }
+ /**
+  * An answered question leaves the channel (owner, 2026-12-25): the journal and the web console keep it. The card shows the answer
+  * first, so one Discord does not let go of stays behind without buttons. Polls and surveys stay: their card is the result.
+  */
+ async #settle(form:Form,shown?:Record<string,unknown>){
+  if(!form.messageId)return;
+  if(shown)await this.host.edit(form.channelId,form.messageId,{content:'',...shown,allowed_mentions:{parse:[]}}).catch(()=>undefined);
+  await this.host.remove?.(form.channelId,form.messageId).catch(()=>false);
+ }
  #drop(token:string){this.#forms.delete(token);void this.#save();}
 
  /**
@@ -115,8 +126,9 @@ export class DiscordForms {
   * closes the one waiting in the same channel (polls and surveys stay open). Throws when Discord refuses it, so the caller can
   * send it as text instead.
   */
- async post({channelId,guild,guildId,runId,question,requester,send,live,askId,sessionId,source}:{askId?:string|undefined;/** Where a confirmation card comes from (Form.source). */source?:string|undefined;/** A report route's card: answers go to this conversation, managers only (see Form.sessionId). */sessionId?:string|undefined;channelId:string;guild:boolean;guildId?:string|undefined;runId:string;question:NativeQuestion;requester:{id:string;name:string|null}|null;/** How the card is posted (default: the host's send). */send?:(body:Record<string,unknown>)=>Promise<string>;/** Asked while the run goes on (see Form.live). */live?:boolean}){
+ async post({channelId,guild,guildId,runId,question,requester,send,live,askId,sessionId,source,deliveryId}:{deliveryId?:string;askId?:string|undefined;/** Where a confirmation card comes from (Form.source). */source?:string|undefined;/** A report route's card: answers go to this conversation, managers only (see Form.sessionId). */sessionId?:string|undefined;channelId:string;guild:boolean;guildId?:string|undefined;runId:string;question:NativeQuestion;requester:{id:string;name:string|null}|null;/** How the card is posted (default: the host's send). */send?:(body:Record<string,unknown>)=>Promise<string>;/** Asked while the run goes on (see Form.live). */live?:boolean}){
   await this.load();
+  if(deliveryId&&[...this.#forms.values()].some(item=>item.messageId===deliveryId&&item.channelId===channelId&&item.runId===runId))return;
   let audience=formAudience(question);
   if(audience!=='everyone'&&!requester)audience='everyone';
   if(audience==='private'&&(!guild||question.kind==='poll'||question.kind==='survey'))audience='requester';
@@ -188,7 +200,7 @@ export class DiscordForms {
    const shown=via==='chat'?chatAnswerShown(answer):answer;
    const body=form.audience==='private'?privateAnsweredCard(by):withSource(answeredMessage(form.question,{chosen:shown?[shown]:[],other:''},by),form.source);
    if(form.live&&form.audience!=='private')for(const embed of body.embeds as Record<string,unknown>[])Object.assign(embed,{footer:{text:answeredCardTail(form.question,answer)}});
-   this.#edit(form,body);
+   if(collecting(form))this.#edit(form,body);else void this.#settle(form,body);
   }
   await this.#save();
  }
@@ -233,9 +245,10 @@ export class DiscordForms {
   // card says what became of its call instead: ▶ 실행됨, ⏹ 거절됨, ⏹ 중단됨 (answeredCardTail).
   if(form.live)for(const embed of answered.embeds)Object.assign(embed,{footer:{text:answeredCardTail(form.question,answer.chosen[0]??answer.other)}});
   await this.host.respond(interaction,{type:7,data:answered});
-  if(form.audience==='private')this.#edit(form,privateAnsweredCard(name));
+  // The click updated the card itself, or (private) the copy only they see.
+  void this.#settle(form,form.audience==='private'?privateAnsweredCard(name):undefined);
   const everyone=form.audience==='everyone'&&form.explicit;
-  this.host.deliver(form,answerText(form.question,answer.chosen,answer.other,everyone?name??'이름 없음':null),{key:'discord:i:'+interaction.id,sender:name??undefined,userId:user,guildId:interaction.guild_id});
+  this.host.deliver(this.host.remove?{...form,messageId:null}:form,answerText(form.question,answer.chosen,answer.other,everyone?name??'이름 없음':null),{key:'discord:i:'+interaction.id,sender:name??undefined,userId:user,guildId:interaction.guild_id});
  }
 
  async #vote(form:Form,action:string,interaction:Interaction,user:string,name:string|null,note:(content:string)=>Promise<void>){

@@ -50,7 +50,7 @@ describe('interim messages: what the agent says before its tools',()=>{
   const fold=(list:NativeEvent[])=>list.reduce<ConsoleHistory|null>((state,event)=>consoleHistoryReducer(state,event.type==='run.queued'||!state?{type:'snapshot',detail:{session:{id:event.sessionId,title:'t',channel:'console',externalRef:null,parentSessionId:null,connectionId:null,model:null,createdAt:event.at,updatedAt:event.at},runs:[{id:event.runId,sessionId:event.sessionId,parentRunId:null,role:'main',prompt:'p',state:'running',finalText:null,errorCode:null,errorMessage:null,model:null,totalTokens:0,turns:0,createdAt:event.at,startedAt:event.at,finishedAt:null,attachments:[]}],events:[],lastSeq:0,truncated:false}}:{type:'event',event:ConsoleEvent.parse(event)}),null);
   for(const list of [events,[...events]]){
    const history=list.reduce<ConsoleHistory|null>((state,event)=>state?consoleHistoryReducer(state,{type:'event',event:ConsoleEvent.parse(event)}):fold([event]),null)!;
-   const items=chatItems(buildRunTree(history)[0]!.timeline).map(item=>item.kind==='say'?'say:'+item.step.text:item.kind);
+   const items=chatItems(buildRunTree(history)[0]!.timeline).filter(item=>item.kind!=='reply').map(item=>item.kind==='say'?'say:'+item.step.text:item.kind);
    expect(items).toEqual(['say:네, 먼저 폴더를 볼게요.','work','say:이제 파일을 확인할게요.','work','say:모두 끝났습니다.']);
   }
  },60000);
@@ -59,7 +59,7 @@ describe('interim messages: what the agent says before its tools',()=>{
   await boot();
   await f.store.set('native-interim-messages.json',JSON.stringify({web:false,channels:true}));
   const events=await web('k2');
-  expect(events.filter(event=>event.type==='message.interim').map(event=>event.payload)).toEqual([{text:'네, 먼저 폴더를 볼게요.',web:false},{text:'이제 파일을 확인할게요.',web:false}]);
+  expect(events.filter(event=>event.type==='message.interim').map(event=>event.payload)).toMatchObject([{text:'네, 먼저 폴더를 볼게요.',web:false},{text:'이제 파일을 확인할게요.',web:false}]);
   const history=events.reduce<ConsoleHistory|null>((state,event)=>consoleHistoryReducer(state,state?{type:'event',event:ConsoleEvent.parse(event)}:{type:'snapshot',detail:{session:{id:event.sessionId,title:'t',channel:'console',externalRef:null,parentSessionId:null,connectionId:null,model:null,createdAt:event.at,updatedAt:event.at},runs:[{id:event.runId,sessionId:event.sessionId,parentRunId:null,role:'main',prompt:'p',state:'running',finalText:null,errorCode:null,errorMessage:null,model:null,totalTokens:0,turns:0,createdAt:event.at,startedAt:event.at,finishedAt:null,attachments:[]}],events:[],lastSeq:0,truncated:false}}),null)!;
   expect(chatItems(buildRunTree(history)[0]!.timeline).filter(item=>item.kind==='say').map(item=>item.step.text)).toEqual(['모두 끝났습니다.']);
  },60000);

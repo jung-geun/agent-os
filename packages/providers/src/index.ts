@@ -8,10 +8,10 @@ import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { chatInput, providerInventory } from './catalog.ts';
-import { assertAuthority, connectionIdSchema, ProviderServiceError, providerIdSchema, type AssistantMessageEvent, type Authority, type ConnectionInfo, type ConnectionIssue, type ConnectionInput, type ConnectionUsage, type Context, type Model, type OwnerInteraction, type OwnerNotice, type ProviderInventoryEntry, type SecretResolver, type StoredConnection, type StreamRequestOptions, secretReferenceKind } from './contracts.ts';
+import { assertAuthority, connectionIdSchema, ProviderServiceError, providerIdSchema, type AssistantMessageEvent, type Authority, type ClaudeOAuthIdentity, type ConnectionInfo, type ConnectionIssue, type ConnectionInput, type ConnectionUsage, type Context, type Model, type OwnerInteraction, type OwnerNotice, type ProviderInventoryEntry, type SecretResolver, type StoredConnection, type StreamRequestOptions, secretReferenceKind } from './contracts.ts';
 import { workerMessageSchema, type WorkerMessage, type WorkerRequest, type WorkerResult } from './protocol.ts';
 import { parseCredentialImport } from './credential-import.ts';
-import { describePlan, fetchClaudeOAuthUsage, fetchClaudeUsage, inspectClaudeAccount, refreshAnthropicCredential } from './anthropic-oauth.ts';
+import { assertClaudeOAuthReconnect, describePlan, fetchClaudeOAuthUsage, fetchClaudeUsage, inspectClaudeAccount, refreshAnthropicCredential, sameClaudeOAuthIdentity, storedClaudeOAuthIdentity } from './anthropic-oauth.ts';
 import { fetchCodexUsage } from './openai-codex-usage.ts';
 import { fetchClaudeResetPasses, fetchCodexResetPasses, redeemClaudeResetPass, redeemCodexResetPass, type ResetPassUse } from './reset-passes.ts';
 import { manifestCatalogFor, mergeManifestModels, type InheritedTransport, type ModelLifecycle } from './manifest-merge.ts';
@@ -67,7 +67,7 @@ function storedSecretRef(row: StoredConnection): ConnectionInfo['secretRef'] {
 }
 function publicInfo(row: StoredConnection): ConnectionInfo {
   const secretRef = storedSecretRef(row);
-  return { id: row.id, providerId: row.providerId, label: row.label, methodId: row.methodId, status: row.status, verification: row.verification, createdAt: row.createdAt, verifiedAt: row.verifiedAt, plan: describePlan(row.providerId, row.profiles[0]?.credential), account: row.account, ...(secretRef ? { secretRef } : {}) };
+  return { id: row.id, providerId: row.providerId, label: row.label, methodId: row.methodId, status: row.status, verification: row.verification, createdAt: row.createdAt, verifiedAt: row.verifiedAt, plan: describePlan(row.providerId, row.profiles[0]?.credential), account: row.account, ...(row.claudeOAuthIdentity ? { claudeOAuthIdentity: row.claudeOAuthIdentity } : {}), ...(secretRef ? { secretRef } : {}) };
 }
 /** The fields of a stored connection that do not have the expected type ("id, profiles"), for the reason of an unreadable file. */
 function unreadableFields(raw: unknown): string {
@@ -459,7 +459,7 @@ export class ProviderCatalogRuntime {
       return publicInfo(connected.connection);
     } finally { release(); }
   }
-  async importCredential(input: unknown, authority: Authority): Promise<ConnectionInfo> {
+  async importCredential(input: unknown, authority: Authority, claudeOAuth?: { identity?: ClaudeOAuthIdentity; replace: boolean }): Promise<ConnectionInfo> {
     await assertAuthority(authority);
     const value = parseCredentialImport(input), provider = await this.provider(value.providerId);
     const id = value.connectionId ?? randomUUID();
@@ -472,18 +472,27 @@ export class ProviderCatalogRuntime {
       let previous: StoredConnection | undefined;
       try { previous = await this.read(id); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
       if (previous && previous.providerId !== provider.id) throw new ProviderServiceError('provider_auth_identity_mismatch', 'Import cannot change an existing connection provider');
+      if (claudeOAuth?.replace) {
+        if (!previous) throw new ProviderServiceError('provider_not_found', 'Provider connection not found');
+        assertClaudeOAuthReconnect(publicInfo(previous), claudeOAuth.identity);
+      }
       const methodId = `import-${value.credential.type}`;
       const endpoint = value.localEndpoint ?? previous?.routeIdentity?.baseUrl;
       const routeIdentity = { providerId: provider.id, methodId, baseUrl: endpoint };
       // A Claude subscription token may be upgraded to a full sign-in in place: both bill the same subscription, and the sign-in is what exposes the plan.
       const claudeUpgrade = provider.id === 'anthropic' && methodId === 'import-oauth' && ['setup-token', 'import-token'].includes(previous?.routeIdentity?.methodId ?? '');
       if (previous?.routeIdentity && !claudeUpgrade && JSON.stringify(previous.routeIdentity) !== JSON.stringify(routeIdentity)) throw new ProviderServiceError('provider_route_changed', 'Use a new connection when changing credential type or endpoint');
+      const sameClaudeOrg = sameClaudeOAuthIdentity(storedClaudeOAuthIdentity(previous && publicInfo(previous)), claudeOAuth?.identity);
+      const usage = sameClaudeOrg ? previous?.account?.usage : undefined;
       const row: StoredConnection = { id, providerId: provider.id, label: value.label ?? previous?.label ?? provider.label, methodId,
         status: 'configured', verification: 'unverified', createdAt: previous?.createdAt ?? new Date().toISOString(),
         environment: {}, profiles: [{ profileId: value.profileId, credential: value.credential }],
         config: endpoint ? { models: { providers: { [provider.id]: { baseUrl: endpoint, models: [] } } } } : {}, routeIdentity,
-        privateOrigins: value.allowPrivateNetwork === undefined ? previous?.privateOrigins ?? [] : value.allowPrivateNetwork && endpoint ? [new URL(endpoint).origin] : [] };
-      await rm(join(this.directory(id), USAGE_FILE), { force: true });
+        privateOrigins: value.allowPrivateNetwork === undefined ? previous?.privateOrigins ?? [] : value.allowPrivateNetwork && endpoint ? [new URL(endpoint).origin] : [],
+        ...(claudeOAuth?.identity ? { claudeOAuthIdentity: claudeOAuth.identity } : {}),
+        ...(usage ? { account: { state: 'ok', checkedAt: usage.checkedAt, usage } } : {}) };
+      // A matching browser sign-in can keep its quota snapshot; no other import inherits it.
+      if (!sameClaudeOrg) await rm(join(this.directory(id), USAGE_FILE), { force: true });
       const result = await this.result('connect', row, authority);
       result.connection.models = sanitizeModels(result.models, provider.id).models.map(publicModel);
       await this.persist(result.connection, authority, generation);

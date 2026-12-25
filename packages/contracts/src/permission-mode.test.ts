@@ -23,7 +23,7 @@ const table:Row[]=[
  ['spawn_agent','write','A','AA','AA','H'],['resume_agent','write','A','AA','AA','H'],['task_graph','write','A','AA','AA','H'],['cancel_agent','write','A','AA','AA','H'],
  ['worktree','write','A','CC','CC','H'],['dev_sync','write','A','CC','CC','H'],['sandbox','write','A','CC','CC','H'],
  ['exec','exec','A','CC','CC','H'],['terminal','exec','A','CC','CC','H'],
- ['browser','network','A','CC','CC','H'],['mcp__notion__search','network','A','CC','CC','H'],['mcp_resources','network','A','CC','CC','H'],['neon_plan','network','A','CC','CC','H'],
+ ['browser','network','A','CC','CC','H'],['mcp__notion__search','network','A','CC','CC','H'],['mcp_resources','network','A','CC','CC','H'],['neon_plan','network','A','CC','CC','H'],['a2a_send','network','A','CC','CC','H'],
  ['agentos_settings','admin','A','CC','CC','H'],['agentos_upgrade','admin','A','CC','CC','H'],['remote_agent','admin','A','CC','CC','H'],
  ['remote_vm','admin','A','CC','CC','H'],['automation_save','admin','A','CC','CC','H'],
  // OpenClaw parity (apps/control/src/native-tools-openclaw/): apply_patch edits like edit_file (only inside the work folder).

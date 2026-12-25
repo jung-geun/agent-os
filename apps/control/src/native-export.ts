@@ -1,3 +1,4 @@
+import {ExternalModelSummary,externalModelLabels,externalToolReply,externalToolHeading,replyTokenText,replyPurposeLabels,ReplyPurpose,ReportedReply,type ExternalToolReply,ModelReply,ModelReplySummary,redactReplyAccounts,type ModelReply as Reply} from '@agent-os/contracts/native-reply';
 import {chromium} from 'playwright';
 import {AppError} from '@agent-os/contracts';
 import {NativeQuestion,NativeTodoList,type NativeEvent,type NativeRun,type NativeSession,type NativeTodo} from '@agent-os/contracts/native-agent';
@@ -8,13 +9,28 @@ import {maskArgs} from './mcp-approvals.ts';
 
 /** A conversation as exported: the session with every run and recorded step it has. */
 export interface ExportInput {session:NativeSession;runs:NativeRun[];events:NativeEvent[]}
+export function redactExportAccounts(input:ExportInput):ExportInput{
+ const attribution=new Set(['run.started','run.model_changed','run.failover','run.retry','run.usage','run.aux_reply','run.finished','run.advice','message.final','message.interim','tool.result']);
+ return {...input,events:input.events.map(event=>{
+  if(!attribution.has(event.type))return event;
+  const payload={...event.payload};
+  for(const key of ['reply','replies','externalReplies','reportedReply','externalName','from','to','connectionLabel','model','modelName',...['run.failover','run.retry','run.model_changed'].includes(event.type)?['text','reason']:[]]){
+   if(key in payload)payload[key]=redactReplyAccounts({value:payload[key]}).value;
+  }
+  return {...event,payload};
+ })};
+}
+function replyText(reply:Reply){
+ const u=reply.tokens;
+ return [reply.name,reply.provider,reply.effort,reply.connectionLabel,reply.requestedModel&&'요청: '+reply.requestedModel,reply.turn&&reply.turn+'턴',u?.input!=null?'입력 '+u.input:'',u?.output!=null?'출력 '+u.output:'',u?.cacheRead!=null?'캐시 읽기 '+u.cacheRead:'',u?.cacheWrite!=null?'캐시 쓰기 '+u.cacheWrite:'',u?.reasoning!=null?'추론 '+u.reasoning:'',u?.total!=null?'합계 '+u.total:'',reply.durationMs!=null?reply.durationMs+'ms':''].filter(Boolean).join(' · ');
+}
 export const exportFormats=['md','json','html','pdf','trajectory'] as const;
 export type ExportFormat=typeof exportFormats[number];
 
 type Step=
  |{kind:'say';text:string}
  |{kind:'owner';text:string}
- |{kind:'note';text:string}
+ |{kind:'note';text:string;external?:boolean}
  /** Reasoning the model showed (`hidden`: the provider kept it hidden); `open` while more of it may follow. */
  |{kind:'think';text:string;hidden:boolean;open:boolean}
  |{kind:'tool';name:string;detail:string;state:'done'|'failed'|'running';summary:string};
@@ -48,7 +64,33 @@ export function buildTurns({runs,events}:ExportInput):Turn[]{
   if(!turn)continue;
   const payload=event.payload;
   switch(event.type){
-   case 'message.final':case 'message.interim':if(typeof payload.text==='string')turn.steps.push({kind:'say',text:payload.text});break;
+   case 'run.usage':case 'run.aux_reply':{
+    const {data:reply}=ModelReply.safeParse(payload.reply);
+    const {data:purpose}=ReplyPurpose.safeParse(payload.purpose);
+    if(reply)turn.steps.push({kind:'note',text:[event.type==='run.aux_reply'?'보조':null,purpose?replyPurposeLabels[purpose]:null,replyText(reply)].filter(Boolean).join(' · ')});
+    break;
+   }
+   case 'run.finished':{
+    if(Array.isArray(payload.replies))for(const value of payload.replies){
+     const {data:reply}=ModelReplySummary.safeParse(value);
+     if(reply)turn.steps.push({kind:'note',text:'모델별 · '+(reply.purpose?'보조 '+replyPurposeLabels[reply.purpose]+' · ':'')+replyText({...reply,turn:reply.turns})});
+    }
+    if(Array.isArray(payload.externalReplies))for(const value of payload.externalReplies){
+     const {data:reply}=ExternalModelSummary.safeParse(value);
+     if(reply)turn.steps.push({kind:'note',external:true,text:['모델별',externalModelLabels[reply.source],reply.name,'응답 '+reply.answers+'회',replyTokenText(reply.tokens)].filter(Boolean).join(' · ')});
+    }
+    break;
+   }
+   case 'run.advice':{
+    const {data:reply}=ModelReply.safeParse(payload.reply),text=typeof payload.advice==='string'?payload.advice:typeof payload.text==='string'?payload.text:'';
+    if(text)turn.steps.push({kind:'note',external:true,text:(payload.source==='neon'?'Neon':'조언 모델')+' · '+(reply?replyText(reply):typeof payload.model==='string'&&payload.model.trim()?payload.model:'모델 정보 없음')+'\n'+text});
+    break;
+   }
+   case 'message.final':case 'message.interim':if(typeof payload.text==='string'){
+    const {data:reported}=ReportedReply.safeParse(payload.reportedReply);
+    if(reported)turn.steps.push({kind:'note',external:true,text:['CLI 에이전트',reported.model??'모델 정보 없음',reported.effort,replyTokenText(reported.tokens),typeof reported.durationMs==='number'?reported.durationMs+'ms':null].filter(Boolean).join(' · ')});
+    turn.steps.push({kind:'say',text:payload.text});
+    }break;
    case 'message.thinking':{
     const last=turn.steps.at(-1),text=typeof payload.text==='string'?payload.text:'';
     if(last?.kind==='think'&&last.open)last.text+=text;
@@ -78,7 +120,13 @@ export function buildTurns({runs,events}:ExportInput):Turn[]{
    }
    case 'tool.result':{
     const step=tools.get(String(payload.toolCallId));
-    if(step){step.state=payload.isError===true?'failed':'done';step.summary=typeof payload.summary==='string'?payload.summary:'';}
+    const state=payload.isError===true||payload.externalFailed===true?'failed':'done',body=typeof payload.summary==='string'?payload.summary:'';
+    const external=externalToolReply(payload);
+    if(external){
+     const note={kind:'note' as const,external:true,text:externalToolHeading(external,state,typeof payload.durationMs==='number'?payload.durationMs:null)+(body?'\n'+body:'')};
+     const at=step?turn.steps.indexOf(step):-1;
+     if(at>=0)turn.steps[at]=note;else turn.steps.push(note);
+    }else if(step){step.state=state;step.summary=body;}
     break;
    }
   }
@@ -107,7 +155,7 @@ export function exportJson(input:ExportInput){
 /** One line of the trajectory export: a step of the work, in the order it happened (sub-agents' steps included, told apart by `runId`/`parentRunId`). */
 export interface TrajectoryStep {
  step:number;role:'user'|'assistant'|'tool';type:'message'|'tool_call'|'tool_result'|'thinking';name?:string;args?:unknown;result?:string;isError?:boolean;
- tokens?:number;ts:string;runId:string;parentRunId:string|null;agent:'main'|'coding'|'task';
+ tokens?:number;reply?:Reply;external?:ExternalToolReply;reportedReply?:ReportedReply;ts:string;runId:string;parentRunId:string|null;agent:'main'|'coding'|'task';
 }
 /** Secret-looking keys and values are masked with the rule that masks MCP approval arguments (maskArgs). */
 function maskedArgs(args:unknown):unknown{
@@ -119,6 +167,7 @@ const maskedText=(value:string,max:number)=>{const masked=maskArgs(clip(value,ma
 export function trajectorySteps({runs,events}:ExportInput):TrajectoryStep[]{
  const byRun=new Map(runs.map(run=>[run.id,run]));
  const lines:Omit<TrajectoryStep,'step'>[]=[],closed=new Set<Omit<TrajectoryStep,'step'>>(),tokens=new Map<string,number>(),open=new Map<string,Omit<TrajectoryStep,'step'>>();
+ const replies=new Map<string,Reply>();
  const base=(runId:string,ts:string)=>{const run=byRun.get(runId);return {ts,runId,parentRunId:run?.parentRunId??null,agent:run?.role??'main'} as const;};
  type Timed={at:number;order:number;line:()=>void};
  const timeline:Timed[]=[];
@@ -129,7 +178,7 @@ export function trajectorySteps({runs,events}:ExportInput):TrajectoryStep[]{
   const payload=event.payload,ts=event.at;
   timeline.push({at:Date.parse(ts),order:event.seq,line:()=>{
    switch(event.type){
-    case 'run.usage':if(typeof payload.totalTokens==='number')tokens.set(event.runId,payload.totalTokens);break;
+    case 'run.usage':{const {data:reply}=ModelReply.safeParse(payload.reply);if(reply)replies.set(event.runId,reply);else replies.delete(event.runId);if(typeof payload.totalTokens==='number')tokens.set(event.runId,payload.totalTokens);break;}
     case 'run.steered':if(typeof payload.text==='string')lines.push({role:'user',type:'message',result:maskedText(payload.text,4000),...base(event.runId,ts)});break;
     case 'message.thinking':{
      const last=lines.at(-1),text=typeof payload.text==='string'?payload.text:'';
@@ -138,14 +187,15 @@ export function trajectorySteps({runs,events}:ExportInput):TrajectoryStep[]{
      if(payload.final===true&&lines.at(-1)?.type==='thinking')closed.add(lines.at(-1)!); // closed: later thinking starts a new line
      break;
     }
-    case 'message.final':case 'message.interim':if(typeof payload.text==='string'){const total=tokens.get(event.runId);lines.push({role:'assistant',type:'message',result:maskedText(payload.text,8000),...total!==undefined?{tokens:total}:{},...base(event.runId,ts)});}break;
+    case 'message.final':case 'message.interim':if(typeof payload.text==='string'){const total=tokens.get(event.runId),reported=ReportedReply.safeParse(payload.reportedReply).data;lines.push({role:'assistant',type:'message',result:maskedText(payload.text,8000),...reported?{reportedReply:reported}:{},...replies.has(event.runId)?{reply:replies.get(event.runId)}:{},...total!==undefined?{tokens:total}:{},...base(event.runId,ts)});}break;
     case 'tool.start':{
      const line:Omit<TrajectoryStep,'step'>={role:'assistant',type:'tool_call',name:String(payload.name),args:maskedArgs(payload.input),...base(event.runId,ts)};
      open.set(String(payload.toolCallId),line);lines.push(line);break;
     }
     case 'tool.result':{
      const call=open.get(String(payload.toolCallId));
-     lines.push({role:'tool',type:'tool_result',name:String(payload.name??call?.name??''),result:maskedText(typeof payload.summary==='string'?payload.summary:'',400),isError:payload.isError===true,...base(event.runId,ts)});
+     const external=externalToolReply(payload);
+     lines.push({role:'tool',type:'tool_result',name:String(payload.name??call?.name??''),result:maskedText(typeof payload.summary==='string'?payload.summary:'',400),isError:payload.isError===true||payload.externalFailed===true,...external?{external}:{},...base(event.runId,ts)});
      break;
     }
    }
@@ -168,7 +218,7 @@ function markdownTurn(turn:Turn,depth:number):string[]{
  for(const step of turn.steps){
   if(step.kind==='say')lines.push(step.text,'');
   else if(step.kind==='owner')lines.push('> **중간 지시** '+step.text.split('\n').join('\n> '),'');
-  else if(step.kind==='note')lines.push(step.text.split('\n').map(line=>'_'+line.trim()+'_').join('  \n'),'');
+  else if(step.kind==='note')lines.push(step.text.split('\n').map(line=>step.external?'> '+escapeHtml(line):'_'+line.trim()+'_').join('  \n'),'');
   else if(step.kind==='think'){if(step.hidden||step.text.trim())lines.push('<details><summary>💭 생각</summary>','',...(step.hidden?thinkingHidden:step.text.trim()).split('\n').map(line=>'> '+line),'','</details>','');}
   else lines.push('- `'+(toolNames[step.name]??step.name)+'`'+(step.detail?' '+'`'+step.detail.replace(/`/g,"'")+'`':'')+(step.state==='failed'?' — 실패':'')+(step.summary&&step.state==='failed'?'\n  > '+clip(step.summary.replace(/\s+/g,' '),300):''));
  }
@@ -264,6 +314,7 @@ export function exportPdf(html:string):Promise<Buffer>{
 const types={trajectory:'application/x-ndjson; charset=utf-8',md:'text/markdown; charset=utf-8',json:'application/json; charset=utf-8',html:'text/html; charset=utf-8',pdf:'application/pdf'} as const;
 export async function exportConversation(input:ExportInput,format:ExportFormat):Promise<{body:Buffer;contentType:string;filename:string}>{
  const stamp=new Date().toISOString().slice(0,10).replace(/-/g,''),base=(input.session.title.replace(/[\\/:*?"<>|\u0000-\u001f]/g,' ').replace(/\s+/g,' ').trim().slice(0,60)||'chat')+'-'+stamp;
+ input=redactExportAccounts(input);
  const body=format==='trajectory'?Buffer.from(exportTrajectory(input)):format==='json'?Buffer.from(exportJson(input)):format==='md'?Buffer.from(exportMarkdown(input)):format==='html'?Buffer.from(exportHtml(input)):await exportPdf(exportHtml(input));
  return {body,contentType:types[format],filename:base+(format==='trajectory'?'.trajectory.jsonl':'.'+format)};
 }

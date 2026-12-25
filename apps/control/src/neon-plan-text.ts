@@ -1,3 +1,4 @@
+import type {ModelReply} from '@agent-os/contracts/native-reply';
 import type {AgentTool} from '@earendil-works/pi-agent-core';
 import {Type} from 'typebox';
 import {z} from 'zod';
@@ -66,7 +67,7 @@ export function neonRunMessage(sessionId:string,planId:string,goal:string,plan:N
 }
 
 const ToolInput=z.object({goal:z.string().trim().min(1).max(limits.goalChars),context:z.string().trim().max(limits.contextChars).optional()}).strict();
-export function neonPlanTool(ask:(input:z.infer<typeof ToolInput>,signal:AbortSignal)=>Promise<string>):AgentTool{
+export function neonPlanTool(ask:(input:z.infer<typeof ToolInput>,signal:AbortSignal)=>Promise<string|{text:string;reply?:ModelReply|undefined;failed?:boolean}>):AgentTool{
  return {
   name:'neon_plan',label:'neon_plan',executionMode:'sequential',replay:'never',
   description:'Ask the Neon orchestrator (the owner\'s Gemini account) for a plan of a larger task with several steps; not for small ones. Send only the goal and a short background in your own words: no file contents, memory, transcripts or secrets. Returns JSON nodes {id,title,task,role,dependsOn,check}, assumptions and risks: a suggestion from another model, not an approval. Judge it, then do the work yourself (spawn_agent for independent nodes) under the usual rules.',
@@ -74,7 +75,8 @@ export function neonPlanTool(ask:(input:z.infer<typeof ToolInput>,signal:AbortSi
   execute:async(_id,args,signal)=>{
    const stop=signal??new AbortController().signal;
    stop.throwIfAborted();
-   return {content:[{type:'text' as const,text:await ask(ToolInput.parse(args),stop)}],details:null};
+   const result=await ask(ToolInput.parse(args),stop);
+   return {content:[{type:'text' as const,text:typeof result==='string'?result:result.text}],details:typeof result==='string'?null:{...result.reply?{reply:JSON.parse(JSON.stringify(result.reply))}:{},externalFailed:result.failed===true}};
   },
  };
 }

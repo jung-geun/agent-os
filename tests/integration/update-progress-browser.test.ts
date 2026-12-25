@@ -30,7 +30,7 @@ describe.skipIf(chrome===null)('the update screen through an update',()=>{
  let server:ViteDevServer,browser:Browser,context:BrowserContext|undefined,page:Page,base:string;
  beforeAll(async()=>{
   browser=chrome!;
-  server=await createServer({root,configFile:false,logLevel:'silent',appType:'custom',cacheDir:'/tmp/agentos-update-progress-vite',server:{host:'127.0.0.1',port:0,hmr:false,watch:null,fs:{allow:[root]}},optimizeDeps:{entries:['tests/integration/update-progress-app-entry.tsx']}});
+  server=await createServer({root,configFile:false,logLevel:'silent',appType:'custom',cacheDir:join(tmpdir(),'agentos-update-progress-vite'),server:{host:'127.0.0.1',port:0,hmr:false,watch:null,fs:{allow:[root]}},optimizeDeps:{entries:['tests/integration/update-progress-app-entry.tsx']}});
   await server.listen();base='http://127.0.0.1:'+server.config.server.port;
   const address=server.httpServer!.address();if(address&&typeof address==='object')base='http://127.0.0.1:'+address.port;
  },60_000);

@@ -1,3 +1,4 @@
+import {lateDeliveryMs} from './channel-delivery.ts';
 import {readFile,realpath} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {join,sep} from 'node:path';
@@ -145,7 +146,7 @@ export class AgentOSStatus {
 
  async summary():Promise<string>{
   const d=this.deps,now=this.now();
-  const [current,state,check,settings,supervisor,genFile,gens,bridge,sup,migrations,runs,failures,rules,collector,releases]=await Promise.all([
+  const [current,state,check,settings,supervisor,genFile,gens,bridge,sup,migrations,runs,failures,rules,collector,releases,delivery]=await Promise.all([
    this.item(()=>this.currentVersion()),this.item(()=>readUpdateState(d.home)),
    this.item(async()=>{const raw=await readFile(join(d.home,'update','check.json'),'utf8').catch(()=>null);return raw===null?null:CheckFile.parse(JSON.parse(raw));}),
    this.item(async()=>{const raw=await d.store.get(updateSettingsFile);return UpdateSettings.parse(raw?JSON.parse(raw):{});}),
@@ -158,6 +159,12 @@ export class AgentOSStatus {
    this.item(async()=>d.agent?await d.agent.toolRules():null),
    this.item(async()=>d.collector?await d.collector():null),
    this.item(async()=>d.releases?await d.releases():null),
+   this.item(async()=>{
+    const since=new Date(now-24*3600_000).toISOString(),late=new Date(now-lateDeliveryMs).toISOString();
+    const [row]=await this.sql`SELECT count(*) FILTER (WHERE posted_at IS NULL) AS pending,
+     count(*) FILTER (WHERE (posted_at IS NULL AND finished_at<=${late}) OR posted_at-cast(strftime('%s',finished_at) AS INTEGER)*1000>${lateDeliveryMs}) AS late FROM native_channel_deliveries WHERE finished_at>=${since}`;
+    return {pending:Number(row?.pending??0),late:Number(row?.late??0)};
+   }),
   ]);
   const full=await this.item(async()=>d.agent?.fullAccess?await d.agent.fullAccess():null);
   const lines:string[]=[];
@@ -216,6 +223,7 @@ export class AgentOSStatus {
   }
   lines.push('DB 마이그레이션: '+(migrations.ok?(migrations.value.last?this.s(migrations.value.last,80)+' (적용 '+migrations.value.count+'개)':'기록 없음'):unknown(migrations.reason)));
   // Channels.
+  if(delivery.ok)lines.push('채널 답변 (24시간): 미전송 '+delivery.value.pending+'개 · 지연 '+delivery.value.late+'개');
   {
    const self=d.generation?.()??null;
    const channels=d.channels?.()??{};

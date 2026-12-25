@@ -104,9 +104,11 @@ export class DiscordMcpApprovals {
      continue;
     }
     const body=mcpApprovalMessage(record),shown=hash(body);
-    if(record.rendered.discord===shown)continue;
+    if(record.rendered.discord===shown||record.rendered.discord==='removed')continue;
     let ok=true;
     for(const message of messages){try{await bridge.edit(message.channelId,message.messageId,body);}catch(error){ok=false;this.#report(error);}}
+    // Decided: the request leaves the chat (AgentOS keeps the record). What cannot be deleted stays, without buttons.
+    if(ok&&record.decision&&bridge.remove&&(await Promise.all(messages.map(message=>bridge.remove!(message.channelId,message.messageId).catch(()=>false)))).every(Boolean)){this.approvals.setRendered(record.id,'discord','removed');continue;}
     if(ok)this.approvals.setRendered(record.id,'discord',shown);
    }
   }).catch(error=>this.#report(error));

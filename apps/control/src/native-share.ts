@@ -1,8 +1,9 @@
+import {withoutAccountEmail} from '@agent-os/contracts/native-reply';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {homedir} from 'node:os';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
-import {exportHtml,exportMarkdown,type ExportInput} from './native-export.ts';
+import {exportHtml,exportMarkdown,redactExportAccounts,type ExportInput} from './native-export.ts';
 import {redactSecretText} from './secret-patterns.ts';
 import type {Database} from '@agent-os/db';
 
@@ -39,10 +40,10 @@ export function redactText(text:string,secrets:readonly string[]=[],home=homedir
 }
 /** The conversation as it is shared: no reasoning, redacted. */
 export function sharedExport(input:ExportInput,format:'md'|'html',secrets:readonly string[]=[]):{body:string;contentType:string;filename:string}{
- const cleaned:ExportInput={...input,events:input.events.filter(event=>event.type!=='message.thinking')};
+ const cleaned=redactExportAccounts({...input,events:input.events.filter(event=>event.type!=='message.thinking')});
  const raw=format==='md'?exportMarkdown(cleaned):exportHtml(cleaned);
  const stamp=new Date().toISOString().slice(0,10).replace(/-/g,''),base=(input.session.title.replace(/[\\/:*?"<>|\u0000-\u001f]/g,' ').replace(/\s+/g,' ').trim().slice(0,60)||'chat')+'-'+stamp;
- return {body:redactText(raw,secrets),contentType:format==='md'?'text/markdown; charset=utf-8':'text/html; charset=utf-8',filename:base+'.'+format};
+ return {body:withoutAccountEmail(redactText(raw,secrets)),contentType:format==='md'?'text/markdown; charset=utf-8':'text/html; charset=utf-8',filename:base+'.'+format};
 }
 
 const hashOf=(token:string)=>createHash('sha256').update(token).digest('hex');

@@ -1,5 +1,5 @@
 import {isSideCommand,NativeQuestion,NativeTodoList,parseNativeCommand,type NativeCommandName,type NativeOrigin,type NativeTodo,type NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
-import type {ArtifactStep,CompactionStep,NoticeStep,OwnerStep,RunView,TextStep,ThinkingStep,TimelineStep,ToolStep} from './task-console-model.ts';
+import type {ExternalStep,ReplyStretch,ArtifactStep,CompactionStep,NoticeStep,OwnerStep,RunView,TextStep,ThinkingStep,TimelineStep,ToolStep} from './task-console-model.ts';
 import {toolBrief,toolNames,type ToolBriefOptions} from '@agent-os/contracts/native-activity';
 
 import {fencedTable,tableAt,type Table,type TableAlign} from '@agent-os/contracts/markdown-table';
@@ -159,7 +159,7 @@ export function toolLabel(step:Pick<ToolStep,'name'|'input'>,options:Pick<ToolBr
 
 /** A work group's steps: tool calls, with the reasoning that led to them in between. */
 export type WorkStep=ToolStep|ThinkingStep;
-export type ChatItem={kind:'notice';step:NoticeStep}|{kind:'artifact';step:ArtifactStep}|{kind:'say';step:TextStep}|{kind:'steer';step:OwnerStep}|{kind:'compaction';step:CompactionStep}|{kind:'work';id:string;steps:WorkStep[]}|{kind:'ask';step:ToolStep;question:NativeQuestion};
+export type ChatItem={kind:'reply';step:ReplyStretch}|{kind:'external';step:ExternalStep}|{kind:'notice';step:NoticeStep}|{kind:'artifact';step:ArtifactStep}|{kind:'say';step:TextStep}|{kind:'steer';step:OwnerStep}|{kind:'compaction';step:CompactionStep}|{kind:'work';id:string;steps:WorkStep[]}|{kind:'ask';step:ToolStep;question:NativeQuestion};
 /** The question an `ask_user` step put to the owner, or null when its input is not a question the console can show. */
 export function stepQuestion(step:ToolStep):NativeQuestion|null{
  // Only a question that was put to the owner: a running call may still be refused, and a refused one stays an ordinary step.
@@ -174,6 +174,7 @@ export function chatItems(timeline:readonly TimelineStep[]):ChatItem[]{
  const newest=new Map(timeline.flatMap(step=>step.kind==='artifact'?[[step.saved.artifactId,step.id] as const]:[]));
  for(const step of timeline){
   if(step.kind==='artifact'){if(newest.get(step.saved.artifactId)===step.id)items.push({kind:'artifact',step});continue;}
+  if(step.kind==='reply'||step.kind==='external'){items.push(step.kind==='reply'?{kind:'reply',step}:{kind:'external',step});continue;}
   if(step.kind==='text'){items.push({kind:'say',step});continue;}
   if(step.kind==='owner'){items.push({kind:'steer',step});continue;}
   // A context compaction is a notice in the conversation at the point it happened, between the work before and after it.

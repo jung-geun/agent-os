@@ -1,3 +1,4 @@
+import {ModelReply} from './native-reply.ts';
 import {z} from 'zod';
 import {validateTaskDag} from './project-task-dag.ts';
 
@@ -130,6 +131,7 @@ export const NeonPlanCard=z.object({
  startedAt:z.string(),durationMs:z.number().nonnegative().nullable(),
  /** Tokens as the CLI reported them; null: it did not say. */
  tokens:z.number().int().nonnegative().nullable(),
+ reply:ModelReply.optional().catch(undefined),
 });
 export type NeonPlanCard=z.infer<typeof NeonPlanCard>;
 /** `GET /api/native-agent/sessions/:id/neon` and the answer of every change to it. */

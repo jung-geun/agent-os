@@ -54,6 +54,7 @@ for(const [index,command] of JSON.parse(stdin).entries()){
  else if(name==='snapshot')result={origin:state.url,refs:{},snapshot:'- heading "Example" [level=1, ref=e1]\\n- link "Docs \\\\"guide\\\\"" [ref=e2, url=https://docs.other.org/guide]\\n- link "Home" [ref=e3, url=https://example.com/]\\n- button "Go" [ref=e4]'};
  else if(name==='screenshot'){writeFileSync(rest.at(-1),Buffer.from('${pngBase64}','base64'));result={path:rest.at(-1)};}
  else if(name==='click'&&rest[0]==='@e99')error='Unknown ref: e99';
+ else if(name==='click'&&rest[0]==='@e98')error='Cannot connect to http://127.0.0.1:'+argv[argv.indexOf('--cdp')+1]+'/json/version';
  else if(name==='scroll'&&rest[1]==='4999'){await new Promise(resolve=>setTimeout(resolve,10000));result={scrolled:true};}
  else if(name==='read')result={content:'# Example\\n\\n'+'Hello world. '.repeat(10),finalUrl:state.url,url:state.url};
  else result={done:name};

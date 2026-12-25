@@ -1,3 +1,4 @@
+import {ReportedReply} from './native-reply.ts';
 import {z} from 'zod';
 
 /*
@@ -163,7 +164,7 @@ export const CliRunResult=z.object({
  timedOut:z.boolean(),truncated:z.boolean(),cancelled:z.boolean(),
  /** The agent's answer (bounded), or the plain stdout when no structured output was found. */
  text:z.string(),error:z.string().nullable(),
- totalTokens:z.number().int().nonnegative().nullable(),conversationId:z.string().nullable(),durationMs:z.number().int().nonnegative(),
+ totalTokens:z.number().int().nonnegative().nullable(),conversationId:z.string().nullable(),durationMs:z.number().int().nonnegative(),reportedReply:ReportedReply.optional(),
 }).strict();
 export type CliRunResult=z.infer<typeof CliRunResult>;
 export const CliAgentTestResult=z.object({ok:z.boolean(),status:CliAgentStatus,run:CliRunResult.nullable(),message:z.string()}).strict();

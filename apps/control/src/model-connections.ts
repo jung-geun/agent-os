@@ -6,7 +6,8 @@ import {z} from 'zod';
 import {AppError,ModelSpec,type AgentProfile,type ModelStreamRequest,type ModelStreamEvent} from '@agent-os/contracts';
 import {requireOwner} from '@agent-os/contracts/security';
 import {NativeEffort,supportedEfforts} from '@agent-os/contracts/native-agent';
-import {ANTHROPIC_OAUTH_SCOPE,ProviderCatalogRuntime,describePlan,exchangeAnthropicCode,fetchAnthropicProfile,parseAnthropicCode,parseCredentialImport,providerLabel,startAnthropicLogin,type ConnectionInput,type ConnectionInfo,type ConnectionIssue,type Model,type ProviderInventoryEntry} from '@agent-os/providers';
+import {ANTHROPIC_OAUTH_SCOPE,ProviderCatalogRuntime,describePlan,exchangeAnthropicCode,fetchAnthropicProfile,parseAnthropicCode,parseCredentialImport,providerLabel,startAnthropicLogin,type ClaudeOAuthIdentity,type ConnectionInput,type ConnectionInfo,type ConnectionIssue,type Model,type ProviderInventoryEntry} from '@agent-os/providers';
+import {assertClaudeOAuthReconnect,sameClaudeOAuthIdentity,storedClaudeOAuthIdentity} from '@agent-os/providers/anthropic-oauth';
 import {describeProviderFailure,isWorkerFailure,parseProviderFailure} from '@agent-os/providers/provider-errors';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import type {AuthService} from './auth.ts';
@@ -55,7 +56,7 @@ function providerError(error:unknown):AppError{
  };
  const notConfigured=['provider_not_connected','provider_not_configured','provider_credentials_required'].includes(safe.code);
  // A classified provider failure (provider-diagnosis.ts) says what the owner has to fix: the key, the model, the stored settings.
- const ownerFix=['provider_auth','provider_not_found','provider_invalid_request','provider_billing','provider_connection_unreadable','provider_api_unsupported','provider_storage_error'].includes(safe.code);
+ const ownerFix=['provider_auth','provider_not_found','provider_invalid_request','provider_billing','provider_connection_unreadable','provider_api_unsupported','provider_storage_error','provider_claude_identity_mismatch','provider_route_changed'].includes(safe.code);
  return new AppError(notConfigured?'provider_not_configured':safe.code,notConfigured?'The selected provider connection is not configured':messages[safe.code]??safe.message,notConfigured||safe.code==='provider_aborted'||safe.code.endsWith('_busy')?409:safe.code==='provider_rate_limited'?429:ownerFix||safe.code==='model_unavailable'||safe.code.endsWith('_invalid')||safe.code.endsWith('_required')||safe.code.endsWith('_unavailable')||safe.code==='provider_auth_identity_mismatch'?422:503);
 }
 
@@ -435,23 +436,26 @@ export class ModelConnectionService {
   return {ok:true,stage:'done',models:listed,model:spec.id,ms:Date.now()-started,checkedAt:new Date().toISOString()};
  }
  async disconnect(id:string,authority:LoginAuthority){Id.parse(id);await authority.assertCurrent();const flowId=this.connecting.get(id),flow=flowId?this.flows.get(flowId):undefined;if(flow&&(flow.state==='running'||flow.state==='waiting'||this.cancellations.has(flow.id))){flow.cancel();try{await this.cancellations.get(flow.id);return {disconnected:true};}catch(error){throw providerError(error);}}this.revoke(id);this.health.reset(id);this.quotaFailures.delete(id);this.quotaDelays.delete(id);try{await this.runtime.disconnect(id,{signal:authority.signal,assertCurrent:authority.assertCurrent});return {disconnected:true};}catch(error){throw providerError(error);}}
- async importCredential(input:unknown,authority:LoginAuthority){
+ async importCredential(input:unknown,authority:LoginAuthority){return this.storeCredential(input,authority);}
+ private async storeCredential(input:unknown,authority:LoginAuthority,claudeOAuth?:{identity?:ClaudeOAuthIdentity;replace:boolean}){
   if(this.closed)throw new AppError('service_unavailable','Model connection service is closed',503);
   await authority.assertCurrent();boundedJson(input,256*1024);
   try{
    const value=parseCredentialImport(input),id=value.connectionId??randomUUID();
-   if(this.connecting.has(id))throw new AppError('revision_conflict','This connection already has an active credential operation',409);
    const previous=(await this.runtime.connections()).find(item=>item.id===id);
+   if(this.connecting.has(id))throw new AppError('revision_conflict','This connection already has an active credential operation',409);
    if(value.connectionId&&!previous)throw new AppError('not_found','Provider connection not found',404);
    if(previous&&previous.providerId!==value.providerId)throw new AppError('provider_auth_identity_mismatch','Import cannot change the connection provider',422);
+   if(previous&&claudeOAuth?.replace)assertClaudeOAuthReconnect(previous,claudeOAuth.identity);
    this.revoke(id);const epoch=this.epoch(id),controller=new AbortController(),marker=randomUUID();
    const set=this.active.get(id)??new Set<AbortController>();set.add(controller);this.active.set(id,set);this.connecting.set(id,marker);
    const signal=authority.signal?AbortSignal.any([controller.signal,authority.signal]):controller.signal;
    const current:LoginAuthority={signal,assertCurrent:async()=>{signal.throwIfAborted();await authority.assertCurrent();if(this.closed||this.epoch(id)!==epoch)throw new AppError('provider_aborted','Credential import was superseded',409);signal.throwIfAborted();}};
    let committed=false;
    try{
-    if(previous)await this.runtime.disconnect(id,current);
-    const connection=await this.runtime.importCredential({...input as object,connectionId:id},current);committed=true;
+    // Browser reconnect validates and replaces in the runtime without first clearing the old sign-in.
+    if(previous&&!claudeOAuth)await this.runtime.disconnect(id,current);
+    const connection=await this.runtime.importCredential({...input as object,connectionId:id},current,claudeOAuth);committed=true;
     const models=safeModels(await this.runtime.models(id)).models;
     await current.assertCurrent();await this.clearReauthentication(id);this.unavailable.delete(id);this.health.reset(id);this.quotaFailures.delete(id);this.quotaDelays.delete(id);
     return {...safeConnection(connection),models};
@@ -475,7 +479,7 @@ export class ModelConnectionService {
   this.claudeLogins.set(id,{ownerId,sessionKey,verifier,state,expiresAt,...(body.data.connectionId?{connectionId:body.data.connectionId}:{})});
   return {id,url,expiresAt:new Date(expiresAt).toISOString()};
  }
- /** Stores the sign-in as a central connection named after the plan Anthropic reports for the account, and replaces an earlier connection of the same account. */
+ /** Stores the sign-in as a central connection named after the plan Anthropic reports for the account, and reuses only a verified account and organization match. */
  async completeClaudeLogin(id:string,ownerId:string,sessionKey:string,input:unknown,authority:LoginAuthority){
   boundedJson(input,16384);const body=z.object({code:z.string().min(1).max(4096)}).strict().safeParse(input);
   if(!body.success)throw new AppError('invalid_input','Paste the code Anthropic shows after you sign in',422);
@@ -492,11 +496,17 @@ export class ModelConnectionService {
    const tokens=await exchangeAnthropicCode({code:code.code,state:login.state,verifier:login.verifier},authority.signal);
    const profile=await fetchAnthropicProfile(tokens.access,authority.signal);
    const accountId=profile?.accountId??tokens.accountId,email=profile?.email??tokens.email;
+   const identity=accountId&&tokens.organizationId&&(!tokens.accountId||tokens.accountId===accountId)?{accountId,organizationId:tokens.organizationId}:undefined;
    const record={type:'oauth' as const,provider:'anthropic',access:tokens.access,refresh:tokens.refresh,expires:tokens.expires,authorizationScope:ANTHROPIC_OAUTH_SCOPE,authFlow:'claude-copy-code',...(email?{email}:{}),...(tokens.organizationName?{displayName:tokens.organizationName}:{}),
     ...(tokens.grantedScope?{grantedScope:tokens.grantedScope}:{}),...(profile?.subscriptionType?{subscriptionType:profile.subscriptionType}:{}),...(profile?.rateLimitTier?{rateLimitTier:profile.rateLimitTier}:{}),...(accountId?{accountId}:{})};
    const plan=describePlan('anthropic',record),name=plan?.known?[plan.name,plan.detail].filter(Boolean).join(' '):'Claude 구독 (플랜 확인 불가)';
-   const existing=login.connectionId?{id:login.connectionId}:accountId?(await this.runtime.connections()).find(item=>item.providerId==='anthropic'&&item.methodId==='import-oauth'&&item.plan?.accountId===accountId):undefined;
-   return await this.importCredential({format:'openclaw-auth-profiles',providerId:'anthropic',profileId:('anthropic:'+(email??accountId??'sign-in')).replace(/[^a-zA-Z0-9._:@+-]/g,'-').slice(0,256),label:(email?name+' · '+email:name).slice(0,200),record,...(existing?{connectionId:existing.id}:{})},authority);
+   let connectionId=login.connectionId;
+   if(!connectionId&&identity){
+    const candidates=(await this.runtime.connections()).filter(item=>sameClaudeOAuthIdentity(storedClaudeOAuthIdentity(item),identity));
+    // Prefer an already verified connection if older duplicates exist.
+    connectionId=(candidates.find(item=>item.claudeOAuthIdentity)??candidates[0])?.id;
+   }
+   return await this.storeCredential({format:'openclaw-auth-profiles',providerId:'anthropic',profileId:('anthropic:'+(email??accountId??'sign-in')).replace(/[^a-zA-Z0-9._:@+-]/g,'-').slice(0,256),label:(email?name+' · '+email:name).slice(0,200),record,...(connectionId?{connectionId}:{})},authority,{identity,replace:!!connectionId});
   }catch(error){throw providerError(error);}
  }
  async start(input:unknown,ownerId:string,sessionKey:string,authority:LoginAuthority,connectionId?:string){

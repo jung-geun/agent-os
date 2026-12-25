@@ -104,9 +104,9 @@ export function PermissionModeChip({sessionId}:{sessionId:string|null}){
    if(sessionId)await api('/api/native-agent/sessions/'+sessionId+'/permission-mode',mode==='full'&&chosen?{mode,duration:chosen}:{mode},'PUT');
    else await api('/api/agentos-settings/agent.permissionMode',{value:mode,...mode==='full'?{confirm:true}:{}},'PUT');
    cache.setQueryData(['native-agent','permission-mode',sessionId],{mode,own:true});
-   await cache.invalidateQueries({queryKey:['native-agent']});
    menu.current?.hidePopover();
    if(dialog.current?.open)dialog.current.close();
+   void cache.invalidateQueries({queryKey:['native-agent']});
   }catch(reason){setError(reason instanceof Error?reason.message:'권한 모드를 바꾸지 못했습니다.');}
   finally{setSaving(false);}
  }

@@ -50,8 +50,10 @@ describe('reasoning of a native run',()=>{
   for(const event of events)if(event.type==='message.final'||event.type==='message.interim'||event.type==='message.delta')expect(String(event.payload.text)).not.toContain('봐야 한다');
   // The export shows the reasoning folded, as a quote, before the message it led to.
   const [turn]=buildTurns(input);
-  expect(turn!.steps.map(step=>step.kind)).toEqual(['think','say','tool','think','say']);
+  expect(turn!.steps.map(step=>step.kind)).toEqual(['think','note','say','tool','think','note','say','note']);
   const markdown=exportMarkdown(input);
+  expect(markdown).toContain('입력 10 · 출력 5');
+  expect(markdown).toContain('모델별');
   expect(markdown).toContain('<details><summary>💭 생각</summary>\n\n> 설정 파일부터 봐야 한다. 그 다음 테스트를 돌린다.\n\n</details>');
   expect(markdown.indexOf('💭 생각')).toBeLessThan(markdown.indexOf('설정 파일을 먼저 확인하겠습니다.'));
   expect(exportHtml(input)).toContain('<details class="think"><summary>💭 생각</summary><blockquote>목록이 비어 있다.</blockquote></details>');

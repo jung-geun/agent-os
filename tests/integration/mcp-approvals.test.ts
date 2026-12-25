@@ -306,13 +306,14 @@ describe('MCP approvals in Discord',()=>{
   expect(results.filter(body=>body.type===6)).toHaveLength(1);
   expect(results.filter(body=>body.type===4)).toHaveLength(1);
   expect((await running).content[0]!.text).toContain('echo: discord');
-  await until(()=>discord.messages.get(id)?.content.includes('승인됨')===true,'card updated');
+  // The result is shown first, then the decided request leaves the DM.
+  await until(()=>discord.deleted.some(item=>item.message===id&&item.content.includes('승인됨')),'decided card gone');
   const last=discord.edits.filter(edit=>edit.message===id).at(-1)!.body;
   expect(last.components as unknown[]).toHaveLength(0);
   expect(JSON.stringify(last.embeds)).toContain('<@'+OWNER+'>');
   expect(audits.find(entry=>entry.type==='mcp_approval.approved')!.payload).toMatchObject({byKind:'discord',byUserId:OWNER});
   // Posted once only.
-  expect(cards()).toHaveLength(1);
+  expect(cards()).toHaveLength(0);expect(discord.deleted).toHaveLength(1);
  },30000);
 
  it('denies with the ❌ button after a restart of the same card, and shows a decision made in the web',async()=>{
@@ -327,15 +328,15 @@ describe('MCP approvals in Discord',()=>{
   await new Promise(done=>setTimeout(done,150));
   expect(cards()).toHaveLength(1);
   await callbackOf(discord.interact(3,id,{custom_id:buttons[2]!.custom_id,component_type:2},OWNER,DM));
-  await until(()=>discord.messages.get(id)?.content.includes('거부됨')===true,'denied card');
+  await until(()=>discord.deleted.some(item=>item.message===id&&item.content.includes('거부됨')),'denied card gone');
   expect(approvals.get(buttons[2]!.custom_id.split(':')[1]!)).toMatchObject({status:'denied',decision:{by:{kind:'discord',userId:OWNER}}});
   // A second request decided in the web: its card is edited to the result.
   const again=call(await toolOf({runId:'run-2',sessionId:'sess-1',role:'main'}),{text:'b'});
-  await until(()=>cards().length===2,'second card');
+  await until(()=>cards().length===1,'second card');
   const [item]=await pendingCount(1);
   await approvals.decide(item!.id,{decision:'approve-once'},{kind:'owner'});
   await again;
-  await until(()=>discord.in(DM).some(message=>message.content.includes('승인됨')),'web decision shown');
+  await until(()=>discord.deleted.some(item=>item.message!==id&&item.content.includes('승인됨')),'web decision shown');
  },30000);
 });
 

@@ -102,11 +102,11 @@ export class A2aTasks {
   return this.say(unit,ask.askId,lines.join('\n'),{agentos:{askId:ask.askId,kind:ask.kind,options:ask.options,canAnswer:ask.canAnswer,...answers?{answers}:{},...fields?{fields}:{}}});
  }
  private async view(client:McpClient,unit:Unit):Promise<A2aTask>{
-  const last=unit.runs.at(-1)!,status=await this.tasks.status(client,{taskId:unit.contextId,runId:last.runId}),asks=this.asksOf(unit,status.questions),{state,timestamp}=this.stateOf(unit,asks);
+  const last=unit.runs.at(-1)!,status=await this.tasks.status(client,{taskId:unit.contextId,runId:last.runId},{includeReply:true}),asks=this.asksOf(unit,status.questions),{state,timestamp}=this.stateOf(unit,asks);
   const artifacts:Record<string,unknown>[]=[];
   for(const run of unit.runs.filter(item=>item.state==='succeeded').slice(-10)){
-   const one=run.runId===last.runId?status:await this.tasks.status(client,{taskId:unit.contextId,runId:run.runId});
-   if(one.answer)artifacts.push({artifactId:'answer-'+run.runId,name:'answer',parts:[{text:one.answer,mediaType:'text/plain'}]});
+   const one=run.runId===last.runId?status:await this.tasks.status(client,{taskId:unit.contextId,runId:run.runId},{includeReply:true});
+   if(one.answer)artifacts.push({artifactId:'answer-'+run.runId,name:'answer',parts:[{text:one.answer,mediaType:'text/plain'}],...one.reportedReply?{metadata:{agentos:{reply:one.reportedReply}}}:{}});
    if('output' in one)artifacts.push({artifactId:'output-'+run.runId,name:'output',description:'The answer as JSON, checked against outputSchema',parts:[{data:one.output,mediaType:'application/json'}]});
   }
   const message=state==='TASK_STATE_INPUT_REQUIRED'?this.question(unit,asks[0]!):state==='TASK_STATE_FAILED'?this.say(unit,'error-'+last.runId,status.run?.error??(last.state==='interrupted'?'AgentOS가 다시 시작되어 작업이 멈췄습니다.':'작업이 실패했습니다.')):null;

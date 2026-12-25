@@ -3,7 +3,7 @@ import {usageResetIn,type NativeModelChoice,type NativeModelProvider,type Native
 import {antigravityGemini,antigravityWindows,type AntigravityUsage} from '@agent-os/contracts/antigravity-gemini';
 import {ownWindows,quotaReading,windowLeft,windowView} from '@agent-os/contracts/stored-quota';
 import {connectionFamilyId,groupProviders,providerKey,selectorModelOptions,type ProviderGroup} from '@agent-os/contracts/model-catalog';
-import {exhaustedAt,rankAccounts,type RouterConnection} from './native-model-router.ts';
+import {exhaustedAt,payPerUse,rankAccounts,type RouterConnection} from './native-model-router.ts';
 import type {AccountWeight,BalancerMode} from './native-account-balancer.ts';
 import {healthText,quarantined} from './provider-health.ts';
 import {readResetPasses,resetPassSummary} from '@agent-os/contracts/reset-passes';
@@ -139,7 +139,7 @@ function providerState(accounts:readonly NativeUsageAccount[]):NativeUsageState{
 
 /**
  * Every signed-in provider with its accounts: plan, each quota window, and how new runs of the model in use (the conversation's own
- * model for its provider, otherwise the provider's first model in catalog order) are spread over its accounts: each account's weight
+ * model for its provider, otherwise the provider's first model a sign-in offers: a newer one only an API key offers would show the key as next) are spread over its accounts: each account's weight
  * and share from `balance` (native-account-balancer.ts), `preferred` the account with the largest share. Without `balance`,
  * `preferred` is the first account of the older priority order.
  */
@@ -149,7 +149,7 @@ export function usageOverview(connections:readonly OverviewConnection[],{now=Dat
  // Which accounts share runs is decided per provider (providerKey), as the router does it; the families only group what is shown.
  const routed=groupProviders(connections).map(group=>{
   const alone=group.connections.length<2;
-  const model=current&&boundKey===group.key&&group.models.some(item=>item.id===current.model)?current.model:group.models[0]?.id;
+  const model=current&&boundKey===group.key&&group.models.some(item=>item.id===current.model)?current.model:(group.models.find(item=>group.connections.some(connection=>item.connectionIds.includes(connection.id)&&!payPerUse(connection)))??group.models[0])?.id;
   const requested=model?{connectionId:group.models.find(item=>item.id===model)!.connectionIds[0]!,model}:null;
   // The Antigravity CLI is never balanced: its account has no weight, share or "next run" to show.
   const weighed=requested&&balance&&group.providerId!==antigravityGemini.providerId?balance(requested):undefined;

@@ -292,6 +292,29 @@ const nativeEvents=[
  nativeEvent(20,'tool.start',{toolCallId:'f3',name:'edit_file',input:{path:'/etc/hosts'}},3),
  nativeEvent(21,'tool.result',{toolCallId:'f3',name:'edit_file',isError:true,durationMs:3,summary:'protected path'},3),
 ];
+const replyAuditFirst={provider:'anthropic',model:'claude-opus-5.6',name:'Claude Opus 5.6',connectionId:uuid(701),connectionLabel:'Claude Max 20x (owner@example.invalid)',effort:'medium',tokens:{input:16000,cacheRead:380000,output:1200},durationMs:1400,turn:1};
+const replyAuditNext={...replyAuditFirst,provider:'openai-codex',model:'gpt-6.2-sol',name:'GPT-6.2 Sol',connectionId:uuid(702),connectionLabel:'ChatGPT Pro',effort:'high',turn:3,tokens:{input:2000,cacheRead:0,output:600}};
+const usageAudit=(seq:number,reply:typeof replyAuditFirst,child?:number)=>nativeEvent(seq,'run.usage',{turns:reply.turn,contextTokens:2000,contextWindow:400000,totalTokens:400000,reply},child);
+const replyAuditEvents=[
+ nativeEvent(1,'run.started',{model:replyAuditFirst.model}),usageAudit(2,replyAuditFirst),nativeEvent(3,'message.interim',{text:'먼저 첫 연결에서 확인했습니다.'}),
+ usageAudit(4,{...replyAuditFirst,turn:2}),nativeEvent(5,'run.failover',{change:'model',kind:'quota',text:'한도에 도달해 대체 모델로 이어갑니다.'}),
+ usageAudit(6,replyAuditNext),nativeEvent(7,'tool.start',{toolCallId:'neon',name:'neon_plan',input:{}}),
+ nativeEvent(8,'tool.result',{toolCallId:'neon',name:'neon_plan',summary:'Neon의 릴리스 계획을 참고했습니다.',isError:false,durationMs:1400,reply:{...replyAuditNext,name:'Gemini Neon',model:'neon'}}),
+ nativeEvent(9,'tool.start',{toolCallId:'external',name:'mcp__external__reports',input:{}}),
+ nativeEvent(10,'tool.result',{toolCallId:'external',name:'mcp__external__reports',summary:'<img src=x onerror=alert(1)> 외부 응답',isError:false,durationMs:220}),
+ nativeEvent(11,'run.advice',{text:'초안의 롤백 절차를 한 번 더 확인하세요.'}),
+ nativeEvent(12,'run.started',{model:replyAuditFirst.model},3),usageAudit(13,replyAuditFirst,3),
+ nativeEvent(14,'message.final',{text:nativeRuns[1]!.finalText,reply:replyAuditFirst},3),
+ nativeEvent(15,'run.aux_reply',{purpose:'title',reply:{...replyAuditFirst,name:'Claude Haiku',model:'claude-haiku',tokens:{input:120,output:15}}}),
+ nativeEvent(16,'tool.start',{toolCallId:'a2a',name:'a2a_send',input:{peer:'reviewer'}}),
+ nativeEvent(17,'tool.result',{toolCallId:'a2a',name:'a2a_send',summary:'<img src=x onerror=alert(1)> 외부 A2A 답변',isError:false,durationMs:810,externalName:'reviewer',reportedReply:{model:'Remote Review Model',effort:'low',tokens:{input:123,output:40}}}),
+ nativeEvent(18,'tool.start',{toolCallId:'a2a-no-model',name:'a2a_send',input:{peer:'legacy'}}),
+ nativeEvent(19,'tool.result',{toolCallId:'a2a-no-model',name:'a2a_send',summary:'출처를 보고하지 않은 A2A 답변',isError:false,durationMs:900,externalName:'legacy'}),
+ nativeEvent(20,'message.final',{text:finalText}),nativeEvent(21,'run.finished',{state:'succeeded',totalTokens:400000,turns:3,externalReplies:[{source:'a2a',model:'remote-review',name:'Remote Review Model',answers:1,tokens:{input:123,output:40}}]}),
+ nativeEvent(22,'run.finished',{state:'succeeded',totalTokens:20410,turns:4},3),nativeEvent(23,'run.started',{model:'fixture-legacy'},5),
+ nativeEvent(24,'run.finished',{state:'failed',totalTokens:0,turns:0},5),
+];
+export const replyAuditAnswer=(_method:string,path:string):Answer|null=>path==='/api/native-agent/sessions/'+uuid(800)?{body:{session:(({role:_role,lastState:_state,preview:_preview,...session})=>session)(nativeSessions[0]!),runs:[nativeRuns[0]!,nativeRuns[1]!,nativeRuns[3]!],events:replyAuditEvents,lastSeq:24,truncated:false}}:null;
 // "이어서 진행": the conversation 라이브러리 창 디자인 점검 whose newest run failed on a provider error after some work (todo list, a command).
 const resumeRun={id:uuid(850),sessionId:uuid(802),parentRunId:null,role:'main',prompt:'라이브러리 창의 표 열 너비가 좁은 창에서 글자를 세로로 쪼개는 문제를 고쳐 줘.',state:'failed',finalText:null,errorCode:'service_unavailable',errorMessage:'Provider returned an error',model:'gpt-5.1-codex',totalTokens:48210,turns:9,createdAt:iso(25),startedAt:iso(25),finishedAt:iso(12)};
 const resumeEvent=(seq:number,type:string,payload:Record<string,unknown>)=>({seq,sessionId:uuid(802),runId:uuid(850),parentRunId:null,role:'main',type,payload,at:iso(25-seq)});
@@ -893,10 +916,17 @@ const controlPanelPages=['agent','messengers','plugins','update','model-connecti
 /** A view of an old store inside Agent Vault's 이전 저장소: its own tabs, never the vault browser's tabs of the same name. */
 const legacyTab=(name:string)=>async(page:Page)=>{await page.locator('.vault-legacy[open]').getByRole('tab',{name,exact:true}).first().click({timeout:5000});await page.waitForTimeout(700);};
 const openFirstCard=async(page:Page)=>{await page.locator('.vault-card').first().click({timeout:5000});await page.waitForTimeout(700);};
+/** Chrome 157 (headless, Linux) never answers a folder pick in a page narrower than about 400px, also in an empty page: picked wider, shown and checked at the audited width. */
+const pickFolder=async(page:Page,folder:string)=>{
+ const shown=page.viewportSize(),narrow=!!shown&&shown.width<420;
+ if(narrow)await page.setViewportSize({...shown,width:480});
+ await page.locator('.vault-upload-pick input[type=file]').setInputFiles(folder,{timeout:5000});
+ if(narrow)await page.setViewportSize(shown);
+};
 /** 외부 Vault 가져오기 up to one stage: a fake folder picked, uploaded and planned, then applied (POST/DELETE answered here). */
 const vaultImport=(stage:'preview'|'plan'|'result')=>async(page:Page)=>{
  await page.route(url=>url.pathname.startsWith('/api/agent-vault/uploads'),route=>{const url=new URL(route.request().url());return route.fulfill({contentType:'application/json',body:JSON.stringify(vaultGraphUploadAnswer(route.request().method(),url.pathname,url.searchParams)??{})});});
- await page.locator('.vault-upload-pick input[type=file]').setInputFiles(await fakeVaultFolder(),{timeout:5000});
+ await pickFolder(page,await fakeVaultFolder());
  await page.locator('.vault-upload-preview').waitFor({timeout:5000});
  if(stage!=='preview'){
   await page.getByRole('button',{name:/^올리기/}).click({timeout:5000});
@@ -918,7 +948,7 @@ const vaultPathImport=(stage:'form'|'scan')=>async(page:Page)=>{
 const vaultImportSkipped=async(page:Page)=>{
  await page.route(url=>url.pathname.startsWith('/api/agent-vault/uploads'),route=>{const url=new URL(route.request().url());return route.fulfill({contentType:'application/json',body:JSON.stringify(vaultGraphUploadAnswer(route.request().method(),url.pathname,url.searchParams)??{})});});
  const root=await fakeVanishingVaultFolder();
- await page.locator('.vault-upload-pick input[type=file]').setInputFiles(root,{timeout:5000});
+ await pickFolder(page,root);
  await page.locator('.vault-upload-preview').waitFor({timeout:5000});
  await rm(join(root,'.agent-vault/memory.db'));await rm(join(root,'projects/demo/wiki/vanishing-note-with-a-fairly-long-file-name-for-wrapping.md'));
  await page.getByRole('button',{name:/^올리기/}).click({timeout:5000});
@@ -1081,6 +1111,10 @@ export const auditWindows:AuditWindow[]=[
  // The next-input suggestion chips above the composer (the first session is idle, so the mocked suggestions show).
  {id:'task-console-suggestions',path:'/task-console',prepare:async page=>{await page.locator('.next-input-chip').first().waitFor({timeout:8000});await page.waitForTimeout(300);}},
  // The chat's side panel shows one view at a time; each view is its own state (opened at 420px, then remembered for the wider widths).
+ {id:'task-console-replies',path:'/task-console',answer:replyAuditAnswer,prepare:async page=>{
+  await page.locator('.chat-reply-meta[data-change=true] > summary').first().waitFor({timeout:8000});
+  await page.locator('.chat-reply-meta[data-change=true] > summary').first().click();
+ }},
  {id:'task-console-subagents',path:'/task-console',prepare:async page=>{for(const history of await page.locator('.chat-run-history:not([open]) > summary').all())await history.click({timeout:5000});const folded=page.locator('.chat-work-head[aria-expanded="false"]');while(await folded.count())await folded.first().click({timeout:5000});await page.locator('.chat-tool .chat-thread-card').first().waitFor({timeout:5000});await page.waitForTimeout(200);}},
  // The answer is over but work it started still runs: row, header, answer, chip; then the 태스크 panel with task graphs in every state; then under a failed run.
  {id:'task-console-background',path:'/task-console',answer:backgroundAnswer,prepare:async page=>{await page.locator('.chat-background li').first().waitFor({timeout:8000});await page.waitForTimeout(300);}},

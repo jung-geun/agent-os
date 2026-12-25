@@ -127,7 +127,13 @@ export class NativeRunRows {
  /** Appends to a queued run's prompt. */
  appendPrompt(text:unknown,id:unknown){return this.db.sql`UPDATE native_runs SET prompt=prompt||${text} WHERE id=${id} AND state='queued'`;}
  /** Records the end of a queued or running run. */
- finish(state:unknown,finalText:unknown,errorCode:unknown,errorMessage:unknown,tokens:unknown,turns:unknown,finishedAt:unknown,id:unknown){return this.db.sql`UPDATE native_runs SET state=${state},final_text=${finalText},error_code=${errorCode},error_message=${errorMessage},total_tokens=${tokens},turns=${turns},finished_at=${finishedAt} WHERE id=${id} AND state IN ('queued','running') RETURNING id`;}
+ finish(state:unknown,finalText:unknown,errorCode:unknown,errorMessage:unknown,tokens:unknown,turns:unknown,finishedAt:unknown,id:unknown,question?:string|null,ask?:unknown){return this.db.sql.begin(async sql=>{
+  const saved=await sql`UPDATE native_runs SET state=${state},final_text=${finalText},error_code=${errorCode},error_message=${errorMessage},total_tokens=${tokens},turns=${turns},finished_at=${finishedAt} WHERE id=${id} AND state IN ('queued','running') RETURNING role,channel_delivery_version`;
+  if(saved[0]?.role==='main'&&saved[0].channel_delivery_version===1)await sql`INSERT INTO native_channel_deliveries(run_id,platform,ref,finished_at,live_id,guild_id,question,ask)
+   SELECT run_id,platform,ref,finished_at,live_id,guild_id,${question??null},${ask?JSON.stringify(ask):null} FROM native_channel_delivery_candidates WHERE run_id=${id}
+   ON CONFLICT(run_id) DO NOTHING`;
+  return saved;
+ });}
  /** Sessions with a running main run owned by another generation. */
  runningMainSessionsElsewhere(generation:unknown){return this.db.sql`SELECT session_id FROM native_runs WHERE state='running' AND role='main' AND owner_generation IS NOT NULL AND owner_generation<>${generation}`;}
  /** The oldest queued main runs. */

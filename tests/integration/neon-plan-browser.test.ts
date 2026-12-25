@@ -1,3 +1,5 @@
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {createServer,type ViteDevServer} from 'vite';
 import {chromium,type Browser} from 'playwright';
@@ -12,7 +14,7 @@ describe.skipIf(chrome===null)('Neon plans in the chat',()=>{
  let server:ViteDevServer|undefined,browser:Browser,base:string;
  beforeAll(async()=>{
   browser=chrome!;
-  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:'/tmp/agentos-ui-audit-vite',server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});
+  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:join(tmpdir(),'agentos-ui-audit-vite'),server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});
   await server.listen();base=server.resolvedUrls!.local[0]!.replace(/\/$/,'');
  },180_000);
  afterAll(async()=>{await browser?.close();await server?.close();});

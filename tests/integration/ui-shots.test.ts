@@ -1,3 +1,4 @@
+import {tmpdir} from 'node:os';
 import {mkdir,readdir,readFile,writeFile} from 'node:fs/promises';
 import type {IncomingMessage,ServerResponse} from 'node:http';
 import {basename,join} from 'node:path';
@@ -103,7 +104,7 @@ describe.skipIf(chrome===null)('screenshots to look at (UI_SHOTS=1)',()=>{
  let browser:Browser,base:string;
  beforeAll(async()=>{
   browser=chrome!;
-  server=await createServer({root:appRoot,configFile:false,logLevel:'error',cacheDir:'/tmp/agentos-ui-shots-vite',plugins:[backend],
+  server=await createServer({root:appRoot,configFile:false,logLevel:'error',cacheDir:join(tmpdir(),'agentos-ui-shots-vite'),plugins:[backend],
    server:{host:'127.0.0.1',port:0,fs:{allow:[repoRoot]},hmr:false,watch:null},optimizeDeps:{entries:['src/main.tsx']}});
   await server.listen();base=server.resolvedUrls!.local[0]!.replace(/\/$/,'');
  },120_000);

@@ -2,11 +2,12 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {afterEach,beforeEach,describe,expect,it} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import type {NativeEvent,NativeRole,NativeRunState} from '@agent-os/contracts/native-agent';
 import {PrivateStore} from '../../apps/control/src/config.ts';
 import {DiscordChannelService} from '../../apps/control/src/discord-channel.ts';
-import {childLine,renderLive,renderTodos,RunFold,tail,threadName} from '../../apps/control/src/discord-live.ts';
+import {childLine,Lane,LiveMessage,renderLive,renderTodos,RunFold,tail,threadName} from '../../apps/control/src/discord-live.ts';
+import {ChatLane} from '../../apps/control/src/channel-common.ts';
 import type {NativeChannelGateway,NativeCompletion} from '../../apps/control/src/native-channel.ts';
 import {BOT,CHANNEL,FakeDiscord,GUILD,OWNER,TOKEN} from './fake-discord.ts';
 
@@ -17,11 +18,19 @@ class LiveAgent implements NativeChannelGateway {
  readonly runId=randomUUID();
  readonly submits:Parameters<NativeChannelGateway['submitExternal']>[0][]=[];
  listener?:(event:NativeEvent)=>void;
+ watches=0;
  private seq=0;private finish!:(value:NativeCompletion)=>void;
  private readonly done=new Promise<NativeCompletion>(resolve=>{this.finish=resolve;});
  async submitExternal(input:Parameters<NativeChannelGateway['submitExternal']>[0]){this.submits.push(input);return {runId:this.runId,state:'queued' as const,position:0};}
- async watch(_runId:string,listener:(event:NativeEvent)=>void){this.listener=listener;return ()=>{this.listener=undefined;};}
- completion(){return this.done;}
+ async watch(_runId:string,listener:(event:NativeEvent)=>void){this.watches++;this.listener=listener;return ()=>{if(this.listener===listener)this.listener=undefined;};}
+ completion(_runId:string,signal?:AbortSignal){
+  if(!signal)return this.done;
+  return new Promise<NativeCompletion>((resolve,reject)=>{
+   const abort=()=>reject(signal.reason);
+   if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true});
+   void this.done.then(value=>{signal.removeEventListener('abort',abort);resolve(value);});
+  });
+ }
  emit(type:NativeEvent['type'],payload:Record<string,unknown>,run:{runId?:string;parentRunId?:string|null;role?:NativeRole}={}){
   this.listener?.({seq:++this.seq,sessionId:SESSION,runId:run.runId??this.runId,parentRunId:run.parentRunId??null,role:run.role??'main',type,payload,at:new Date().toISOString()});
  }
@@ -38,13 +47,110 @@ describe('Discord live replies',()=>{
   directory=await mkdtemp(join(tmpdir(),'discord-live-'));store=new PrivateStore(directory);await store.initialize();
   agent=new LiveAgent();problems=[];
   // No title model behind this fake agent: threads are created at once instead of waiting for a first title.
-  service=new DiscordChannelService(store,agent,{apiBase:discord.apiBase,editGapMs:15,threadTitleWaitMs:0,onError:error=>problems.push(error instanceof Error?error.message:String(error))});
+  service=new DiscordChannelService(store,agent,{apiBase:discord.apiBase,editGapMs:15,threadTitleWaitMs:0,liveTickMs:100,requestDeadlineMs:400,finishGraceMs:300,onError:error=>problems.push(error instanceof Error?error.message:String(error))});
   await service.update({enabled:true,token:TOKEN,allowedUserIds:[OWNER]});
   await until(()=>service.status().state==='ready','ready');
  });
  afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});});
  const until=async(check:()=>boolean,what:string)=>{for(let attempt=0;attempt<200;attempt++){if(check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
  const todos=[{content:'코드 읽기',status:'completed'},{content:'기능 구현',status:'in_progress'},{content:'테스트',status:'pending'}];
+
+ it('reattaches a running follower after settings restart the gateway',async()=>{
+  discord.message('연결 바꾸기');
+  await until(()=>agent.watches===1&&discord.in(CHANNEL).length===1,'first follower');
+  await service.update({enabled:true,token:TOKEN,allowedUserIds:[OWNER]});
+  await until(()=>service.status().state==='ready'&&agent.watches===2,'reattached follower');
+  agent.emit('message.delta',{text:'다시 연결한 뒤 진행 중'});
+  await until(()=>discord.in(CHANNEL).some(message=>message.content.includes('다시 연결한 뒤 진행 중')),'recovered progress');
+  agent.end('succeeded','다시 연결한 뒤 최종 답변');
+  await until(()=>discord.in(CHANNEL).some(message=>message.content==='다시 연결한 뒤 최종 답변'),'recovered final answer');
+  expect(discord.in(CHANNEL).filter(message=>message.content==='다시 연결한 뒤 최종 답변')).toHaveLength(1);
+ });
+
+ it('keeps following across a dropped socket without duplicating the live view or answer',async()=>{
+  discord.message('소켓 재연결');
+  await until(()=>agent.watches===1&&discord.in(CHANNEL).length===1,'first view');
+  discord.closeSocket(4007);
+  await until(()=>service.status().state!=='ready','socket disconnected');
+  await until(()=>service.status().state==='ready','socket reconnected');
+  agent.emit('message.delta',{text:'소켓 재연결 뒤 진행'});
+  await until(()=>discord.in(CHANNEL).some(message=>message.content.includes('소켓 재연결 뒤 진행')),'continued progress');
+  expect(agent.watches).toBe(1);
+  expect(discord.in(CHANNEL)).toHaveLength(1);
+  agent.end('succeeded','소켓 재연결 뒤 답변');
+  await until(()=>discord.in(CHANNEL)[0]?.content.includes('답변 보기')===true,'closed after reconnect');
+  expect(discord.in(CHANNEL).filter(message=>message.content==='소켓 재연결 뒤 답변')).toHaveLength(1);
+ },10_000);
+
+ it('keeps rendering and sends the answer after a listener and a tick each throw',async()=>{
+  discord.message('진행 오류 후 복구');
+  await until(()=>!!agent.listener&&discord.in(CHANNEL).length===1,'main view');
+  const fold=vi.spyOn(RunFold.prototype,'apply').mockImplementationOnce(()=>{throw new Error('bad event');});
+  try{expect(()=>agent.emit('message.delta',{text:'잘못된 이벤트'})).not.toThrow();}finally{fold.mockRestore();}
+  const render=vi.spyOn(LiveMessage.prototype,'set').mockImplementationOnce(()=>{throw new Error('bad render');});
+  try{
+   await until(()=>problems.some(problem=>problem.includes('진행 상황을 갱신하지 못했습니다')),'caught ticker exception');
+   await until(()=>render.mock.calls.length>=2,'next tick still running');
+  }finally{render.mockRestore();}
+  agent.emit('message.delta',{text:'오류 뒤 진행'});
+  await until(()=>discord.in(CHANNEL)[0]?.content.includes('오류 뒤 진행')===true,'next event rendered');
+  agent.end('succeeded','오류와 독립적인 최종 답변');
+  await until(()=>discord.in(CHANNEL)[0]?.content.includes('답변 보기')===true,'closed main view');
+  expect(discord.in(CHANNEL).filter(message=>message.content==='오류와 독립적인 최종 답변')).toHaveLength(1);
+ });
+
+ it.each(['throws','never resolves'] as const)('posts the final answer when watch %s',async mode=>{
+  const watch=vi.spyOn(agent,'watch').mockImplementation(()=>{
+   if(mode==='throws')throw new Error('synchronous watch failure');
+   return new Promise(()=>{});
+  });
+  discord.message('진행 구독 없이 완료');
+  await until(()=>watch.mock.calls.length===1,'attempted watch');
+  agent.end('succeeded','진행 구독 없이 보낸 답변');
+  await until(()=>discord.in(CHANNEL)[0]?.content.includes('답변 보기')===true,'closed main view');
+  expect(discord.in(CHANNEL).filter(message=>message.content==='진행 구독 없이 보낸 답변')).toHaveLength(1);
+ });
+
+ it('posts a finished table answer even when child creation stalls after its response headers',async()=>{
+  discord.message('<@'+BOT+'> 표를 만들어줘',{guild_id:GUILD,mentions:[{id:BOT}]});
+  await until(()=>!!agent.listener&&discord.in(CHANNEL).length===1,'main view');
+  discord.hangBodyOnce=(method,path)=>method==='POST'&&path===`/channels/${CHANNEL}/threads`;
+  const child={runId:randomUUID(),parentRunId:agent.runId,role:'coding' as const};
+  agent.emit('tool.start',{toolCallId:'one',name:'spawn_agent',input:{role:'coding',task:'표 조사'}});
+  agent.emit('run.started',{},child);
+  await until(()=>!discord.hangBodyOnce,'stalled thread response');
+  agent.emit('run.finished',{state:'succeeded'},child);
+  agent.end('succeeded','표 결과\n\n| 이름 | 값 |\n| --- | --- |\n| 하나 | 1 |');
+  await until(()=>discord.in(CHANNEL).some(message=>message.content.includes('표 결과')&&message.content.includes('하나')),'final answer as text');
+  await until(()=>discord.in(CHANNEL)[0]?.content.includes('답변 보기')===true,'closed main view');
+  await until(()=>discord.hungBodiesClosed===1,'body socket aborted');
+ });
+
+ it('delivers the main answer after a long rate limit on a live edit, with child and incoming traffic still working',async()=>{
+  discord.message('<@'+BOT+'> 시작',{guild_id:GUILD,mentions:[{id:BOT}]});
+  await until(()=>!!agent.listener&&discord.in(CHANNEL).length===1,'main view');
+  agent.emit('run.started',{model:'fake'});
+  const child={runId:randomUUID(),parentRunId:agent.runId,role:'coding' as const};
+  agent.emit('tool.start',{toolCallId:'one',name:'spawn_agent',input:{role:'coding',task:'먼저 조사'}});
+  agent.emit('run.started',{},child);
+  agent.emit('message.delta',{text:'하위 작업 중'},child);
+  await until(()=>!!discord.threads[0]&&discord.in(discord.threads[0].id).some(message=>message.content.includes('하위 작업 중')),'child view');
+  const firstResult='하위 첫 조사 결과\n\n- '+ '작업 내용을 자세히 확인했습니다. '.repeat(14);
+  agent.emit('message.final',{text:firstResult},child);
+  agent.emit('tool.start',{toolCallId:'inspect',name:'list_dir',input:{path:'.'}},child);
+  await until(()=>discord.in(discord.threads[0]!.id).some(message=>message.content.startsWith('하위 첫 조사 결과\n')&&message.content.includes('작업 내용을 자세히 확인했습니다.')),'first child result delivered independently');
+  discord.limitOnce=(method,path)=>method==='PATCH'&&path.startsWith(`/channels/${CHANNEL}/messages/`);
+  agent.emit('message.delta',{text:'메인 작업 중'});
+  await until(()=>!discord.limitOnce,'rate-limited live edit');
+  const incoming=discord.message('<@'+BOT+'> 추가 입력',{guild_id:GUILD,mentions:[{id:BOT}]});
+  await until(()=>agent.submits.length===2,'second incoming message');
+  await until(()=>discord.reactions.some(reaction=>reaction.message===incoming&&reaction.emoji==='⚡'&&reaction.method==='PUT'),'incoming working reaction');
+  agent.emit('message.final',{text:'하위 답변'},child);
+  agent.emit('run.finished',{state:'succeeded'},child);
+  agent.end('succeeded','메인 최종 답변');
+  await until(()=>discord.in(CHANNEL).some(message=>message.content==='메인 최종 답변'),'main final answer');
+  expect(discord.in(CHANNEL).filter(message=>message.content==='메인 최종 답변')).toHaveLength(1);
+ });
 
  it('streams the reply by editing one message, and gives a child agent its own thread in a server channel',async()=>{
   const asked=discord.message('<@'+BOT+'> 기능 만들어줘',{guild_id:GUILD,mentions:[{id:BOT}]});
@@ -381,4 +487,19 @@ describe('Discord live rendering',()=>{
   fold.apply(event('tool.result',{toolCallId:'b',name:'read_file',isError:false}));
   expect(fold.tool).toBeNull();
  });
+});
+
+// No real REST in this test: even an adapter that never honors abort cannot hold the lane.
+it.each(['Discord','Slack/Telegram'] as const)('%s runs final work ahead of queued progress after its current task times out',async platform=>{
+ const signal=new AbortController().signal;
+ const lane=platform==='Discord'?new Lane(0,signal,undefined,40):new ChatLane(0,signal,undefined,40);
+ const order:string[]=[];
+ const hung=lane.run(async()=>{order.push('started');return new Promise<string>(()=>{});});
+ const rejected=expect(hung).rejects.toMatchObject({name:'TimeoutError'});
+ const normal=lane.run(async()=>{order.push('progress');});
+ const final=lane.run(async()=>{order.push('final');},'final');
+ await Promise.all([rejected,normal,final]);
+ await lane.idle();
+ expect(lane.busy).toBe(false);
+ expect(order).toEqual(['started','final','progress']);
 });

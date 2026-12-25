@@ -34,8 +34,8 @@ const jobStates={running:'실행 중',succeeded:'완료',failed:'실패',cancell
 function JobItem({job,nowMs}:{job:JobView;nowMs:number}){
  const took=job.durationMs??(job.state==='running'?Math.max(0,nowMs-Date.parse(job.startedAt)):undefined);
  return <li className="chat-task-item chat-job" data-state={job.state}>
-  <span className="chat-task-top"><strong title={job.label}>{job.label||job.tool}</strong><span className="chat-job-state">{jobStates[job.state]}</span></span>
-  <span className="chat-task-meta"><span>{job.jobId}</span>{job.handedOff&&<span title="메시지가 도착해 진행 중이던 명령을 백그라운드로 넘겼습니다">메시지로 넘김</span>}{took!==undefined&&<span>{formatElapsed(0,took)}</span>}</span>
+  <span className="chat-task-top"><strong title={job.label}>{job.label||job.tool}</strong><span className="chat-job-state">{job.interrupted?'중단됨':jobStates[job.state]}</span></span>
+  <span className="chat-task-meta"><span>{job.jobId}</span>{job.recovered&&<span title="AgentOS가 다시 시작된 뒤 이어받은 작업">재시작 뒤 복구</span>}{!!job.reruns&&<span title="재시작으로 끊겨 다시 실행한 횟수">다시 실행 {job.reruns}회</span>}{job.handedOff&&<span title="메시지가 도착해 진행 중이던 명령을 백그라운드로 넘겼습니다">메시지로 넘김</span>}{took!==undefined&&<span>{formatElapsed(0,took)}</span>}</span>
   {job.summary&&<span className="chat-task-result">{job.summary.split('\n')[0]}</span>}
  </li>;
 }

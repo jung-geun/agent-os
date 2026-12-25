@@ -188,7 +188,9 @@ describe('browser stream route',()=>{
   await browser.ownerControl({action:'start'});
   const app=Fastify();await app.register(websocket,{options:{maxPayload:2*1024*1024}});
   const auth={ownerPrincipal:async(headers:Headers)=>{if(headers.get('cookie')!=='owner')throw new AppError('unauthorized','Owner sign-in required',401);return {id:'owner:1',kind:'owner' as const,permissions:['*'],prefixes:[]};},requireOwnerMutation:async()=>{throw new Error('not used');}};
-  registerBrowserRoutes(app,{browser,auth:auth as never,origin});await app.ready();
+  const engineStatus=async()=>({settings:{engine:'chrome' as const,headless:true,profileDir:null,port:49201},defaults:{profileDir:'/tmp/fixture'},
+   chrome:{path:null,running:true,owned:true,port:49202,headless:true},agentBrowser:{path:null,version:null},lastError:null});
+  registerBrowserRoutes(app,{browser,engine:{engineStatus,updateSettings:engineStatus},auth:auth as never,origin});await app.ready();
   const connect=async(headers:Record<string,string>,path='/api/browser/stream')=>{
    const messages:{data:Buffer;binary:boolean}[]=[];
    const ws=await app.injectWS(path,{headers},{onInit:socket=>{socket.on('message',(data:Buffer,binary:boolean)=>messages.push({data,binary}));}});
@@ -234,7 +236,21 @@ describe('browser stream route',()=>{
    const extra=await h.connect(valid);extra.ws.send(JSON.stringify({type:'input',epoch:1,input:{t:'k',type:'down',key:'a',code:'KeyA',vk:65,mods:0,eval:'1'}}));expect(await extra.closed).toBe(1007);
   }finally{await h.close();}
  });
- it('is deny-listed for every delegated agent principal',()=>{
-  expect(agentRoutePolicy('GET','/api/browser/stream')).toBe('deny');
+ it('returns owner engine status without disclosing configured or live DevTools ports',async()=>{
+  const h=await harness();
+  try{
+   const accepted=await h.app.inject({url:'/api/browser/engine',headers:valid});
+   expect(accepted.statusCode).toBe(200);
+   expect(accepted.json()).toMatchObject({settings:{engine:'chrome'},chrome:{running:true}});
+   expect(accepted.json()).not.toHaveProperty('settings.port');
+   expect(accepted.json()).not.toHaveProperty('chrome.port');
+   const denied=await h.app.inject({url:'/api/browser/engine',headers:{origin,host,cookie:'member'}});
+   expect(denied.statusCode).toBe(401);
+  }finally{await h.close();}
+ });
+ it('deny-lists every owner browser endpoint for delegated principals',()=>{
+  for(const [method,route] of [['GET',''],['GET','/stream'],['GET','/engine'],['PUT','/engine'],['POST','/control'],['POST','/input']] as const){
+   expect(agentRoutePolicy(method,'/api/browser'+route)).toBe('deny');
+  }
  });
 });

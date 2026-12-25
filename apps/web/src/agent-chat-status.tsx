@@ -129,7 +129,9 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
  },[opener,base]);
  async function save(path:string,body:unknown,close=true){
   setSaving(true);setError('');
-  try{await api(path,body,'PUT');await cache.invalidateQueries({queryKey:['native-agent']});if(close)picker.current?.hidePopover();}
+  try{await api(path,body,'PUT');if(close)picker.current?.hidePopover();
+   // Saved: every list of the chat is read again behind the closed picker, not before it closes.
+   void cache.invalidateQueries({queryKey:['native-agent']});}
   catch(reason){setError(messageOf(reason));}
   finally{setSaving(false);}
  }

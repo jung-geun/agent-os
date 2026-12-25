@@ -8,7 +8,7 @@ import Fastify,{type FastifyReply,type FastifyRequest} from 'fastify';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {AppError,type Principal} from '@agent-os/contracts';
 import {GitSourceCreate,gitPathAllowed,parseGitRemote} from '@agent-os/contracts/git-sources';
-import {parsePushCommands,parseSshArgs,pushRefusal,relayEnvironment} from '../../apps/control/src/git-relay.ts';
+import {parsePushCommands,parseSshArgs,pushRefusal,relayEnvironment,sshKnownHostsOption} from '../../apps/control/src/git-relay.ts';
 import {GIT_SECRETS_FILE,GIT_SOURCES_FILE,GitSourceService,maskRelay,parseKeyscan,relayNotes,runCommand,sshFingerprint,type GitSourceServiceOptions} from '../../apps/control/src/git-sources.ts';
 import {agentRoutePolicies} from '../../apps/control/src/agent-route-policy.ts';
 import {authorizeCli} from '../../apps/control/src/cli-routes.ts';
@@ -168,19 +168,29 @@ describe.skipIf(!gitAvailable)('Git 소스 relay with a fake Git host',()=>{
   expect(await service.lsRemote(origin+'/org/app.git')).toMatchObject({ok:true});
  });
 
+ it('gives ssh the pinned host key file as one path, also under "Application Support"',()=>{
+  const read=(option:string)=>/^userknownhostsfile (.*)$/m.exec(spawnSync('ssh',['-F','/dev/null','-G','-o',option,'git.fake.test'],{encoding:'utf8'}).stdout)?.[1];
+  const file='/tmp/Application Support/Agent OS/git 100%/known_hosts';
+  // Real ssh: the quoted path stays one file (-G prints it bare); a plain path is told apart from one split at its spaces below.
+  expect(sshKnownHostsOption(file)).toBe('UserKnownHostsFile="/tmp/Application Support/Agent OS/git 100%%/known_hosts"');
+  expect(read(sshKnownHostsOption(file))).toBeTruthy();
+  const pinned=join(root,'with space','known hosts');
+  expect(read(sshKnownHostsOption(pinned))).toBe(pinned);
+ });
+
  it('SSH sources: the key stays with Control, the host key is pinned, and pushes are judged before they leave',async()=>{
   const fakeHostKey=spawnSync('ssh-keygen',['-q','-t','ed25519','-N','','-f',join(root,'hostkey')]).status===0?(await readFile(join(root,'hostkey.pub'),'utf8')).split(' ')[1]!:'';
   expect(fakeHostKey).not.toBe('');
   const fakeSsh=join(root,'fake-ssh');const argsLog=join(root,'ssh-args.log');
   await writeFile(fakeSsh,'#!/bin/bash\nprintf "%s\\n" "$@" >> '+JSON.stringify(argsLog)+'\ncd '+JSON.stringify(srv)+' && exec sh -c "${@: -1}"\n');await chmod(fakeSsh,0o755);
-  const sshService=await new GitSourceService({store:{get:async()=>undefined,set:async()=>{}},privateDir:join(root,'private-ssh'),sshBinary:fakeSsh,
+  const sshService=await new GitSourceService({store:{get:async()=>undefined,set:async()=>{}},privateDir:join(root,'private ssh'),sshBinary:fakeSsh,
    run:async(file,args,options)=>file===SSH_KEYSCAN?{code:0,stdout:'git.fake.test ssh-ed25519 '+fakeHostKey+'\n',stderr:''}:runCommand(file,args,options)}).load();
   try{
    const scanned=await sshService.scanHostKeys({host:'git.fake.test'});
    expect(scanned.keys[0]!.fingerprint).toBe(sshFingerprint(fakeHostKey));
    const view=await sshService.create({kind:'gitea',method:'ssh',name:'Fake Gitea',host:'https://git.fake.test',confirmHostKey:scanned.keys[0]!.fingerprint,scopes:['org']});
    expect(view).toMatchObject({usable:true,method:'ssh'});expect(view.ssh?.publicKey).toMatch(/^ssh-ed25519 /);
-   const privateKey=await readFile(join(root,'private-ssh','git-sources-keys',view.id),'utf8');
+   const privateKey=await readFile(join(root,'private ssh','git-sources-keys',view.id),'utf8');
    const session=(await sshService.session({label:'local',remote:false,role:'owner'}))!;
    try{
     const env=relayEnvironment({httpBase:'http://127.0.0.1:'+session.httpPort,sshPort:session.sshPort,cap:session.cap,sources:session.sources});
@@ -194,7 +204,7 @@ describe.skipIf(!gitAvailable)('Git 소스 relay with a fake Git host',()=>{
     expect((await sh(join(srv,'org/app.git'),['rev-parse','main'])).stdout.trim()).toBe(before);
     expect((await sh(work,['clone','git@git.fake.test:other/app.git','sshother'],env)).status).not.toBe(0);
     const args=await readFile(argsLog,'utf8');
-    expect(args).toContain('StrictHostKeyChecking=yes');expect(args).toContain('IdentitiesOnly=yes');expect(args).toContain('HostKeyAlias=agentos-git-'+view.id);
+    expect(args).toContain('StrictHostKeyChecking=yes');expect(args).toContain('IdentitiesOnly=yes');expect(args).toMatch(/^UserKnownHostsFile="[^"]*private ssh[^"]*"$/m);expect(args).toContain('HostKeyAlias=agentos-git-'+view.id);
     expect(session.events.map(event=>event.outcome)).toEqual(expect.arrayContaining(['ok','denied']));
     // Another host key than the pinned one: git shows only ssh's exit, so the relay's note says what it was, and the test names it too.
     await writeFile(fakeSsh,'#!/bin/bash\necho "Host key for x has changed and you have requested strict checking." >&2\necho "Host key verification failed." >&2\nexit 255\n');

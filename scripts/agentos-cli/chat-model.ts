@@ -1,6 +1,7 @@
+import {externalModelLabels,externalToolHeading,externalToolReply,externalToolSource,replyTokenText,replyPurposeLabels,ReplyPurpose,ModelReply,ReportedReply,type ExternalToolReply} from '@agent-os/contracts/native-reply';
 import {NativeQuestion,NativeTodoList,nativeTerminalStates,type NativeEvent,type NativeRun,type NativeRunState,type NativeSessionDetail,type NativeTodo} from '@agent-os/contracts/native-agent';
 import {handoffNotice,shortDuration,thinkingHidden,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
-import {applyRunStatus,newRunStatus,runSummaryLine,type RunStatus} from '@agent-os/contracts/native-run-status';
+import {applyRunStatus,newRunStatus,runSummaryLine,modelBreakdown,type RunStatus} from '@agent-os/contracts/native-run-status';
 import {clip,painter,wrap,type Paint} from './text.ts';
 
 /*
@@ -12,7 +13,7 @@ export type ChatItem=
  |{kind:'owner';text:string;sender?:string|undefined}
  |{kind:'text';text:string}
  |{kind:'thinking';text:string;live:boolean;hidden:boolean}
- |{kind:'tool';id:string;name:string;input:unknown;state:'running'|'done'|'failed';summary?:string;durationMs?:number|null;exitCode?:number|undefined}
+ |{kind:'tool';id:string;name:string;input:unknown;state:'running'|'done'|'failed';summary?:string;durationMs?:number|null;exitCode?:number|undefined;external?:ExternalToolReply|undefined}
  |{kind:'notice';text:string;tone:'muted'|'warn'|'error'};
 export interface ChatRun {
  id:string;role:string;parentRunId:string|null;state:NativeRunState;prompt:string;sender:string|null;
@@ -61,7 +62,7 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
   run=runFrom({id:event.runId,role:event.role,parentRunId:event.parentRunId,state:'queued',prompt:'',finalText:null,errorMessage:null,sender:str(event.payload.sender)||null});
   model.runs.push(rootOf(model,run));newRun=true;
  }
- const p=event.payload;
+ const p=event.payload,before=run.status.reply;
  applyRunStatus(run.status,{type:event.type,payload:p});
  const when=Date.parse(event.at);
  if(event.type==='run.started'&&Number.isFinite(when))run.startedAt=when;
@@ -79,22 +80,42 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
    if(p.final===true)step.live=false;
    break;
   }
-  case 'message.interim':case 'message.final':closeThinking(run);run.items.push({kind:'text',text:str(p.text)});run.streaming='';break;
+  case 'message.interim':case 'message.final':{
+   closeThinking(run);
+   const reported=ReportedReply.safeParse(p.reportedReply).data;
+   if(reported)run.items.push({kind:'notice',tone:'muted',text:['CLI 에이전트',reported.model??'모델 정보 없음',reported.effort,replyTokenText(reported.tokens),typeof reported.durationMs==='number'?shortDuration(reported.durationMs):null].filter(Boolean).join(' · ')});
+   run.items.push({kind:'text',text:str(p.text)});run.streaming='';break;
+  }
   case 'run.steered':run.items.push({kind:'owner',text:str(p.text),sender:str(p.sender)||undefined});break;
   case 'tool.start':{
    closeThinking(run);
    const id=str(p.toolCallId);
-   if(!run.items.some(item=>item.kind==='tool'&&item.id===id))run.items.push({kind:'tool',id,name:str(p.name),input:p.input,state:'running'});
+   const source=externalToolSource(str(p.name));
+   const external=source?{source,sourceName:source==='a2a'&&p.input&&typeof p.input==='object'?str((p.input as {peer?:unknown}).peer).slice(0,32):undefined}:undefined;
+   if(!run.items.some(item=>item.kind==='tool'&&item.id===id))run.items.push({kind:'tool',id,name:str(p.name),input:p.input,state:'running',...external?{external}:{}});
    break;
   }
   case 'tool.result':{
    const id=str(p.toolCallId),existing=run.items.find((item):item is Extract<ChatItem,{kind:'tool'}>=>item.kind==='tool'&&item.id===id);
-   const result={state:(p.isError===true?'failed':'done') as 'done'|'failed',summary:str(p.summary),durationMs:typeof p.durationMs==='number'?p.durationMs:null,exitCode:typeof p.exitCode==='number'?p.exitCode:undefined};
+   const external=externalToolReply(p);
+   const result={...external?{external}:{},state:(p.isError===true||p.externalFailed===true?'failed':'done') as 'done'|'failed',summary:str(p.summary),durationMs:typeof p.durationMs==='number'?p.durationMs:null,exitCode:typeof p.exitCode==='number'?p.exitCode:undefined};
    if(existing)Object.assign(existing,result);
    else run.items.push({kind:'tool',id,name:str(p.name),input:undefined,...result});
    break;
   }
-  case 'run.usage':if((run.role==='main'||model.parentSessionId)&&typeof p.contextTokens==='number'&&typeof p.contextWindow==='number')model.context={tokens:p.contextTokens,window:p.contextWindow};break;
+  case 'run.usage':{
+   const reply=run.status.reply;
+   if(reply&&reply!==before&&(!before||reply.model!==before.model||reply.connectionId!==before.connectionId||reply.effort!==before.effort)){
+    run.items.push({kind:'notice',tone:'muted',text:[before&&str(p.changeReason),reply.name,reply.effort,reply.connectionLabel,replyTokenText(reply.tokens),reply.requestedModel&&'요청: '+reply.requestedModel].filter(Boolean).join(' · ')});
+   }
+   if((run.role==='main'||model.parentSessionId)&&typeof p.contextTokens==='number'&&typeof p.contextWindow==='number')model.context={tokens:p.contextTokens,window:p.contextWindow};break;
+  }
+  case 'run.aux_reply':{const {data:reply}=ModelReply.safeParse(p.reply),{data:purpose}=ReplyPurpose.safeParse(p.purpose);if(reply&&purpose){run.items.push({kind:'notice',tone:'muted',text:['보조',replyPurposeLabels[purpose],reply.name,reply.effort,replyTokenText(reply.tokens)].filter(Boolean).join(' · ')});}break;}
+  case 'run.advice':{
+   const reply=ModelReply.safeParse(p.reply).data,body=str(p.advice)||str(p.text);
+   if(body)run.items.push({kind:'notice',tone:'muted',text:[p.source==='neon'?'Neon':'조언 모델',reply?.name??'모델 정보 없음',reply?.effort,replyTokenText(reply?.tokens),body].filter(Boolean).join(' · ')});
+   break;
+  }
   // A confirmation card (native-safety.ts confirmQuestion): its question, the tool and its input whole; closed when its run ended.
   case 'run.question':{
    const askId=str(p.askId).slice(0,40),asks=model.asks??=[];
@@ -123,6 +144,9 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
    const state=str(p.state) as NativeRunState;
    if(nativeTerminalStates.includes(state))run.state=state;
    if(str(p.errorMessage))run.errorMessage=str(p.errorMessage);
+   const rows=(run.status.replies??[]).map(reply=>[reply.purpose&&'보조 '+replyPurposeLabels[reply.purpose],reply.name,reply.turns+'턴',replyTokenText(reply.tokens)].filter(Boolean).join(' · '));
+   for(const reply of run.status.externalReplies??[])rows.push([externalModelLabels[reply.source],reply.name,'응답 '+reply.answers+'회',replyTokenText(reply.tokens)].filter(Boolean).join(' · '));
+   if(rows.length)run.items.push({kind:'notice',tone:'muted',text:['모델별 사용량',...rows].join('\n')});
    break;
   }
   default:break;
@@ -175,6 +199,7 @@ export function answerText(question:NativeQuestion,chosen:readonly string[],othe
 
 /** One tool call on one line, as the web shows it: state, icon, name, key argument, duration and outcome. */
 export function toolLine(item:Extract<ChatItem,{kind:'tool'}>):string{
+ if(item.external)return externalToolHeading(item.external,item.state,item.durationMs);
  const brief=toolBrief(item.name,item.input,{max:80});
  const mark=item.state==='running'?'…':item.state==='failed'?'✗':'✓';
  const duration=item.durationMs!==null&&item.durationMs!==undefined?shortDuration(item.durationMs):'';
@@ -188,7 +213,7 @@ export interface RenderOptions {width:number;showThinking:boolean;paint?:Paint|u
 /** A sub-agent's one-line summary, the words the web card and Discord use: "Opus 5.5 · effort high · 턴 7 · 토큰 3.8M · 2분 3초". */
 export function runSummary(run:ChatRun,now=Date.now()):string{
  const started=run.startedAt,end=run.endedAt??now;
- return runSummaryLine(run.status,{elapsedMs:started!==null?Math.max(0,end-started):null});
+ return runSummaryLine(run.status,{elapsedMs:started!==null?Math.max(0,end-started):null})+modelBreakdown(run.status);
 }
 /** The whole conversation as display lines (already wrapped to `width`). */
 export function renderChat(model:ChatModel,options:RenderOptions):string[]{

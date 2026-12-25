@@ -100,10 +100,18 @@ describe('native agent owner routes',()=>{
   expect(accepted.status).toBe(202);
   // The small model's titles are background work; waiting for it makes the recorded steps complete.
   await service.completion(String(accepted.json.runId),AbortSignal.timeout(15_000));await service.whenIdle();
-  const live=await frames('/api/native-agent/sessions/'+id+'/events?after=0',events=>events.some(event=>event.type==='session.titled')&&events.some(event=>event.type==='run.finished'));
+  // The small model's own reply is recorded after the title, sometimes after the run: the journal has to be quiet before it is compared.
+  const recorded=async()=>(await f.db.sql`SELECT seq FROM native_events WHERE session_id=${id} AND type<>'model.usage' ORDER BY seq`).map(row=>Number(row.seq));
+  let expected=await recorded();
+  for(let quiet=0,tries=0;quiet<10&&tries<200;tries++){
+   await new Promise(resolve=>setTimeout(resolve,50));
+   const next=await recorded();quiet=next.length===expected.length?quiet+1:0;expected=next;
+  }
+  const live=await frames('/api/native-agent/sessions/'+id+'/events?after=0',events=>events.at(-1)?.seq===expected.at(-1));
+  expect(live.events.map(event=>event.seq)).toEqual(expected);
   expect(live.names[0]).toBe('ready');
   // The title written from the first message arrives while the run works, at no fixed point among its steps.
-  expect(live.events.map(event=>event.type).filter(type=>type!=='session.titled')).toEqual(['run.queued','run.started','run.usage','tool.start','tool.result','message.delta','run.usage','message.final','run.finished']);
+  expect(live.events.map(event=>event.type).filter(type=>type!=='session.titled'&&type!=='run.aux_reply')).toEqual(['run.queued','run.started','run.usage','tool.start','tool.result','message.delta','run.usage','message.final','run.finished']);
   expect(live.events.filter(event=>event.type==='session.titled')).toHaveLength(1);
   const seqs=live.events.map(event=>event.seq);
   expect(seqs).toEqual([...seqs].sort((a,b)=>a-b));

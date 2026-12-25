@@ -245,3 +245,47 @@ describe('task console history model',()=>{
   expect(contextUsage(sub)).toEqual({contextTokens:777,contextWindow:200000});
  });
 });
+
+describe('reply attribution timeline',()=>{
+ const counts={contextTokens:397200,contextWindow:1000000,totalTokens:397200,turns:1};
+ const reply={provider:'anthropic',model:'claude-opus',name:'Claude Opus',connectionId:'claude-a',connectionLabel:'Claude Max 20x',effort:'medium',tokens:{input:16000,output:1200,cacheRead:380000},durationMs:2100,turn:1};
+ it('keeps old events and ignores malformed optional reply data',()=>{
+  const old=event('run.usage',counts),malformed=event('message.final',{text:'그대로 표시',reply:{model:0}});
+  expect(ConsoleEvent.safeParse(old).success).toBe(true);
+  const view=buildRunTree(apply(start(),old,malformed)!)[0]!;
+  expect(view.timeline).toMatchObject([{kind:'text',text:'그대로 표시'}]);
+ });
+ it('attributes repeated turns, account-only quota failover, and the next model separately',()=>{
+  const usage=(data:typeof reply)=>event('run.usage',{...counts,turns:data.turn,reply:data});
+  const view=buildRunTree(apply(start(),usage(reply),usage({...reply,turn:2}),event('run.failover',{change:'account',kind:'quota',text:'한도'}),usage({...reply,turn:3,connectionId:'claude-b'}),event('run.failover',{change:'model',kind:'connection',text:'대체 모델'}),usage({...reply,model:'fallback',name:'Fallback',turn:4}))!)[0]!;
+  expect(view.timeline.filter(step=>step.kind==='reply')).toMatchObject([
+   {turns:[{model:'claude-opus',turn:1},{model:'claude-opus',turn:2}]},
+   {reason:'한도',turns:[{model:'claude-opus',connectionId:'claude-b',turn:3}]},
+   {reason:'대체 모델',turns:[{model:'fallback',turn:4}]},
+  ]);
+  expect(view.replies).toMatchObject([{model:'claude-opus',turns:3,tokens:{cacheRead:1140000}},{model:'fallback',turns:1}]);
+ });
+ it('folds Neon and MCP as different card kinds and keeps missing model information missing',()=>{
+  const startTool=(id:string,name:string)=>event('tool.start',{toolCallId:id,name,input:{}});
+  const doneTool=(id:string,name:string,extra:Record<string,unknown>={})=>event('tool.result',{toolCallId:id,name,isError:false,durationMs:10,summary:'<script>외부 값</script>',...extra});
+  const history=apply(start(),startTool('n','neon_plan'),doneTool('n','neon_plan',{reply}),startTool('m','mcp__reports__lookup'),doneTool('m','mcp__reports__lookup'),startTool('n2','neon_plan'),doneTool('n2','neon_plan',{externalFailed:true}),event('run.advice',{text:'조언 본문'}));
+  expect(buildRunTree(history!)[0]!.timeline).toMatchObject([
+   {kind:'external',source:'neon',state:'done',reply:{model:reply.model}},
+   {kind:'external',source:'mcp',state:'done',reply:undefined},
+   {kind:'external',source:'neon',state:'failed',reply:undefined},
+   {kind:'notice',fold:true,detail:'조언 본문',external:{source:'advisor',state:'done',reply:undefined,body:'조언 본문'}},
+  ]);
+ });
+ it('folds A2A separately from generic MCP and keeps the block state and optional reports',()=>{
+  const begin=(id:string)=>event('tool.start',{toolCallId:id,name:'a2a_send',input:{peer:id}});
+  const end=(id:string,fields:Record<string,unknown>)=>event('tool.result',{toolCallId:id,name:'a2a_send',isError:false,durationMs:23,summary:'외부 메모',externalName:id,...fields});
+  const history=apply(start(),begin('working'),begin('reported'),end('reported',{reportedReply:{model:'A2A Model',effort:'low',tokens:{input:21,output:3}}}),begin('legacy'),end('legacy',{}),begin('failed'),end('failed',{externalFailed:true,reportedReply:{model:42}}));
+  expect(buildRunTree(history!)[0]!.timeline).toMatchObject([
+   {kind:'external',source:'a2a',state:'running',sourceName:'working'},
+   {kind:'external',source:'a2a',state:'done',sourceName:'reported',reported:{model:'A2A Model',effort:'low',tokens:{input:21,output:3}}},
+   {kind:'external',source:'a2a',state:'done',sourceName:'legacy',reported:undefined},
+   {kind:'external',source:'a2a',state:'failed',sourceName:'failed',reported:undefined},
+  ]);
+ });
+
+});

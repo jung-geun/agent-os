@@ -20,6 +20,8 @@ export interface TelegramApprovalBridge {
  allowedUsers():readonly string[];
  send(chatId:string,text:string,keyboard:unknown[][],mentionIds?:readonly string[]):Promise<string>;
  edit(chatId:string,messageId:string,text:string,keyboard:unknown[][]):Promise<void>;
+ /** Deletes a message of the bot; false when Telegram refused. */
+ remove?(chatId:string,messageId:string):Promise<boolean>;
  /** Answers a button press (a short note only the presser sees). */
  answer(callbackId:string,text?:string):Promise<void>;
 }
@@ -92,9 +94,11 @@ export class TelegramMcpApprovals {
      if(sent)this.approvals.setRendered(record.id,'telegram',shown);else this.#attempts.set(record.id,(this.#attempts.get(record.id)??0)+1);
      continue;
     }
-    if(record.rendered.telegram===shown)continue;
+    if(record.rendered.telegram===shown||record.rendered.telegram==='removed')continue;
     let ok=true;
     for(const message of messages){try{await bridge.edit(message.channelId,message.messageId,text,keyboard);}catch(error){ok=false;this.#report(error);}}
+    // Decided: the request leaves the chat (AgentOS keeps the record). What cannot be deleted stays, without buttons.
+    if(ok&&record.decision&&bridge.remove&&(await Promise.all(messages.map(message=>bridge.remove!(message.channelId,message.messageId).catch(()=>false)))).every(Boolean)){this.approvals.setRendered(record.id,'telegram','removed');continue;}
     if(ok)this.approvals.setRendered(record.id,'telegram',shown);
    }
   }).catch(error=>this.#report(error));

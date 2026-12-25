@@ -1,3 +1,4 @@
+import {createServer} from 'node:net';
 import {mkdtemp,readdir,readFile,rm} from 'node:fs/promises';
 import {homedir,tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -95,11 +96,13 @@ describe('real Chrome through agent-browser (fake Chrome and fake agent-browser 
    expect(call.config).toBe(join(home,'browser','agent-browser.json'));
   }
   // The active tab was blank, so open used it; the next open gets a new tab.
-  expect(await tools.batches()).toEqual([[['tab','list']],[['open','https://example.com/']]]);
+  expect(await tools.batches()).toEqual([[['tab','list']],[['open','https://example.com/']],[['tab','list']]]);
   await service.agentAction({action:'open',url:'https://example.org/'});
-  expect((await tools.batches()).at(-1)).toEqual([['tab','new','https://example.org/']]);
+  expect((await tools.batches()).at(-2)).toEqual([['tab','new','https://example.org/']]);
   expect((await tools.chromeCalls()).filter(call=>call.args)).toHaveLength(1);
-  expect(await service.agentAction({action:'status'})).toMatchObject({state:'running',chrome:{port:devtools,owned:true,headless:false},tabs:[{id:'t1',url:'https://example.org/',active:true}]});
+  const status=await service.agentAction({action:'status'});
+  expect(status).toMatchObject({state:'running',chrome:{owned:true,headless:false},tabs:[{id:'t1',url:'https://example.org/',active:true}]});
+  expect(status).not.toHaveProperty('chrome.port');
  });
  it('sends typed text on stdin only, never on the command line',async()=>{
   const {tools,service}=await setup();
@@ -107,7 +110,7 @@ describe('real Chrome through agent-browser (fake Chrome and fake agent-browser 
   await service.agentAction({action:'type',ref:'@e3',text:'--hello private words',submit:true,tab:'t1'});
   const calls=await tools.calls();
   expect(calls.every(call=>!call.argv.join(' ').includes('private words'))).toBe(true);
-  expect((await tools.batches()).slice(-2)).toEqual([[['tab','t1'],['get','url']],[['type','@e3','--','--hello private words'],['press','Enter']]]);
+  expect((await tools.batches()).slice(-3)).toEqual([[['tab','t1'],['get','url']],[['type','@e3','--','--hello private words'],['press','Enter']],[['tab','list']]]);
  });
  it('returns a snapshot with page header and refs, and the tool finds outbound sources in it',async()=>{
   const {service}=await setup();
@@ -148,6 +151,13 @@ describe('real Chrome through agent-browser (fake Chrome and fake agent-browser 
   expect(skillCall.argv).toEqual(['skills','get','core']);
   expect((await tool.execute('call',{action:'skills',full:true})).content[0]).toMatchObject({text:expect.stringContaining('Full reference')});
  });
+ it('redacts the loopback DevTools endpoint in CLI errors and public diagnostics',async()=>{
+  const {home,service}=await setup();
+  await service.agentAction({action:'goto',url:'https://example.com/'});
+  const debugPort=await port(home);
+  await expect(service.agentAction({action:'click',ref:98})).rejects.toMatchObject({code:'browser_command_failed',message:'Cannot connect to http://[Chrome DevTools]/json/version'});
+  expect((await service.engineStatus()).lastError).not.toContain(String(debugPort));
+ });
  it('kills a command that runs past its time limit',async()=>{
   const {service}=await setup({commandTimeoutMs:800});
   await service.agentAction({action:'goto',url:'https://example.com/'});
@@ -180,7 +190,7 @@ describe('real Chrome through agent-browser (fake Chrome and fake agent-browser 
   await first.service.agentAction({action:'goto',url:'https://example.com/'});
   const devtools=await port(first.home);
   const second=await setup({home:first.home,tools:first.tools});
-  expect(await second.service.agentAction({action:'status'})).toMatchObject({state:'running',chrome:{port:devtools,owned:false}});
+  expect(await second.service.agentAction({action:'status'})).toMatchObject({state:'running',chrome:{owned:false}});
   await second.service.agentAction({action:'reload'});
   expect((await first.tools.chromeCalls()).filter(call=>call.args)).toHaveLength(1);
   await second.service.close();
@@ -196,15 +206,19 @@ describe('real Chrome through agent-browser (fake Chrome and fake agent-browser 
   const {tools,home,service}=await setup({protectedRoots:[privateDir]});
   await service.agentAction({action:'goto',url:'https://example.com/'});
   const devtools=await port(home);
-  const status=await service.updateSettings({headless:true,port:45678});
-  expect(status.settings).toMatchObject({engine:'chrome',headless:true,port:45678});
+  const listener=createServer();
+  await new Promise<void>(resolve=>listener.listen(0,'127.0.0.1',resolve));
+  const nextPort=(listener.address() as {port:number}).port;
+  await new Promise<void>(resolve=>listener.close(()=>resolve()));
+  const status=await service.updateSettings({headless:true,port:nextPort});
+  expect(status.settings).toMatchObject({engine:'chrome',headless:true,port:nextPort});
   expect(await answers(devtools)).toBe(false);
   await service.agentAction({action:'reload'});
   const launches=(await tools.chromeCalls()).filter(call=>call.args);
   expect(launches).toHaveLength(2);
   expect(launches[1]!.args).toContain('--headless=new');
-  expect(launches[1]!.args).toContain('--remote-debugging-port=45678');
-  expect(JSON.parse(await readFile(join(home,'browser','settings.json'),'utf8'))).toEqual({engine:'chrome',headless:true,port:45678});
+  expect(launches[1]!.args).toContain('--remote-debugging-port='+nextPort);
+  expect(JSON.parse(await readFile(join(home,'browser','settings.json'),'utf8'))).toEqual({engine:'chrome',headless:true,port:nextPort});
   await expect(service.updateSettings({profileDir:ownerChrome})).rejects.toMatchObject({code:'invalid_input'});
   await expect(service.updateSettings({profileDir:join(ownerChrome,'Default')})).rejects.toMatchObject({code:'invalid_input'});
   await expect(service.updateSettings({profileDir:join(privateDir,'chrome')})).rejects.toMatchObject({code:'invalid_input'});

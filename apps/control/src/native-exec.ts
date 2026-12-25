@@ -1,3 +1,4 @@
+import {ReportedReply,externalToolReply,ModelReply,ReplyPurpose,sumModelReplies,sumExternalReplies,redactReplyAccounts} from '@agent-os/contracts/native-reply';
 import {randomUUID} from 'node:crypto';
 import type {FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
@@ -149,6 +150,8 @@ export class NativeExecService {
   const tree=new Set<string>();
   let root='',turns=0,tokens=0,totalTurns=0,totalTokens=0,stop:Stop|null=null;
   const early:NativeEvent[]=[];
+  const attributed:Parameters<typeof sumModelReplies>[0] extends Iterable<infer T>?T[]:never=[];
+  const elsewhere:Parameters<typeof sumExternalReplies>[0] extends Iterable<infer T>?T[]:never=[];
   const halt=(next:Stop)=>{if(stop||!root)return;stop=next;void agent.cancel(root).catch(error=>this.deps.onError?.(error));};
   const see=(event:NativeEvent)=>{
    if(!root){early.push(event);return;}
@@ -156,8 +159,13 @@ export class NativeExecService {
    if(!tree.has(event.runId))return;
    const p=event.payload as Record<string,unknown>,mine=event.runId===root;
    try{
+    if(event.type==='message.final'||event.type==='tool.result'||event.type==='run.advice')elsewhere.push({type:event.type,payload:caller.kind==='owner'?p:redactReplyAccounts(p)});
     switch(event.type){
-     case 'message.interim':case 'message.final':if(mine&&str(p.text).trim())emit({type:'text',runId:root,text:guard(str(p.text)),final:event.type==='message.final'});break;
+     case 'message.interim':case 'message.final':{
+      const report=ReportedReply.safeParse((caller.kind==='owner'?p:redactReplyAccounts(p)).reportedReply).data;
+      if(mine&&str(p.text).trim())emit({type:'text',runId:root,text:guard(str(p.text)),final:event.type==='message.final',...report?{reportedReply:report}:{}});
+      break;
+     }
      case 'tool.start':{
       if(mine&&request.maxTurns&&turns>=request.maxTurns){halt({status:'max_turns',text:'',error:'최대 턴 수('+request.maxTurns+')에 도달해 멈췄습니다.'});break;}
       const name=str(p.name),brief=toolBrief(name,p.input,{max:160});
@@ -165,14 +173,27 @@ export class NativeExecService {
       break;
      }
      case 'tool.result':{
-      const name=str(p.name),failed=p.isError===true;
-      emit({type:'tool.end',runId:event.runId,toolCallId:str(p.toolCallId),name,ok:!failed,summary:guard(toolOutcome(name,p.summary,failed,p.exitCode,200)),durationMs:typeof p.durationMs==='number'?p.durationMs:null});
+      const name=str(p.name),failed=p.isError===true||p.externalFailed===true;
+      const external=externalToolReply(caller.kind==='owner'?p:redactReplyAccounts(p));
+      emit({type:'tool.end',runId:event.runId,toolCallId:str(p.toolCallId),name,ok:!failed,summary:guard(toolOutcome(name,p.summary,failed,p.exitCode,200)),...external?{external}:{},durationMs:typeof p.durationMs==='number'?p.durationMs:null});
+      break;
+     }
+     case 'run.advice':{
+      const text=str(p.advice)||str(p.text),reply=ModelReply.safeParse((caller.kind==='owner'?p:redactReplyAccounts(p)).reply).data;
+      if(text)emit({type:'advice',runId:event.runId,source:p.source==='neon'?'neon':'advisor',text:guard(text),...reply?{reply}:{}});
+      break;
+     }
+     case 'run.aux_reply':{
+      const reply=ModelReply.safeParse(caller.kind==='owner'?p.reply:redactReplyAccounts(p).reply),purpose=ReplyPurpose.safeParse(p.purpose);
+      if(reply.success&&purpose.success){attributed.push({reply:reply.data,purpose:purpose.data});emit({type:'aux_reply',runId:event.runId,purpose:purpose.data,reply:reply.data});}
       break;
      }
      case 'run.usage':{
-      if(!mine)break;
+      const {data:reply}=ModelReply.safeParse(caller.kind==='owner'?p.reply:redactReplyAccounts(p).reply);
+      if(reply)attributed.push({reply});
+      if(!mine){if(reply)emit({type:'turn',runId:event.runId,turns:num(p.turns),tokens:num(p.totalTokens),reply});break;}
       const now=num(p.turns);
-      if(now>turns){turns=now;tokens=Math.max(tokens,num(p.totalTokens));emit({type:'turn',runId:root,turns,tokens});}
+      if(now>turns){turns=now;tokens=Math.max(tokens,num(p.totalTokens));emit({type:'turn',runId:root,turns,tokens,...reply?{reply}:{},...typeof p.changeReason==='string'?{changeReason:p.changeReason}:{}});}
       if(request.maxTurns&&turns>request.maxTurns)halt({status:'max_turns',text:'',error:'최대 턴 수('+request.maxTurns+')를 넘어 멈췄습니다.'});
       break;
      }
@@ -234,7 +255,8 @@ export class NativeExecService {
    for(const key of keys)agent.execEfforts.delete(key);
    if(restore)await agent.setSessionPermissionMode(session.id,{mode:restore}).catch(failure=>this.deps.onError?.(failure));
   }
-  const result:ExecResult={ok:status==='succeeded',status,exitCode:exitCodeOf(status),sessionId:session.id,runId,text,...output!==undefined?{output}:{},...errors&&status!=='succeeded'?{errors}:{},turns:totalTurns,tokens:totalTokens,error};
+  const replies=sumModelReplies(attributed),externalReplies=sumExternalReplies(elsewhere);
+  const result:ExecResult={ok:status==='succeeded',status,exitCode:exitCodeOf(status),sessionId:session.id,runId,text,...output!==undefined?{output}:{},...errors&&status!=='succeeded'?{errors}:{},turns:totalTurns,tokens:totalTokens,error,...replies.length?{replies}:{},...externalReplies.length?{externalReplies}:{}};
   emit({type:'result',...result});
   return result;
  }

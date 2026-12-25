@@ -1,9 +1,11 @@
+import {channelDeadline} from './channel-deadline.ts';
+import {withoutAccountEmail} from '@agent-os/contracts/native-reply';
 import {setTimeout as delay} from 'node:timers/promises';
 import {NativeTodoList,type NativeEvent,type NativeRole,type NativeRunState,type NativeTodo} from '@agent-os/contracts/native-agent';
 import {compactionEntry,compactionFailureNotice,compactionLiveLine} from '@agent-os/contracts/native-compaction';
 import {clipFenced,discordTables} from './discord-tables.ts';
 import {subAgentName,taskTitle} from './native-title.ts';
-import {applyRunStatus,newRunStatus,runStatusLine,runSummaryLine,type RunStatus,type RunStatusContext} from '@agent-os/contracts/native-run-status';
+import {applyRunStatus,newRunStatus,runStatusLine,runSummaryLine,modelBreakdown,type RunStatus,type RunStatusContext} from '@agent-os/contracts/native-run-status';
 import {clipText,handoffNotice,shortDuration,thinkingHidden,thinkingTail,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
 
 /**
@@ -370,8 +372,9 @@ export function threadName(state:NativeRunState,title:string){
 export interface LiveOptions {now?:number;childTitle?:(runId:string)=>string|undefined;/** Quota and turn limit for the status line under the view (native-run-status.ts); without them that line shows what the events tell. */context?:RunStatusContext}
 /** The status line of a run (model · effort · turns · quota) as a subtext line, or ''. */
 export function statusSubtext(fold:RunFold,context:RunStatusContext={},now=Date.now()){
- const line=runStatusLine(fold.status,{...context,now});
- return line?'-# '+plain(clip(line,200)):'';
+ const line=withoutAccountEmail(runStatusLine(fold.status,{...context,now}));
+ const summary=fold.terminal?modelBreakdown(fold.status):'';
+ return (line||summary)?'-# '+plain(clip(line+(summary||(!fold.failover&&fold.status.change?' · '+fold.status.change:'')),200)):'';
 }
 /** Steps the activity log shows at most; older ones are counted in one line. */
 export const activitySteps=6;
@@ -469,7 +472,7 @@ export function liveState(fold:RunFold,now:number,waiting=0){
  */
 export function renderLive(fold:RunFold,children:readonly ChildLink[]=[],options:LiveOptions={}){
  const now=options.now??Date.now();
- const head=[fold.notice,fold.compaction&&'-# '+plain(fold.compaction),fold.failover&&'-# '+plain(fold.failover),fitLines(renderTodos(fold.todos,fold.state),liveBudget.todos,left=>'… '+left+'개 더',1,line=>line.startsWith(todoIcons.completed))].filter(Boolean).join('\n\n');
+ const head=[fold.notice,fold.compaction&&'-# '+plain(fold.compaction),fold.failover&&'-# '+plain(withoutAccountEmail(fold.failover)),fitLines(renderTodos(fold.todos,fold.state),liveBudget.todos,left=>'… '+left+'개 더',1,line=>line.startsWith(todoIcons.completed))].filter(Boolean).join('\n\n');
  const kids=fitLines(activeChildren(children).map(childLine).join('\n'),liveBudget.children,left=>activityIcons.thread+' … 하위 에이전트 '+left+'개 더');
  const foot=['-# '+liveState(fold,now,activeChildren(children).length),statusSubtext(fold,options.context,now)].filter(Boolean).join('\n');
  const room=liveLimit-[head,kids,foot].filter(Boolean).reduce((sum,part)=>sum+part.length+2,0);
@@ -481,15 +484,15 @@ export function renderLive(fold:RunFold,children:readonly ChildLink[]=[],options
 
 /** The header of a finished agent's message: its todo list and children, before the answer itself. */
 export function renderHead(fold:RunFold,children:readonly ChildLink[]=[]){
- return [fold.terminal&&activeChildren(children).length?'⚡ 분리 실행 중 · 하위 '+activeChildren(children).length+'개':'',fold.terminal&&fold.jobs.size?fold.asyncLine:'',fold.notice,fold.compaction&&'-# '+plain(fold.compaction),fold.failover&&'-# '+plain(fold.failover),renderTodos(fold.todos,fold.state),activeChildren(children).map(childLine).join('\n')].filter(Boolean).join('\n\n');
+ return [fold.terminal&&activeChildren(children).length?'⚡ 분리 실행 중 · 하위 '+activeChildren(children).length+'개':'',fold.terminal&&fold.jobs.size?fold.asyncLine:'',fold.notice,fold.compaction&&'-# '+plain(fold.compaction),fold.failover&&'-# '+plain(withoutAccountEmail(fold.failover)),renderTodos(fold.todos,fold.state),activeChildren(children).map(childLine).join('\n')].filter(Boolean).join('\n\n');
 }
 
 export const suppressNotifications=4096;
 
 export interface DiscordPoster {
  /** Posts a message and returns its id. */
- send(channelId:string,body:Record<string,unknown>):Promise<string>;
- edit(channelId:string,messageId:string,body:Record<string,unknown>):Promise<void>;
+ send(channelId:string,body:Record<string,unknown>,signal?:AbortSignal):Promise<string>;
+ edit(channelId:string,messageId:string,body:Record<string,unknown>,signal?:AbortSignal):Promise<void>;
 }
 
 /**
@@ -497,24 +500,37 @@ export interface DiscordPoster {
  * Runs in the same channel share a lane.
  */
 export class Lane {
- #tail:Promise<unknown>=Promise.resolve();
+ #normal:(()=>Promise<void>)[]=[];
+ #final:(()=>Promise<void>)[]=[];
+ #pending=new Set<Promise<unknown>>();
+ #running=false;
  #last=0;
- #pending=0;
- constructor(readonly gapMs:number,readonly signal:AbortSignal,readonly onIdle?:()=>void){}
- run<T>(task:()=>Promise<T>):Promise<T>{
-  this.#pending++;
-  const next=this.#tail.then(async()=>{
-   const wait=this.#last+this.gapMs-Date.now();
-   if(wait>0)await delay(wait,undefined,{signal:this.signal});
-   this.signal.throwIfAborted();
-   try{return await task();}finally{this.#last=Date.now();}
+ constructor(readonly gapMs:number,readonly signal:AbortSignal,readonly onIdle?:()=>void,readonly deadlineMs=17_000){}
+ run<T>(task:(signal:AbortSignal)=>Promise<T>,priority:'normal'|'final'='normal'):Promise<T>{
+  const next=new Promise<T>((resolve,reject)=>{
+   (priority==='final'?this.#final:this.#normal).push(async()=>{
+    try{resolve(await channelDeadline(this.deadlineMs,this.signal,task));}catch(error){reject(error);}
+   });
   });
-  this.#tail=next.catch(()=>{}).finally(()=>{if(--this.#pending===0)this.onIdle?.();});
+  this.#pending.add(next);
+  const settled=()=>{this.#pending.delete(next);};
+  void next.then(settled,settled);
+  if(!this.#running){this.#running=true;void this.#drain();}
   return next;
  }
- get busy(){return this.#pending>0;}
- /** Settles when everything queued so far has been sent. */
- idle(){return this.#tail.then(()=>undefined);}
+ async #drain(){
+  while(this.#final.length||this.#normal.length){
+   const wait=this.#last+this.gapMs-Date.now();
+   if(wait>0&&!this.signal.aborted)await delay(wait,undefined,{signal:this.signal}).catch(()=>undefined);
+   const task=this.#final.shift()??this.#normal.shift()!;
+   await task();this.#last=Date.now();
+  }
+  this.#running=false;
+  this.onIdle?.();
+ }
+ get busy(){return this.#pending.size>0;}
+ /** Settles when everything queued so far has been sent or dropped. */
+ async idle(){await Promise.allSettled([...this.#pending]);}
 }
 
 /** A message whose content follows the newest view: intermediate views are skipped when Discord is slower than the run. */
@@ -524,20 +540,21 @@ export class LiveMessage {
  #shown='';
  #desired='';
  #scheduled=false;
- constructor(readonly poster:DiscordPoster,readonly lane:Lane,readonly channelId:string,readonly options:{redact:(value:string)=>string;report:(message:string)=>void}){}
+ constructor(readonly poster:DiscordPoster,readonly lane:Lane,readonly channelId:string,readonly options:{redact:(value:string)=>string;report:(message:string)=>void;posted?:(id:string)=>void}){}
  set(content:string){
   const value=discordTables(this.options.redact(content)).trim()||'…';
   this.#desired=clipFenced(value,2000);
   // Compared when the request goes out, not here: an older view may still be on its way.
   if(this.#scheduled)return;
   this.#scheduled=true;
-  void this.lane.run(async()=>{
+  void this.lane.run(async signal=>{
    this.#scheduled=false;
    const content=this.#desired;
    if(content===this.#shown||this.failed)return;
    if(this.id===null){
-    this.id=await this.poster.send(this.channelId,{content,allowed_mentions:{parse:[]},flags:suppressNotifications});
-   }else await this.poster.edit(this.channelId,this.id,{content,allowed_mentions:{parse:[]}});
+    this.id=await this.poster.send(this.channelId,{content,allowed_mentions:{parse:[]},flags:suppressNotifications},signal);
+    this.options.posted?.(this.id);
+   }else await this.poster.edit(this.channelId,this.id,{content,allowed_mentions:{parse:[]}},signal);
    this.#shown=content;
   }).catch(error=>{
    this.#scheduled=false;

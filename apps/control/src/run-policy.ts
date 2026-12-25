@@ -68,7 +68,7 @@ export const builtinToolRisk:Readonly<Record<string,PluginRisk>>={
  exec:'exec',terminal:'exec',
  browser:'network',mcp_resources:'network',
  // Sends the main agent's words to the owner's Gemini account; offered only while the conversation's Neon switch is on (neon-plans.ts).
- neon_plan:'network',
+ neon_plan:'network',a2a_send:'network',
  agentos_settings:'admin',agentos_upgrade:'admin',remote_agent:'admin',remote_vm:'admin',automation_save:'admin',
  // OpenClaw parity (native-tools-openclaw/, off until the owner turns them on). Who may use the owner-data ones: ownerTools below.
  apply_patch:'write',view_image:'read',code_execution:'exec',progress_card:'read',theme:'write-own',secrets:'write-own',
@@ -131,6 +131,7 @@ export function allowTool(policy:RolePolicy,role:RunRole,tool:string,ctx:ToolCon
   return deny('"'+tool+'" 도구는 분류되지 않아 '+who+'에서는 쓸 수 없습니다.');
  }
  const call=(ctx.phase??'call')==='call';
+ if(tool==='a2a_send'&&role!=='owner')return deny('외부 A2A 송신은 소유자만 사용할 수 있습니다.');
  if(ownerTools.has(tool)&&role!=='owner'&&role!=='manager')return deny('"'+tool+'" 도구는 소유자의 대화·채널·비밀값을 다뤄 '+who+'에서 쓸 수 없습니다.');
  if(paidTools.has(tool)&&role!=='owner'&&role!=='manager'&&role!=='system')return deny('"'+tool+'" 도구는 비용이 드는 공급자 호출이라 '+who+'에서 쓸 수 없습니다.');
  // A task graph starts sub-agents after its run ended (native-task-graph.ts): the owner's and managers' runs alone.

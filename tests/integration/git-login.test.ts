@@ -84,7 +84,7 @@ describe('Git 소스 로그인 with fake hosts',()=>{
    if(file===SSH_KEYSCAN)return {code:0,stdout:'host ssh-ed25519 '+offered+'\n',stderr:''};
    if(file===SSH_BINARY){
     // As OpenSSH with StrictHostKeyChecking: the pinned file has to hold the key the host offers, whatever the account says.
-    const pinned=await readFile(args.find(arg=>arg.startsWith('UserKnownHostsFile='))!.slice('UserKnownHostsFile='.length),'utf8').catch(()=>'');
+    const pinned=await readFile(args.find(arg=>arg.startsWith('UserKnownHostsFile='))!.slice('UserKnownHostsFile='.length).replace(/^"|"$/g,''),'utf8').catch(()=>'');
     if(!pinned.includes(offered))return {code:255,stdout:'',stderr:'No ED25519 host key is known for agentos-git-x and you have requested strict checking.\nHost key verification failed.\n'};
    }
    if(file===SSH_BINARY)return sshKnows()?{code:1,stdout:'',stderr:"Hi fake-owner! You've successfully authenticated, but GitHub does not provide shell access."}:{code:255,stdout:'',stderr:'git@host: Permission denied (publickey).'};

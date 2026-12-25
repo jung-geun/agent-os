@@ -85,6 +85,16 @@ export async function cloudRequest(url:string,init:RequestInit,options:CloudHttp
   return {status:response.status,headers:response.headers,text:Buffer.concat(chunks).toString('utf8')};
  }finally{clearTimeout(timer);}
 }
+/**
+ * The JSON of a cloud API's answer. An answer that is not JSON did not come from the API but from something in front of it (a proxy, a
+ * firewall, a login page): say that, with the host and the status, not that a format could not be read.
+ */
+export function responseJson(response:Pick<CloudResponse,'status'|'headers'|'text'>,url:string,what:string,secrets:readonly string[]=[]):unknown{
+ try{return response.text?JSON.parse(response.text):{};}catch{/* not the API */}
+ const host=new URL(url).host,said=cleanCloudText(response.text.replace(/<(script|style)[\s\S]*?<\/\1>/gi,' ').replace(/<[^>]*>/g,' '),secrets,160),answer=' ('+host+', HTTP '+response.status+(said?': '+said:'')+')';
+ if(response.status===401||response.status===403||response.status===407)throw new AppError('remote_vm_blocked',what+' API 앞의 프록시나 방화벽이 이 컴퓨터의 요청을 막았습니다'+answer+'. 비밀번호 문제가 아닙니다. 클라우드 관리자에게 이 주소의 접근 허용을 요청하거나, 접근이 허용된 네트워크(VPN)에서 다시 시도하세요',502);
+ throw new AppError('remote_vm_bad_response',what+' 주소가 API 대신 다른 내용을 돌려줬습니다'+answer+'. 주소와 앞단 프록시를 확인하세요',502);
+}
 export function parseJson(text:string):unknown{try{return text?JSON.parse(text):{};}catch{throw new AppError('remote_vm_bad_response','클라우드 API 응답 형식을 해석하지 못했습니다',502);}}
 
 /**

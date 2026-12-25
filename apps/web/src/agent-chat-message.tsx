@@ -1,3 +1,4 @@
+import {ExternalReplyCard,ReplyStretchLine,ReplySummary} from './agent-chat-replies.tsx';
 import {Fragment,useId,useMemo,useState,type FormEvent,type ReactNode} from 'react';
 import {nativeTerminalStates,type NativeAttachment,type NativeQuestion,type NativeTodo,type NativeRole,type NativeRun} from '@agent-os/contracts/native-agent';
 import {Pictures} from './agent-chat-attachments.tsx';
@@ -344,9 +345,11 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
  for(const [stepId,ask] of childCards)bottomCards.push(cardOf(stepId,ask));
  const finalIndex=run.state==='succeeded'&&run.finalText?.trim()?items.findLastIndex(item=>item.kind==='say'&&item.step.text===run.finalText):-1;
  // Never hide a question or an owner intervention; they may still need attention.
- const fold=finalIndex>0&&!items.slice(0,finalIndex).some(item=>item.kind==='ask'||item.kind==='steer')&&!confirmCards.some(([,ask])=>ask.state==='waiting');
+ const fold=finalIndex>0&&!items.slice(0,finalIndex).some(item=>item.kind==='reply'||item.kind==='external'||item.kind==='notice'&&item.step.external)&&!items.slice(0,finalIndex).some(item=>item.kind==='ask'||item.kind==='steer')&&!confirmCards.some(([,ask])=>ask.state==='waiting');
  const renderItem=(item:typeof items[number],index:number)=>item.kind==='say'
     ?<div key={item.step.id} className="chat-say" data-final={index===finalIndex||index===items.length-1&&terminal||undefined}><Markdown text={item.step.text}/></div>
+    :item.kind==='reply'?<ReplyStretchLine key={item.step.id} step={item.step}/>
+    :item.kind==='external'?<ExternalReplyCard key={item.step.id} step={item.step}/>
     :item.kind==='steer'
      ?<div key={item.step.id} className="chat-steer">
       {/* What the owner typed while the run worked: shown as their input, as it was entered. */}
@@ -356,7 +359,7 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
      :item.kind==='compaction'
      ?<CompactionNotice key={item.step.id} step={item.step}/>
      :item.kind==='notice'
-     ?item.step.fold&&item.step.detail
+     ?item.step.external?<ExternalReplyCard key={item.step.id} step={item.step.external}/>:item.step.fold&&item.step.detail
       // The advisor's note (native-goals.ts): one folded line, the whole note on a click.
       ?<details key={item.step.id} className="chat-failover chat-notice-fold"><summary>{item.step.text}<time dateTime={item.step.at}>{formatTime(item.step.at)}</time></summary><p>{item.step.detail}</p></details>
       :<p key={item.step.id} className="chat-failover" role="status" title={item.step.detail}>{item.step.text}<time dateTime={item.step.at}>{formatTime(item.step.at)}</time></p>
@@ -387,9 +390,15 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
        The card of a call listed above sits at that tool row; the rest (a worker's, or one whose call is not listed) stay here. */}
    {bottomCards.filter(card=>card.verdict===null).map(card=>card.node)}
    <SettledCards verdicts={bottomCards.flatMap(card=>card.verdict?[card.verdict]:[])} ended={terminal}>{bottomCards.filter(card=>card.verdict!==null).map(card=>card.node)}</SettledCards>
+   {terminal&&<ReplySummary entries={view.replies??[]} external={view.externalReplies??[]}/>}
    {view.streaming&&<div className="chat-say chat-streaming" aria-live="polite"><Markdown text={view.streaming}/></div>}
    {run.role==='main'&&run.state==='succeeded'&&<SpokenAnswer runId={run.id} sessionId={run.sessionId} newest finishedAt={run.finishedAt}/>}
    {todos&&<TodoCard todos={todos} live={!terminal} stopped={runStopped(run.state)} inline/>}
+   {view.children.map(child=>{
+    const live=isLiveState(child.run.state),reply=live?child.timeline.findLast(step=>step.kind==='reply')?.turns.at(-1):child.finalReply;
+    const started=Date.parse(child.run.startedAt??child.run.createdAt),finished=Date.parse(child.run.finishedAt??'');
+    return <ExternalReplyCard key={'result-'+child.run.id} step={{kind:'external',id:child.run.id,source:child.attempt?.engine?'cli':'worker',state:live?'running':child.run.state==='succeeded'?'done':'failed',sourceName:titleOf(child).slice(0,50),body:live?undefined:child.run.finalText??child.run.errorMessage??undefined,reply,reported:child.reportedReply,durationMs:Number.isFinite(finished)?Math.max(0,finished-started):undefined}}/>;
+   })}
    {finishedChildren.length>0&&onOpenTasks&&<button type="button" className="chat-children-chip" data-failed={failedChildren>0||undefined} onClick={onOpenTasks} title="끝난 하위 에이전트와 백그라운드 작업은 오른쪽 태스크 패널에서 봅니다">
     <svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="5" width="10" height="7.5" rx="2"/><path d="M8 2.5V5M6 8.5h.01M10 8.5h.01"/></svg>
     하위 에이전트 {finishedChildren.length}개 끝남{failedChildren>0&&<b> · 실패 {failedChildren}</b>} ›

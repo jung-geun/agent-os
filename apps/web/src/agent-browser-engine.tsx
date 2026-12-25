@@ -2,9 +2,9 @@ import {useEffect,useState,type FormEvent} from 'react';
 import {api} from './api.ts';
 
 interface EngineStatus{
- settings:{engine:'chrome'|'sandbox';headless:boolean;profileDir:string|null;port:number|null};
+ settings:{engine:'chrome'|'sandbox';headless:boolean;profileDir:string|null};
  defaults:{profileDir:string};
- chrome:{path:string|null;running:boolean;owned:boolean;port:number|null;headless:boolean|null};
+ chrome:{path:string|null;running:boolean;owned:boolean;headless:boolean|null};
  agentBrowser:{path:string|null;version:string|null};
  lastError:string|null;
 }
@@ -29,7 +29,7 @@ export function AgentBrowserEngineSettings(){
   {status&&<form onSubmit={submit} className="settings-form" key={JSON.stringify(status.settings)}>
    <p className="muted">기본값은 이 Mac의 Google Chrome을 전용 프로필로 열고(127.0.0.1 DevTools 포트) Vercel agent-browser로 조작합니다. 창이 보이므로 직접 로그인할 수 있습니다. 개인 기본 Chrome 프로필은 쓰지 않습니다. Chrome이나 agent-browser가 없으면 아래 격리 Chromium으로 대신 실행합니다.</p>
    <dl className="facts">
-    <dt>Chrome</dt><dd>{chrome?.path?(chrome.running?'실행 중 · 포트 '+chrome.port+(chrome.owned?'':' (이전 실행에서 남은 창)')+(chrome.headless?' · 창 없음':' · 창 표시'):'설치됨 · 필요할 때 시작'):'찾지 못함'}</dd>
+    <dt>Chrome</dt><dd>{chrome?.path?(chrome.running?'실행 중'+(chrome.owned?'':' (이전 실행에서 남은 창)')+(chrome.headless?' · 창 없음':' · 창 표시'):'설치됨 · 필요할 때 시작'):'찾지 못함'}</dd>
     <dt>agent-browser</dt><dd>{tool?.path?tool.version??'설치됨':'찾지 못함'}</dd>
     {status.lastError&&<><dt>최근 오류</dt><dd>{status.lastError}</dd></>}
    </dl>

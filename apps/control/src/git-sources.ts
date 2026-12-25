@@ -11,7 +11,7 @@ import {GitHostKeyPin,isGitLoginKind,type GitHostKeyCheck,type GitLoginKind,type
 import {SSH_BINARY,SSH_KEYGEN,SSH_KEYSCAN} from '../../host-bridge/src/ssh.ts';
 import {gitHttp,replyFields,type GitHttp} from './git-sources-http.ts';
 import {GitLoginService} from './git-sources-login.ts';
-import {GitRelay,hostKeyReason,refusedHostKey,relayEnvironment,type RelayAuditEntry,type RelayCredential,type RelayEvent,type RelayGrantMeta,type RelaySource} from './git-relay.ts';
+import {GitRelay,hostKeyReason,refusedHostKey,sshKnownHostsOption,relayEnvironment,type RelayAuditEntry,type RelayCredential,type RelayEvent,type RelayGrantMeta,type RelaySource} from './git-relay.ts';
 import {isSecretRef,resolveSecret,secretRefKind} from './secret-ref.ts';
 
 /*
@@ -458,7 +458,7 @@ export class GitSourceService{
    }else if(!input.repo){
     via='ssh';
     const ssh=entry.ssh!;
-    const out=await this.run(this.options.sshBinary??SSH_BINARY,['-F','/dev/null','-T','-a','-x',...['BatchMode=yes','IdentitiesOnly=yes','IdentityAgent=none','StrictHostKeyChecking=yes','UserKnownHostsFile='+credential.knownHosts,'GlobalKnownHostsFile=/dev/null','HostKeyAlias='+credential.hostKeyAlias,'ConnectTimeout=10','LogLevel=ERROR'].flatMap(o=>['-o',o]),'-i',credential.keyFile,'-p',String(ssh.port),'-l',ssh.user,'--',ssh.hostname],{timeoutMs:20_000});
+    const out=await this.run(this.options.sshBinary??SSH_BINARY,['-F','/dev/null','-T','-a','-x',...['BatchMode=yes','IdentitiesOnly=yes','IdentityAgent=none','StrictHostKeyChecking=yes',sshKnownHostsOption(credential.knownHosts),'GlobalKnownHostsFile=/dev/null','HostKeyAlias='+credential.hostKeyAlias,'ConnectTimeout=10','LogLevel=ERROR'].flatMap(o=>['-o',o]),'-i',credential.keyFile,'-p',String(ssh.port),'-l',ssh.user,'--',ssh.hostname],{timeoutMs:20_000});
     const said=(out.stdout+'\n'+out.stderr).trim();
     const ok=out.code===0||/successfully authenticated|welcome to gitlab|logged in as/i.test(said);
     login=/(?:Hi|Welcome to GitLab,) @?([A-Za-z0-9._-]+)/i.exec(said)?.[1]??null;

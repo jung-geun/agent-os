@@ -130,7 +130,7 @@ function Card({sessionId,card}:{sessionId:string;card:NeonPlanCard}){
  const again=()=>act(()=>requestNeonPlan(sessionId,card.goal));
  const save=(plan:NeonPlan)=>act(()=>api(path(sessionId)+'/plan',{...at,plan},'PUT'),()=>setEditing(false));
  const plan=card.state==='ready'?card.plan:null;
- const meta=[card.durationMs===null?'':seconds(card.durationMs),card.state==='ready'||card.state==='draft'?card.tokens===null?'토큰 수 알 수 없음':'토큰 '+card.tokens.toLocaleString('ko-KR'):'',card.revision?'수정됨':''].filter(Boolean).join(' · ');
+ const meta=[card.state!=='planning'&&(card.reply?.name??'모델 정보 없음'),card.reply?.effort,card.durationMs===null?'':seconds(card.durationMs),card.state==='ready'||card.state==='draft'?card.tokens===null?'토큰 수 알 수 없음':'토큰 '+card.tokens.toLocaleString('ko-KR'):'',card.revision?'수정됨':''].filter(Boolean).join(' · ');
  return <section className="neon-card" aria-label="Neon 계획" data-state={card.state} aria-busy={busy||undefined}>
   <header>
    <strong>{plan?'Neon의 계획 · '+plan.nodes.length+'개 작업':card.state==='planning'?'Neon이 계획을 만드는 중…':card.state==='draft'?'Neon의 초안':'Neon 계획을 받지 못했습니다'}</strong>

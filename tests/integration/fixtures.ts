@@ -65,7 +65,7 @@ export async function integrationFixture(options:{ownerConfigured?:boolean}={}):
   };
  } catch (error) {
   try {await db?.close();}
-  finally {if(directory)await rm(directory,{recursive:true,force:true});}
+  finally {if(directory)await rm(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});} // a background job outlives its service and may still write its record
   throw error;
  }
 }

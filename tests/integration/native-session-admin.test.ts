@@ -1,3 +1,4 @@
+import {exportTrajectory,redactExportAccounts} from '../../apps/control/src/native-export.ts';
 import {randomUUID} from 'node:crypto';
 import {access,mkdir,readdir,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -139,15 +140,27 @@ describe('session pin, archive, delete and share',()=>{
   await say(session.id,'키는 '+fakeKey+' 이고 Authorization: Bearer fake.token.value123456 입니다. think');
   const input=await service.transcript(session.id);
   // The journal also holds reasoning; it never reaches a shared copy.
-  const withThinking={...input,events:[...input.events,{...input.events[0]!,type:'message.thinking' as const,payload:{text:'secret reasoning text',final:true}}]};
+  const email='attribution-owner@example.invalid';
+  const reply={...input.events[0]!,type:'run.usage' as const,payload:{reply:{provider:'claude',model:'opus',name:'Opus',connectionLabel:'Claude Max ('+email+')',turn:1}}};
+  const remote={...input.events[0]!,type:'tool.result' as const,payload:{toolCallId:'reply-from-reviewer',name:'a2a_send',externalName:'reviewer',isError:false,durationMs:321,summary:'<img src=x onerror=alert(1)>',reportedReply:{model:'Remote ('+email+')',effort:'medium',tokens:{input:1,output:2}}}};
+  const withThinking={...input,events:[...input.events,reply,remote,{...input.events[0]!,type:'message.thinking' as const,payload:{text:'secret reasoning text',final:true}}]};
   for(const format of ['md','html'] as const){
    const shared=sharedExport(withThinking,format,['exactly-known-secret-value']);
    expect(shared.body).toContain('키는');
+   expect(shared.body).toContain('Claude Max ([계정 주소 숨김])');
+   expect(shared.body).not.toContain(email);
+   expect(shared.body).toContain('외부 A2A 에이전트 · reviewer · 완료 · Remote ([계정 주소 숨김])');
+   expect(shared.body).toContain('&lt;img src=x onerror=alert(1)&gt;');
+   expect(shared.body).not.toContain('<img src=x');
    expect(shared.body).not.toContain(fakeKey);
    expect(shared.body).not.toContain('fake.token.value123456');
    expect(shared.body).not.toContain('secret reasoning text');
    expect(shared.filename).toMatch(new RegExp('\\.'+format+'$'));
   }
+  expect(reply.payload.reply.connectionLabel).toContain(email);
+  const trajectory=exportTrajectory(redactExportAccounts(withThinking));
+  expect(trajectory).toContain('Remote ([계정 주소 숨김])');
+  expect(trajectory).not.toContain(email);
   expect((await service.sharedExport(session.id,'md')).body).not.toContain(fakeKey);
   expect(redactText('값 exactly-known-secret-value 그리고 /Users/someone/work',['exactly-known-secret-value'],'/Users/someone')).toBe('값 [가림] 그리고 ~/work');
  });

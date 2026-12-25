@@ -10,7 +10,8 @@ import {ModelConnectionService} from '../../apps/control/src/model-connections.t
 
 const authority={assertCurrent:async()=>{}};
 const owner='owner-1',session='session-1';
-interface Account {uuid:string;email:string;organization_type?:string;rate_limit_tier?:string;profileStatus?:number}
+const personalOrg='04d084f2-0000-4000-8000-000000000000',teamOrg='14d084f2-0000-4000-8000-000000000000';
+interface Account {uuid?:string;email:string;organizationId?:string|null;profileAccountId?:string;organization_type?:string;rate_limit_tier?:string;profileStatus?:number}
 let accounts:Account[]=[];
 const requests:{url:string;body?:Record<string,string>;authorization?:string;userAgent?:string}[]=[];
 // The Claude quota endpoint (GET /api/oauth/usage) and how the one-token reading answers ('timeout': no answer in time).
@@ -33,14 +34,14 @@ beforeEach(()=>{
    tokenStarted?.();await tokenWait;
    if(body?.code==='revoked'||body?.refresh_token==='revoked-refresh')return json({error:'invalid_grant',error_description:'secret-detail-from-anthropic'},400);
    const account=accounts[Math.min(issued,accounts.length-1)]!;issued++;
-   return json({access_token:`test-oauth-access-${issued}`,refresh_token:`test-oauth-refresh-${issued}`,expires_in:28800,scope:'user:profile user:inference',account:{uuid:account.uuid,email_address:account.email},organization:{uuid:'org-uuid',name:'Acme Team'}});
+   return json({access_token:`test-oauth-access-${issued}`,refresh_token:`test-oauth-refresh-${issued}`,expires_in:28800,scope:'user:profile user:inference',account:{uuid:account.uuid,email_address:account.email},organization:{uuid:account.organizationId===null?undefined:account.organizationId??personalOrg,name:'Acme Team'}});
   }
   if(url==='https://chatgpt.com/backend-api/wham/usage'){codexAccountHeader=new Headers(init?.headers).get('chatgpt-account-id');return json(codexUsage.body,codexUsage.status);}
   if(url.endsWith('/v1/messages')){if(messagesFail==='timeout')throw new DOMException('The operation was aborted due to timeout','TimeoutError');return new Response('{}',{status:200,headers:usageHeaders});}
   if(url.includes('/v1/models'))return new Response('{}',{status:modelsAnswer.status,headers:modelsAnswer.organization?{'anthropic-organization-id':modelsAnswer.organization}:{}});
   if(url.endsWith('/api/oauth/profile')){
    const account=accounts[Math.max(0,issued-1)]!;if(account.profileStatus)return json({},account.profileStatus);
-   return json({account:{uuid:account.uuid,email:account.email},organization:{organization_type:account.organization_type,rate_limit_tier:account.rate_limit_tier}});
+   return json({account:{uuid:account.profileAccountId??account.uuid,email:account.email},organization:{organization_type:account.organization_type,rate_limit_tier:account.rate_limit_tier}});
   }
   throw new Error('unexpected request '+url);
  }) as typeof fetch;
@@ -48,9 +49,9 @@ beforeEach(()=>{
 const roots:string[]=[],services:ModelConnectionService[]=[];
 afterEach(async()=>{globalThis.fetch=nativeFetch;for(const service of services.splice(0))await service.close();for(const root of roots.splice(0))await rm(root,{recursive:true,force:true});});
 async function service(){const root=await mkdtemp(join(tmpdir(),'agent-os-claude-login-'));roots.push(root);const models=new ModelConnectionService(join(root,'providers'));services.push(models);return {models,root};}
-async function login(models:ModelConnectionService,account:Account,code='the-code',who:[string,string]=[owner,session]){
+async function login(models:ModelConnectionService,account:Account,code='the-code',who:[string,string]=[owner,session],connectionId?:string){
  accounts.push(account);
- const started=await models.startClaudeLogin(who[0],who[1],authority);
+ const started=await models.startClaudeLogin(who[0],who[1],authority,connectionId?{connectionId}:undefined);
  return {started,result:await models.completeClaudeLogin(started.id,who[0],who[1],{code:`${code}#${new URL(started.url).searchParams.get('state')}`},authority)};
 }
 
@@ -129,6 +130,93 @@ describe('Claude browser sign-in',()=>{
   const items=(await models.connections()).items;
   expect(items).toHaveLength(1);expect(items[0]).toMatchObject({label:'Claude Max 20x · me@example.test'});
  },15_000);
+ it('keeps Personal and Team separate for one account, including quota, and reuses the matching org across restarts',async()=>{
+  const {models,root}=await service();
+  const account={uuid:'shared-account',email:'me@example.test'};
+  const personal={...account,organizationId:personalOrg,organization_type:'claude_pro'};
+  const team={...account,organizationId:teamOrg,organization_type:'claude_team'};
+  const {result:first}=await login(models,personal),{result:second}=await login(models,team);
+  expect(first.id).not.toBe(second.id);
+  expect(first.label).toBe('Claude Pro · me@example.test');
+  expect(second.label).toBe('Claude Team · me@example.test');
+  oauthUsage={status:200,body:{five_hour:{utilization:17}}};
+  expect((await models.usage(first.id,authority)).account?.usage?.fiveHour?.usedPercent).toBe(17);
+  oauthUsage={status:200,body:{five_hour:{utilization:63}}};
+  expect((await models.usage(second.id,authority)).account?.usage?.fiveHour?.usedPercent).toBe(63);
+  const quotaCalls=()=>requests.filter(item=>item.url.endsWith('/api/oauth/usage')).map(item=>item.authorization);
+  expect(quotaCalls()).toEqual([1,2].map(n=>`Bearer test-oauth-access-${n}`));
+
+  await models.close();
+  const restarted=new ModelConnectionService(join(root,'providers'));services.push(restarted);
+  expect((await login(restarted,team)).result.id).toBe(second.id);
+  expect((await login(restarted,personal,'reconnect',[owner,session],first.id)).result.id).toBe(first.id);
+  const items=(await restarted.connections()).items;
+  expect(items).toHaveLength(2);
+  expect(items.find(item=>item.id===first.id)?.account?.usage?.fiveHour?.usedPercent).toBe(17);
+  expect(items.find(item=>item.id===second.id)?.account?.usage?.fiveHour?.usedPercent).toBe(63);
+  await restarted.usage(first.id,authority);await restarted.usage(second.id,authority);
+  expect(quotaCalls().slice(-2)).toEqual([4,3].map(n=>`Bearer test-oauth-access-${n}`));
+ },30_000);
+ it('leaves the pinned OAuth connection unchanged on wrong org, wrong account or missing identity',async()=>{
+  const {models,root}=await service();
+  const personal={uuid:'acct',email:'same@example.test',organizationId:personalOrg,organization_type:'claude_pro'};
+  const {result:{id}}=await login(models,personal);
+  const path=join(root,'providers',id,'connection.json'),stored=await readFile(path,'utf8');
+  const reconnect=(account:Account)=>login(models,account,'reconnect',[owner,session],id);
+  for(const changes of [{organizationId:teamOrg},{uuid:'another-account'}]){
+   await expect(reconnect({...personal,...changes})).rejects.toMatchObject({code:'provider_claude_identity_mismatch',status:422,message:expect.stringMatching(/다른 Claude 계정이나 조직.*기존 연결은 바뀌지 않았습니다/)});
+  }
+  for(const changes of [{organizationId:null},{uuid:undefined},{profileAccountId:'different-profile-account'}]){
+   await expect(reconnect({...personal,...changes})).rejects.toMatchObject({code:'provider_claude_identity_required',message:expect.stringMatching(/확인할 수 없어.*새 연결로 추가/)});
+  }
+  expect(await readFile(path,'utf8')).toBe(stored);
+  expect((await models.connections()).items).toMatchObject([{id,status:'configured',methodId:'import-oauth'}]);
+ },15_000);
+ it('never deduplicates incomplete OAuth identity, or lets a pasted import assert it',async()=>{
+  const {models,root}=await service();
+  const account={uuid:'acct',email:'same@example.test',organizationId:personalOrg,organization_type:'claude_pro'};
+  const record={type:'oauth',provider:'anthropic',access:'fake-legacy-access',refresh:'fake-legacy-refresh',expires:Date.now()+28_800_000,accountId:account.uuid};
+  const input={format:'openclaw-auth-profiles',providerId:'anthropic',profileId:'anthropic:legacy',record};
+  const claimedIdentity={accountId:account.uuid,organizationId:personalOrg};
+  await expect(models.importCredential({...input,claudeOAuthIdentity:claimedIdentity},authority)).rejects.toMatchObject({code:'provider_import_invalid'});
+  await expect(models.importCredential({...input,record:{...record,organizationId:personalOrg}},authority)).rejects.toMatchObject({code:'provider_import_invalid'});
+  const legacy=await models.importCredential(input,authority);
+  // A successful inspection without an organization header does not verify the pair.
+  modelsAnswer={status:200};
+  expect((await models.inspect(legacy.id,authority)).account?.organizationId).toBeUndefined();
+  const {result:verified}=await login(models,account);
+  expect(verified.id).not.toBe(legacy.id);
+  const {result:unverified}=await login(models,{...account,organizationId:null});
+  expect(unverified.id).not.toBe(verified.id);
+  expect((await login(models,{...account,organizationId:null})).result.id).not.toBe(unverified.id);
+  const path=join(root,'providers',legacy.id,'connection.json'),before=await readFile(path,'utf8');
+  await expect(login(models,account,'reconnect',[owner,session],legacy.id)).rejects.toMatchObject({code:'provider_claude_identity_required',message:expect.stringMatching(/확인할 수 없어.*새 연결로 추가/)});
+  expect(await readFile(path,'utf8')).toBe(before);
+  expect((await models.connections()).items).toHaveLength(4);
+ },30_000);
+ it.each(['explicit reconnect','sign-in without a connection ID'])('upgrades an inspected legacy OAuth row in place via %s',async mode=>{
+  const {models,root}=await service();
+  const account={uuid:'old-account',email:'same@example.test',organizationId:personalOrg,organization_type:'claude_pro'};
+  const legacy=await models.importCredential({format:'openclaw-auth-profiles',providerId:'anthropic',profileId:'anthropic:legacy',record:{type:'oauth',provider:'anthropic',access:'fake-old-access',refresh:'fake-old-refresh',expires:Date.now()+28_800_000,accountId:account.uuid}},authority);
+  expect((await models.inspect(legacy.id,authority)).account?.organizationId).toBe(personalOrg);
+  oauthUsage={status:200,body:{five_hour:{utilization:31}}};
+  expect((await models.usage(legacy.id,authority)).account?.usage?.fiveHour?.usedPercent).toBe(31);
+  const path=join(root,'providers',legacy.id,'connection.json'),quotaPath=join(root,'providers',legacy.id,'usage.json');
+  const before=await readFile(path,'utf8'),quota=await readFile(quotaPath,'utf8');
+  expect(JSON.parse(before).claudeOAuthIdentity).toBeUndefined();
+  for(const changes of [{organizationId:teamOrg},{uuid:'other-account'}]){
+   await expect(login(models,{...account,...changes},'reconnect',[owner,session],legacy.id)).rejects.toMatchObject({code:'provider_claude_identity_mismatch',status:422,message:expect.stringMatching(/다른 Claude 계정이나 조직.*기존 연결은 바뀌지 않았습니다/)});
+  }
+  expect(await readFile(path,'utf8')).toBe(before);
+  expect(await readFile(quotaPath,'utf8')).toBe(quota);
+  const {result}=await login(models,account,'reconnect',[owner,session],mode==='explicit reconnect'?legacy.id:undefined);
+  expect(result.id).toBe(legacy.id);
+  expect(JSON.parse(await readFile(path,'utf8')).claudeOAuthIdentity).toEqual({accountId:account.uuid,organizationId:personalOrg});
+  expect(await readFile(quotaPath,'utf8')).toBe(quota);
+  const {items}=await models.connections();
+  expect(items).toHaveLength(1);
+  expect(items[0]).toMatchObject({id:legacy.id,account:{usage:{fiveHour:{usedPercent:31}}}});
+ },30_000);
  it('connects without a plan when Anthropic will not answer the profile lookup, and says so',async()=>{
   const {models}=await service();
   const {result}=await login(models,{uuid:'acct-x',email:'x@example.test',profileStatus:403});

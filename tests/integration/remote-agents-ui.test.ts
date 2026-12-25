@@ -1,3 +1,5 @@
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {mkdir} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {createServer,type ViteDevServer} from 'vite';
@@ -29,7 +31,7 @@ const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browse
 describe.skipIf(chrome===null)('remote agents window at narrow widths',()=>{
  let base='';
  beforeAll(async()=>{
-  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:'/tmp/agentos-remote-agents-ui-vite',server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},
+  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:join(tmpdir(),'agentos-remote-agents-ui-vite'),server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},
    plugins:[{name:'stub-agent-migration',enforce:'pre',async resolveId(source,importer){if(source!=='./agent-migration.tsx')return null;const real=await this.resolve(source,importer,{skipSelf:true});return real??'\0stub-agent-migration';},load(id){return id==='\0stub-agent-migration'?'export function AgentMigrationPanel(){return null;}':null;}}],
    optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});
   await server.listen();base=server.resolvedUrls!.local[0]!.replace(/\/$/,'');await mkdir(shots,{recursive:true});

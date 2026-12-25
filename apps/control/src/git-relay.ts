@@ -83,6 +83,8 @@ export function pushRefusal(source:Pick<RelaySource,'name'|'protectedBranches'>,
 
 /** ssh ends with this line both when the host offers another key than the pinned one and when the pinned key's file is gone. */
 export const refusedHostKey=(said:string)=>/host key verification failed/i.test(said);
+/** ssh reads this option as a list of files split at spaces: unquoted, a file under "Application Support" is never found and every pinned key is refused. */
+export const sshKnownHostsOption=(file:string)=>'UserKnownHostsFile="'+file.replace(/[\\"]/g,'\\$&').replace(/%/g,'%%')+'"';
 export const hostKeyReason='호스트가 내놓은 키가 고정한 호스트 키와 다르거나, 고정한 키가 이 컴퓨터에 없습니다';
 /** Arguments git gives GIT_SSH_COMMAND: options, then [user@]host, then the remote command. */
 export function parseSshArgs(args:readonly string[]):{host:string;port:number|null;user:string|null;command:string}|null{
@@ -276,7 +278,7 @@ export class GitRelay{
   try{credential=await source.credential();}catch(error){this.note(grant,source,path,operation,'failed','키를 읽지 못함: '+(error instanceof Error?error.message:'?').slice(0,120));return socket.destroy();}
   if(credential.kind!=='ssh')return socket.destroy();
   const child=spawn(this.deps.sshBinary??SSH_BINARY,['-F','/dev/null','-T','-a','-x',
-   ...['BatchMode=yes','IdentitiesOnly=yes','IdentityAgent=none','StrictHostKeyChecking=yes','UserKnownHostsFile='+credential.knownHosts,'GlobalKnownHostsFile=/dev/null','HostKeyAlias='+credential.hostKeyAlias,
+   ...['BatchMode=yes','IdentitiesOnly=yes','IdentityAgent=none','StrictHostKeyChecking=yes',sshKnownHostsOption(credential.knownHosts),'GlobalKnownHostsFile=/dev/null','HostKeyAlias='+credential.hostKeyAlias,
     'UpdateHostKeys=no','CheckHostIP=no','PasswordAuthentication=no','KbdInteractiveAuthentication=no','ClearAllForwardings=yes','PermitLocalCommand=no','ConnectTimeout=15','LogLevel=ERROR'].flatMap(option=>['-o',option]),
    '-i',credential.keyFile,'-p',String(source.ssh.port),'-l',source.ssh.user,'--',source.ssh.hostname,service+" '"+path+"'"],{stdio:['pipe','pipe','pipe'],env:{PATH:'/usr/bin:/bin',HOME:process.env.HOME??'/'}});
   let stderr='',denied:string|null=null,ended=false;
