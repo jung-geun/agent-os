@@ -52,8 +52,10 @@ describe('older generations',()=>{
   // provider offers a heavy one (Astra costs twice Opus), as the only provider it is the heavy candidate.
   const claude:RouterConnection={id:A,providerId:'anthropic',status:'configured',methodId:'oauth',models:[{id:'claude-opus-5'},{id:'claude-opus-5-5'},{id:'claude-fable-5-2'}]};
   const options={tier:'heavy' as const,setting:{...defaultSubagentModels,mode:'ordered' as const},open:()=>true,load:new Map(),rotation:new Map()};
-  expect(pickChildModel([claude,sub],{own:claude,...options})?.candidates.map(item=>item.model)).toEqual(['claude-opus-5-5']);
-  expect(pickChildModel([sub],{own:sub,...options})?.candidates.map(item=>item.model)).toEqual(['gpt-6.2-astra']);
+  const sol:RouterConnection={...sub,models:[...sub.models,{id:'gpt-6.2-sol'}]};
+  expect(pickChildModel([claude,sol],{own:claude,...options})?.candidates.map(item=>item.model)).toEqual(['claude-opus-5-5','gpt-6.2-sol']);
+  // Never Astra in place of a heavy model (owner, 2026-12-26).
+  expect(pickChildModel([{...sub,models:[{id:'gpt-6.2-astra'}]}],{own:sub,...options})).toBeNull();
  });
 });
 

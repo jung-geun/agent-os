@@ -1,0 +1,149 @@
+[
+  [
+    "WITH mains AS (SELECT id FROM native_sessions WHERE parent_session_id IS NULL AND (archived_at IS NOT NULL)=? ORDER BY (pinned_at IS NULL),updated_at DESC LIMIT 50),\n   subs AS (SELECT id FROM (SELECT id,row_number() OVER (PARTITION BY parent_session_id ORDER BY updated_at DESC) AS n FROM native_sessions WHERE parent_session_id IN (SELECT id FROM mains)) WHERE n<=20)\n   SELECT s.*,coalesce(s.permission_mode,(SELECT p.permission_mode FROM native_sessions p WHERE p.id=s.parent_session_id)) AS mode_now,(CASE WHEN s.parent_session_id IS NULL THEN s.full_access_until ELSE (SELECT p.full_access_until FROM native_sessions p WHERE p.id=s.parent_session_id) END) AS full_now,\n   (SELECT json_extract(o.payload,'$.origin') AS \"json_extract\" FROM native_events o WHERE o.session_id=s.id AND o.type IN ('run.queued','run.steered') AND json_extract(o.payload,'$.origin') IS NOT NULL ORDER BY o.seq DESC LIMIT 1) AS origin,\n   EXISTS(SELECT 1 FROM native_runs c JOIN native_runs p ON p.id=c.parent_run_id WHERE c.session_id=s.id AND c.state IN ('queued','running') AND p.state NOT IN ('queued','running')) AS detached,\n   (SELECT r.role FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at,r.rowid LIMIT 1) AS run_role,\n   coalesce((SELECT r.state FROM native_runs r WHERE r.session_id=s.id AND r.state IN ('running','queued') ORDER BY r.state='running' DESC LIMIT 1),(SELECT r.state FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1)) AS last_state,\n   (SELECT substr(coalesce(r.final_text,r.prompt),1,200) AS \"substr\" FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1) AS preview,\n   (SELECT 1 FROM native_runs r WHERE r.session_id=s.id AND r.idempotency_key LIKE 'automation:%' LIMIT 1) AS from_automation,\n   (SELECT 1 FROM native_runs r WHERE r.session_id=s.id AND r.idempotency_key LIKE 'mcp:%' LIMIT 1) AS from_mcp\n   FROM native_sessions s WHERE s.id IN (SELECT id FROM mains) OR s.id IN (SELECT id FROM subs) ORDER BY (s.pinned_at IS NULL),s.updated_at DESC",
+    {
+      "n": 4,
+      "ms": 3.5174409999963245
+    }
+  ],
+  [
+    "SELECT id,session_id,parent_run_id,role,prompt,state,final_text,error_code,error_message,model,total_tokens,turns,created_at,started_at,finished_at,rewound_at,rewind_id,idempotency_key,prompt_hash,owner_generation FROM native_runs WHERE state='queued' AND role='main' ORDER BY created_at,rowid LIMIT ?",
+    {
+      "n": 16,
+      "ms": 1.4605419999970763
+    }
+  ],
+  [
+    "SELECT r.state AS state,r.role AS role,s.channel AS channel,count(*) AS n FROM native_runs r JOIN native_sessions s ON s.id=r.session_id GROUP BY r.state,r.role,s.channel",
+    {
+      "n": 1,
+      "ms": 0.4402769999978773
+    }
+  ],
+  [
+    "SELECT coalesce(max(seq),0) AS value FROM native_events",
+    {
+      "n": 15,
+      "ms": 0.40563799999654293
+    }
+  ],
+  [
+    "SELECT id,session_id,parent_run_id,role,state,owner_generation FROM native_runs WHERE state IN ('queued','running') AND owner_generation IS NOT NULL AND owner_generation<>?",
+    {
+      "n": 15,
+      "ms": 0.37829700001020683
+    }
+  ],
+  [
+    "SELECT * FROM native_task_graphs WHERE state='running' OR (state IN ('succeeded','failed') AND notified_at IS NULL) ORDER BY created_at",
+    {
+      "n": 11,
+      "ms": 0.20934400000805908
+    }
+  ],
+  [
+    "SELECT DISTINCT g.session_id FROM native_task_graphs g JOIN native_sessions s ON s.id=g.session_id WHERE s.archived_at IS NOT NULL AND (g.state='running' OR g.notified_at IS NULL)",
+    {
+      "n": 11,
+      "ms": 0.18827199999213917
+    }
+  ],
+  [
+    "SELECT CASE WHEN e.run_id=b.cursor_run AND e.created_at=b.cursor_at THEN b.cursor ELSE 0 END AS cursor,\n   (SELECT coalesce(max(seq),0) AS \"coalesce\" FROM native_events) AS target\n   FROM native_dashboard_backfill b LEFT JOIN native_events e ON e.seq=b.cursor WHERE b.id=1",
+    {
+      "n": 6,
+      "ms": 0.16978200000085053
+    }
+  ],
+  [
+    "SELECT r.id,r.session_id FROM native_runs r WHERE r.state='queued' AND r.role='main' AND r.idempotency_key IS NOT NULL\n   AND EXISTS(SELECT 1 FROM native_events e WHERE e.session_id=r.session_id AND e.type='run.steered' AND e.run_id<>r.id AND json_extract(e.payload,'$.key')=r.idempotency_key)",
+    {
+      "n": 16,
+      "ms": 0.14311300000190386
+    }
+  ],
+  [
+    "SELECT state,turns,started_at,finished_at FROM native_runs WHERE role='main' AND started_at IS NOT NULL AND started_at<=? AND (finished_at IS NULL OR finished_at>=?)",
+    {
+      "n": 1,
+      "ms": 0.12515200000052573
+    }
+  ],
+  [
+    "SELECT session_id FROM native_runs WHERE state='running' AND role='main' AND owner_generation IS NOT NULL AND owner_generation<>?",
+    {
+      "n": 16,
+      "ms": 0.11253199999373464
+    }
+  ],
+  [
+    "SELECT r.id,r.session_id,r.role,r.state,r.model,substr(r.prompt,1,400) AS prompt,r.created_at,r.started_at,s.title,s.channel,s.external_ref,s.parent_session_id,s.model AS session_model\n   FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.state IN ('queued','running') ORDER BY r.created_at LIMIT ?",
+    {
+      "n": 1,
+      "ms": 0.09310100000038801
+    }
+  ],
+  [
+    "SELECT DISTINCT s.id,s.parent_session_id AS parent FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.state IN ('queued','running') AND s.parent_session_id IS NOT NULL",
+    {
+      "n": 5,
+      "ms": 0.07868000000053144
+    }
+  ],
+  [
+    "SELECT * FROM native_loops WHERE state='active' AND (next_at IS NULL OR next_at<=?) ORDER BY next_at",
+    {
+      "n": 2,
+      "ms": 0.05621199999950477
+    }
+  ],
+  [
+    "SELECT state,count(*) AS n FROM native_runs GROUP BY state",
+    {
+      "n": 1,
+      "ms": 0.04624999999941792
+    }
+  ],
+  [
+    "SELECT session_id FROM native_task_graphs WHERE state='running'",
+    {
+      "n": 5,
+      "ms": 0.042182000002867426
+    }
+  ],
+  [
+    "SELECT coalesce(max(seq),0) AS top FROM native_events",
+    {
+      "n": 4,
+      "ms": 0.038339999999152496
+    }
+  ],
+  [
+    "SELECT r.role AS role,s.channel AS channel,r.state AS state,count(*) AS n FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.state IN ('queued','running') GROUP BY r.role,s.channel,r.state",
+    {
+      "n": 1,
+      "ms": 0.0243399999999383
+    }
+  ],
+  [
+    "SELECT count(DISTINCT session_id) AS n FROM native_runs WHERE state IN ('queued','running')",
+    {
+      "n": 1,
+      "ms": 0.014510000000882428
+    }
+  ],
+  [
+    "SELECT connection_id,model FROM native_sessions WHERE id=?",
+    {
+      "n": 1,
+      "ms": 0.010250000001178705
+    }
+  ],
+  [
+    "SELECT parent_session_id FROM native_sessions WHERE id=?",
+    {
+      "n": 1,
+      "ms": 0.009799999999813735
+    }
+  ]
+]

@@ -197,6 +197,7 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
     if(io.tty&&io.ask&&!command.json){const {askFixes}=await import('./agentos-cli/doctor-ask.ts');report=await askFixes(report,{out:io.out,ask:io.ask},{home,root,check:()=>runDoctor({home,root})});}
     return report.summary.error?1:0;
    }
+   case 'resources':{const {client}=await ControlClient.forHome(home),rows=await client.resources();io.out(command.json?json(rows):rows.map(r=>`${r.provider}/${r.account_id} ${r.name} · ${r.state} · 일 비용 ${r.dailyUsd===null?'알 수 없음':'$'+r.dailyUsd} ${r.flags.join(', ')}`).join('\n')||'등록된 리소스 없음');return 0;}
    case 'usage':{
     const {client}=await ControlClient.forHome(home),{usageLines}=await import('./agentos-cli/usage.ts');
     const usage=await client.dashboardUsage(command.period);

@@ -1,3 +1,4 @@
+import {hostProfile} from './machine-profile.ts';
 import {spawn} from 'node:child_process';
 import {createHash,randomInt} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
@@ -76,7 +77,7 @@ export class BrowserSandboxService {
  constructor(private readonly options:BrowserSandboxOptions){
   this.hash=createHash('sha256').update(options.home).digest('hex').slice(0,12);
   this.name='aos-browser-'+this.hash;this.network='aos-browser-net-'+this.hash;
-  this.idleMs=options.idleMs??10*60_000;
+  this.idleMs=options.idleMs??hostProfile.browserIdleMs;
   this.run=options.run??this.dockerRunner();
   this.spawnStream=options.spawnStream??this.dockerStreamer();
   this.hub=new BrowserStreamHub({running:()=>this.isRunning(),spawn:()=>this.spawnRelay(),control:()=>({...this.control}),activity:()=>this.touch()});

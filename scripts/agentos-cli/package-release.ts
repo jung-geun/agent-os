@@ -1,5 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {chmod,copyFile,link,lstat,mkdir,readFile,readdir,realpath,rename,rm,stat,symlink,unlink,writeFile} from 'node:fs/promises';
+import {constants} from 'node:fs';
+import {access,chmod,copyFile,link,lstat,mkdir,readFile,readdir,realpath,rename,rm,stat,symlink,unlink,writeFile} from 'node:fs/promises';
 import {basename,dirname,join,relative,sep} from 'node:path';
 import {z} from 'zod';
 import {PackageManifest,PackageVersion,PlatformManifest,UpdateSettings,UpdateState,hostPackagePlatform,nativeBinaries,platformPackageName,updateDefaults,updateSettingsFile,type PackagePlatform} from '@agent-os/contracts/npm-package';
@@ -102,10 +103,12 @@ export async function materializeNatives(root:string,name:string,options:{platfo
   const from=found?(found.kind==='package'?join(found.dir,'bin',binary.file):join(found.dir,binary.file)):null;
   const bytes=from?await readFile(from).catch(()=>null):null;
   if(!bytes){report.missing.push({file:binary.file,required:binary.required,purpose:binary.purpose});continue;}
+  // A platform package must be authenticated by its manifest before copying an executable.
+  if(found?.kind==='package'&&!manifest)continue;
   const hash=sha256(bytes);
   if(manifest&&manifest.files['bin/'+binary.file]!==hash){report.problems.push(binary.file+': 플랫폼 패키지 manifest와 해시가 다릅니다 (복사하지 않음)');continue;}
   const target=join(root,binary.target);
-  if(await readFile(target).then(current=>sha256(current)===hash,()=>false)){report.unchanged.push(binary.file);continue;}
+  if(await access(target,constants.X_OK).then(()=>true,()=>false)&&await readFile(target).then(current=>sha256(current)===hash,()=>false)){report.unchanged.push(binary.file);continue;}
   await mkdir(dirname(target),{recursive:true,mode:0o700});
   const temporary=target+'.'+process.pid+'.tmp';
   await copyFile(from!,temporary);await chmod(temporary,0o700);await rename(temporary,target);

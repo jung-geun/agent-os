@@ -1,5 +1,6 @@
-import {lstat,readdir,readFile,realpath} from 'node:fs/promises';
-import {readFileSync} from 'node:fs';
+import {lstat,readdir,readFile,realpath,stat} from 'node:fs/promises';
+import {existsSync,readFileSync} from 'node:fs';
+import {registerHooks} from 'node:module';
 import {join,sep} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
@@ -26,6 +27,39 @@ export {definePlugin,PluginCapabilityError,PluginRouteError,PluginClosedError} f
 export type {PluginContext,PluginDefinition,PluginRouter,PluginLogger,PluginToolFactory} from './plugin-context.ts';
 export type {PluginSettingRow} from './plugin-settings.ts';
 export type {PluginRoutePolicyRow} from './plugin-policy.ts';
+
+/*
+ * Entries of a packaged install are emitted JavaScript (scripts/build-js.ts) but plugin.json still names `./server.ts`: the entry is
+ * mapped to its emitted twin when there is one. A plugin that exists only as TypeScript (a user plugin) needs the transpiler: tsx is
+ * loaded then, once, and not before; a resolve hook keeps its imports of AgentOS' own `.ts` files on the emitted modules, so the plugin
+ * shares plugin-host/auth/... with the running Control instead of loading second copies. A source checkout (this file is .ts) is untouched.
+ */
+const compiledHost=import.meta.url.endsWith('.js');
+const twinOf=(path:string)=>path.replace(/\.ts$/,'.js').replace(/\.mts$/,'.mjs');
+let transpiler:Promise<void>|null=null;
+function loadTranspiler():Promise<void>{
+ return transpiler??=(async()=>{
+  const installRoot=fileURLToPath(new URL('../../../',import.meta.url)),{register}=await import('tsx/esm/api');
+  register();
+  registerHooks({resolve(specifier,context,next){
+   const resolved=next(specifier,context);
+   if(resolved.url.startsWith('file:')&&/\.m?ts$/.test(resolved.url)){
+    const path=fileURLToPath(resolved.url),twin=twinOf(path);
+    if(path.startsWith(installRoot)&&!path.includes(sep+'node_modules'+sep)&&twin!==path&&existsSync(twin))return {...resolved,url:pathToFileURL(twin).href};
+   }
+   return resolved;
+  }});
+ })();
+}
+/** The file to import for a plugin entry (see above). */
+export async function pluginEntryFile(file:string):Promise<string>{
+ if(!compiledHost||!/\.m?ts$/.test(file))return file;
+ const twin=twinOf(file);
+ if(await stat(twin).then(info=>info.isFile(),()=>false))return twin;
+ await loadTranspiler();
+ return file;
+}
+
 
 /*
  * First-party plugin host (docs/plugins.md §5.1, §6; work unit W2). In-process only: third-party worker processes (§5.6, JSON-RPC) are
@@ -265,7 +299,7 @@ export class PluginHost {
   const entry=record.manifest!.server?.entry;if(!entry)return null;
   const base=await realpath(record.dir),file=await realpath(join(record.dir,entry));
   if(!file.startsWith(base+sep))throw new Error('server.entry가 플러그인 폴더 밖을 가리킵니다.');
-  const module=await withTimeout(import(pathToFileURL(file).href) as Promise<{default?:unknown}>,this.activateTimeoutMs,'진입점을 '+this.activateTimeoutMs+'ms 안에 불러오지 못했습니다.');
+  const module=await withTimeout(import(pathToFileURL(await pluginEntryFile(file)).href) as Promise<{default?:unknown}>,this.activateTimeoutMs,'진입점을 '+this.activateTimeoutMs+'ms 안에 불러오지 못했습니다.');
   const value=module.default as Record<string,unknown>|undefined;
   if(!value||typeof value!=='object'||(value.activate!==undefined&&typeof value.activate!=='function')||(value.deactivate!==undefined&&typeof value.deactivate!=='function'))
    throw new Error('진입점의 기본 내보내기가 definePlugin({activate, deactivate})가 아닙니다.');

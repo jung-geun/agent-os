@@ -1,6 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { AppError } from '@agent-os/contracts';
 import { AuthProcess, bounded, record, safeText } from './native-auth/process.js';
 import { CodexAccountClient } from './native-auth/codex.js';
@@ -114,6 +114,8 @@ export class NativeAuthService {
   // message is yielded, so this path never submits an inference prompt.
   const inputGate=Promise.withResolvers<void>();async function* emptyInput():AsyncGenerator<SDKUserMessage>{await inputGate.promise;}
   let child:ChildProcessWithoutNullStreams|undefined;const childExit=Promise.withResolvers<void>();
+  // The Claude Agent SDK (about 36 MiB resident) is loaded when a Claude model list is asked for, not when the runner starts.
+  const {query}=await import('@anthropic-ai/claude-agent-sdk');
   const controller=new AbortController();const stream=query({prompt:emptyInput(),options:{cwd:this.options.workDir,pathToClaudeCodeExecutable:nativeExecutable.claude,env,spawnClaudeCodeProcess:isolatedClaudeSpawn(env,value=>{child=value;value.once('close',()=>childExit.resolve());}),abortController:controller,settingSources:['user'],settings:claudeSubscriptionSettings,tools:[],mcpServers:{},strictMcpConfig:true,plugins:[],skills:[],persistSession:false}});
   try{const rows=await bounded(stream.supportedModels(),20000);await bounded(stream.accountInfo());return rows.map(row=>({id:row.value,name:row.displayName,description:row.description,...(row.resolvedModel?{resolvedModel:row.resolvedModel}:{}),reasoning:Boolean(row.supportsEffort||row.supportsAdaptiveThinking)}));}
   finally{

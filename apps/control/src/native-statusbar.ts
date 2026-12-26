@@ -17,6 +17,7 @@ export interface NativeStatusbarOptions {
  db:Database;
  waitingReason?:(runId:string)=>string|undefined;
  /** The 사용량 통계 answer for a range (NativeAgentService.stats). */
+ tokenPeriods?:(now:number,tzOffset:number,since:number)=>Promise<Omit<NativeStatusbarTokens,'error'>>;
  stats:(query:{range:NativeStatsRange;tzOffset:number})=>Promise<NativeStats>;
  /** The `/usages` overview (NativeAgentService.sideCommand('/usages')); refreshes provider readings older than 10 minutes. */
  usages:()=>Promise<NativeUsages|undefined>;
@@ -107,7 +108,7 @@ export class NativeStatusbarService {
   const [runs,activity,tokens,quota]=await Promise.all([
    this.runs.get('runs',()=>this.readRuns()),
    this.activity.get(String(tzOffset),()=>this.readActivity(since,now)),
-   this.tokens.get(String(tzOffset),()=>this.readTokens(tzOffset,since)),
+   this.tokens.get(String(tzOffset),()=>this.readTokens(now,tzOffset,since)),
    this.readQuota(),
   ]);
   return NativeStatusbar.parse({generatedAt:iso(now),sessions:{count:runs.sessionCount,items:runs.sessions},subagents:{count:runs.subagentCount,items:waitReasons==='1'?runs.subagents:runs.subagents.map(({waitReason:_reason,...legacy})=>legacy)},activity,quota,tokens});
@@ -144,8 +145,9 @@ export class NativeStatusbarService {
   return {since:iso(since),runs,activeMs:unionMs(intervals,since,now)};
  }
 
- private async readTokens(tzOffset:number,since:number):Promise<NativeStatusbarTokens>{
+ private async readTokens(now:number,tzOffset:number,since:number):Promise<NativeStatusbarTokens>{
   try{
+   if(this.options.tokenPeriods)return {...await this.options.tokenPeriods(now,tzOffset,since),error:null};
    const [hour,day,week]=await Promise.all((['1h','24h','7d'] as const).map(range=>this.options.stats({range,tzOffset})));
    return {...tokenPeriods(hour!,day!,week!,since),error:null};
   }catch(error){return {hour:zero,day:zero,week:zero,hourly:[],unpriced:0,error:message(error)};}

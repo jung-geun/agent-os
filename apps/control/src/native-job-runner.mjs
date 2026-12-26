@@ -6,13 +6,13 @@
 // Secrets arrive only over stdin (never argv or disk); what is written to disk is masked with them and with the shapes of
 // secret-patterns.ts.
 import {spawn} from 'node:child_process';
-import {mkdirSync,renameSync,writeFileSync} from 'node:fs';
+import {mkdirSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 
 const headKept=64*1024,tailKept=192*1024,headRaw=2*headKept,tailRaw=tailKept+headKept;
 let header,child,kept=false,keepAsked=false,controlGone=false,timedOut=false,ended=null,dirty=false,redact,redactorReady;
 // A termination signal this process did not send itself (a shutdown of the computer signals every process).
-let stopping=false,signalled=false,startedAt=0;
+let stopping=false,signalled=false,startedAt=0,snapshotTimer;
 const head=[],tail=[];let headBytes=0,tailBytes=0,total=0;
 
 const signalGroup=signal=>{try{process.kill(-process.pid,signal);}catch{}};
@@ -21,17 +21,23 @@ for(const signal of ['SIGTERM','SIGINT','SIGHUP'])process.on(signal,()=>{if(!sto
 process.on('SIGPIPE',()=>{});
 process.stdout.on('error',()=>{});process.stderr.on('error',()=>{});
 
-/** Loaded only for a kept job. An installed release lives under node_modules, where Node does not strip types: tsx loads it there. */
+/** Loaded only for a kept job: the emitted secret-patterns.js of a package, else the source. An installed release lives under node_modules, where Node does not strip types: tsx loads it there. */
 const loadRedactor=()=>redactorReady??=(async()=>{
- try{redact=(await import('./secret-patterns.ts')).redactSecretText;}
+ try{redact=(await import('./secret-patterns.js')).redactSecretText;}
+ catch{try{redact=(await import('./secret-patterns.ts')).redactSecretText;}
  catch{
   try{const {tsImport}=await import('tsx/esm/api');redact=(await tsImport('./secret-patterns.ts',import.meta.url)).redactSecretText;}
   // Without the shapes nothing is written that was not masked.
   catch{redact=()=>'[output not kept: it could not be masked]';}
- }
+ }}
 })();
 const file=name=>join(header.dir,name);
-const writeAtomic=(name,text)=>{const temporary=file('.'+name+'.tmp');writeFileSync(temporary,text,{mode:0o600});renameSync(temporary,file(name));};
+const writeAtomic=(name,text)=>{
+ const temporary=file('.'+name+'.tmp');
+ // One runner owns this folder: a file found here is what a killed one left. Removed, never followed or appended to.
+ try{rmSync(temporary,{force:true});writeFileSync(temporary,text,{mode:0o600,flag:'wx'});renameSync(temporary,file(name));}
+ catch(error){try{rmSync(temporary,{force:true});}catch{}throw error;}
+};
 function masked(){
  const clean=chunks=>{
   let text=Buffer.concat(chunks).toString('utf8');
@@ -48,11 +54,19 @@ function snapshot(){
  dirty=false;
  try{writeAtomic('output.txt',masked());}catch(error){process.stderr.write('job output not saved: '+error.message+'\n');}
 }
+// A quiet kept command needs only its PID file and deadline. In particular, do not
+// load TypeScript/tsx or wake once a second just to find there are no dirty bytes.
+function outputChanged(){
+ if(!kept||!total||snapshotTimer||ended)return;
+ if(!redactorReady){void loadRedactor().then(snapshot);return;}
+ snapshotTimer=setTimeout(()=>{snapshotTimer=undefined;snapshot();},1000);
+ snapshotTimer.unref();
+}
 /** The last output and how the command ended, for the Control that takes the job over. */
 async function record(){
  if(!kept||!ended)return;
- await loadRedactor();
- dirty=true;snapshot();
+ clearTimeout(snapshotTimer);
+ if(total){await loadRedactor();dirty=true;snapshot();}
  const died=ended.signal!==null||ended.code>128;
  // A shutdown signals one process after the other: the signal to this one may follow the command's end.
  if(died&&!stopping&&!signalled)await new Promise(resolve=>setTimeout(resolve,200));
@@ -66,8 +80,7 @@ function keep(){
  kept=true;dirty=true;
  try{mkdirSync(header.dir,{recursive:true,mode:0o700});writeAtomic('pid.json',JSON.stringify({pid:process.pid}));}
  catch(error){process.stderr.write('job folder not writable: '+error.message+'\n');}
- void loadRedactor().then(snapshot);
- setInterval(snapshot,1000).unref();
+ outputChanged();
  if(ended)void record();
 }
 /** Records the outcome once. */
@@ -100,6 +113,7 @@ const add=chunk=>{
  total+=chunk.length;dirty=true;
  if(headBytes<headRaw){head.push(chunk);headBytes+=chunk.length;}
  else{tail.push(chunk);tailBytes+=chunk.length;while(tail.length>1&&tailBytes-tail[0].length>=tailRaw)tailBytes-=tail.shift().length;}
+ outputChanged();
 };
 function start(){
  if(header.keep||keepAsked)keep();

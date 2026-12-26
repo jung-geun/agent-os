@@ -8,7 +8,7 @@ import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError,type Principal} from '@agent-os/contracts';
 import {requireOwner} from '@agent-os/contracts/security';
-import {GatewaySessionMessageSubscriptionCoordinator,type DeviceIdentity} from '@openclaw/gateway-client';
+import type {DeviceIdentity} from '@openclaw/gateway-client';
 import type {EventFrame} from '@openclaw/gateway-protocol';
 import type {AuthService} from './auth.ts';
 import {PrivateStore} from './config.ts';
@@ -303,7 +303,7 @@ export class ExternalAgentService{
   try{
    await externalGateway(row,signal,async(client,methods)=>{
     if(!methods.has('sessions.messages.subscribe'))throw new AppError('external_unavailable','이 OpenClaw Gateway는 세션 메시지 구독을 제공하지 않습니다. 기록을 직접 새로 조회하세요',503);
-    const subscription=await new GatewaySessionMessageSubscriptionCoordinator(client).acquire(key);keys.add(subscription.key);
+    const subscription=await new (await import('@openclaw/gateway-client')).GatewaySessionMessageSubscriptionCoordinator(client).acquire(key);keys.add(subscription.key);
     emit('ready',{session:safeText(subscription.key,row.token)});
     // Closing this connection drops the Gateway observer; no unsubscribe RPC (it is refused while the Gateway is suspended).
     await ended.promise;

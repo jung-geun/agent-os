@@ -1,4 +1,5 @@
-import {dirname,join} from 'node:path';
+import {dirname,join,relative} from 'node:path';
+import {resolveEntry} from '../../../../scripts/entry-command.ts';
 import {fileURLToPath} from 'node:url';
 
 /*
@@ -34,5 +35,5 @@ const root=join(here,'..','..','..','..');
 export function builtinMcpCommand(id:string,options:{node?:string;platform?:NodeJS.Platform}={}):{command:string;args:string[]}|null{
  const server=builtinMcpServers.find(item=>item.id===id);
  if(!server||!server.platforms.includes(options.platform??process.platform))return null;
- return {command:options.node??process.execPath,args:['--import',join(root,'node_modules','tsx','dist','loader.mjs'),join(here,server.entry)]};
+ return {command:options.node??process.execPath,args:resolveEntry(root,relative(root,join(here,server.entry))).args};
 }

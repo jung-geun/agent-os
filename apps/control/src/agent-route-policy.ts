@@ -229,6 +229,10 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/cli/quota-control/open/:id','deny'],
  ['POST','/api/cli/quota-control/active-hours','deny'],
  // Remote VMs (remote-vm-routes.ts): cloud accounts and VMs are the owner's; agents use the remote_vm tool (list/status/start/stop).
+ ['GET','/api/cloud-resources','deny'],
+ ['GET','/api/cloud-resources/export','deny'],
+ ['POST','/api/cloud-resources/import','deny'],
+ ['DELETE','/api/cloud-resources/:id','deny'],
  ['GET','/api/remote-vm/accounts','deny'],
  ['POST','/api/remote-vm/accounts','deny'],
  ['PATCH','/api/remote-vm/accounts/:id','deny'],
@@ -737,6 +741,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['PUT','/api/cli/model-tiers/:tier','deny'],
  ['POST','/api/cli/model-providers/:key/refresh','deny'],
  ['GET','/api/cli/stats','deny'],
+ ['GET','/api/cli/resources','deny'],
  ['GET','/api/cli/usage','deny'],
  ['POST','/api/cli/model-connections/:id/check','deny'],
  ['POST','/api/cli/model-connections/:id/model-access','deny'],

@@ -2798,9 +2798,9 @@ export class DiscordChannelService {
    refresh();
    return (async()=>{
     await mainMessage.flush();
-    if(movesStopped||before.id===null||before.failed)return;
-    if(old==='remove'&&await removeMessage(channelId,before.id)){void this.agent.delivery?.removedView(runId,channelId,before.id).catch(()=>{});return;}
-    if(movesStopped)return;
+    if(before.id===null||before.failed)return;
+    // The run may have ended meanwhile: the old message is still cut down, or it would show work in progress for ever.
+    if(old==='remove'&&!movesStopped&&await removeMessage(channelId,before.id)){void this.agent.delivery?.removedView(runId,channelId,before.id).catch(()=>{});return;}
     const link=mainMessage.id?' · [이동](https://discord.com/channels/'+(guildId??'@me')+'/'+channelId+'/'+mainMessage.id+')':'';
     before.set(pointer+link);
     await before.flush();

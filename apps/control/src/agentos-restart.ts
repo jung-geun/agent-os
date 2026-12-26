@@ -2,6 +2,7 @@ import {spawn} from 'node:child_process';
 import {closeSync,openSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
+import {resolveEntry} from '../../../scripts/entry-command.ts';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
@@ -74,12 +75,12 @@ export interface RestartDeps {
 }
 export interface RestartWork {running:number;children:number;queued:number}
 
-/** `node --import tsx scripts/agentos.ts restart …` of the install at `liveRoot`, detached, so it outlives the Control it restarts. */
+/** `node [--import tsx] scripts/agentos.(ts|js) restart …` of the install at `liveRoot`, detached, so it outlives the Control it restarts. */
 export function detachedRestartRunner(liveRoot:string,home:string,privateDir:string):RestartDeps['spawnRunner']{
  return args=>{
   const log=openSync(join(privateDir,'restart.log'),'a',0o600);
   try{
-   const child=spawn(process.execPath,['--import',join(liveRoot,'node_modules/tsx/dist/loader.mjs'),join(liveRoot,'scripts/agentos.ts'),...args,'--home',home],{cwd:liveRoot,detached:true,stdio:['ignore',log,log],env:process.env});
+   const child=spawn(process.execPath,[...resolveEntry(liveRoot,'scripts/agentos.ts').args,...args,'--home',home],{cwd:liveRoot,detached:true,stdio:['ignore',log,log],env:process.env});
    child.unref();
   }finally{closeSync(log);}
  };

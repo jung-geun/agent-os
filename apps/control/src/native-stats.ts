@@ -4,6 +4,7 @@ import {accountTier} from './native-account-balancer.ts';
 import type {RouterConnection} from './native-model-router.ts';
 import {CliToolStats} from './cli-tool-stats.ts';
 import {z} from 'zod';
+import type {NativeStatusbarTokens,NativeStatusbarTokenTotals} from '@agent-os/contracts/native-statusbar';
 import type {Database} from '@agent-os/db';
 import {NativeModelUsage,NativeStats,NativeStatsQuery,nativeUsageSourceLabels,type NativeStatsRange,type NativeUsageBucket,type NativeUsageError,type NativeUsageErrorKind,type NativeUsageGroup,type NativeUsageRequest,type NativeUsageSource,type NativeUsageTotals} from '@agent-os/contracts/native-stats';
 import {isWorkerFailure,parseProviderFailure,providerErrorCodeLabels,providerFailureText} from '@agent-os/providers/provider-errors';
@@ -256,6 +257,25 @@ export class NativeUsageStats {
    if(first===null||record.at<first)first=record.at;
   }
   return {entries:[...entries.values()],first,subscriptions:connections};
+ }
+ /** Status-bar projection. No per-account/model groups, failed-run lookups or latest-request lists.
+  * sync() keeps records sorted by time even after a late journal append. Skip history before the week. */
+ async statusbarTokens(now:number,tzOffset:number,since:number):Promise<Omit<NativeStatusbarTokens,'error'>>{
+  await this.sync();
+  const zero=():NativeStatusbarTokenTotals=>({requests:0,input:0,output:0,cacheRead:0,cacheWrite:0,cost:0});
+  const h=zero(),d=zero(),w=zero(),from=now-7*day,shift=-tzOffset*minute;
+  const start=(Math.floor((now+shift)/hour)-23)*hour-shift;
+  const hourly=Array.from({length:24},(_,i)=>({start:new Date(start+i*hour).toISOString(),tokens:0}));
+  const add=(sum:NativeStatusbarTokenTotals,u:NativeModelUsage)=>{sum.requests++;sum.input+=u.input;sum.output+=u.output;sum.cacheRead+=u.cacheRead;sum.cacheWrite+=u.cacheWrite;sum.cost+=u.cost;};
+  let low=0,high=this.records.length,unpriced=0;
+  while(low<high){const mid=(low+high)>>>1;if(this.records[mid]!.at<from)low=mid+1;else high=mid;}
+  for(let i=low;i<this.records.length;i++){
+   const {at,usage}=this.records[i]!;if(at>now)break;
+   add(w,usage);if(usage.costSource==='none')unpriced++;
+   if(at>=now-hour)add(h,usage);if(at>=since)add(d,usage);
+   if(at>=start)hourly[Math.floor((at-start)/hour)]!.tokens+=usage.input+usage.output+usage.cacheRead+usage.cacheWrite;
+  }
+  return {hour:h,day:d,week:w,hourly,unpriced};
  }
  /** Counters of every model request read so far (the journal is read incrementally, so this costs only the rows appended since the last call). */
  async usageMeter():Promise<UsageMeterEntry[]>{await this.sync();return [...this.meter.values()].map(entry=>({...entry,buckets:[...entry.buckets],...entry.errorCodes?{errorCodes:{...entry.errorCodes}}:{}}));}

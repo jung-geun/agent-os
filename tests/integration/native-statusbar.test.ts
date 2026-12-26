@@ -170,6 +170,26 @@ describe('status bar over seeded runs',()=>{
   expect(bar.tokens.error).toBeNull();
  });
 
+ it('projects the same token periods using just the journal high-water query during an idle refresh',async()=>{
+  const sid=await session(),owner={sessionId:sid,runId:await run(sid,{state:'succeeded',created:now-9*day})};
+  for(const at of [now,now-hour,midnight-1,midnight,now-7*day,now-7*day-1,now+1])await usage(owner,at,{input:12,output:34,cacheRead:5,cacheWrite:6},0.25);
+  const stats=new NativeUsageStats(f.db,{connections:async()=>({items:[]}),retentionMs:30*day,now:()=>clock});
+  for(const offset of [kst,330,-345]){
+   const {error,...want}=(await service().read({tzOffset:offset})).tokens;expect(error).toBeNull();
+   expect(await stats.statusbarTokens(clock,offset,localDayStart(clock,offset))).toEqual(want);
+  }
+  const proto=Object.getPrototypeOf(f.db.raw.prepare('SELECT 1')),executed:string[]=[];
+  const restore:(()=>void)[]=[];
+  try{
+   for(const op of ['get','all','run','iterate']){
+    const old=proto[op];proto[op]=function(...args:unknown[]){executed.push(this.sourceSQL);return old.apply(this,args);};
+    restore.push(()=>{proto[op]=old;});
+   }
+   await stats.statusbarTokens(clock+60_000,kst,midnight);
+  }finally{for(const reset of restore)reset();}
+  expect(executed).toHaveLength(1);expect(executed[0]).toMatch(/max\(seq\).*native_events/i);
+ });
+
  it('caches each part, reads the quota overview at most once a minute and never waits on it after the first answer',async()=>{
   let reads=0,release:(()=>void)|undefined;
   const reading:NativeUsages={checkedAt:iso(now),providers:[{key:'anthropic',name:'Claude',state:'ok',accounts:[{connectionId:'a',label:'work',plan:null,state:'ok',checkedAt:iso(now),preferred:true,cooling:false,windows:[{key:'5h',label:'5h',usedPercent:70,resetsAt:Math.round((now+hour)/1000)}]}]}]};

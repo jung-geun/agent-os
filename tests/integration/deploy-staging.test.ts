@@ -52,6 +52,8 @@ case "$1 $2" in
  "install --frozen-lockfile") mkdir -p node_modules && cp pnpm-lock.yaml node_modules/.lock-installed;;
  "run build:web") mkdir -p apps/web/dist && echo built > apps/web/dist/index.html;;
  "run host-bridge:build") mkdir -p .build/host-bridge && echo bridge > .build/host-bridge/host-bridge;;
+ "run job-runner:build") mkdir -p .build/job-runner && echo job > .build/job-runner/job-runner;;
+ "run supervisor:build") mkdir -p .build/supervisor && echo supervisor > .build/supervisor/supervisor;;
  "run host-pty:build") mkdir -p .build/host-pty && echo pty > .build/host-pty/host-pty;;
  "run metrics:build") mkdir -p .build/metrics && echo m > .build/metrics/host-sensors;;
  "run vz:build") mkdir -p .build/vz && echo vz > .build/vz/vz-sandbox-runner;;

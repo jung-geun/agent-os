@@ -1,3 +1,4 @@
+import {hostProfile} from './machine-profile.ts';
 import {lstat,readFile} from 'node:fs/promises';
 import {extname} from 'node:path';
 import {AppError} from '@agent-os/contracts';
@@ -225,7 +226,7 @@ export async function readDocument(path:string,options:DocumentReadOptions={}):P
   let body=joinParts(extracted.format,extracted.parts,extracted.total);
   if(body.length>documentLimits.bodyChars){extracted.notes.push('문서가 길어 앞 '+documentLimits.bodyChars.toLocaleString('en-US')+'자까지만 다룹니다. 나머지는 from/to로 범위를 정해 읽으세요.');body=body.slice(0,documentLimits.bodyChars);}
   read={...extracted,body};
-  if(!options.source&&extracted.format!=='pdf'){cache.delete(key);cache.set(key,read);while(cache.size>4)cache.delete(cache.keys().next().value!);}
+  if(!options.source&&extracted.format!=='pdf'){cache.delete(key);cache.set(key,read);while(cache.size>hostProfile.documentCacheEntries)cache.delete(cache.keys().next().value!);}
  }
  const {format,body}=read;
  if(offset>0&&offset>=body.length)throw new AppError('invalid_input','offset('+offset+')이 읽은 범위의 끝('+body.length+'자) 밖입니다.',422);

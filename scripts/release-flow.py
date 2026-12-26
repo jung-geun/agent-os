@@ -178,6 +178,11 @@ def main():
         require('v' + load(source / 'package.json')['version'] == a.tag, '--tag does not match package.json')
         current = json.loads(subprocess.check_output(deploy + ['--hash-only'] + tree, text=True))
         require(current['sourceHash'] == ci['sourceHash'], 'Source changed; verify again in a new --state')
+        # The notes the release workflow will publish: a missing CHANGELOG section stops here, not after the tag.
+        last = gh(a.repo, 'release', 'view', '--json', 'tagName')['tagName']
+        if last != a.tag:
+            subprocess.run([sys.executable, '-B', str(source / 'scripts/release-notes.py'), a.tag, '--since', last, '--repo', a.repo],
+                           stdout=subprocess.DEVNULL, check=True)
         # promote.sh expects the compact one-line format emitted by deploy-staging.sh.
         # Normalize even when resuming a run saved by an older release-flow.
         evidence = state / 'neo-promote.json'

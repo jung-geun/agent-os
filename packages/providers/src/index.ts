@@ -314,7 +314,8 @@ export class ProviderCatalogRuntime {
     for (const folder of ['tmp', 'config', 'state', 'cache', 'gcloud']) await mkdir(join(dir, folder), { recursive: true, mode: 0o700 });
     // tsx/esm, not --experimental-transform-types: Node refuses to strip types under node_modules, which is where a packaged install lives.
     // ESM hooks only: tsx's CommonJS hook breaks OpenClaw's plugin loading (ERR_PACKAGE_PATH_NOT_EXPORTED for import-only packages).
-    const child = fork(new URL('./worker.ts', import.meta.url), [], { execArgv: ['--import', import.meta.resolve('tsx/esm'), '--disable-warning=ExperimentalWarning'], env: environment, cwd: dir, stdio: ['ignore', 'ignore', 'pipe', 'ipc'], serialization: 'advanced' });
+    const compiled = import.meta.url.endsWith('.js');
+    const child = fork(new URL(compiled ? './worker.js' : './worker.ts', import.meta.url), [], { execArgv: compiled ? ['--enable-source-maps', '--disable-warning=ExperimentalWarning'] : ['--import', import.meta.resolve('tsx/esm'), '--disable-warning=ExperimentalWarning'], env: environment, cwd: dir, stdio: ['ignore', 'ignore', 'pipe', 'ipc'], serialization: 'advanced' });
     const childExit = Promise.withResolvers<void>();
     let wake = Promise.withResolvers<void>();
     const queue: Exclude<WorkerMessage, { type: 'response_progress' }>[] = [];

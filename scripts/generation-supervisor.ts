@@ -10,6 +10,7 @@ import {GenerationClient,generationToken} from '../apps/control/src/control-gene
 import {ControlRouter} from './control-router.ts';
 import {GenerationSwitcher,SwitchRequest,generationDefaults,generationsFileName,newGenerationId,readGenerationsFile,switchRequestFile,switchResultFile,type GenerationDeps,type GenerationProcess,type GenerationsFile,type SwitchReply} from './control-generations.ts';
 import {entryNodeFlags} from './install-root.ts';
+import {entryMatches,resolveEntry} from './entry-command.ts';
 
 /*
  * Generation mode of the supervisor (docs/zero-downtime-update.md §1, §5, §8 Q1/Q7): on a release-bundle install the supervisor owns
@@ -87,7 +88,7 @@ export class GenerationSupervisor {
   try{process.pid&&globalThis.process.kill(process.pid,0);}catch(error){if((error as NodeJS.ErrnoException).code==='ESRCH')return false;}
   const identity=await this.host.identity(process.pid).catch(()=>undefined);
   // A recycled pid runs something else: only a Control of this home counts.
-  return identity?identity.command.includes(controlEntry)&&identity.command.includes(this.host.config.home):true;
+  return identity?entryMatches(identity.command,controlEntry)&&identity.command.includes(this.host.config.home):true;
  }
  async health(port:number){
   try{const response=await fetch('http://127.0.0.1:'+port+'/health/ready',{redirect:'error',signal:AbortSignal.timeout(5_000)});await response.body?.cancel();return response.ok;}catch{return false;}
@@ -111,7 +112,7 @@ export class GenerationSupervisor {
   try{
    const info=await log.stat();if(!info.isFile()||info.uid!==process.getuid?.())throw new Error('Unsafe service log');await log.chmod(0o600);
    await log.write(new Date().toISOString()+' supervisor: starting generation '+input.id+' ('+input.version+', '+input.role+') on 127.0.0.1:'+input.port+' from '+root+'\n');
-   const child=spawn(process.execPath,[...entryNodeFlags(root),'--import',join(root,'node_modules/tsx/dist/loader.mjs'),entry,'--agent-os-home',config.home],
+   const child=spawn(process.execPath,[...entryNodeFlags(root),...resolveEntry(root,controlEntry).args,'--agent-os-home',config.home],
     {cwd:root,env:this.host.env({AGENTOS_GENERATION_ID:input.id,AGENTOS_GENERATION_PORT:String(input.port),AGENTOS_GENERATION_ROLE:input.role}),detached:true,stdio:['ignore',log.fd,log.fd]});
    const started=Promise.withResolvers<void>();child.once('spawn',()=>started.resolve());child.once('error',started.reject);await started.promise;
    if(!child.pid)throw new Error('Generation has no PID');

@@ -87,6 +87,7 @@ export class ControlClient {
  modelTiers(){return this.call('GET','/api/cli/model-tiers',CliModelTiers);}
  setModelTier(tier:NativeTier,change:CliModelTierChange){return this.call('PUT','/api/cli/model-tiers/'+encodeURIComponent(tier),CliModelTiers,change);}
  refreshProvider(key:string){return this.call('POST','/api/cli/model-providers/'+encodeURIComponent(key)+'/refresh',CliModelTiers);}
+ resources(){return this.call('GET','/api/cli/resources',z.array(z.object({provider:z.string(),name:z.string(),state:z.string(),account_id:z.string(),flags:z.array(z.string()),dailyUsd:z.number().nullable()}).passthrough()));}
  dashboardUsage(period:DashboardUsagePeriod){return this.call('GET',`/api/cli/usage?period=${period}&tzOffset=${new Date().getTimezoneOffset()}`,DashboardUsage);}
  usageStats(range:CliUsageRange){return this.call('GET','/api/cli/stats?range='+encodeURIComponent(range),CliUsageStats);}
  /** The sub-agents and background jobs of all conversations, those of `sessionId` first (← ←). A Control without the route answers 404. */

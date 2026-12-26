@@ -63,6 +63,44 @@ describe('input during a run is taken in at once and shown so',()=>{
  const answerOf=(question:NativeQuestion,choice:string)=>'질문: '+question.question+'\n답변: '+choice;
  const askedCards=async(sessionId:string)=>(await eventsOf(sessionId,'run.question')).filter(event=>event.payload.state==='asked');
 
+ it('a message answered only in reasoning is asked for in the reply text, before the work goes on (owner report 2026-12-25)',async()=>{
+  const question='ag-t88-gpu 이 인스턴스는 너가 생성한건가?',note='작업 중에 사용자가 보낸 메시지에 아직 답하지 않았습니다';
+  let first!:()=>void;const gate=new Promise<void>(resolve=>{first=resolve;}),tool={name:'list_dir',args:{path:'.'}};
+  let after=0;
+  script=(request,call):Turn=>{
+   if(call===0)return {hold:gate,text:'시작합니다',tools:[tool]};
+   if(hasUser(request,note))return after++?{text:'작업을 마쳤습니다'}:{text:'네, 제가 만든 시험용 인스턴스입니다.',tools:[tool]};
+   return {thinking:'제가 만든 시험용 리소스임을 확인했습니다. 이제 한도를 올리겠습니다.',tools:[tool]};
+  };
+  const {agent,model}=await makeAgent(),session=await agent.createSession({title:'owed'});
+  const work=await send(agent,session.id,'작업 시작');
+  await until(()=>model.requests.length===1,'the first request');
+  expect(await send(agent,session.id,question)).toMatchObject({runId:work.runId,steered:true});
+  first();
+  expect(await agent.completion(work.runId,AbortSignal.timeout(20_000))).toMatchObject({state:'succeeded',finalText:'작업을 마쳤습니다'});
+  expect((await eventsOf(session.id,'message.interim')).map(event=>event.payload.text)).toEqual(['시작합니다','네, 제가 만든 시험용 인스턴스입니다.']);
+  const asked=userTexts(model.requests.at(-1)!).filter(text=>text.includes(note));
+  expect(asked).toHaveLength(1);expect(asked[0]).toContain(question);
+ });
+
+ it('asks twice at most, and not at all when the message was answered in text',async()=>{
+  const note='작업 중에 사용자가 보낸 메시지에 아직 답하지 않았습니다',tool={name:'list_dir',args:{path:'.'}};
+  for(const answers of [false,true]){
+   let first!:()=>void;const gate=new Promise<void>(resolve=>{first=resolve;});
+   let steps=0;
+   script=(request):Turn=>{
+    if(!hasUser(request,'지금 상태는?'))return {hold:gate,text:'시작합니다',tools:[tool]};
+    steps++;
+    if(steps>5)return {text:'끝'};
+    return answers&&steps===1?{text:'절반 했습니다',tools:[tool]}:{thinking:'계속',tools:[tool]};
+   };
+   const {agent,model}=await makeAgent(),session=await agent.createSession({title:'owed '+answers}),work=await send(agent,session.id,'작업 시작');
+   await until(()=>model.requests.length===1,'the first request');await send(agent,session.id,'지금 상태는?');first();
+   expect(await agent.completion(work.runId,AbortSignal.timeout(20_000))).toMatchObject({state:'succeeded'});
+   expect(userTexts(model.requests.at(-1)!).filter(text=>text.includes(note))).toHaveLength(answers?0:2);
+  }
+ });
+
  it('the queue lists a steered message until the model reads it, then run.queue_changed "read" drops it; answers are never listed',async()=>{
   let first!:()=>void,second!:()=>void;
   const gate1=new Promise<void>(resolve=>{first=resolve;}),gate2=new Promise<void>(resolve=>{second=resolve;});

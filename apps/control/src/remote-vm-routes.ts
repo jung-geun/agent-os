@@ -1,3 +1,5 @@
+import {exportResources,importResources} from './cloud-resource-transfer.ts';
+import {resourceView} from './cloud-resource-monitor.ts';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
@@ -12,6 +14,10 @@ import type {RemoteVmService} from './remote-vm.ts';
  * (its onRoute check rejects unclassified routes at startup).
  */
 export const remoteVmRoutePolicies=[
+ ['GET','/api/cloud-resources','deny'],
+ ['GET','/api/cloud-resources/export','deny'],
+ ['POST','/api/cloud-resources/import','deny'],
+ ['DELETE','/api/cloud-resources/:id','deny'],
  ['GET','/api/remote-vm/accounts','deny'],
  ['POST','/api/remote-vm/accounts','deny'],
  ['PATCH','/api/remote-vm/accounts/:id','deny'],
@@ -47,9 +53,13 @@ export function registerRemoteVmRoutes(app:FastifyInstance,{remoteVms,auth,autoD
  };
  const id=(request:FastifyRequest)=>z.object({id:z.uuid()}).parse(request.params).id;
  const vm=(request:FastifyRequest)=>z.object({id:z.uuid(),vmId:z.string().min(1).max(200)}).parse(request.params);
- app.addHook('onRequest',async(request,reply)=>{if(request.url.split('?')[0]?.startsWith('/api/remote-vm/'))reply.header('cache-control','no-store');});
+ app.addHook('onRequest',async(request,reply)=>{if(/^\/api\/(?:remote-vm\/|cloud-resources(?:[/?]|$))/.test(request.url))reply.header('cache-control','no-store');});
  // logLevel silent: request bodies carry cloud secrets; Fastify never logs bodies, this also keeps URLs of these calls out of the log.
  const quiet={logLevel:'silent' as const,bodyLimit:64*1024};
+ app.get('/api/cloud-resources/export',quiet,async(request,reply)=>{await owner(request);reply.header('cache-control','no-store').header('content-disposition','attachment; filename=cloud-resources.json');return exportResources(remoteVms.ledger);});
+ app.post('/api/cloud-resources/import',{...quiet,bodyLimit:4*1024*1024},async request=>{await owner(request,true);await remoteVms.checkLedgerInput(request.body);return importResources(remoteVms.ledger,request.body);});
+ app.delete('/api/cloud-resources/:id',quiet,async request=>remoteVms.deleteLedgerVm(await owner(request,true),id(request),request.body));
+ app.get('/api/cloud-resources',quiet,async request=>{await owner(request);return (await remoteVms.ledger.list()).map(r=>resourceView(r));});
  app.get('/api/remote-vm/accounts',quiet,async request=>remoteVms.accounts(await owner(request)));
  app.post('/api/remote-vm/accounts',quiet,async request=>remoteVms.addAccount(await owner(request,true),request.body));
  app.patch('/api/remote-vm/accounts/:id',quiet,async request=>remoteVms.updateAccount(await owner(request,true),id(request),request.body));

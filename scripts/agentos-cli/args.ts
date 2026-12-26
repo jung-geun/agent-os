@@ -16,6 +16,7 @@ export type CliCommand=
  |{kind:'exec';prompt:string;session?:string;continue:boolean;json:boolean;quiet:boolean;stdin:boolean;model?:string;effort?:NativeEffortSetting;mode?:PermissionMode;maxTurns?:number;cwd?:string;outputSchema?:string}
  |{kind:'settings';action:'list'|'get'|'set'|'history';key?:string;value?:string;json:boolean;confirm:boolean;reason?:string}
  |{kind:'status';json:boolean}
+ |{kind:'resources';json:boolean}
  |{kind:'usage';period:DashboardUsagePeriod;json:boolean}
  |{kind:'kube';action:'contexts'|'status'|'logs'|'proposals'|'confirm'|'change';json:boolean;context?:string;namespace?:string;pod?:string;container?:string;id?:string;change?:{action:'restart'|'scale'|'delete';kind:string;name:string;replicas?:number}}
  |{kind:'edition';json:boolean}
@@ -108,6 +109,7 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos kube restart|delete KIND NAME · scale KIND NAME 개수   --context C --namespace N
                                   터미널에서 대상 이름을 입력해야 적용됩니다
   agentos kube proposals · confirm ID    에이전트가 올린 변경 제안 확인 (터미널에서만)
+  agentos resources [--json]
   agentos usage [today|7d|30d] [--json]
                                   프로바이더·모델·도구별 대시보드 사용량
   agentos status [--json]         서비스·에이전트·Discord·업그레이드 상태
@@ -227,6 +229,7 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
    throw bad();
   }
   case 'edition':only(['json'],'edition');if(rest.length)throw new UsageError('edition은 인수를 받지 않습니다.');return {command:{kind:'edition',json},home};
+  case 'resources':only(['json'],'resources');if(rest.length)throw new UsageError('agentos resources [--json]');return {command:{kind:'resources',json},home};
   case 'usage':{
    only(['json'],'usage');const period=DashboardUsagePeriod.safeParse(rest[0]??'today');
    if(rest.length>1||!period.success)throw new UsageError('사용법: agentos usage [today|7d|30d] [--json]');

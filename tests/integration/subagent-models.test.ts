@@ -10,7 +10,7 @@ import {NativeAgentService,type NativeModels} from '../../apps/control/src/nativ
 import {autoTierFor,findModel,pickTierModel,tierOf,type Choice,type RouterConnection} from '../../apps/control/src/native-model-router.ts';
 import {accountWeights,candidatesOf} from '../../apps/control/src/native-account-balancer.ts';
 import {modelTiers,rankTierModels,tierEntry} from '../../apps/control/src/model-tiers.ts';
-import {SubagentModels,availability,billingKind,billingNote,groupsBy,pickChildModel,resolveModelName,subagentModelSettingRows,subagentModelsFile,tierCandidates,type Candidate,type SubagentModels as Setting} from '../../apps/control/src/native-subagent-models.ts';
+import {SubagentModels,availability,billingKind,billingNote,groupsBy,namesFrontier,pickChildModel,resolveModelName,subagentModelSettingRows,subagentModelsFile,tierCandidates,type Candidate,type SubagentModels as Setting} from '../../apps/control/src/native-subagent-models.ts';
 import {defaultAutoSlots,modelTiersFile,useAutoSlots} from '../../apps/control/src/model-allowlist.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {nativeSpec,scriptedModel,systemPromptOf,toolResults,type Turn} from './native-model.ts';
@@ -56,9 +56,9 @@ describe('sub-agent model choice',()=>{
   const list=three(),own=list[0]!;
   const models=(tier:'light'|'standard'|'heavy')=>tierCandidates(list,tier,parse({}),own).map(item=>item.model);
   expect(models('light')).toEqual(['claude-haiku-5-5','gpt-6-luna','gemini-3.5-flash-lite']);
-  // The tier table: GPT-6.2 Sol is standard (before Terra); OpenAI has no heavy model (Astra fills in only without another heavy one); Gemini 3.1 Pro stays heavy for its generation.
+  // The tier table: GPT-6.2 Sol is standard (before Terra); OpenAI has no heavy model (Sol stands in, never Astra); Gemini 3.1 Pro stays heavy for its generation.
   expect(models('standard')).toEqual(['claude-sonnet-5-5','gpt-6.2-sol','gemini-3.8-flash']);
-  expect(models('heavy')).toEqual(['claude-opus-5-5','gemini-3.1-pro-preview']);
+  expect(models('heavy')).toEqual(['claude-opus-5-5','gpt-6.2-sol','gemini-3.1-pro-preview']);
   expect(tierCandidates(list,'light',parse({}),own).map(item=>item.billing)).toEqual(['subscription','subscription','api']);
  });
 
@@ -74,6 +74,18 @@ describe('sub-agent model choice',()=>{
   expect(new Set(Array.from({length:4},()=>pick(blocked).binding.model))).toEqual(new Set(['claude-haiku-5-5']));
   // Nothing can serve: still a subscription candidate (the balancer then reports the soonest recovery), not the API key.
   expect(pick(()=>false).binding.model).toMatch(/haiku|luna/);
+ });
+
+ it('shares heavy work between Opus and Sol whichever of the two the main agent runs on, and never picks Astra for it',()=>{
+  const list=three();
+  for(const own of [list[0]!,list[1]!]){
+   const rotation=new Map<string,number>(),pick=(load=new Map<string,number>())=>pickChildModel(list,{own,tier:'heavy',setting:parse({}),open:always,load,rotation})!;
+   expect(new Set([pick(),pick()].map(item=>item.binding.model))).toEqual(new Set(['claude-opus-5-5','gpt-6.2-sol']));
+   expect(pick(new Map([['anthropic',3],['openai-codex',1]]))).toMatchObject({binding:{model:'gpt-6.2-sol'},standIn:'standard'});
+   expect(pick(new Map([['anthropic',1],['openai-codex',3]]))).toMatchObject({binding:{model:'claude-opus-5-5'}});
+  }
+  expect(['openai:astra','gpt-6.3-astra','openai:frontier'].map(name=>namesFrontier(list,name))).toEqual([true,true,true]);
+  expect(['openai:sol','claude:opus','claude:heavy'].map(name=>namesFrontier(list,name))).toEqual([false,false,false]);
  });
 
  it('leaves the text-only Antigravity CLI out of automatic picks, keeps explicit choices, and opens no paid route for it',()=>{
@@ -158,7 +170,8 @@ describe('sub-agent model choice',()=>{
   expect(first('gemini:flash')).toBe('gemini-3.8-flash');
   expect(first('gemini:flash-lite')).toBe('gemini-3.5-flash-lite');
   expect(first('gemini:light')).toBe('gemini-3.5-flash-lite');
-  expect(first('codex:heavy')).toBe('gpt-6.3-astra');
+  expect(first('codex:heavy')).toBe('gpt-6.2-sol');
+  expect(first('codex:frontier')).toBe('gpt-6.3-astra');
   expect(first('codex:standard')).toBe('gpt-6.2-sol');
   expect(first('codex/gpt-6.1-terra')).toBe('gpt-6.1-terra');
   expect(first('gemini-3.1-pro-preview')).toBe('gemini-3.1-pro-preview');
@@ -184,7 +197,7 @@ describe('sub-agent model choice',()=>{
   const mixed=parse({mode:'ordered',api:'mix',light:['gemini:flash-lite','claude:haiku']});
   expect(tierCandidates(list,'light',mixed,own).map(item=>item.model)).toEqual(['gemini-3.5-flash-lite','claude-haiku-5-5']);
   expect(pickChildModel(list,{own,tier:'light',setting:mixed,open:always,load:new Map(),rotation:new Map()})!.binding.model).toBe('claude-haiku-5-5');
-  expect(tierCandidates(list,'heavy',parse({exclude:['google','openai:astra']}),own).map(item=>item.model)).toEqual(['claude-opus-5-5']);
+  expect(tierCandidates(list,'heavy',parse({exclude:['google','openai:astra']}),own).map(item=>item.model)).toEqual(['claude-opus-5-5','gpt-6.2-sol']);
   expect(tierCandidates(list,'light',parse({exclude:['gpt-6-luna']}),own).map(item=>item.model)).toEqual(['claude-haiku-5-5','gemini-3.5-flash-lite']);
   expect(()=>pickChildModel(list,{own,tier:'light',model:'gemini:flash',setting:parse({exclude:['gemini']}),open:always,load:new Map(),rotation:new Map()})).toThrow(/excluded/);
   // parent: the old rule, the parent's provider only.
@@ -236,7 +249,7 @@ describe('a ChatGPT subscription next to an OpenAI API key without credit',()=>{
   expect(candidatesOf(mixed,explicit.binding).map(item=>item.id)).toEqual([KEY]);
   expect(candidatesOf(mixed,{connectionId:SUB,model:explicit.binding.model}).map(item=>item.id)).toEqual([SUB]);
   expect(tierCandidates(list(),'heavy',parse({heavy:['gpt-6.3-astra']})).map(item=>[item.connectionId,item.model])).toEqual([[SUB,'gpt-6.2-astra']]);
-  expect(pick(list())!.binding).toEqual({connectionId:SUB,model:'gpt-6.2-astra'});
+  expect(pick(list())!.binding).toEqual({connectionId:SUB,model:'gpt-6.2-sol'});
  });
  it('leaves an API key that failed for lack of credit out of automatic choices until a request on it works, and says 결제 필요',()=>{
   const broken=list(unpaid);
@@ -251,7 +264,8 @@ describe('a ChatGPT subscription next to an OpenAI API key without credit',()=>{
   expect(()=>pick(keyOnly,{model:'openai-api/gpt-6.3-astra'})).toThrow(/needs payment/);
   // A request on the key worked again (after topping up, the connection test): it is a candidate again.
   const paid=list({activity:{lastFailure:{at:at(-2),code:'provider_billing'},lastOkAt:at(-1)}});
-  expect(tierCandidates(paid,'heavy',parse({})).map(item=>item.connectionId)).toEqual([SUB]);
+  // (Sol on either; the key stays behind the sign-in, as for every tier.)
+  expect(tierCandidates(paid,'heavy',parse({})).map(item=>[item.connectionId,item.model])).toEqual([[SUB,'gpt-6.2-sol'],[KEY,'gpt-6.2-sol']]);
   // A subscription's quota error is not a payment problem.
   expect(accountWeights([{...broken[0]!,...unpaid}],{now})[0]!.blocked).not.toBe('billing');
  });
@@ -323,11 +337,11 @@ describe('sub-agents on other providers',()=>{
  afterEach(async()=>{for(const service of services.splice(0))await service.close();await f?.close();},60000);
  const isChild=(request:ModelStreamRequest)=>systemPromptOf(request).includes('agent started by AgentOS Agent');
 
- async function make(spawns:Record<string,unknown>[],accounts:RouterConnection[]=three(),failChildOn?:string){
-  const served:{connectionId:string;model:string}[]=[];
+ async function make(spawns:Record<string,unknown>[],accounts:RouterConnection[]=three(),failChildOn?:string,/** Models on which a child says it could not do the task. */gaveUpOn:(model:string)=>boolean=()=>false){
+  const served:{connectionId:string;model:string}[]=[],children:{connectionId:string;model:string}[]=[];
   let current={connectionId:'',model:''};
   const decide=(request:ModelStreamRequest):Turn=>{
-   if(isChild(request))return current.connectionId===failChildOn?{fail:{message:'429 quota exhausted',code:'rate_limited'}}:{text:'done on '+current.model};
+   if(isChild(request))return current.connectionId===failChildOn?{fail:{message:'429 quota exhausted',code:'rate_limited'}}:{text:(gaveUpOn(current.model)?'FAILED: 끝내지 못했습니다. ':'')+'done on '+current.model};
    const results=toolResults(request);
    if(!results.length)return {tools:spawns.map(args=>({name:'spawn_agent',args:{role:'task',...args}}))};
    if(!results.some(item=>item.name==='wait_agent')){
@@ -343,7 +357,7 @@ describe('sub-agents on other providers',()=>{
    usage:async()=>({}),
    async *streamApproved(connectionId,modelId,request,authority,limit){
     current={connectionId,model:modelId};
-    if(!systemPromptOf(request).startsWith('You write the title'))served.push(current);
+    if(!systemPromptOf(request).startsWith('You write the title')){served.push(current);if(isChild(request))children.push(current);}
     yield* base.api.streamApproved(connectionId,modelId,request,authority,limit);
    },
   };
@@ -355,7 +369,7 @@ describe('sub-agents on other providers',()=>{
   const result=await service.completion(accepted.runId,AbortSignal.timeout(30_000));
   const detail=await service.detail(session.id);
   const started=detail.events.filter(event=>event.type==='run.started'&&event.runId!==accepted.runId).map(event=>event.payload as {model:string;provider:string;effort?:string;tier?:string});
-  return {result,served,started};
+  return {result,served,children,started};
  }
 
  it('tries the exact ordered main, then its first fallback on a live quota error without trying an unlisted paid account',async()=>{
@@ -373,7 +387,7 @@ describe('sub-agents on other providers',()=>{
   const other='77777777-7777-4777-8777-777777777777',paid='88888888-8888-4888-8888-888888888888';
   const astra='gpt-6.3-astra';
   const signIn=conn(O,'openai-codex','Pinned ChatGPT',{methodId:'oauth'});
-  await f.store.set(subagentModelsFile,JSON.stringify({ordered:['frontier'],frontier:[
+  await f.store.set(subagentModelsFile,JSON.stringify({top:'allow',ordered:['frontier'],frontier:[
    {connectionId:O,model:astra,provider:'openai-codex',billing:'subscription'},
   ]}));
   const {result,served,started}=await make([{task:'한 작업',tier:'frontier'}],[
@@ -383,6 +397,19 @@ describe('sub-agents on other providers',()=>{
   expect(result.state).toBe('succeeded');
   expect(started).toEqual([expect.objectContaining({model:astra,provider:'openai-codex'})]);
   expect(served.filter(item=>item.model!=='claude-opus-5-5')).toEqual([{connectionId:O,model:astra}]);
+ });
+
+ it('starts a child asked for on Astra at heavy, and reaches Astra only after the other provider\'s heavy model failed too',async()=>{
+  const top=await make([{task:'한 작업',tier:'frontier'},{task:'다른 작업',model:'openai:astra'}]);
+  expect(top.started.map(item=>item.model).sort()).toEqual(['claude-opus-5-5','gpt-6.2-sol']);
+  expect(top.result.finalText).toContain('Fable·Astra는 하위 모델이 실패한 뒤에만');
+  for(const service of services.splice(0))await service.close();
+  // Sol gives up at every effort, then Opus does: only then Astra.
+  await f.store.set(subagentModelsFile,JSON.stringify({standard:['openai:sol']}));
+  await f.store.set('model-escalation.json',JSON.stringify({maxAttempts:12}));
+  const climbed=await make([{task:'한 작업',tier:'standard'}],three(),undefined,model=>model!=='gpt-6.3-astra');
+  const models=climbed.children.map(item=>item.model).filter((model,index,all)=>model!==all[index-1]);
+  expect(models).toEqual(['gpt-6.2-sol','claude-opus-5-5','gpt-6.3-astra']);
  });
 
  it('starts light children on the two subscriptions, not on the API key, and says so',async()=>{

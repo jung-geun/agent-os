@@ -162,6 +162,14 @@ describe('agentos_status',()=>{
  });
 
  const runOf=(over:Partial<NativeRunContext>={}):NativeRunContext=>({runId:randomUUID(),sessionId:randomUUID(),role:'main',authority:()=>({requester:{kind:'owner'},taintedBy:undefined}),afterRun:()=>{},...over} as NativeRunContext);
+ it('shows scrubbed command labels to the owner, identifiers only to other status readers',async()=>{
+  const {observeLocal}=await import('../../apps/control/src/exec-observation.ts');
+  const observation=observeLocal({identity:{sessionId:'s-local',runId:'r-local',jobId:'j-local',mask:value=>value}},'pytest /home/example/private/case.py')!;
+  try{for(const role of ['owner','manager','system'] as const){
+   const result=await statusTool(new AgentOSStatus(deps()),runOf({runRole:()=>role})).execute('c',{},undefined as never);
+   const text=(result.content[0] as {text:string}).text;expect(text).toContain('s-local / j-local');expect(text.includes('pytest')).toBe(role==='owner');expect(text).not.toContain('/home/example/');
+  }}finally{observation.close();}
+ });
  it('only the owner, a manager or an automation may read it; members and guests are refused and never offered it',async()=>{
   const status=new AgentOSStatus(deps());
   const tool=(run:NativeRunContext)=>statusTool(status,run);

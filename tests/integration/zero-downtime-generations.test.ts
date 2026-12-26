@@ -3,7 +3,7 @@ import {createServer} from 'node:net';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import Fastify,{type FastifyInstance} from 'fastify';
-import {afterEach,beforeEach,describe,expect,it} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {appendEvent} from '@agent-os/db';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {ChannelDelivery} from '../../apps/control/src/channel-delivery.ts';
@@ -11,7 +11,7 @@ import {DiscordChannelService} from '../../apps/control/src/discord-channel.ts';
 import {NativeRunRows} from '../../apps/control/src/native-rows.ts';
 import {CHANNEL,FakeDiscord,OWNER,TOKEN} from './fake-discord.ts';
 import {ControlGeneration,GenerationClient,generationToken,registerGenerationRoutes,waitFor} from '../../apps/control/src/control-generation.ts';
-import {ControlRouter} from '../../scripts/control-router.ts';
+import {implementations,newRouter,newSwitcher} from './rust-supervisor.ts';
 import {GenerationSwitcher,type GenerationDeps,type GenerationProcess,type GenerationsFile} from '../../scripts/control-generations.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel,toolResults,userTexts} from './native-model.ts';
@@ -27,13 +27,13 @@ const gate=()=>{let open!:()=>void;const hold=new Promise<void>(resolve=>{open=r
 
 interface Harness {id:string;port:number;gen:ControlGeneration;agent:NativeAgentService;app:FastifyInstance;model:ReturnType<typeof scriptedModel>;alive:boolean;close():Promise<void>}
 
-describe('zero-downtime update: two Control generations',()=>{
- let f:IntegrationFixture,workspace:string,router:ControlRouter,routerPort:number;
+describe.each(implementations)('zero-downtime update: two Control generations (%s)',implementation=>{
+ let f:IntegrationFixture,workspace:string,router:ReturnType<typeof newRouter>,routerPort:number;
  const harnesses:Harness[]=[];
  const holds=new Map<string,ReturnType<typeof gate>>();
  beforeEach(async()=>{
   f=await integrationFixture();workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});
-  router=new ControlRouter({port:0});routerPort=await router.listen();
+  router=newRouter(implementation,{port:0});routerPort=await router.listen();
  },60000);
  afterEach(async()=>{for(const item of holds.values())item.open();holds.clear();for(const item of harnesses.splice(0))await item.close().catch(()=>undefined);await router.close(true);await f?.close();},60000);
 
@@ -94,11 +94,17 @@ describe('zero-downtime update: two Control generations',()=>{
  };
  async function startOld(){
   const old=await generation('gen-old-0001','active');
-  router.setTarget({id:old.id,port:old.port});
+  await router.setTarget({id:old.id,port:old.port});
   await waitFor(()=>old.gen.gate.leader,5_000,50);
   return old;
  }
  const fast={healthMs:10_000,watchMs:400,pollMs:50};
+
+ it('a lone active generation checks for foreign events on reconciliation, not four times a second',async()=>{
+  const old=await startOld(),tail=vi.spyOn(old.agent as unknown as {tailForeign():Promise<void>},'tailForeign');
+  try{await new Promise(resolve=>setTimeout(resolve,2600));expect(tail.mock.calls.length).toBeGreaterThanOrEqual(1);expect(tail.mock.calls.length).toBeLessThanOrEqual(2);}
+  finally{tail.mockRestore();}
+ },20_000);
 
  it('during a run: new requests go to the new generation, the running one ends in the old generation, which then retires',async()=>{
   const old=await startOld(),byId=new Map([[old.id,old]]);
@@ -106,7 +112,7 @@ describe('zero-downtime update: two Control generations',()=>{
   const s1=await old.agent.createSession({}),run1=(await old.agent.submit(s1.id,{message:'긴 작업 hold:a',idempotencyKey:randomUUID()})).runId;
   expect(await running(run1)).toBe(true);
   expect((await runRow(run1)).owner_generation).toBe(old.id);
-  const switcher=new GenerationSwitcher(deps(byId),fileFor(old));
+  const switcher=newSwitcher(implementation,deps(byId),fileFor(old));
   const result=await switcher.switchTo({version:'2.0.0',root:'/fake/new'},fast);
   expect(result.outcome).toBe('promoted');
   if(result.outcome!=='promoted')return;
@@ -147,7 +153,7 @@ describe('zero-downtime update: two Control generations',()=>{
   const s1=await old.agent.createSession({}),run1=(await old.agent.submit(s1.id,{message:'작업 hold:b',idempotencyKey:randomUUID()})).runId;
   const s3=await old.agent.createSession({}),run3=(await old.agent.submit(s3.id,{message:'다른 작업 hold:c',idempotencyKey:randomUUID()})).runId;
   expect(await running(run1)).toBe(true);expect(await running(run3)).toBe(true);
-  const result=await new GenerationSwitcher(deps(byId),fileFor(old)).switchTo({version:'2.0.0',root:'/fake/new'},fast);
+  const result=await newSwitcher(implementation,deps(byId),fileFor(old)).switchTo({version:'2.0.0',root:'/fake/new'},fast);
   if(result.outcome!=='promoted')throw new Error(JSON.stringify(result));
   const fresh=byId.get(result.active.id)!;
   // A message in the same conversation goes into the running run in the old generation, not into a new run here.
@@ -173,7 +179,7 @@ describe('zero-downtime update: two Control generations',()=>{
   const s1=await old.agent.createSession({}),run1=(await old.agent.submit(s1.id,{message:'askme',idempotencyKey:randomUUID()})).runId;
   expect(await running(run1)).toBe(true);
   const asked:{runId:string;askId?:string}[]=[];
-  const result=await new GenerationSwitcher(deps(byId,{spawn:async input=>{
+  const result=await newSwitcher(implementation,deps(byId,{spawn:async input=>{
    const harness=await generation(input.id,input.role,input.port);byId.set(input.id,harness);harness.agent.onAsked(item=>{asked.push(item);});
    return {id:input.id,version:input.version,root:input.root,port:input.port,pid:process.pid};
   }}),fileFor(old)).switchTo({version:'2.0.0',root:'/fake/new'},fast);
@@ -198,7 +204,7 @@ describe('zero-downtime update: two Control generations',()=>{
   const channelRun=(await old.agent.submitExternal({channel:'discord',externalRef:'123456789012',title:'채널',message:'채널 작업 hold:d',idempotencyKey:'discord:m0'})).runId;
   expect(await running(channelRun)).toBe(true);
   const followed:string[]=[];
-  const result=await new GenerationSwitcher(deps(byId,{spawn:async input=>{
+  const result=await newSwitcher(implementation,deps(byId,{spawn:async input=>{
    const harness=await generation(input.id,input.role,input.port);byId.set(input.id,harness);
    harness.gen.gate.add(channel(harness));harness.agent.onResumed(item=>{followed.push(item.runId);});
    return {id:input.id,version:input.version,root:input.root,port:input.port,pid:process.pid};
@@ -244,7 +250,7 @@ describe('zero-downtime update: two Control generations',()=>{
    const [oldView]=await viewIds();
    expect(discord.messages.get(oldView!)?.content).not.toContain('답변 보기');
    let freshDiscord!:DiscordChannelService;
-   const result=await new GenerationSwitcher(deps(byId,{spawn:async input=>{
+   const result=await newSwitcher(implementation,deps(byId,{spawn:async input=>{
     const fresh=await generation(input.id,input.role,input.port);byId.set(input.id,fresh);freshDiscord=wire(fresh);
     return {id:input.id,version:input.version,root:input.root,port:input.port,pid:process.pid};
    }}),fileFor(old)).switchTo({version:'2.0.0',root:'/fake/new'},fast);
@@ -278,14 +284,14 @@ describe('zero-downtime update: two Control generations',()=>{
   let promoted=false,checks=0,silent=false;
   const late=deps(byId,{health:async port=>{const harness=[...byId.values()].find(item=>item.port===port);if(!promoted||port===old.port)return harness?.alive??false;checks++;return silent?false:checks%3===0;},
    call:async(port,path,body,timeoutMs)=>{const value=await client.call(port,path,body,timeoutMs);if(path==='promote')promoted=true;return value as never;}});
-  const switcher=new GenerationSwitcher(late,fileFor(old));
+  const switcher=newSwitcher(implementation,late,fileFor(old));
   const kept=await switcher.switchTo({version:'2.0.0',root:'/fake/new'},fast);
   expect(kept.outcome).toBe('promoted');expect(checks).toBeGreaterThan(3);
   if(kept.outcome!=='promoted')return;
   const second=byId.get(kept.active.id)!;expect(router.target?.id).toBe(second.id);
   // Alive but silent for the whole limit: undone.
   promoted=false;checks=0;silent=true;
-  const gone=await new GenerationSwitcher(deps(byId,{health:async port=>{const harness=[...byId.values()].find(item=>item.port===port);if(!promoted||port===second.port)return harness?.alive??false;checks++;return false;},
+  const gone=await newSwitcher(implementation,deps(byId,{health:async port=>{const harness=[...byId.values()].find(item=>item.port===port);if(!promoted||port===second.port)return harness?.alive??false;checks++;return false;},
    call:async(port,path,body,timeoutMs)=>{const value=await client.call(port,path,body,timeoutMs);if(path==='promote')promoted=true;return value as never;}}),switcher.state).switchTo({version:'2.0.1',root:'/fake/new2'},fast);
   expect(gone).toMatchObject({outcome:'rolled_back',stage:'watch'});expect(checks).toBe(5);expect(router.target?.id).toBe(second.id);
  },60000);
@@ -294,7 +300,7 @@ describe('zero-downtime update: two Control generations',()=>{
   const old=await startOld(),byId=new Map([[old.id,old]]);
   // 1. Never healthy: nothing changes for the old generation.
   const unhealthy=deps(byId,{health:async port=>port===old.port});
-  const switcher=new GenerationSwitcher(unhealthy,fileFor(old));
+  const switcher=newSwitcher(implementation,unhealthy,fileFor(old));
   const first=await switcher.switchTo({version:'2.0.0',root:'/fake/new'},{...fast,healthMs:500});
   expect(first).toMatchObject({outcome:'rolled_back',stage:'health'});
   expect(router.target?.id).toBe(old.id);expect(old.gen.state).toBe('active');expect(old.gen.gate.leader).toBe(true);
@@ -304,7 +310,7 @@ describe('zero-downtime update: two Control generations',()=>{
   let promoted:string|null=null;
   const dying=deps(byId,{health:async port=>{const harness=[...byId.values()].find(item=>item.port===port);if(harness&&harness.id===promoted&&harness.gen.state==='active'){await harness.close();return false;}return harness?.alive??false;},
    call:async(port,path,body,timeoutMs)=>{const value=await client.call(port,path,body,timeoutMs);if(path==='promote')promoted=[...byId.values()].find(item=>item.port===port)!.id;return value as never;}});
-  const second=await new GenerationSwitcher(dying,switcher.state).switchTo({version:'2.0.1',root:'/fake/new2'},fast);
+  const second=await newSwitcher(implementation,dying,switcher.state).switchTo({version:'2.0.1',root:'/fake/new2'},fast);
   expect(second).toMatchObject({outcome:'rolled_back',stage:'watch'});
   expect(router.target?.id).toBe(old.id);
   expect(old.gen.state).toBe('active');
@@ -317,7 +323,7 @@ describe('zero-downtime update: two Control generations',()=>{
   holds.set('e',gate());
   const s1=await old.agent.createSession({}),run1=(await old.agent.submit(s1.id,{message:'아주 긴 작업 hold:e',idempotencyKey:randomUUID()})).runId;
   expect(await running(run1)).toBe(true);
-  const switcher=new GenerationSwitcher(deps(byId),fileFor(old));
+  const switcher=newSwitcher(implementation,deps(byId),fileFor(old));
   const result=await switcher.switchTo({version:'2.0.0',root:'/fake/new'},fast);
   if(result.outcome!=='promoted')throw new Error(JSON.stringify(result));
   const fresh=byId.get(result.active.id)!;

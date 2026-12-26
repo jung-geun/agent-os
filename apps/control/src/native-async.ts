@@ -1,3 +1,5 @@
+import {cloudCommand,oneCloudReminder} from './cloud-resource-reminder.ts';
+import {hostProfile} from './machine-profile.ts';
 import {delayRefusal,shortWait,type ForegroundPolicy} from './native-foreground.ts';
 import {execLink,JobReleased,type ExecLink} from './native-job-process.ts';
 import {execWatch,MonitorFeed,MonitorInput,monitorDescription,monitorEnd,type MonitorBatch,type MonitorDelivery,type MonitorTimes,type MonitorView} from './native-monitor.ts';
@@ -31,7 +33,7 @@ import {permissionCardChoices} from '@agent-os/contracts/tool-permissions';
 
 export const asyncLimits={
  /** Questions of one conversation waiting for an answer at the same time. */openQuestions:5,
- /** Background jobs one run may have running at once, and start in all. */runningJobs:6,jobsPerRun:40,
+ /** Background jobs one run may have running at once, and start in all. */runningJobs:hostProfile.backgroundJobs,jobsPerRun:40,
  /** Default and longest wait of ask_wait / jobs wait. */waitMs:120_000,maxWaitMs:600_000,
  /** An open question older than this no longer catches answers. */questionTtlMs:7*24*3600_000,
  /** A foreground command still running this long after a user message arrived moves to a background job (a quick one just finishes). */handoffGraceMs:800,
@@ -343,6 +345,7 @@ export interface JobRecorder {
  release(job:BackgroundJob):void;
 }
 export interface JobsHost {
+ runningLimit?():number;
  /** Puts a finished job's result into the run between its steps; false when the run takes no more (it is ending). */
  peers?():BackgroundJob[];
  readPeer?(job:BackgroundJob):void;
@@ -381,6 +384,7 @@ export function jobLabel(tool:string,args:unknown):string{
 
 /** One run's background jobs. */
 export class BackgroundJobs {
+ readonly #cloudReminder=oneCloudReminder();
  readonly #jobs=new Map<string,BackgroundJob>();
  /** Jobs a `jobs wait` call waits for right now: their result is returned there instead of being put into the run. */
  readonly #waiting=new Set<string>();
@@ -394,6 +398,12 @@ export class BackgroundJobs {
  running():BackgroundJob[]{return this.list().filter(job=>job.state==='running'&&!job.released);}
  /** The tool as the run gets it: with `background` in its parameters, and that call starting a job instead. */
  wrap(tool:AgentTool):AgentTool{
+  if(tool.name==='exec'){
+   const original=tool;tool={...original,execute:async(id,args,signal,update)=>{
+    const result=await original.execute(id,args,signal,update),note=this.#cloudReminder(cloudCommand((args as {command?:unknown}|null)?.command));
+    return note?{...result,content:[...result.content,{type:'text',text:note}]}:result;
+   }};
+  }
   const schema=(tool.parameters??{}) as Record<string,unknown>,properties=(schema.properties??{}) as Record<string,unknown>;
   const watched=tool.name==='exec'&&!!this.host.monitor;
   const {$schema:_dialect,...monitor}=z.toJSONSchema(MonitorInput,{io:'input'}) as Record<string,unknown>;
@@ -422,7 +432,8 @@ export class BackgroundJobs {
  /** Why no job can start now, or null. */
  #refusal():string|null{
   if(this.#closed)return 'This run is ending; no background job can start now.';
-  if(this.#reserved+this.running().length>=asyncLimits.runningJobs)return 'Too many background jobs are running ('+asyncLimits.runningJobs+'). Wait for one with jobs action "wait" (any:true) or cancel one first.';
+  const limit=this.host.runningLimit?.()??asyncLimits.runningJobs;
+  if(this.#reserved+this.running().length>=limit)return 'Too many background jobs are running ('+limit+'). Wait for one with jobs action "wait" (any:true) or cancel one first.';
   if(this.#reserved+this.#jobs.size>=asyncLimits.jobsPerRun)return 'This run already started '+asyncLimits.jobsPerRun+' background jobs; finish this run before starting more.';
   return null;
  }
@@ -434,6 +445,7 @@ export class BackgroundJobs {
   const record=this.host.record,link=tool.name==='exec'?record?.link(true):undefined;
   // A job released already (DetachedJobs.release) stays released, whatever the run it came from says by now.
   if(link)link.releasing=()=>!!job.released||!!record?.releasing()&&job.state==='running';
+  if(link)link.admission=reason=>{if((job.note??'')!==reason){job.note=reason;this.host.changed(job);}};
   const {monitor:watch,...call}=args;
   if(typeof args.command==='string')job.command=args.command;
   const feed=watch&&this.host.monitor?this.#feed(job,watch as MonitorInput):undefined;
@@ -540,7 +552,7 @@ export class BackgroundJobs {
   return '[AgentOS] 백그라운드 작업 '+job.id+' '+(job.state==='succeeded'?'완료':'실패')+' ('+seconds((job.finishedAt??Date.now())-job.startedAt)+'). 결과는 jobs action "wait" id "'+job.id+'"로 확인하세요.'+(job.note?'\n'+job.note:'');
  }
  #visible(){return [...this.list(),...this.host.peers?.()??[]].filter((job,i,all)=>all.indexOf(job)===i);}
- #line(job:BackgroundJob){return job.id+'  '+(job.interrupted?'interrupted':job.state)+'  '+job.label+'  ('+seconds((job.finishedAt??Date.now())-job.startedAt)+(job.state==='running'?' so far':'')+')'+jobMarks(job);}
+ #line(job:BackgroundJob){return job.id+'  '+(job.interrupted?'interrupted':job.state)+'  '+job.label+'  ('+seconds((job.finishedAt??Date.now())-job.startedAt)+(job.state==='running'?' so far':'')+')'+jobMarks(job)+(job.state==='running'&&job.note?' · '+job.note:'');}
  #pick(input:{id?:string|undefined;ids?:string[]|undefined},fallback:()=>BackgroundJob[]):BackgroundJob[]{
   const ids=input.ids??(input.id?[input.id]:undefined);
   if(!ids)return fallback();

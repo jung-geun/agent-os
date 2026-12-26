@@ -30,7 +30,17 @@ const anyPlaceholder=/[⟦⟪]secret:[a-z0-9-]{1,24}:\d{1,6}[⟧⟫]/;
 export const redactionPromptLine='⟦secret:…⟧ is a hidden secret value: write it as is in tool arguments (it becomes the real value when the tool runs); never guess it or ask the user for it again.\n';
 /** Values found again by exact match in later text must be at least this long (shorter ones only by their shapes). */
 const minExact=8;
+// Charge two bytes per input JSON code unit plus an entry allowance; a payload budget, not a measurement of JS object overhead.
+// Image blocks are never retained. The budget is shared by all conversations (LlmRedaction drops the caches used longest ago), not a
+// small one for each: a transcript larger than its budget would miss on every message and be scanned whole on every request.
+export const cacheBudget=32*1024*1024;
 const cacheLimit=4000;
+function cacheKey(message:unknown):{key:string;charge:number}|undefined{
+ const content=(message as {content?:unknown}|null)?.content;
+ if(Array.isArray(content)&&content.some(block=>block?.type==='image'))return;
+ const json=JSON.stringify(message)??'',charge=128+2*json.length;
+ if(charge<=cacheBudget)return {key:createHash('sha1').update(json).digest('base64'),charge};
+}
 const vaultLimit=200;
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -85,7 +95,7 @@ function mapMessage(message:Json,fn:(text:string)=>string):Json{
 // ---------------------------------------------------------------------------------------------------------------------------
 // The vault of one conversation
 
-interface CacheEntry {gen:number;known:readonly string[];value:Json}
+interface CacheEntry {charge:number;gen:number;known:readonly string[];value:Json}
 export class SecretVault {
  readonly #byValue=new Map<string,string>();
  readonly #byPlaceholder=new Map<string,string>();
@@ -94,6 +104,10 @@ export class SecretVault {
  #next=1;
  #exact:string[]|null=null;
  readonly #cache=new Map<string,CacheEntry>();
+ #cacheBytes=0;
+ get cacheBytes(){return this.#cacheBytes;}
+ /** Forgets the masked messages (not the placeholders): the next request masks them again, with the same result. */
+ dropCache(){this.#cache.clear();this.#cacheBytes=0;}
  /** Placeholders were added since the vault was last saved. */
  dirty=false;
  constructor(entries:readonly (readonly [string,string])[]=[],next=1){
@@ -162,10 +176,9 @@ export class SecretVault {
  request(body:ModelStreamRequest,known:readonly string[]=[]):ModelStreamRequest{
   const context=body.context as {messages?:unknown}|null|undefined;
   if(!context||typeof context!=='object'||!Array.isArray(context.messages))return body;
-  const keys:string[]=[],out:Json[]=[],gens:number[]=[];
+  const keys:ReturnType<typeof cacheKey>[]=[],out:Json[]=[],gens:number[]=[];
   for(const message of context.messages as Json[]){
-   const key=createHash('sha1').update(JSON.stringify(message)??'').digest('base64');
-   const hit=this.#cache.get(key);
+   const key=cacheKey(message),hit=key&&this.#cache.get(key.key);
    let value:Json,gen:number;
    if(hit&&hit.known===known){value=hit.gen===this.gen?hit.value:mapMessage(hit.value,text=>this.since(text,hit.gen));gen=this.gen;}
    else{value=mapMessage(message,text=>this.text(text,known));gen=this.gen;}
@@ -174,10 +187,14 @@ export class SecretVault {
   const final=this.gen;
   for(let index=0;index<out.length;index++){
    if(gens[index]!<final)out[index]=mapMessage(out[index],text=>this.since(text,gens[index]!));
-   this.#cache.delete(keys[index]!);
-   this.#cache.set(keys[index]!,{gen:final,known,value:out[index]});
+   const entry=keys[index];if(!entry)continue;
+   const {key,charge}=entry,old=this.#cache.get(key);
+   if(old){this.#cacheBytes-=old.charge;this.#cache.delete(key);}
+   this.#cache.set(key,{charge,gen:final,known,value:out[index]});this.#cacheBytes+=charge;
+   while(this.#cacheBytes>cacheBudget||this.#cache.size>cacheLimit){
+    const oldest=this.#cache.entries().next().value!;this.#cacheBytes-=oldest[1].charge;this.#cache.delete(oldest[0]);
+   }
   }
-  while(this.#cache.size>cacheLimit)this.#cache.delete(this.#cache.keys().next().value!);
   return {...body,context:{...context,messages:out}};
  }
 }
@@ -235,6 +252,13 @@ export interface Redactor {
 export class LlmRedaction {
  readonly #vaults=new Map<string,Promise<SecretVault>>();
  readonly #saving=new Map<string,Promise<void>>();
+ /** Conversations with cached masked messages, the one used longest ago first. */
+ readonly #warm=new Set<SecretVault>();
+ #trim(used:SecretVault){
+  this.#warm.delete(used);this.#warm.add(used);
+  let total=0;for(const vault of this.#warm)total+=vault.cacheBytes;
+  for(const vault of this.#warm){if(total<=cacheBudget||vault===used)break;total-=vault.cacheBytes;vault.dropCache();this.#warm.delete(vault);}
+ }
  #key:Promise<Buffer>|undefined;
  constructor(private readonly store:Store|undefined,private readonly known:()=>readonly string[]=()=>[],private readonly onError?:(error:unknown)=>void){}
  enabled():Promise<boolean>{return readRedactLlm(this.store);}
@@ -305,6 +329,7 @@ export class LlmRedaction {
    vault,
    async request(body){
     const out=vault.request(body,service.known());
+    if(scope)service.#trim(vault);
     if(scope&&vault.dirty)await service.save(scope,vault);
     return out;
    },
