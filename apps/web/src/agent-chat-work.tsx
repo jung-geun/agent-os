@@ -74,7 +74,7 @@ export function ReportCard({title,from,meta,text,className='',onOpen}:{onOpen?:(
  </details>;
 }
 
-const reportTitles:Record<NativeWake['kind'],string>={agent:'하위 에이전트의 보고',job:'백그라운드 작업의 결과',monitor:'모니터 출력',hook:'훅이 보낸 내용',schedule:'예약된 지시',restart:'재시작 소식',notice:'AgentOS 알림'};
+const reportTitles:Record<NativeWake['kind'],string>={agent:'하위 에이전트의 보고',job:'백그라운드 작업의 결과',monitor:'이벤트',hook:'이벤트',schedule:'예약된 지시',restart:'재시작 소식',notice:'AgentOS 알림'};
 /** Why the conversation went on (`working`: it went into a run at work), and what came with it, folded. */
 export function WakeNotice({wake,text,at,working=false}:{wake:NativeWake;text:string;at?:string|undefined;working?:boolean}){
  return <div className="chat-wake" data-kind={wake.kind}>
@@ -91,4 +91,8 @@ export function LiveMeter({view,nowMs}:{view:RunView;nowMs:number}){
 /** The tokens of a run: its row's count, or the sum its replies reported while the row is behind. */
 export function liveTokens(view:RunView):number{
  return Math.max(taskStatus(view).tokens,view.timeline.reduce((sum,step)=>sum+(step.kind==='reply'?step.turns.reduce((all,reply)=>all+(reply.tokens?.total??((reply.tokens?.input??0)+(reply.tokens?.output??0)+(reply.tokens?.cacheRead??0)+(reply.tokens?.cacheWrite??0))),0):0),0));
+}
+
+export function QuietWakeGroup({count,children}:{count:number;children:ReactNode}){
+ return <details className="chat-turn chat-wake"><summary className="chat-wake-line">이벤트 {count}건 확인함</summary>{children}</details>;
 }

@@ -1,5 +1,5 @@
 import Fastify,{type FastifyInstance} from 'fastify';
-import {mkdir,writeFile} from 'node:fs/promises';
+import {mkdir,stat,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {z} from 'zod';
@@ -9,23 +9,24 @@ import {registerNativeAgentRoutes} from '../../apps/control/src/native-agent-rou
 import {buildRunTree,consoleHistoryReducer,parseSessionDetail} from '../../apps/web/src/task-console-model.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel} from './native-model.ts';
-import {countSql,ownerSizedChat,seedLongChat,type SeededChat} from './chat-load-fixture.ts';
+import {countSql,perfChat,seedLongChat,type SeededChat} from './chat-load-fixture.ts';
 
 /**
  * Measures what opening a long conversation in the agent chat costs, request by request (server time, response size, SQL statements),
  * plus the web's own parsing and folding of the snapshot. Not part of the normal suite: run with CHAT_LOAD_BENCH=<label>; the table
- * is printed and written to /tmp/chat-load-bench-<label>.md. The regression bounds live in chat-load.test.ts.
+ * is printed and written to /tmp/chat-load-bench-<label>-server.md. The regression bounds live in chat-load.test.ts.
  */
 const label=process.env.CHAT_LOAD_BENCH;
 describe.skipIf(!label)('chat load bench',()=>{
  let f:IntegrationFixture,app:FastifyInstance,service:NativeAgentService,base:string,seeded:SeededChat;
+ let firstModel=0,acceptedAt=0;
  beforeAll(async()=>{
   f=await integrationFixture();
   const workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});
   const began=performance.now();
-  seeded=await seedLongChat(f.config.databasePath,f.config.home,ownerSizedChat);
+  seeded=await seedLongChat(f.config.databasePath,f.config.home,perfChat);
   console.log('seeded',seeded.events,'events in the conversation in',Math.round(performance.now()-began),'ms');
-  const model=scriptedModel(()=>({text:'ok'}));
+  const model=scriptedModel(()=>{if(!firstModel)firstModel=performance.now();return {text:'ok'};},[{...nativeSpec,contextWindow:30_000_000}]);
   service=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'vm',evidence:['test']},models:model.api,store:f.store,audit:async()=>{}});
   await service.start();
   await service.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
@@ -107,10 +108,29 @@ describe.skipIf(!label)('chat load bench',()=>{
    const times=[0,1,2].map(()=>web(body)),last=times.at(-1)!;
    rows.push([name,times[0]!.ms.toFixed(0),times[1]!.ms.toFixed(0),'','','',last.runs+' runs, '+last.steps+' steps']);
   }
+  const transcript=service as unknown as {loadTranscript:(id:string)=>Promise<unknown[]>;saveTranscript:(id:string,messages:unknown[])=>Promise<void>};
+  const reads:number[]=[],writes:number[]=[],starts:number[]=[];
+  const originalRead=transcript.loadTranscript.bind(service),originalWrite=transcript.saveTranscript.bind(service);
+  transcript.loadTranscript=async id=>{const began=performance.now();try{return await originalRead(id);}finally{if(id===seeded.sessionId)reads.push(performance.now()-began);}};
+  transcript.saveTranscript=async(id,messages)=>{const began=performance.now();try{await originalWrite(id,messages);}finally{if(id===seeded.sessionId)writes.push(performance.now()-began);}};
+  const stop=service.subscribe(id,event=>{if(event.type==='run.queued')acceptedAt=performance.now();});
+  const file=join(f.config.home,'native-agent','sessions',id+'.json'),size=(await stat(file)).size;
+  for(let i=0;i<4;i++){
+   firstModel=0;acceptedAt=0;
+   const {runId}=await service.submit(id,{message:'Continue the benchmark '+i,idempotencyKey:'long-chat-perf-'+i});
+   expect((await service.completion(runId)).state).toBe('succeeded');
+   expect(firstModel).toBeGreaterThan(acceptedAt);expect(acceptedAt).toBeGreaterThan(0);
+   starts.push(firstModel-acceptedAt);
+  }
+  stop();expect(reads.length).toBeGreaterThanOrEqual(4);expect(writes.length).toBeGreaterThanOrEqual(4);
+  for(const [name,times] of [['loadTranscript',reads],['Accepted (run.queued) → first model request',starts],['saveTranscript',writes]] as const){
+   const sorted=[...times].sort((a,b)=>a-b);
+   rows.push([name,times[0]!.toFixed(1),sorted[Math.floor(sorted.length/2)]!.toFixed(1),(size/1024).toFixed(1),'','','n='+times.length]);
+  }
   const table=['| 요청 | 첫 ms | 중앙 ms | KB | SQL 수 | SQL ms | 가장 느린 SQL / 비고 |','|---|---:|---:|---:|---:|---:|---|',...rows.map(row=>'| '+row.join(' | ')+' |')].join('\n');
-  const note='대화: 메인 실행 '+seeded.mainRuns+', 하위 세션 '+seeded.childSessions.length+', 대화 이벤트 '+seeded.events+' (저널 전체에는 다른 대화 '+ownerSizedChat.others+'개 포함)\n\n'+table+'\n';
+  const note='대화: 메인 실행 '+seeded.mainRuns+', 하위 세션 '+seeded.childSessions.length+', 대화 이벤트 '+seeded.events+' (저널 전체에는 다른 대화 '+perfChat.others+'개 포함)\n\n'+table+'\n';
   console.log(note);
-  await writeFile('/tmp/chat-load-bench-'+label+'.md',note);
+  await writeFile('/tmp/chat-load-bench-'+label+'-server.md',note);
   expect(rows.length).toBeGreaterThan(3);
  },600_000);
 });

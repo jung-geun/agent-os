@@ -28,6 +28,8 @@ export interface ChatLoadShape {
 }
 export const ownerSizedChat:ChatLoadShape={runs:300,tools:400,deltas:16,children:24,childEvents:260,others:40,otherEvents:2500,transcript:600};
 
+export const perfChat:ChatLoadShape={runs:2000,tools:2000,deltas:15,children:24,childEvents:260,others:4,otherEvents:2500,transcript:2400};
+
 const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
 const lorem='이 단락은 긴 대화의 답변을 흉내 낸 텍스트입니다. 코드와 설명, 목록과 표가 섞여 있습니다. ';
 const text=(chars:number,seed:number)=>{let out='';while(out.length<chars)out+=lorem+seed+' ';return out.slice(0,chars);};
@@ -147,7 +149,7 @@ export async function countSql<T>(work:()=>Promise<T>,requestOnly=false):Promise
  }finally{proto.statement=original;}
 }
 
-export interface ChatLoadServer {f:IntegrationFixture;app:FastifyInstance;service:NativeAgentService;base:string;seeded:SeededChat;close:()=>Promise<void>}
+export interface ChatLoadServer {f:IntegrationFixture;app:FastifyInstance;service:NativeAgentService;base:string;seeded:SeededChat;requests:ReturnType<typeof scriptedModel>['requests'];close:()=>Promise<void>}
 /** A fixture with the long conversation seeded, its agent service and the agent routes on a local port. */
 export async function chatLoadServer(shape:ChatLoadShape=ownerSizedChat):Promise<ChatLoadServer>{
  const f=await integrationFixture();
@@ -167,7 +169,7 @@ export async function chatLoadServer(shape:ChatLoadShape=ownerSizedChat):Promise
  const owner=async()=>f.owner;
  registerNativeAgentRoutes(app,{agent:service,auth:{ownerPrincipal:owner,requireOwnerMutation:owner}});
  const base=await app.listen({host:'127.0.0.1',port:0});
- return {f,app,service,base,seeded,close:async()=>{await service.close();await app.close();await f.close();}};
+ return {f,app,service,base,seeded,requests:model.requests,close:async()=>{await service.close();await app.close();await f.close();}};
 }
 
 /** The statements (as bound, with their values) run by requests on the fixture server. */

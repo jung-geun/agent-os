@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import type {Database} from '@agent-os/db';
 import type {NativeCompletion} from './native-channel.ts';
 import {NativeQuestion,NativeRunState} from '@agent-os/contracts/native-agent';
+import {isQuietCompletion} from '@agent-os/contracts/native-wake';
 import {channelDeadline} from './channel-deadline.ts';
 
 type Platform='discord'|'slack'|'telegram';
@@ -18,6 +19,7 @@ export interface DeliveryIO {
  plan(saved:NativeCompletion):Promise<DeliveryChunk[]>;
  reserve(chunk:DeliveryChunk,slot:number,signal:AbortSignal,revision:number):Promise<string>;
  publish(id:string,chunk:DeliveryChunk,signal:AbortSignal):Promise<void>;
+ remove?(liveId:string,signal:AbortSignal):Promise<void>;
  close?(liveId:string,answerId:string,guildId:string|null,signal:AbortSignal):Promise<void>;
 }
 
@@ -92,12 +94,24 @@ export class ChannelDelivery {
    if(!rows.length)throw new Error('Channel delivery claim expired');
   };
   try{
+   const [run]=await this.db.sql`SELECT state,final_text,error_message FROM native_runs WHERE id=${runId}`;
+   if(!run)throw new Error('Chat delivery run missing');
+   const saved={state:NativeRunState.parse(run.state),finalText:run.final_text===null?null:String(run.final_text),errorMessage:run.error_message===null?null:String(run.error_message),question:row.question===null?null:String(row.question),ask:row.ask?NativeQuestion.parse(JSON.parse(String(row.ask))):null};
+   if(isQuietCompletion(saved)){
+    if(io.remove){
+     const views=await this.db.sql`SELECT ref,message_id FROM native_channel_delivery_views WHERE run_id=${runId} AND ref=${ref.split('#')[0]!} AND closed_at IS NULL`;
+     for(const view of views){
+      await touch();
+      await channelDeadline(20_000,signal,task=>io.remove!(String(view.message_id),task)).catch(error=>{if(!(error instanceof DeliveryMessageMissing))throw error;});
+      await this.removedView(runId,String(view.ref),String(view.message_id));
+     }
+    }
+    const closed=await this.db.sql`UPDATE native_channel_deliveries SET posted_at=${this.now()},closed_at=${this.now()} WHERE run_id=${runId} AND claim=${claim}
+     AND NOT EXISTS(SELECT 1 FROM native_channel_delivery_views WHERE run_id=${runId} AND ref=${ref.split('#')[0]!} AND closed_at IS NULL) RETURNING run_id`;
+    return {tracked:true,id:null,closed:closed.length>0};
+   }
    if(row.posted_at==null){
-    const plan=row.plan?JSON.parse(String(row.plan)) as DeliveryChunk[]:await channelDeadline(4_000,signal,async()=>{
-     const [run]=await this.db.sql`SELECT state,final_text,error_message FROM native_runs WHERE id=${runId}`;
-     if(!run)throw new Error('Chat delivery run missing');
-     return io.plan({state:NativeRunState.parse(run.state),finalText:run.final_text===null?null:String(run.final_text),errorMessage:run.error_message===null?null:String(run.error_message),question:row.question===null?null:String(row.question),ask:row.ask?NativeQuestion.parse(JSON.parse(String(row.ask))):null});
-    });
+    const plan=row.plan?JSON.parse(String(row.plan)) as DeliveryChunk[]:await channelDeadline(4_000,signal,()=>io.plan(saved));
     if(!plan.length)throw new Error('Empty chat delivery plan');
     if(!row.plan)await this.db.sql`UPDATE native_channel_deliveries SET plan=${JSON.stringify(plan)} WHERE run_id=${runId} AND claim=${claim}`;
     for(let slot=Number(row.slot);slot<plan.length;slot++){

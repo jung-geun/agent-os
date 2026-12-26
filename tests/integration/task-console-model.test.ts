@@ -1,8 +1,9 @@
+import {foldRewound} from '../../apps/web/src/agent-chat-branch-model.ts';
 import {describe,expect,it} from 'vitest';
 import type {NativeEvent,NativeRun,NativeSessionDetail} from '@agent-os/contracts/native-agent';
 import {chatItems,pendingQuestion} from '../../apps/web/src/agent-chat-model.ts';
 import {asyncSummary} from '../../apps/web/src/agent-chat-message.tsx';
-import {buildRunTree,consoleHistoryReducer,contextUsage,ConsoleEvent,isBusy,maxConsoleEvents,needsSnapshot,sessionTitle,unreadRunsKey,type ConsoleHistory} from '../../apps/web/src/task-console-model.ts';
+import {buildRunTree,consoleHistoryReducer,contextUsage,ConsoleEvent,foldQuietWakes,isBusy,maxConsoleEvents,needsSnapshot,sessionTitle,unreadRunsKey,type ConsoleHistory} from '../../apps/web/src/task-console-model.ts';
 
 const session='3f1a7a52-0f3b-4f43-8f1d-6b2f0e6f9a11',main='aaaaaaaa-0f3b-4f43-8f1d-6b2f0e6f9a01',child='bbbbbbbb-0f3b-4f43-8f1d-6b2f0e6f9a02';
 const at='2026-12-06T10:00:00.000Z';
@@ -15,6 +16,31 @@ const start=(runs:NativeRun[]=[run()])=>consoleHistoryReducer(null,{type:'snapsh
 const finished=(state:string,extra:Record<string,unknown>={})=>({state,totalTokens:3,turns:1,...extra});
 
 describe('task console history model',()=>{
+ it('tarsus-quiet: groups only consecutive silent wake completions, keeping their journal views',()=>{
+  const second='aaaaaaaa-0f3b-4f43-8f1d-6b2f0e6f9a12',normal='aaaaaaaa-0f3b-4f43-8f1d-6b2f0e6f9a13',last='aaaaaaaa-0f3b-4f43-8f1d-6b2f0e6f9a14';
+  const h=apply(start([run({wake:{kind:'monitor'}}),run({id:second,wake:{kind:'job'},state:'succeeded',finalText:''}),run({id:normal,state:'succeeded'}),run({id:last,wake:{kind:'notice'},state:'succeeded',finalText:''})]),
+   event('tool.start',{toolCallId:'a',name:'exec',input:{}}),event('tool.result',{toolCallId:'a',name:'exec',isError:false,durationMs:1,summary:'recorded output'}),event('run.finished',finished('succeeded',{quiet:true})))!;
+  const roots=buildRunTree(h),groups=foldQuietWakes(foldRewound(roots));
+  expect(groups.map(group=>group.kind)).toEqual(['quiet','turn','quiet']);
+  expect(groups[0]).toMatchObject({views:[{run:{id:main,finalText:''}},{run:{id:second}}]});
+  expect(roots[0]?.timeline.some(step=>step.kind==='text')).toBe(false);
+  expect(JSON.stringify(roots[0]?.timeline)).toContain('recorded output');
+ });
+ it('tarsus-history: older pages and recent refetches keep a racing live finish exactly once',()=>{
+  const newest='eeeeeeee-0f3b-4f43-8f1d-6b2f0e6f9a05';
+  const recent={...detail([run({id:newest,createdAt:'2026-12-07T10:00:00.000Z'})],[],{lastSeq:20}),before:'older'};
+  const earlier=event('run.started',{model:'m'},main,10),done=event('run.finished',finished('succeeded'),main,21);
+  const first=consoleHistoryReducer(null,{type:'snapshot',detail:recent})!;
+  const live=apply(first,done)!;
+  const older={...detail([run({state:'running',prompt:'Earlier prompt'})],[earlier],{lastSeq:20}),before:null};
+  const loaded=consoleHistoryReducer(live,{type:'older',requested:'older',detail:older})!;
+  expect(loaded.runs.get(main)).toMatchObject({state:'succeeded',prompt:'Earlier prompt'});
+  const refreshed=consoleHistoryReducer(loaded,{type:'snapshot',detail:{...recent,lastSeq:30}})!;
+  expect(refreshed.page?.before).toBeNull();
+  expect(buildRunTree(refreshed).map(view=>view.run.id)).toEqual([main,newest]);
+  expect(apply(refreshed,done)?.events.map(item=>item.seq)).toEqual([10,21]);
+  expect(consoleHistoryReducer(refreshed,{type:'older',requested:'older',detail:older})).toBe(refreshed);
+ });
  it('ignores duplicate and older events so a replay or a racing snapshot cannot move the view backwards',()=>{
   seq=0;
   const started=event('run.started',{model:'m'}),delta=event('message.delta',{text:'안'}),done=event('run.finished',finished('succeeded'));

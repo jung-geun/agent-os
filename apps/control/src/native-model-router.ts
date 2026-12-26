@@ -67,7 +67,7 @@ const tierPatterns:Record<NativeTier,RegExp>={
  light:/haiku|luna|\bmini\b|-mini\b|nano|(?<!gemini[- ][\d.]{1,6}[- ])flash|lite|ember/i,
  frontier:/fable|mythos|astra/i,
  heavy:/opus|(^|[-_ ])pro($|[-_ ])|carbon|neon|wonder/i,
- standard:/sonnet|(^|[-_ ])sol($|[-_ ])|terra|hydrogen|spark|gemini[- ][\d.]{1,6}[- ]flash/i,
+ standard:/sonnet|(^|[-_ ])sol($|[-_ ])|terra|hydrogen|helium|spark|gemini[- ][\d.]{1,6}[- ]flash/i,
 };
 /**
  * Never picked by tier: Meta's Contributor-mode variants, models the provider has deprecated, and models that are not general

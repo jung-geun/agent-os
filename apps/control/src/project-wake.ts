@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {NativeRequester} from '@agent-os/contracts/native-agent';
-import {makeWake,type NativeWake} from '@agent-os/contracts/native-wake';
+import {makeWake,quietWakeInstruction,type NativeWake} from '@agent-os/contracts/native-wake';
 import {inherited} from './native-requester.ts';
 
 /** Completion hook shared by ordinary conversations and project orchestrators. A live parent
@@ -85,7 +85,7 @@ export function wakeMessage(items:readonly WorkerResult[],working:number,kind:'d
   ?'[AgentOS] 재시작 전에 시작한 백그라운드 작업 '+items.length+'개의 소식입니다. 결과를 확인해 대화를 이어가세요. 중단된 작업은 다시 할지 먼저 현재 상태를 보고 정하세요. '+retrieval
   :kind==='lost'
   ?'[AgentOS] 계기: 재시작으로 작업자 '+items.length+'개가 중단되었습니다. 필요한 것은 resume_agent(runId)로 멈춘 곳부터 이어서 실행하거나 다시 맡기세요(이미 바뀐 파일은 작업 폴더에 남아 있으니 먼저 확인하세요).'
-  :!project||hasJobs?'[AgentOS] 분리 실행한 '+(hasJobs?(hasWorkers?'백그라운드 작업·하위 ':'백그라운드 작업 '):'하위 ')+items.length+'개가 끝났습니다. 결과를 확인해 대화를 이어가세요. '+retrieval: '[AgentOS] 계기: 작업자 '+items.length+'개가 끝났습니다. 결과를 확인하고(전체 답은 wait_agent runId로 바로 받습니다) 프로젝트를 이어서 진행하세요. 할 일이 없으면 project_report로 상태를 남기고 끝내세요.';
+  :!project||hasJobs?'[AgentOS] 분리 실행한 '+(hasJobs?(hasWorkers?'백그라운드 작업·하위 ':'백그라운드 작업 '):'하위 ')+items.length+'개가 끝났습니다. '+retrieval+' '+quietWakeInstruction: '[AgentOS] 계기: 작업자 '+items.length+'개가 끝났습니다. 전체 답은 wait_agent runId로 바로 받습니다. '+quietWakeInstruction;
  return clip(head+'\n'+lines.join('\n'),messageMax-tail.length)+tail;
 }
 

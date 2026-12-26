@@ -253,6 +253,8 @@ export async function createControl(config:AppConfig,options:{webRoot?:string}={
  let webEntry:Promise<string|null>|undefined;
  const servedWebEntry=()=>webEntry??=readFile(join(webDir,'index.html'),'utf8').then(text=>/assets\/index-[A-Za-z0-9_-]+\.js/.exec(text)?.[0]??null,()=>null);
  app.addHook('onSend',async(request,reply,payload)=>{
+  // A personal console is never a search result, whatever address it is published on. The viewers' pages say so themselves.
+  if(!reply.hasHeader('x-robots-tag'))reply.header('x-robots-tag','noindex, nofollow, noarchive, nosnippet');
   if(request.url.startsWith('/api/')){const entry=await servedWebEntry();if(entry)reply.header('x-agentos-web',entry);}
   // The viewers' pages set their own, stricter headers (no-store).
   else if(!isViewerUrl(request.url)&&String(reply.getHeader('content-type')??'').startsWith('text/html'))reply.header('cache-control','no-cache');

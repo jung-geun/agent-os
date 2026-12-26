@@ -9,16 +9,16 @@ import {completionItems,typedCommand,type CustomCommandList} from './agent-chat-
 import {useWebDesktop,useWebWindow} from './web-desktop-context.tsx';
 import {ErrorNotice} from './agent-ui.tsx';
 import {messageOf} from './agent-chat-settings.tsx';
-import {useNativeSession} from './agent-chat-session.ts';
+import {useNativeSession,type OlderHistory} from './agent-chat-session.ts';
 import {AgentMessage,Avatar,Markdown,OwnerMessage,roleNames,TodoDock,type LiveAnswers} from './agent-chat-message.tsx';
 import {collectSources,composerRoute,threadState,isLiveState,originLabel,pendingQuestion,plainText,relativeTime,runStopped,runTodos,sideTag,sourceCount,turnPage,visibleTurns} from './agent-chat-model.ts';
 import {OpenQuestionsContext,QuestionsChip,useQuestionCount,useQuestionSessions} from './agent-chat-questions.tsx';
 import {useSessionGit} from './agent-chat-changes.tsx';
 import type {WorkTarget} from './agent-chat-work.tsx';
-import {WakeNotice} from './agent-chat-work.tsx';
+import {QuietWakeGroup,WakeNotice} from './agent-chat-work.tsx';
 import {ChatSidePanel,SettingsLink,sideViews,type SideView} from './agent-chat-panel.tsx';
 import {subAgentTitle,subAgentViews,subsessionLive,taskSummary,visibleSubsessions} from './agent-chat-tasks.ts';
-import {buildRunTree,contextUsage,isBusy,sessionTitle,type ConsoleEvent,type RunView} from './task-console-model.ts';
+import {buildRunTree,contextUsage,foldQuietWakes,isBusy,sessionTitle,type ConsoleEvent,type RunView} from './task-console-model.ts';
 import {ComposerControls} from './agent-chat-status.tsx';
 import {BackgroundChip,rowBackground,useSessionBackground,type BackgroundView} from './agent-chat-background.tsx';
 import {useRunUsage} from './agent-chat-run-status.tsx';
@@ -192,7 +192,7 @@ function AgentChat(){
   // full access switched on or expired. The chip under the composer reads it again (before, it kept "자동" after `/mode full`).
   if(modeEvents.has(event.type))void cache.invalidateQueries({queryKey:['native-agent','permission-mode',event.sessionId]});
  },[cache]);
- const {history,session:loaded,live,error:loadError,reconnect,load:reload}=useNativeSession(sessionId,onEvent);
+ const {history,session:loaded,live,error:loadError,reconnect,older,load:reload}=useNativeSession(sessionId,onEvent);
  // The sidebar entry when listed; otherwise the session from its snapshot (a sub-session opened before the list refreshed, or one whose main session is not listed).
  const parentSessionId=current?.parentSessionId??loaded?.parentSessionId??null;
  const roots=useMemo(()=>history?buildRunTree(history).sort((a,b)=>Date.parse(a.run.createdAt)-Date.parse(b.run.createdAt)):[],[history]),busy=isBusy(history);
@@ -305,7 +305,7 @@ function AgentChat(){
    {!!history?.forwarded?.length&&<details className="chat-notice"><summary>전달된 콘텐츠 ({history.forwarded.length})</summary>
     {history.forwarded.map((entry,index)=><article key={entry.at+':'+index}><time dateTime={entry.at}>{new Date(entry.at).toLocaleString()}</time><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{entry.content}</pre></article>)}
    </details>}
-   <Timeline key={sessionId??'new'} background={idle?background:null} roots={roots} answer={answer} live={liveAnswers} lastSeq={history?.lastSeq??0} truncated={history?.truncated===true} loaded={history!==null} empty={sessionId===null} nowMs={now} onCancel={id=>void cancel(id)} onOpenSession={openChanges} onOpenSources={openSources} onOpenTasks={openTasks} onOpenWork={openWork} titleOf={titleOf} onSuggest={setDraft} branch={branch}/>
+   <Timeline key={sessionId??'new'} background={idle?background:null} roots={roots} answer={answer} live={liveAnswers} lastSeq={history?.lastSeq??0} older={older} loaded={history!==null} empty={sessionId===null} nowMs={now} onCancel={id=>void cancel(id)} onOpenSession={openChanges} onOpenSources={openSources} onOpenTasks={openTasks} onOpenWork={openWork} titleOf={titleOf} onSuggest={setDraft} branch={branch}/>
    {sessionId&&known&&!subsession&&<GoalStrip sessionId={sessionId} events={history?.events??[]}/>}
    {sessionId&&known&&!subsession&&<NeonPlanStrip sessionId={sessionId}/>}
    {!known?null:subsession
@@ -453,7 +453,7 @@ function SessionRow({item,sub,title,selectedId,nowMs,onPick,fold,subs,menu}:{ite
 /** Messages in order. It follows new activity while the reader is at the bottom and says so, instead of jumping, when they have scrolled up. */
 /** A notice recorded for the next run without a model call (NativeAgentService.postNotice): nobody asked and nobody answered. */
 const noticeOnly=(run:RunView['run'])=>!!run.wake&&!run.prompt&&run.turns===0&&run.state==='succeeded'&&!!run.finalText;
-function Timeline({background,roots,answer,live,lastSeq,truncated,loaded,empty,nowMs,onCancel,onOpenSession,onOpenSources,onOpenTasks,onOpenWork,titleOf,onSuggest,branch=null}:{onOpenWork:(target:WorkTarget)=>void;background:BackgroundView|null;branch?:BranchActions|null;roots:RunView[];answer:{runId:string;send:(text:string)=>void;sending:boolean;error:string;uncertain:boolean}|null;live?:LiveAnswers|undefined;lastSeq:number;truncated:boolean;loaded:boolean;empty:boolean;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks:()=>void;titleOf:(view:RunView)=>string;onSuggest:(text:string)=>void}){
+function Timeline({background,roots,answer,live,lastSeq,older,loaded,empty,nowMs,onCancel,onOpenSession,onOpenSources,onOpenTasks,onOpenWork,titleOf,onSuggest,branch=null}:{onOpenWork:(target:WorkTarget)=>void;background:BackgroundView|null;branch?:BranchActions|null;roots:RunView[];answer:{runId:string;send:(text:string)=>void;sending:boolean;error:string;uncertain:boolean}|null;live?:LiveAnswers|undefined;lastSeq:number;older:OlderHistory|null;loaded:boolean;empty:boolean;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks:()=>void;titleOf:(view:RunView)=>string;onSuggest:(text:string)=>void}){
  const ref=useRef<HTMLDivElement>(null),stick=useRef(true),[away,setAway]=useState(false);
  // The size and position the conversation was last seen at (by the observer below, its own scrolling or the reader's).
  const seen=useRef({width:0,height:0,top:0});
@@ -468,12 +468,13 @@ function Timeline({background,roots,answer,live,lastSeq,truncated,loaded,empty,n
   const near=el.scrollHeight-el.scrollTop-el.clientHeight<96,last=seen.current,resized=el.clientWidth!==last.width||el.clientHeight!==last.height;
   // The event of an earlier scroll can come after the conversation got smaller (a plan card below it, the side panel beside it) and
   // before the observer below: the distance is the new size's then, not the reader's doing. Only moving up is; the observer does the rest.
-  if(!near&&stick.current&&resized&&el.scrollTop>=last.top)return;
+  // The same goes for content that grew since: the view follows until the reader moves up, and only that stops it.
+  if(!near&&stick.current&&el.scrollTop>=last.top-(resized?0:1)){follow();return;}
   last.top=el.scrollTop;stick.current=near;setAway(!near);
  };
  // The work that outlives the runs is read on its own, without a new event: its lines must not push a reader off the bottom either.
  const workShown=background?[background.counts.jobs,background.counts.agents,background.counts.terminals,background.items.length].join():'';
- useLayoutEffect(follow,[lastSeq,loaded,workShown]);
+ useLayoutEffect(follow,[lastSeq,loaded,workShown,roots,live]);
  // The conversation gets shorter when something grows below it (the queue above the composer, attachments, a longer draft): a reader
  // at the bottom stays there instead of being shown "새 활동 ↓".
  useLayoutEffect(()=>{
@@ -481,22 +482,41 @@ function Timeline({background,roots,answer,live,lastSeq,truncated,loaded,empty,n
   if(!el)return;
   const observer=new ResizeObserver(()=>{follow();seen.current={width:el.clientWidth,height:el.clientHeight,top:el.scrollTop};});
   observer.observe(el);
-  return ()=>observer.disconnect();
+  // A picture takes its height only once it has loaded.
+  el.addEventListener('load',follow,true);
+  return ()=>{observer.disconnect();el.removeEventListener('load',follow,true);};
  },[]);
  const toBottom=()=>{const el=ref.current;if(el){el.scrollTo({top:el.scrollHeight,behavior:'smooth'});stick.current=true;setAway(false);}};
  // A long conversation is drawn from its newest turns: older ones join when the reader reaches the top (or presses the button),
  // keeping what they were reading where it was. The view is keyed by session, so each conversation starts from its newest turns.
- const [shown,setShown]=useState(turnPage),top=useRef<HTMLDivElement>(null),keep=useRef<number|null>(null);
- const {hidden,visible}=visibleTurns(roots,shown);
- const more=useCallback(()=>{if(!hidden)return;const el=ref.current;keep.current=el?el.scrollHeight-el.scrollTop:null;setShown(value=>value+turnPage);},[hidden]);
- useLayoutEffect(()=>{const el=ref.current,from=keep.current;if(el&&from!==null){el.scrollTop=el.scrollHeight-from;keep.current=null;}},[shown]);
+ const [shown,setShown]=useState(turnPage),top=useRef<HTMLDivElement>(null);
+ const keep=useRef<{node:HTMLElement;offset:number}|null>(null);
+ const {hidden,visible}=older?{hidden:0,visible:roots}:visibleTurns(roots,shown);
+ const remember=useCallback(()=>{
+  const el=ref.current;if(!el)return;
+  const edge=el.getBoundingClientRect().top;
+  for(const node of el.querySelectorAll<HTMLElement>('.chat-turn')){
+   const rect=node.getBoundingClientRect();
+   if(rect.bottom>edge){keep.current={node,offset:rect.top-edge};break;}
+  }
+ },[]);
+ const loadOlder=older?.load,hasOlder=!!older?.before;
+ const more=useCallback(()=>{
+  if(hidden){remember();setShown(value=>value+turnPage);}
+  else if(hasOlder)void loadOlder?.(remember);
+ },[hidden,hasOlder,loadOlder,remember]);
+ useLayoutEffect(()=>{
+  const el=ref.current,anchor=keep.current;
+  if(el&&anchor){if(el.contains(anchor.node))el.scrollTop+=anchor.node.getBoundingClientRect().top-el.getBoundingClientRect().top-anchor.offset;keep.current=null;}
+ },[roots,shown,older?.before]);
+ const canAuto=!!(hidden||hasOlder&&!older?.loading&&!older?.error);
  useEffect(()=>{
   const node=top.current,el=ref.current;
-  if(!node||!el||typeof IntersectionObserver==='undefined')return;
+  if(!node||!el||!away||!canAuto||typeof IntersectionObserver==='undefined')return;
   const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))more();},{root:el,rootMargin:'240px 0px 0px 0px'});
   observer.observe(node);
   return ()=>observer.disconnect();
- },[more]);
+ },[more,away,canAuto]);
  const turn=(view:RunView,folded:boolean)=>noticeOnly(view.run)?<div className="chat-turn" key={view.run.id}><WakeNotice wake={view.run.wake!} text={view.run.finalText??''} at={view.run.createdAt} working/></div>:<div className="chat-turn" key={view.run.id}>
   <OwnerMessage run={view.run} from={view.run.parentRunId?'main':'owner'}/>
   {branch&&!folded&&!view.run.parentRunId&&<MessageBranchMenu actions={branch} run={view.run}/>}
@@ -511,10 +531,12 @@ function Timeline({background,roots,answer,live,lastSeq,truncated,loaded,empty,n
     <ul>{suggestions.map(text=><li key={text}><button type="button" onClick={()=>onSuggest(text)}>{text}</button></li>)}</ul>
    </div>}
    {!empty&&!loaded&&<p className="chat-muted chat-notice" role="status">세션을 불러오는 중…</p>}
-   {truncated&&!hidden&&<p className="chat-muted chat-notice">화면에는 최근 기록만 표시합니다.</p>}
    {hidden>0&&<div className="chat-muted chat-notice chat-more-turns" ref={top}><button type="button" className="chat-link-button" onClick={more}>이전 메시지 {Math.min(hidden,turnPage)}개 더 보기</button> · 위에 {hidden}개 더 있음</div>}
+   {older&&roots.length>0&&<div className="chat-muted chat-notice chat-more-turns" ref={top}>
+    {older.loading?<span role="status">이전 메시지를 불러오는 중…</span>:older.error?<><span role="alert">이전 메시지를 불러오지 못했습니다: {older.error}</span> <button type="button" className="chat-link-button" onClick={more}>다시 시도</button></>:hasOlder?<button type="button" className="chat-link-button" onClick={more}>이전 메시지 더 보기</button>:<span>대화의 시작</span>}
+   </div>}
    {/* Messages a rewind hid are folded (agent-chat-branch.tsx); the owner's other messages carry the branch menu. */}
-   {foldRewound(visible).map(item=>item.kind==='turn'?turn(item.view,false):<RewoundFold key={'rewound-'+item.views[0]!.run.id} actions={branch} rewindId={item.rewindId} count={item.views.length}>{item.views.map(view=>turn(view,true))}</RewoundFold>)}
+   {foldQuietWakes(foldRewound(visible)).map(item=>item.kind==='turn'?turn(item.view,false):item.kind==='quiet'?<QuietWakeGroup key={'quiet-'+item.views[0]!.run.id} count={item.views.length}>{item.views.map(view=>turn(view,false))}</QuietWakeGroup>:<RewoundFold key={'rewound-'+item.views[0]!.run.id} actions={branch} rewindId={item.rewindId} count={item.views.length}>{item.views.map(view=>turn(view,true))}</RewoundFold>)}
    {loaded&&!roots.length&&!empty&&<p className="chat-muted chat-notice">아직 메시지가 없습니다.</p>}
   </div>
   {away&&<button type="button" className="chat-to-bottom" onClick={toBottom}>새 활동 ↓</button>}

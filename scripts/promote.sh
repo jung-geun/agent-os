@@ -220,7 +220,12 @@ promote_tag(){
     say "주의: dev-mac 검증 기록 없이 태그합니다 (--allow-unverified)"; record="Neo-Verified-Source: none (--allow-unverified)"
   fi
 
-  if [ -n "$main_sha" ] && [ "$main_sha" != "$target" ] && ! git -C "$repo_tmp" merge-base --is-ancestor "$main_sha" "$target"; then
+  # A main that agents may not push to takes the commit through a pull request. Once merged, only the tag is pushed, and only when
+  # the merge changed no file: main is then exactly the tree dev-mac ran.
+  local merged=0
+  if [ -n "$main_sha" ] && [ "$main_sha" != "$target" ] && git -C "$repo_tmp" merge-base --is-ancestor "$target" "$main_sha" \
+    && [ "$(git -C "$repo_tmp" rev-parse "$main_sha^{tree}")" = "$(git -C "$repo_tmp" rev-parse "$target^{tree}")" ]; then merged=1; fi
+  if [ $merged = 0 ] && [ -n "$main_sha" ] && [ "$main_sha" != "$target" ] && ! git -C "$repo_tmp" merge-base --is-ancestor "$main_sha" "$target"; then
     die 2 "main (${main_sha:0:12}) is not an ancestor of ${target:0:12}: no fast-forward. Bring main's changes into the working copy, deploy to dev-mac, promote push, then tag (merging here would tag a tree dev-mac never ran)."
   fi
 
@@ -228,13 +233,15 @@ promote_tag(){
   local ident=(); git -C "$repo_tmp" config user.email >/dev/null 2>&1 || ident=(-c user.name="AgentOS Agent" -c user.email=agentos@localhost)
   git ${ident[@]+"${ident[@]}"} -c tag.gpgsign=false -C "$repo_tmp" tag -a "$version" -F "$tmp/tagmsg" "$target" || die 4 "git tag failed"
   local moves="main ${main_sha:+${main_sha:0:12} }→ ${target:0:12}"; [ "$main_sha" = "$target" ] && moves="main already at ${target:0:12}"
+  [ $merged = 0 ] || moves="main ${main_sha:0:12} already contains ${target:0:12} (merged, same files)"
   if [ $dry = 1 ]; then
     say "dry run: nothing pushed. Would push to ${url}: ${moves}, tag ${version}. Tag message:"; sed 's/^/    /' "$tmp/tagmsg" >&2
     printf '{"ok":true,"dryRun":true,"command":"tag","tag":%s,"commit":%s,"remote":%s}\n' "$(json_str "$version")" "$(json_str "$target")" "$(json_str "$url")"
     return
   fi
-  git -C "$repo_tmp" push -q --atomic "$url" "$target:refs/heads/main" "refs/tags/$version:refs/tags/$version" 2>"$tmp/err" \
-    || die 4 "git push failed (not forced; nothing changed on the remote): $(head -c 400 "$tmp/err")"
+  local pushes=("refs/tags/$version:refs/tags/$version"); [ $merged = 1 ] || pushes=("$target:refs/heads/main" "${pushes[@]}")
+  git -C "$repo_tmp" push -q --atomic "$url" "${pushes[@]}" 2>"$tmp/err" \
+    || die 4 "git push failed (not forced; nothing changed on the remote). If main is protected, merge $from into main with a pull request (a merge commit, no squash) and run this again: $(head -c 400 "$tmp/err")"
   local peeled; peeled="$(git ls-remote "$url" "refs/tags/$version^{}" | awk '{print $1}')"
   [ "$peeled" = "$target" ] || die 4 "the remote tag $version points at ${peeled:-nothing}, expected $target"
   say "pushed: ${moves}, tag ${version}. Production checks tags every 6 h and applies it when upgrade.autoRelease is on (default)."

@@ -734,7 +734,10 @@ export class SlackChannelService implements ChatTransport {
  async edit(target:ChatTarget,messageId:string,markdown:string,options:Pick<ChatSendOptions,'retry'|'signal'>={}){
   await this.#edit(target.chatId,messageId,this.#body(markdown,this.#retryButton(options.retry)),options.signal);
  }
- async remove(target:ChatTarget,messageId:string){await this.#api(this.#live(),'chat.delete',{channel:target.chatId,ts:messageId});}
+ async remove(target:ChatTarget,messageId:string){
+  try{await this.#api(this.#live(),'chat.delete',{channel:target.chatId,ts:messageId});}
+  catch(error){if(!(error instanceof SlackError&&error.code==='message_not_found'))throw error;}
+ }
  react(target:ChatTarget,messageId:string,state:ReactionState){if(tsPattern.test(messageId))this.reactions.set(target,messageId,state);}
  reacted(target:ChatTarget,messageId:string){return tsPattern.test(messageId)?this.reactions.settled(target,messageId):Promise.resolve(false);}
  async postAsk(ask:PendingChatAsk){

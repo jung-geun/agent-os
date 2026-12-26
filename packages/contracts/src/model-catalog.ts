@@ -56,7 +56,7 @@ export const modelVersion=(model:CatalogModel)=>{const fromId=versionOf(model.id
 /** Families from most to least capable. Values only order models of one version of one provider. */
 const families:readonly [RegExp,number][]=[
  [/mythos/,70],[/opus/,60],[/(?:^|[^a-z])sol(?:[^a-z]|$)/,60],[/fable/,55],[/astra/,55],[/sonnet/,30],[/terra/,30],[/haiku/,10],[/luna/,10],
- [/carbon/,70],[/neon/,60],[/argon/,55],[/hydrogen/,30],
+ [/carbon/,70],[/neon/,60],[/argon/,55],[/helium/,35],[/hydrogen/,30],
  [/wonder/,70],[/spark/,50],[/ember/,20],
  [/behemoth/,60],[/maverick/,40],[/scout/,20],
 ];

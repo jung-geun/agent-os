@@ -1,3 +1,4 @@
+import {gatedModels,isOpenAIChatGPT,modelAccessState,type ModelAccess,type ModelAccessState} from '@agent-os/contracts/openai-model-access';
 import {effortsOf,type EffortModel,type NativeEffort,type NativeTier} from '@agent-os/contracts/native-agent';
 import {compareModels,compareVersions,modelVersion} from '@agent-os/contracts/model-catalog';
 import {autoSlots,autoTierOf,defaultAutoSlots,modelFamily,providerOfModel,untiered,useAutoSlots,type AutoSlots} from './model-allowlist.ts';
@@ -29,7 +30,7 @@ import type {BackgroundModelMode} from './background-model.ts';
  */
 
 /** The families the table suggests for a provider the owner's list leaves out (docs/model-tiers.md "4단 사다리"): written when the owner adds its column. */
-export const suggestedSlots:AutoSlots={google:{heavy:['carbon','neon'],standard:['hydrogen'],light:['flash-lite']}};
+export const suggestedSlots:AutoSlots={google:{heavy:['carbon','neon'],standard:['helium','hydrogen'],light:['flash-lite']}};
 const providerNames:Record<TierProvider,string>={anthropic:'Claude',openai:'OpenAI',google:'Gemini'};
 const providerOrder:readonly TierProvider[]=['anthropic','openai','google'];
 
@@ -47,6 +48,8 @@ export interface TierModelView {
  /** The accounts whose catalog lists it but that refused a request for it (absent: none). Optional: older screens ignore it. */
  unavailable?:TierRefusalView[];
 }
+export interface TierAccessCheckView {connectionId:string;label:string;modelId:string;modelLabel:string;state:Exclude<ModelAccessState,'confirmed'>}
+export interface TierPinView {id:string;missing:boolean;otherTier?:NativeTier;usedTier?:NativeTier}
 export interface TierCellView {
  /** The cell as stored (family names or model ids) and what the default is. */
  entries:string[];defaults:string[];
@@ -54,6 +57,8 @@ export interface TierCellView {
  resolved:{subscription:string|null;api:string|null};
  /** What the default families pick now (the "자동" option names it). */
  auto:string|null;
+ accessChecks?:TierAccessCheckView[];
+ pin?:TierPinView;
 }
 export interface TierLadderView {
  /** "light haiku·low", "effort high", …, "frontier fable·medium": the steps a failing child of this provider climbs. */
@@ -93,10 +98,11 @@ export interface ModelTierView {
   background:{mode:BackgroundModelMode;model:string|null};
   /** Per-tier candidate lists of agent.subagentModels: a child spawn uses them before these slots. */
   subagentLists:Partial<Record<NativeTier,string[]>>;
+  frontierStartAllowed:boolean;
  };
 }
 export interface ModelTierViewInput {
- connections:readonly RouterConnection[];
+ connections:readonly (RouterConnection&{modelAccess?:Readonly<Record<string,ModelAccess>>|undefined})[];
  /** models.accountOptions (`tier: last` makes an account count as an API key). */
  accounts?:Readonly<Record<string,AccountOptions>>|undefined;
  escalation:ModelEscalation;subagents:SubagentModels;background:BackgroundModelMode;
@@ -137,9 +143,13 @@ export function modelTierView(input:ModelTierViewInput):ModelTierView{
  }));
  const specOf=(provider:TierProvider,id:string)=>pool(provider).find(model=>model.id===id);
 
- const connected=providerOrder.filter(provider=>pool(provider).length>0);
+ // An explicit model id can remain in the settings after its last account was removed.
+ const exactId=(entry:string)=>providerOfModel(entry)!==null&&modelFamily(entry)!==entry.trim().toLowerCase();
+ const logins=configured.filter(isOpenAIChatGPT);
+ const connected=providerOrder.filter(provider=>pool(provider).length>0||provider==='openai'&&logins.length>0);
+ const visible=providerOrder.filter(provider=>connected.includes(provider)||Object.values(slots[provider]??{}).some(list=>list?.length===1&&exactId(list[0]!)));
  const picked=new Set<string>();
- const providers:TierProviderView[]=connected.map(provider=>{
+ const providers:TierProviderView[]=visible.map(provider=>{
   const all=pool(provider),subscription=pool(provider,'subscription'),api=pool(provider,'api');
   const managed=!!slots[provider],optional=!defaultAutoSlots[provider];
   const autoPick=withSlots(listed,()=>Object.fromEntries(tierOrder.map(tier=>[tier,best(subscription,tier)??best(api,tier)]))) as Record<NativeTier,string|null>;
@@ -147,7 +157,17 @@ export function modelTierView(input:ModelTierViewInput):ModelTierView{
   const cells=Object.fromEntries(tierOrder.map(tier=>{
    const resolved={subscription:best(subscription,tier),api:best(api,tier)};
    for(const id of [resolved.subscription,resolved.api])if(id)picked.add(id);
-   return [tier,{entries:[...slots[provider]?.[tier]??[]],defaults:[...listed[provider]?.[tier]??[]],resolved,auto:autoPick[tier]} satisfies TierCellView];
+   const entries=[...slots[provider]?.[tier]??[]],entry=entries.length===1?entries[0]!.trim().toLowerCase():undefined;
+   const pinned=entry?all.find(model=>model.id.toLowerCase()===entry):undefined;
+   const id=pinned?.id??(entry&&exactId(entry)?entry:undefined);
+   const usedTier=id?autoTierOf(pinned??{id}):null;
+   const otherTier=id?tierOrder.find(other=>other!==tier&&withSlots({[provider]:{[other]:slots[provider]?.[other]??[]}},()=>autoTierOf(pinned??{id}))===other):undefined;
+   const pin=id?{id,missing:!pinned,...otherTier?{otherTier}:{},...usedTier?{usedTier}:{}}:undefined;
+   const accessChecks=provider==='openai'?gatedModels.filter(model=>autoTierOf(model)===tier).flatMap(model=>logins.flatMap(connection=>{
+    const {state}=modelAccessState(connection,model.id);
+    return state==='confirmed'?[]:[{connectionId:connection.id,label:accountOf(connection).label,modelId:model.id,modelLabel:model.label,state}];
+   })):[];
+   return [tier,{entries,defaults:[...listed[provider]?.[tier]??[]],resolved,auto:autoPick[tier],...pin?{pin}:{},...accessChecks.length?{accessChecks}:{}} satisfies TierCellView];
   })) as Record<NativeTier,TierCellView>;
   const models=[...all].sort(compareModels).map((model):TierModelView=>{
    const entry=tierEntry(model),unavailable=refusedBy(model.id);
@@ -216,6 +236,6 @@ export function modelTierView(input:ModelTierViewInput):ModelTierView{
   startEffort:{...startEfforts()},defaultStartEffort:{...ladderEffort},
   escalation:{mode:input.escalation.mode,attempts:attemptsOf(input.escalation),learn:input.escalation.learn,startTier:startTier(input.escalation)},
   difficulties,importances,startTable,
-  roles:{main,small,background:{mode:input.background,model:input.background==='light'?small??main?.model??null:main?.model??null},subagentLists},
+  roles:{main,small,background:{mode:input.background,model:input.background==='light'?small??main?.model??null:main?.model??null},subagentLists,frontierStartAllowed:input.subagents.top==='allow'},
  };
 }

@@ -242,3 +242,14 @@ describe.skipIf(chrome===null)('the work timeline in the real chat',()=>{
    }
   });
  });
+
+describe('a run AgentOS started, seen live first',()=>{
+ it('takes the reason from the snapshot with its text, so the notice never shows as a message somebody wrote',()=>{
+  seq=10;
+  const live=apply(start([]),event('run.queued',{position:0}))!;
+  expect(live.runs.get(main)?.prompt).toBe('');
+  const row=run({prompt:'[AgentOS] 모니터 j-1의 새 출력 1줄입니다\nok',sender:'AgentOS',wake:{kind:'monitor',name:'build'}});
+  const merged=consoleHistoryReducer(live,{type:'snapshot',detail:detail([row])})!;
+  expect(merged.runs.get(main)).toMatchObject({prompt:row.prompt,wake:{kind:'monitor',name:'build'}});
+ });
+});

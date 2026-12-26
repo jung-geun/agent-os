@@ -1,7 +1,7 @@
 import {scratchTmpDir} from './native-scratch.ts';
 import {localDurations} from './exec-duration.ts';
 import {observeLocal} from './exec-observation.ts';
-import {admissionCandidate,commandAdmission,trackLocalCommand} from './exec-admission.ts';
+import {admissionCandidate,commandAdmission,lightCommand,trackLocalCommand} from './exec-admission.ts';
 import {execLoadEnv,execWorkers,lowerPriority} from './exec-load.ts';
 import {workerAdvice} from './exec-worker-advice.ts';
 import {StringDecoder} from 'node:string_decoder';
@@ -281,7 +281,7 @@ async function execCommand(context:NativeToolContext,input:{command:string;cwd?:
  let release:(()=>void)|undefined;
  try{
  // A monitor only watches, often the very command that holds the slot: it never queues.
- if(!remote&&!execWatch.getStore()&&(duration?.knownLong||admissionCandidate(!!link?.keep,input.timeoutMs))){
+ if(!remote&&!execWatch.getStore()&&!lightCommand(input.command)&&(duration?.knownLong||admissionCandidate(!!link?.keep,input.timeoutMs))){
   await link?.queueState?.(context.root,context.scope,true);
   release=await commandAdmission.wait(signal,observation?.wait??link?.admission,link?dirname(dirname(link.dir)):undefined); // private state, shared by the generations
   await link?.queueState?.(context.root,context.scope,false);

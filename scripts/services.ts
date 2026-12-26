@@ -11,7 +11,7 @@ import {z} from 'zod';
 import {Database} from '@agent-os/db';
 import {createSandboxRuntime,prepareGateway,startGateway,stopGateway,inspectGateway,type GatewayConfig} from '@agent-os/runtime';
 import {PrivateStore,assertPortAvailable,readPrivateConfig,xdgDir,type AppConfig} from '../apps/control/src/config.ts';
-import {prepareMem0Secrets,setupMem0} from '../apps/control/src/mem0-setup.ts';
+import {mem0ProviderSecret,prepareMem0Secrets,setupMem0} from '../apps/control/src/mem0-setup.ts';
 import {command,hostEnvironment,userManagerEnvironment,type CommandResult} from './doctor.ts';
 import {requireSupportedNodeRuntime} from '@agent-os/contracts/node-runtime';
 import {releaseComputeReservation,mainSandboxRecord} from '../apps/control/src/compute-budget.ts';
@@ -62,6 +62,15 @@ export async function dockerEngineAvailable(config:AppConfig,platform:NodeJS.Pla
  if(!programOnPath('docker'))return false;
  if(platform==='darwin')return true;
  try{return (await command('docker',['info','--format','{{.ServerVersion}}'],{env:configuredHostEnvironment(config),timeout:10000})).code===0;}catch{return false;}
+}
+/**
+ * Whether compose can be asked about Mem0, the only thing it runs. Without Mem0 set up, a Docker that lacks the compose plugin (or does
+ * not answer) is no reason for AgentOS not to start, report or stop; with it, the problem shows as an error.
+ */
+export async function composeAvailable(config:AppConfig):Promise<boolean>{
+ if(!await dockerEngineAvailable(config))return false;
+ if((await new PrivateStore(config.privateDir).get(mem0ProviderSecret))?.trim())return true;
+ try{return (await command('docker',['compose','ls','-q'],{env:configuredHostEnvironment(config),timeout:10000})).code===0;}catch{return false;}
 }
 export async function renderCompose(config:AppConfig,memory:boolean){const rendered=await compose(config,[...(memory?['--profile','memory']:[]),'config','--format','json']);const document=JSON.parse(rendered) as {name:string;services:Record<string,{ports?:{host_ip?:string;published?:string|number}[]}>};if(document.name!=='agent-os')throw new Error('Unexpected Compose project');for(const service of Object.values(document.services))for(const port of service.ports??[])if(port.host_ip!=='127.0.0.1')throw new Error('Compose must publish only loopback ports');return document;}
 const RecordSchema=z.object({pid:z.number().int().positive(),started:z.string(),command:z.string(),executable:z.string(),entry:z.string(),home:z.string(),supervision:z.enum(['standalone','foreground']).optional()}).strict();
@@ -185,7 +194,7 @@ export async function prepareServices(config:AppConfig,isOwner:()=>boolean):Prom
  if(!isOwner()||await store.get('operator-paused'))throw new Error('Supervisor no longer has startup authority');
  const program=programOnPath('docker'),docker=program&&(memory||await dockerEngineAvailable(config)),notes:string[]=[];
  if(memory&&!program)notes.push('docker is not on PATH: Mem0 is not started');
- if(docker)await renderCompose(config,memory);
+ if(docker&&memory)await renderCompose(config,memory);
  if(!await controlDatabasePresent(config)&&(await readPrivateConfig(config.home)).postgresPort!==undefined)throw new Error('Pre-SQLite installation: Control data is still in its PostgreSQL database. No services were started and no empty database was substituted; convert it with scripts/migrate-postgres-to-sqlite.ts first.');
  const db=new Database(config.databasePath);try{await db.migrate();await db.tx(async sql=>{const [seeded]=await sql`SELECT key FROM settings WHERE key='deployment_limits_initialized'`;if(!seeded){await sql`UPDATE scheduler_limits SET max_runs=${config.maxRuns},max_sandboxes=${config.maxSandboxes},max_tree_depth=${config.maxDepth},max_root_children=${config.maxChildren},agent_cpu_millicores=${config.cpu*1000},agent_memory_bytes=${config.memoryMiB*1048576},revision=revision+1 WHERE singleton=true`;await sql`INSERT INTO settings(key,value) VALUES('deployment_limits_initialized',${sql.json(true)})`;}});}finally{await db.close();}
  if(!isOwner()||await store.get('operator-paused'))throw new Error('Supervisor no longer has startup authority');
@@ -274,7 +283,7 @@ export async function down(config:AppConfig,stopActive:boolean,reason='down'){
  if(await controlDatabasePresent(config)){
   const db=new Database(config.databasePath);try{if(await mainSandboxRecord(db.sql)){const gateway=await inspectGateway(gatewayConfiguration(config));if(gateway.state!=='running')throw new Error('Historical sandbox custody cannot be inspected; owned effectors are stopped but shared dependencies retained');const runtime=await createSandboxRuntime({gateway:config.gatewayUrl,tlsDir:gateway.paths.tlsDir});await new RetiredMainFence(db,config,runtime).assertStopped();}}finally{await db.close();}
  }else if((await inspectGateway(gatewayConfiguration(config))).state==='running')throw new Error('Ownership database unavailable; owned effectors are stopped but shared gateway custody is retained');
- await stopGateway(gatewayConfiguration(config));if(await dockerEngineAvailable(config))await compose(config,['--profile','memory','stop']);return {state:'stopped',volumes:'retained'};
+ await stopGateway(gatewayConfiguration(config));if(await composeAvailable(config))await compose(config,['--profile','memory','stop']);return {state:'stopped',volumes:'retained'};
 }
 /**
  * Generation mode: generations still finishing their runs after a zero-downtime update are quiesced and stopped too (down stops the
@@ -303,7 +312,7 @@ async function clearGenerations(config:AppConfig){
 }
 export async function status(config:AppConfig){
  const [control,bridge,gateway,supervisor]=await Promise.all([inspectService(config,'control'),inspectService(config,'host-bridge'),inspectGateway({home:config.home,privateDir:config.privateDir,port:config.gatewayPort}),inspectService(config,'supervisor')]);
- const raw=await dockerEngineAvailable(config)?(await compose(config,['--profile','memory','ps','--format','json'])).trim():'';const services:unknown=raw?(raw.startsWith('[')?JSON.parse(raw):raw.split('\n').filter(Boolean).map(line=>JSON.parse(line))):[];
+ const raw=await composeAvailable(config)?(await compose(config,['--profile','memory','ps','--format','json'])).trim():'';const services:unknown=raw?(raw.startsWith('[')?JSON.parse(raw):raw.split('\n').filter(Boolean).map(line=>JSON.parse(line))):[];
  const lastError=supervisor?await lastSupervisorError(new PrivateStore(config.privateDir)):undefined;
  const generations=await readGenerationsFile(config.privateDir);
  return {supervisor:supervisor?{state:'running',pid:supervisor.pid,mode:supervisor.supervision??'foreground',implementation:supervisorImplementation(supervisor.command),...lastError?{lastError}:{}}:{state:'stopped'},control:control?{state:'running',pid:control.pid}:{state:'stopped'},...generations?.active||generations?.draining.length?{generations:{active:generations.active,draining:generations.draining}}:{},bridge:bridge?{state:'running',pid:bridge.pid}:{state:'stopped'},gateway:{state:gateway.state,pid:gateway.pid},compose:services,runtime:control?await operator(config,undefined,await controlPortFor(config,control.pid)):{legacyRuntime:{state:'unsettled',reason:'control_not_connected'},retiredMedia:{state:'unsettled',reason:'control_not_connected'},runner:{state:'not_connected',agents:0},accepting:false}};

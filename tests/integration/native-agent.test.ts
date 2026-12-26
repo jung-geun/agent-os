@@ -231,6 +231,42 @@ describe('native Pi agent service',()=>{
   expect(audit[0]!.payload).toMatchObject({command:'echo native-ok',scope:'host'});
  });
 
+ it.each(['monitor','job','agent','hook','notice','schedule','restart','person'] as const)('tarsus-quiet: handles whole streamed sentinel for %s',async kind=>{
+  const service=await make(scriptedModel(()=>({text:'  NO_REPLY \n',splitText:{at:5,wait:new Promise<void>(resolve=>setTimeout(resolve,kind==='monitor'?350:0))}}))),session=await service.createSession({});
+  if(kind==='person')await send(service,session.id,'person message');
+  else expect(await service.notifyConversation(session.id,'[AgentOS] fixture',{key:randomUUID(),wake:true,requester:{kind:'owner'},why:{kind}})).toBe('queued');
+  await finish(service,(await service.detail(session.id)).runs[0]!.id);
+  const detail=await service.detail(session.id);
+  const quiet=!['schedule','restart','person'].includes(kind);
+  expect(detail.runs[0]).toMatchObject({state:'succeeded',finalText:quiet?'':null});
+  expect(detail.events.filter(event=>['message.delta','message.interim','message.final'].includes(event.type))).toEqual([]);
+  expect(detail.events.find(event=>event.type==='run.finished')?.payload.quiet).toBe(quiet?true:undefined);
+ });
+
+ it('tarsus-quiet: preserves an interim answer and does not hide a wake steered by a person',async()=>{
+  const gate=Promise.withResolvers<void>();
+  const model=scriptedModel((request,call)=>call===0?{text:'이미 알린 결과',tools:[{name:'exec',args:{command:'echo ready'}}]}:call===2?{hold:gate.promise,text:'NO_REPLY'}:{text:'NO_REPLY'});
+  const service=await make(model),first=await service.createSession({}),second=await service.createSession({});
+  const wake=(id:string)=>service.notifyConversation(id,'[AgentOS] fixture',{key:randomUUID(),wake:true,requester:{kind:'owner'},why:{kind:'job'}});
+  await wake(first.id);await finish(service,(await service.detail(first.id)).runs[0]!.id);
+  expect((await service.detail(first.id)).runs[0]?.finalText).toBe('이미 알린 결과');
+  expect((await events(service,first.id)).filter(event=>event.type==='message.final')).toEqual([]);
+  await wake(second.id);
+  await expect.poll(()=>model.requests.length).toBe(3);
+  try{expect((await send(service,second.id,'새 사람 지시')).steered).toBe(true);}finally{gate.resolve();}
+  await finish(service,(await service.detail(second.id)).runs[0]!.id);
+  expect((await service.detail(second.id)).runs[0]).toMatchObject({state:'succeeded',finalText:null});
+ });
+
+ it('tarsus-quiet: open todo items do not send a quiet end back for another answer',async()=>{
+  const model=scriptedModel((_request,call)=>call===0?{tools:[{name:'todo_write',args:{todos:[{content:'검사 결과 기다리기',status:'in_progress'}]}}]}:{text:call===1?'NO_REPLY':'다시 쓴 보고'});
+  const service=await make(model),session=await service.createSession({});
+  await service.notifyConversation(session.id,'[AgentOS] fixture',{key:randomUUID(),wake:true,requester:{kind:'owner'},why:{kind:'monitor'}});
+  await finish(service,(await service.detail(session.id)).runs[0]!.id);
+  expect(model.requests).toHaveLength(2);
+  expect((await service.detail(session.id)).runs[0]).toMatchObject({state:'succeeded',finalText:''});
+ });
+
  it('lists each session with the state of its newest run and the start of its last message',async()=>{
   const model=scriptedModel(()=>finalAnswer('분석을 마쳤습니다. '+'가'.repeat(400))),service=await make(model);
   const empty=await service.createSession({title:'빈 세션'}),worked=await service.createSession({title:'작업 세션'});
@@ -502,21 +538,39 @@ describe('native Pi agent service',()=>{
   expect(reminder).toContain('[AgentOS] Your todo list still has open items');
   expect(reminder).toContain('- [in_progress] 테스트 실행');
   expect(reminder).not.toContain('저장소 확인');
-  // Only the last message is delivered (wait_agent, Discord), so the reminder asks for the complete answer again.
-  expect(reminder).toContain('end with the complete final answer');
+  // The person has read the first answer: the reminder must not ask for the same report again (owner, 2026-12-26).
+  expect(reminder).toContain('do not repeat or rephrase it');expect(reminder).not.toContain('complete final answer');
   const start=(await events(service,session.id)).find(event=>event.type==='tool.start'&&event.payload.name==='todo_write')!;
   expect(start.payload).toMatchObject({input:list(['completed','in_progress','pending'])});
   expect(toolNamesOf(model.requests[0]!)).toContain('todo_write');
  });
 
- it('stops reminding after two tries and refuses a list with two items in progress',async()=>{
+ it('asks for the complete answer again where only the last message is delivered (an automation)',async()=>{
+  const model=scriptedModel((request,call)=>call===0?{tools:[{name:'todo_write',args:{todos:[{content:'정리',status:'in_progress'}]}}]}:finalAnswer('보고 '+call));
+  const service=await make(model),session=await service.createSession({});
+  const accepted=await service.submit(session.id,{message:'점검',idempotencyKey:'auto-1'},{kind:'automation',id:'a1'});
+  await finish(service,accepted.runId);
+  const reminder=model.requests.flatMap(request=>userTexts(request)).find(text=>text.includes('todo list still has open'))!;
+  expect(reminder).toContain('complete final answer');expect(reminder).not.toContain('do not repeat');
+ });
+
+ it('does not send the agent back to its list while a background job it waits for still runs',async()=>{
+  const model=scriptedModel((request,call)=>call===0?{tools:[{name:'todo_write',args:{todos:[{content:'결과 확인',status:'in_progress'}]}},{name:'exec',args:{command:'sleep 5; echo ok',background:true}}]}
+   :finalAnswer('기다리는 중'));
+  const service=await make(model),session=await service.createSession({});
+  const result=await finish(service,(await send(service,session.id,'해줘')).runId);
+  expect(result.finalText).toMatch(/^기다리는 중/);
+  expect(model.requests.flatMap(request=>userTexts(request)).some(text=>text.includes('todo list still has open'))).toBe(false);
+ });
+
+ it('reminds once and refuses a list with two items in progress',async()=>{
   const model=scriptedModel((request,call)=>call===0?{tools:[{name:'todo_write',args:{todos:[{content:'a',status:'in_progress'},{content:'b',status:'in_progress'}]}}]}
    :call===1?{tools:[{name:'todo_write',args:{todos:[{content:'a',status:'in_progress'}]}}]}:finalAnswer('못 끝냈습니다'));
   const service=await make(model),session=await service.createSession({});
   const result=await finish(service,(await send(service,session.id,'해줘')).runId);
   expect(result).toMatchObject({state:'succeeded',finalText:'못 끝냈습니다'});
-  // One refused list, one saved list, then the stop and two reminders.
-  expect(model.requests).toHaveLength(5);
+  // One refused list, one saved list, then the stop and one reminder.
+  expect(model.requests).toHaveLength(4);
   const results=(await events(service,session.id)).filter(event=>event.type==='tool.result').map(event=>event.payload);
   expect(results[0]).toMatchObject({name:'todo_write',isError:true});
   expect(results[1]).toMatchObject({name:'todo_write',isError:false,summary:expect.stringContaining('In progress: a')});

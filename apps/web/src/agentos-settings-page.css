@@ -42,3 +42,29 @@
 
 /* AgentOS 다시 시작 (agentos-restart-card.tsx) */
 .aos-restart .aos-check{display:flex;gap:.4rem;align-items:center;margin:.25rem 0}
+
+/* Model rows: native radios with a larger click target; a summary retains settings the cards don't edit. */
+.aos-model-editor{display:grid;gap:10px;min-width:0;container-type:inline-size}
+.settings-page .aos-model-choices,.aos-model-choices{display:block;min-inline-size:0;min-width:0;max-width:100%;padding:0;border:0;margin:0}
+.settings-page .aos-model-choices>legend,.aos-model-choices>legend{font-size:12px;font-weight:650;margin:0 0 5px;padding:0}
+.aos-model-choice-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.aos-model-choice-grid[data-count="2"]{grid-template-columns:repeat(2,minmax(0,1fr))}
+.aos-model-choice{display:flex;align-items:center;gap:7px;min-width:0;padding:8px;border:1px solid var(--border-strong);border-radius:8px;background:var(--surface);color:var(--text);font-size:13px;line-height:1.4;cursor:pointer;overflow-wrap:anywhere}
+.settings-page .aos-model-choice input[type=radio],.aos-model-choice input[type=radio]{flex:none;width:15px;height:15px;margin:0;padding:0;min-height:0;accent-color:var(--accent)}
+.aos-model-choice small{display:block;font-size:11px;color:var(--muted)}
+.aos-model-choice:has(input:checked){border-color:var(--accent-text);background:var(--accent-soft)}
+.aos-model-choice:has(input:focus-visible){outline:2px solid var(--focus);outline-offset:1px}
+.aos-model-choice:has(input:disabled){cursor:default;color:var(--muted)}
+.aos-model-summary{min-width:0;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+.aos-model-summary dl{display:grid;gap:3px;margin:4px 0 0}
+.aos-model-summary dl>div{display:grid;grid-template-columns:minmax(72px,auto) minmax(0,1fr);gap:3px 8px}
+.aos-model-summary dt{color:var(--muted)}
+.aos-model-summary dd{margin:0}
+.aos-model-candidates{margin:0;padding:0;list-style:none}
+.aos-model-candidates small{display:block;font-size:11px;color:var(--muted)}
+.aos-model-link,.aos-model-json>summary{width:fit-content;color:var(--accent-text);font-size:13px;font-weight:600}
+.settings-page .aos-model-json{margin-top:0}
+.aos-model-json>summary{cursor:pointer}
+.aos-model-json .aos-edit{margin-top:8px}
+@container (max-width:440px){.aos-model-choice-grid,.aos-model-choice-grid[data-count="2"]{grid-template-columns:minmax(0,1fr)}.aos-model-choice small{display:inline;margin-inline-start:6px}}
+@media(forced-colors:active){.aos-model-choice:has(input:checked){border-color:Highlight}}

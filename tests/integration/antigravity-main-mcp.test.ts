@@ -1,0 +1,268 @@
+import {randomUUID} from 'node:crypto';
+import {mkdir,readFile,stat,writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {afterEach,beforeEach,describe,expect,it} from 'vitest';
+import {antigravityGemini,neonModelId} from '@agent-os/contracts/antigravity-gemini';
+import {AntigravityModelConnectionService} from '../../apps/control/src/antigravity-model-connections.ts';
+import {NativeAgentService,type NativeModels} from '../../apps/control/src/native-agent.ts';
+import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
+import {connectionId,nativeSpec,scriptedModel,systemPromptOf,userTexts,type Turn} from './native-model.ts';
+
+const agyModel='gemini-3.5-flash-lite',childModel='claude-sonnet-4-5-20250929';
+const fixtureSource=new URL('fake-agy-mcp.mjs',import.meta.url);
+type Seen={cwd:string;kind?:string;attached?:boolean;prompt?:string;session?:string;elapsed?:number;allow?:string[]|null;offered?:string[];readOnly?:string[];step:string};
+type Config={serverUrl:string;headers:Record<string,string>};
+const initialize={protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'test',version:'1'}};
+const post=(config:Config,method:string,params:unknown,id:number,session?:string)=>fetch(config.serverUrl,{method:'POST',
+ headers:{...config.headers,accept:'application/json, text/event-stream','content-type':'application/json',...session?{'mcp-session-id':session,'mcp-protocol-version':'2025-11-25'}:{}},
+ body:JSON.stringify({jsonrpc:'2.0',method,params,id}),signal:AbortSignal.timeout(3000)});
+async function until<T>(check:()=>Promise<T|undefined>,label:string):Promise<T>{
+ const end=Date.now()+15_000;
+ do{const value=await check();if(value!==undefined)return value;await delay(30);}while(Date.now()<end);
+ throw new Error('Timed out waiting for '+label);
+}
+
+describe('Antigravity main runs over reply-local MCP',()=>{
+ let f:IntegrationFixture,models:AntigravityModelConnectionService,agent:NativeAgentService|undefined,agyId:string,dir:string;
+ beforeEach(async()=>{
+  f=await integrationFixture();dir=join(f.root,'fake-agy');await mkdir(dir);
+  const binaryPath=join(dir,'agy');
+  await writeFile(join(dir,'fake-agy-mcp.mjs'),await readFile(fixtureSource));
+  await writeFile(binaryPath,`#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "\${0%/*}/fake-agy-mcp.mjs" "$@"\n`,{mode:0o700});
+  models=new AntigravityModelConnectionService(join(f.config.privateDir,'model-providers'),{antigravity:{binaryPath,home:dir}});
+  agyId=(await models.antigravity.connect({})).connection.id;
+ },60000);
+ afterEach(async()=>{
+  try{await agent?.close();agent=undefined;await models?.close();}finally{await f?.close();}
+ },60000);
+ const seen=async():Promise<Seen[]>=>{
+  const raw=await readFile(join(dir,'agy.jsonl'),'utf8').catch(error=>{if(error.code!=='ENOENT')throw error;return '';});
+  return raw.slice(0,raw.lastIndexOf('\n')+1).trim().split('\n').filter(Boolean).map(line=>JSON.parse(line) as Seen);
+ };
+ const opened=(match:string)=>until(async()=>{
+  const rows=await seen(),start=rows.find(row=>row.step==='started'&&row.attached&&row.prompt?.includes(match));
+  return rows.find(row=>row.step==='ready'&&row.cwd===start?.cwd);
+ },match+' MCP ready');
+ const config=async(row:Seen):Promise<Config>=>JSON.parse(await readFile(join(row.cwd,'.agents','mcp_config.json'),'utf8')).mcpServers.agentos as Config;
+ const limit=5000;
+ const shortLimit=async()=>{
+  await models.close();
+  models=new AntigravityModelConnectionService(join(f.config.privateDir,'model-providers'),{antigravity:{binaryPath:join(dir,'agy'),home:dir,runTimeoutMs:limit}});
+ };
+ const start=async ({child=()=>({text:'child answer: 43'}),withClaude=true,retries=0,maxRecoveries=0}:{child?:()=>Turn;withClaude?:boolean;retries?:number;maxRecoveries?:number}={})=>{
+  const claude=scriptedModel(request=>userTexts(request).some(text=>text.includes('timeout then Claude'))?{text:'Claude took over'}:child(),[{...nativeSpec,id:childModel,efforts:['off']}]);
+  const api:NativeModels={
+   connections:async()=>({items:[...(await models.connections()).items,...withClaude?[{id:connectionId,status:'configured',providerId:'anthropic',methodId:'oauth',models:[{id:childModel}]}]:[]]}),
+   models:id=>id===agyId?models.models(id):claude.api.models(id),
+   streamApproved:(...args)=>args[0]===agyId?models.streamApproved(...args):claude.api.streamApproved(...args),
+  };
+  agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:f.config.home,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:api,store:f.store,
+   projectWakeMs:80,failover:{retries,maxRecoveries,backoffMs:[0]},audit:async()=>{},memory:{status:()=>({state:'ready',detail:'test'}),search:async()=>[],remember:async()=>null,record:async()=>{}}});
+  await agent.start();await agent.updateConfig({enabled:true,connectionId:agyId,model:agyModel,restrictToWorkspace:false,...maxRecoveries&&withClaude?{fallbacks:[{connectionId,model:childModel}]}:{}});
+  const session=await agent.createSession({});
+  return {agent,session,claude};
+ };
+ const ask=(service:NativeAgentService,sessionId:string,message:string)=>service.submit(sessionId,{message,idempotencyKey:randomUUID()});
+ const replies=async(match:string)=>(await seen()).filter(row=>row.step==='started'&&row.attached&&row.prompt?.includes(match));
+ const handoff=async(id:string)=>(await events(id,'tool.result')).find(row=>row.payload.name==='spawn_agent')?.payload;
+ const finished=(service:NativeAgentService,id:string)=>service.completion(id,AbortSignal.timeout(20_000));
+ const children=(id:string)=>f.db.sql`SELECT id,model,state FROM native_runs WHERE parent_run_id=${id}`;
+ const events=(id:string,type:string)=>f.db.sql`SELECT payload FROM native_events WHERE run_id=${id} AND type=${type} ORDER BY seq`;
+ const waiting=(id:string)=>until(async()=>{
+  const starts=await events(id,'tool.start'),results=await events(id,'tool.result');
+  const failed=results.find(row=>row.payload.name==='spawn_agent'&&row.payload.isError);
+  if(failed)throw new Error(String(failed.payload.summary));
+  return starts.find(row=>row.payload.name==='wait_agent');
+ },'wait_agent call');
+ const gone=async(row:Seen,settings:Config)=>{
+  await expect(stat(row.cwd)).rejects.toMatchObject({code:'ENOENT'});
+  await expect(post(settings,'initialize',initialize,1)).rejects.toThrow();
+ };
+
+ it('uses an actual Claude child result and records the native calls',async()=>{
+  let release!:()=>void;const hold=new Promise<void>(resolve=>{release=resolve;});
+  const {agent,session,claude}=await start({child:()=>({hold,text:'child answer: 43'})});
+  const run=await ask(agent,session.id,'collect child result');
+  const row=await opened('collect child result'),settings=await config(row);
+  expect((await replies('collect child result'))[0]?.allow?.slice().sort()).toEqual(row.offered?.map(name=>`mcp(agentos/${name})`).sort());
+  expect(row.readOnly?.slice().sort()).toEqual(['list_agents','memory_search']);
+  const wait=await waiting(run.runId);expect(wait.payload.input.timeoutMs).toBe(20_000);
+  release();
+  expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:'Gemini used child answer: 43'});
+  expect(await children(run.runId)).toMatchObject([{model:childModel,state:'succeeded'}]);
+  expect(claude.requests.flatMap(userTexts).join('\n')).toContain('cross-provider child task');
+  expect((await events(run.runId,'tool.result')).map(row=>row.payload)).toMatchObject([
+   {name:'spawn_agent',isError:false},{name:'wait_agent',isError:false,summary:expect.stringContaining('child answer: 43')},
+  ]);
+  await gone(row,settings);
+ },60000);
+
+ it('sends the native confirmation card and honors a refusal',async()=>{
+  const {agent,session}=await start();await agent.setSessionPermissionMode(session.id,{mode:'manual'});
+  const run=await ask(agent,session.id,'refuse child');
+  const card=await until(async()=>(await events(run.runId,'run.question')).find(row=>row.payload.state==='asked'),'confirmation card');
+  await ask(agent,session.id,'질문: '+card.payload.ask.question+'\n답변: 거절');
+  expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:expect.stringContaining('refused:')});
+  expect(await children(run.runId)).toHaveLength(0);
+  expect((await events(run.runId,'tool.result')).map(row=>row.payload)).toMatchObject([{name:'spawn_agent',isError:true,permissionRefused:true}]);
+ },60000);
+
+ it('cancels the in-flight wait, the CLI and the linked child',async()=>{
+  const hold=new Promise<void>(()=>{}),{agent,session}=await start({child:()=>({hold,text:'never'})});
+  const run=await ask(agent,session.id,'cancel during child wait');
+  const row=await opened('cancel during child wait'),settings=await config(row);
+  await waiting(run.runId);
+  expect(await agent.cancel(run.runId)).toMatchObject({state:'cancelled'});
+  expect(await children(run.runId)).toMatchObject([{state:'cancelled'}]);
+  await gone(row,settings);
+ },60000);
+
+ it('hands a steer to the next CLI reply while the existing wait returns',async()=>{
+  const hold=new Promise<void>(()=>{}),{agent,session}=await start({child:()=>({hold,text:'never'})});
+  const run=await ask(agent,session.id,'wait before steer');
+  const row=await opened('wait before steer'),settings=await config(row);
+  await waiting(run.runId);
+  expect(await ask(agent,session.id,'steer while waiting')).toMatchObject({runId:run.runId,steered:true});
+  expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:'received steer'});
+  expect((await replies('steer while waiting'))[0]?.prompt).toContain(String((await children(run.runId))[0]!.id));
+  expect((await events(run.runId,'tool.result')).map(item=>item.payload)).toMatchObject([
+   {name:'spawn_agent',isError:false},{name:'wait_agent',isError:false,summary:expect.stringContaining('아직 일하는 하위 에이전트')},
+  ]);
+  await gone(row,settings);
+ },60000);
+
+ it('revokes the endpoint and cleans up the child at the CLI deadline',async()=>{
+  await models.close();
+  models=new AntigravityModelConnectionService(join(f.config.privateDir,'model-providers'),{antigravity:{binaryPath:join(dir,'agy'),home:dir,runTimeoutMs:3000}});
+  const hold=new Promise<void>(()=>{}),{agent,session}=await start({child:()=>({hold,text:'never'})});
+  const run=await ask(agent,session.id,'ignore deadline in child wait');
+  const row=await opened('ignore deadline in child wait'),settings=await config(row);
+  await waiting(run.runId);
+  expect(await finished(agent,run.runId)).toMatchObject({state:'failed'});
+  expect(await f.db.sql`SELECT error_code FROM native_runs WHERE id=${run.runId}`).toMatchObject([{error_code:'provider_timeout'}]);
+  expect(await children(run.runId)).toMatchObject([{state:'cancelled'}]);
+  await gone(row,settings);
+ },60000);
+
+ it('retries a timed-out reply with its existing child, without repeating or cancelling it',async()=>{
+  await shortLimit();
+  let release!:()=>void;const hold=new Promise<void>(resolve=>{release=resolve;});
+  const {agent,session}=await start({retries:1,maxRecoveries:1,child:()=>({hold,text:'child answer: 43'})});
+  const run=await ask(agent,session.id,'timeout then retry');
+  const first=await opened('timeout then retry'),settings=await config(first);
+  await until(()=>handoff(run.runId),'child spawned');
+  const [child]=await children(run.runId);
+  expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:expect.stringContaining('retry saw child')});
+  expect((await events(run.runId,'run.retry')).map(row=>row.payload)).toMatchObject([{change:'retry'}]);
+  const prompts=await replies('timeout then retry');expect(prompts).toHaveLength(2);
+  expect(prompts[1]?.prompt).toContain(String(child!.id));
+  expect(await children(run.runId)).toMatchObject([{id:child!.id,state:'running'}]);
+  await gone(first,settings);
+  release();expect(await finished(agent,String(child!.id))).toMatchObject({state:'succeeded'});
+ },60000);
+
+ it('gives Claude the MCP calls and live child ID when it takes over',async()=>{
+  await shortLimit();
+  let release!:()=>void;const hold=new Promise<void>(resolve=>{release=resolve;});
+  const {agent,session,claude}=await start({maxRecoveries:1,child:()=>({hold,text:'child answer: 43'})});
+  const run=await ask(agent,session.id,'timeout then Claude');
+  await until(()=>handoff(run.runId),'child spawned');
+  expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:'Claude took over'});
+  const [child]=await children(run.runId);
+  expect(await children(run.runId)).toMatchObject([{state:'running'}]);
+  const takeover=claude.requests.find(request=>userTexts(request).some(text=>text.includes('timeout then Claude')));
+  expect(takeover).toBeDefined();
+  expect(systemPromptOf(takeover!)).toContain(String(child!.id));
+  expect(systemPromptOf(takeover!)).toContain('spawn_agent');
+  expect(systemPromptOf(takeover!)).toContain('cross-provider child task');
+  release();expect(await finished(agent,String(child!.id))).toMatchObject({state:'succeeded'});
+ },60000);
+
+ it('returns a near-deadline wait immediately, detaches the child and wakes the conversation',async()=>{
+  await shortLimit();
+  let release!:()=>void;const hold=new Promise<void>(resolve=>{release=resolve;});
+  const {agent,session}=await start({child:()=>({hold,text:'child answer: 43'})});
+  const run=await ask(agent,session.id,'wait near deadline');
+  expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:expect.stringContaining('분리 실행 중')});
+  const observations=await seen(),wait=observations.find(row=>row.step==='deadline-wait');
+  expect(wait).toMatchObject({elapsed:expect.any(Number),prompt:expect.stringContaining('지금 답변을 마무리')});
+  expect(wait?.elapsed).toBeLessThan(850);
+  expect(observations.find(row=>row.step==='deadline-list')?.prompt).toContain('지금 답변을 마무리');
+  const [child]=await children(run.runId);
+  expect(child).toMatchObject({state:'running'});
+  release();
+  const wake=await until(async()=>(await f.db.sql`SELECT id,prompt FROM native_runs WHERE session_id=${session.id} AND id<>${run.runId}`).find(row=>String(row.prompt).includes('분리 실행한 하위')),'child completion wake');
+  expect(String(wake.prompt)).toContain(String(child!.id));
+  expect(await finished(agent,String(wake.id))).toMatchObject({state:'succeeded',finalText:'handled child wake'});
+ },60000);
+
+ it('keeps a bounded record of earlier MCP calls in a later user reply',async()=>{
+  const {agent,session}=await start();
+  const run=await ask(agent,session.id,'make history for later');
+  expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded'});
+  const [child]=await children(run.runId);
+  const next=await ask(agent,session.id,'inspect earlier MCP history');
+  expect(await finished(agent,next.runId)).toMatchObject({state:'succeeded',finalText:'history inspected'});
+  const [row]=await replies('inspect earlier MCP history');
+  expect(row?.prompt).toContain(String(child!.id));
+  expect(row?.prompt).toContain('child answer: 43');
+  expect(row?.prompt).toContain('cross-provider child task');
+  expect(row?.prompt).not.toContain('x'.repeat(400));
+  expect(row!.prompt!.length-(await replies('make history for later'))[0]!.prompt!.length).toBeLessThan(8_000);
+ },60000);
+
+ it('rejects foreign, expired and reused reply authority and permits a fresh reply',async()=>{
+  const {agent,session}=await start(),other=await agent.createSession({});
+  const a=await ask(agent,session.id,'hold protocol alpha'),b=await ask(agent,other.id,'hold protocol beta');
+  const first=await opened('hold protocol alpha'),second=await opened('hold protocol beta');
+  const one=await config(first),two=await config(second);
+  expect(one.headers).not.toEqual(two.headers);
+  expect((await post({...two,headers:one.headers},'tools/list',{},502,second.session)).status).toBe(401);
+  expect((await post(one,'initialize',initialize,503)).status).toBe(401);
+  expect((await post(one,'initialize',initialize,504,first.session)).status).toBe(401);
+  expect((await post(one,'tools/list',{},505,second.session)).status).toBe(401);
+  expect((await post(one,'tools/list',{},506,first.session)).status).toBe(200);
+  expect((await post(one,'tools/list',{},506,first.session)).status).toBe(409);
+  await writeFile(join(dir,'release'),'go');
+  expect(await finished(agent,a.runId)).toMatchObject({state:'succeeded'});
+  expect(await finished(agent,b.runId)).toMatchObject({state:'succeeded'});
+  await gone(first,one);await gone(second,two);
+  await agent.close();
+  const fresh=(await start()).agent,c=await ask(fresh,session.id,'hold protocol again');
+  expect(await finished(fresh,c.runId)).toMatchObject({state:'succeeded'});
+ },60000);
+
+ it.each(['deny an AgentOS MCP call','legacy CLI without settings'])('reports %s as a Korean MCP permission error',async(message)=>{
+  const {agent,session}=await start();
+  const run=await ask(agent,session.id,message);
+  expect(await finished(agent,run.runId)).toMatchObject({state:'failed'});
+  const [done]=await events(run.runId,'run.finished');
+  expect(done?.payload.providerMessage).toContain('AgentOS MCP 도구 권한');
+  expect((await replies(message))).toHaveLength(1);
+  expect(await children(run.runId)).toHaveLength(0);
+  expect(await events(run.runId,'tool.start')).toHaveLength(0);
+ },60000);
+
+ it('does not attach to plan mode, Neon planning, titles or a child pinned to agy',async()=>{
+  const {agent,session}=await start({withClaude:false});
+  await agent.setSessionPermissionMode(session.id,{mode:'plan'});
+  const plan=await ask(agent,session.id,'only plan this');
+  expect(await finished(agent,plan.runId)).toMatchObject({state:'succeeded',finalText:'no endpoint'});
+  await until(async()=>(await seen()).find(row=>row.kind==='title'),'agy title');
+  const request={context:{systemPrompt:'test planning',messages:[{role:'user',content:'plan',timestamp:1}],tools:[]},options:{}};
+  const output=[];for await(const event of models.streamNeonPlan(agyId,request,{signal:AbortSignal.timeout(10_000),assertCurrent:async()=>{}},5000))output.push(event);
+  expect(output.at(-1)).toMatchObject({type:'done',message:{model:neonModelId}});
+  await agent.setSessionPermissionMode(session.id,{mode:'auto'});
+  const run=await ask(agent,session.id,'test agy child');
+  expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:'child had no endpoint'});
+  expect(await children(run.runId)).toMatchObject([{model:agyModel,state:'succeeded'}]);
+  const observations=(await seen()).filter(row=>row.step==='started');
+  for(const kind of ['title','planning','child']){
+   expect(observations.filter(row=>row.kind===kind).length).toBeGreaterThan(0);
+   expect(observations.filter(row=>row.kind===kind).every(row=>!row.attached&&row.allow===null)).toBe(true);
+  }
+  const planReply=observations.find(row=>row.kind==='main'&&row.prompt?.includes('only plan this'));
+  expect(planReply).toMatchObject({attached:false,allow:null,prompt:expect.stringContaining('이 실행에서 호출할 수 없습니다')});
+ },60000);
+});

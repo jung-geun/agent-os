@@ -635,7 +635,10 @@ export class TelegramChannelService implements ChatTransport {
   catch(error){if(error instanceof TelegramError&&error.code===400&&/message to edit not found/i.test(error.message))throw new DeliveryMessageMissing();if(!(error instanceof TelegramError&&/not modified/i.test(error.message)))throw error;}
  }
  /** Deletes a message the bot sent (a live view that moved below an intermediate reply). */
- async remove(target:ChatTarget,messageId:string){await this.#call(this.#live(),'deleteMessage',{chat_id:target.chatId,message_id:Number(messageId)});}
+ async remove(target:ChatTarget,messageId:string){
+  try{await this.#call(this.#live(),'deleteMessage',{chat_id:target.chatId,message_id:Number(messageId)});}
+  catch(error){if(!(error instanceof TelegramError&&error.code===400&&/message to delete not found/i.test(error.message)))throw error;}
+ }
  react(target:ChatTarget,messageId:string,state:ReactionState){this.reactions.set(target,messageId,state);}
  reacted(target:ChatTarget,messageId:string){return this.reactions.settled(target,messageId);}
  async typing(target:ChatTarget){await this.#call(this.#live(),'sendChatAction',{...this.#where(target),action:'typing'});}

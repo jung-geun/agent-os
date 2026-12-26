@@ -1,3 +1,4 @@
+import {antigravityEffortVariant} from '@agent-os/contracts/antigravity-gemini';
 import {createServer,type IncomingMessage,type Server} from 'node:http';
 import {once} from 'node:events';
 import {readFileSync} from 'node:fs';
@@ -34,7 +35,7 @@ describe('Gemini and Meta Muse manifests',()=>{
   const gemini=inventory.find(item=>item.id==='google')!,muse=inventory.find(item=>item.id==='meta')!;
   expect(gemini).toMatchObject({chat:true,authMethods:[{id:'api-key',kind:'api_key'}]});
   expect(muse).toMatchObject({chat:true,authMethods:[{id:'api-key',kind:'api_key'}]});
-  expect(ids(gemini.models)).toEqual(expect.arrayContaining(['gemini-4-carbon','gemini-4-neon','gemini-4-hydrogen','gemini-3.8-flash','gemini-3.5-flash-lite','gemini-3.1-pro-preview']));
+  expect(ids(gemini.models)).toEqual(expect.arrayContaining(['gemini-helium','gemini-4-carbon','gemini-4-neon','gemini-4-hydrogen','gemini-3.8-flash','gemini-3.5-flash-lite','gemini-3.1-pro-preview']));
   // Retired ids that Google silently reroutes to another model are not offered under their own name.
   expect(ids(gemini.models)).not.toEqual(expect.arrayContaining(['gemini-2.5-pro']));
   const carbon=gemini.models.find(model=>model.id==='gemini-4-carbon')!;
@@ -68,6 +69,13 @@ describe('Gemini and Muse ordering and tiers',()=>{
  it('lists Gemini 4 Carbon > Neon > Argon > Hydrogen, then Gemini 3.x newest first with Pro > Flash > Flash-Lite',()=>{
   expect(ids(sortModels(gemini))).toEqual(['gemini-4-carbon','gemini-4-neon','gemini-4-argon','gemini-4-hydrogen','gemini-3.8-flash','gemini-3.5-flash-lite','gemini-3.1-pro-preview','gemini-3-flash-preview']);
   expect(ids(sortModels([{id:'gemini-3.1-flash-lite'},{id:'gemini-3.1-pro-preview'},{id:'gemini-3.1-flash'}]))).toEqual(['gemini-3.1-pro-preview','gemini-3.1-flash','gemini-3.1-flash-lite']);
+ });
+ it('knows Gemini Helium by the name Google gives it (no generation): standard, before Hydrogen, on an API key and in the CLI',()=>{
+  const connection=(id:string,providerId:string):RouterConnection=>({id,providerId,status:'configured',models:[{id:'gemini-4-hydrogen'},{id:'gemini-helium'},{id:'gemini-4-neon'}]});
+  expect(tierOf({id:'gemini-helium'})).toBe('standard');
+  for(const own of [connection('key','google'),connection('cli','antigravity-cli')])expect(pickTierModel([own],own,'standard')?.model).toBe('gemini-helium');
+  expect(ids(sortModels([{id:'gemini-4-hydrogen'},{id:'gemini-helium'},{id:'gemini-4-neon'}])).indexOf('gemini-helium')).toBeGreaterThanOrEqual(0);
+  expect(antigravityEffortVariant('gemini-helium-xhigh')).toEqual({id:'gemini-helium',effort:'xhigh'});
  });
  it('lists Muse by line (Wonder > Spark > Ember), newest version first, Standard before Contributor',()=>{
   expect(ids(sortModels(muse))).toEqual(['muse-wonder-1.0','muse-spark-1.3','muse-spark-1.3-contributor','muse-spark-1.2','muse-ember-1.1','muse-ember-1.0']);

@@ -6,7 +6,7 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer,type ViteDevServer} from 'vite';
 import {chromium,type Browser,type Page} from 'playwright';
-import {afterAll,beforeAll,describe,expect,it} from 'vitest';
+import {afterAll,beforeAll,beforeEach,describe,expect,it} from 'vitest';
 import {approvalQuestion} from '../../apps/control/src/automation-approval.ts';
 import type {NativeQueuedQuestion} from '@agent-os/contracts/native-agent';
 import {draftAnswer,draftItem,draftReady,emptyDraft,resultSummary,sameAnswerFits,waitingCount} from '../../apps/web/src/agent-chat-questions-model.ts';
@@ -69,15 +69,18 @@ describe.skipIf(chrome===null)('질문함 in the real chat',()=>{
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();if(cacheDir)await rm(cacheDir,{recursive:true,force:true});});
 
- const externalPosts:{path:string;body:unknown}[]=[];
  const mcpId='ad5b07da-d883-4ea9-a370-221fea547477',planId='ad5b07da-d883-4ea9-a370-221fea547478',fixtureSession='b72dea03-140c-423f-8869-61d794adbeb6';
  const automationRows=(['enable','delete','change'] as const).map((operation,index)=>{
   const id=`a-${String(index+1).repeat(14)}`;
   return queued({askId:id,sessionId:fixtureSession,kind:'card',question:approvalQuestion({id,automationId:'ad5b07da-d883-4ea9-a370-221fea547479',name:`예약 작업 ${index+1}`,operation,ownerOnly:true,hash:String(index+1).repeat(64),expiresAt:'2099-12-31T00:00:00Z',details:`실행 정의 ${index+1}: 백업 기록 확인`,next:[],perDay:1})});
  });
  const extraTool=queued({askId:'q-a00006',sessionId:fixtureSession,kind:'card',question:{question:'[안전 확인 b2c3d4] 로그를 읽을까요?',kind:'single',options:[{label:'한 번 허용'},{label:'거절'}],call:{tool:'exec',input:'cat release.log'}}});
- const posts:{path:string;body:{items:{askId:string;answer?:string}[]}}[]=[];
+ type Post={path:string;body:{items:{askId:string;answer?:string}[]}};
+ // A fresh list per test: a test that timed out goes on in the background, and what it still sends must not reach the next one.
+ let posts:Post[]=[],externalPosts:{path:string;body:unknown}[]=[];
+ beforeEach(()=>{posts=[];externalPosts=[];});
  async function open(width:number,mode:'light'|'dark'='light',withAsk=false,mixedInbox:boolean|'automation'=false):Promise<Page>{
+  const sent=posts,sentOutside=externalPosts;
   const page=await browser.newPage({viewport:{width:1680,height:1000},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
   await page.clock.setFixedTime(new Date('2026-12-09T09:30:00.000Z'));
   await page.addInitScript(()=>localStorage.setItem('agentos.chat.side','closed'));
@@ -89,25 +92,25 @@ describe.skipIf(chrome===null)('질문함 in the real chat',()=>{
     const mcpPath='/api/mcp/approvals/'+mcpId+'/decision',planPath=`/api/native-agent/sessions/${fixtureSession}/neon/plan/run`;
     const result=(body:unknown)=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(body)});
     if(request.method()==='POST'&&(url.pathname===mcpPath||url.pathname===planPath)){
-     externalPosts.push({path:url.pathname,body:request.postDataJSON()});return result({});
+     sentOutside.push({path:url.pathname,body:request.postDataJSON()});return result({});
     }
-    if(url.pathname==='/api/mcp/approvals')return result({items:externalPosts.some(row=>row.path===mcpPath)?[]:[{
+    if(url.pathname==='/api/mcp/approvals')return result({items:sentOutside.some(row=>row.path===mcpPath)?[]:[{
      id:mcpId,runId:'run',sessionId:fixtureSession,server:'docs',tool:'read',args:'{"path":"release.md"}',requestedAt:'2026-12-09T09:24:00.000Z',expiresAt:'2026-12-09T10:00:00.000Z',origin:{kind:'owner'},status:'pending',decision:null,
     }],recent:[]});
-    if(url.pathname==='/api/native-agent/dashboard/plans')return result({items:externalPosts.some(row=>row.path===planPath)?[]:[{
+    if(url.pathname==='/api/native-agent/dashboard/plans')return result({items:sentOutside.some(row=>row.path===planPath)?[]:[{
      sessionId:fixtureSession,title:'릴리스 준비',card:{id:planId,revision:2,state:'ready',goal:'릴리스 계획',draft:null,reason:null,startedAt:'2026-12-09T09:20:00.000Z',durationMs:6400,tokens:1800,
       plan:{assumptions:[],risks:[],nodes:[{id:'validate',title:'배포 목록 검증',task:'배포 목록을 읽고 검증합니다.',role:'task',dependsOn:[],check:'목록 검증 완료'}]}},
     }]});
    }
    if(request.method()==='POST'&&url.pathname.startsWith('/api/native-agent/questions/')){
     const body=JSON.parse(request.postData()??'{}') as {items:{askId:string;answer?:string}[]};
-    posts.push({path:url.pathname,body});
+    sent.push({path:url.pathname,body});
     for(const item of body.items)gone.add(item.askId);
     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({results:body.items.map(item=>({askId:item.askId,ok:true,status:200}))})});
    }
    if(request.method()==='POST'&&url.pathname.endsWith('/questions/close')){
     const body=JSON.parse(request.postData()??'{}') as {askIds?:string[]};
-    posts.push({path:url.pathname,body:{items:(body.askIds??[]).map(askId=>({askId}))}});
+    sent.push({path:url.pathname,body:{items:(body.askIds??[]).map(askId=>({askId}))}});
     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({results:(body.askIds??[]).map(askId=>({askId,ok:true,status:200}))})});
    }
    if(request.method()!=='GET')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({runId:'3f1a7a52-0f3b-4f43-8f1d-6b2f0e6f9a11',state:'running',position:0})});
@@ -137,7 +140,6 @@ describe.skipIf(chrome===null)('질문함 in the real chat',()=>{
  const shots=process.env.QC_SHOTS??'/tmp/qc-shots';
 
  it.each(['light','dark'] as const)('a waiting question card in the conversation has a small 닫기 that closes it by its id (%s)',async mode=>{
-  posts.length=0;
   const page=await open(1200,mode,true);
   const card=page.locator('form.chat-ask',{hasText:'배포 대상은 어디로 할까요?'});
   await card.waitFor({timeout:8000});
@@ -188,7 +190,6 @@ describe.skipIf(chrome===null)('질문함 in the real chat',()=>{
  },40_000);
 
  it('chip with the count opens the panel; selecting rows and pressing 닫기 closes them in one request',async()=>{
-  posts.length=0;
   const page=await open(1200);
   const chip=page.locator('.chat-questions-chip');
   await chip.waitFor({timeout:8000});
@@ -228,7 +229,6 @@ describe.skipIf(chrome===null)('질문함 in the real chat',()=>{
  });
 
  it('allows a card once in a batch, sends one answer to the selected, and switches the scope to every conversation',async()=>{
-  posts.length=0;
   const page=await open(1200);
   await page.locator('.chat-questions-chip').click();
   const rows=panel(page).locator('.chat-question-item');
@@ -257,7 +257,6 @@ describe.skipIf(chrome===null)('질문함 in the real chat',()=>{
  });
 
  it.each(['light','dark'] as const)('shows the dashboard at 390px in %s and confirms before running selected cards',async scheme=>{
-  posts.length=0;
   const page=await open(390,scheme);
   try{
    const opener=page.locator('.chat-dashboard-button');
@@ -293,7 +292,6 @@ describe.skipIf(chrome===null)('질문함 in the real chat',()=>{
  },30_000);
 
  it('reviews a tool, MCP request and plan together, then uses their existing endpoints',async()=>{
-  posts.length=0;externalPosts.length=0;
   const page=await open(1200,'light',false,true);
   try{
    await page.locator('.chat-dashboard-button').click();
@@ -317,7 +315,6 @@ describe.skipIf(chrome===null)('질문함 in the real chat',()=>{
  },30_000);
 
  it('keeps tool, question, MCP and automation decisions separate in a mixed selection',async()=>{
-  posts.length=0;externalPosts.length=0;
   const page=await open(1200,'dark',false,'automation');
   try{
    await page.locator('.chat-dashboard-button').click();

@@ -1,4 +1,6 @@
 import {automationApprovalChoices as approvalChoices,automationApprovalHint} from '@agent-os/contracts/automation-approval';
+import {isQuietCompletion} from '@agent-os/contracts/native-wake';
+import {DeferredWake,type NativeOutsideMessage} from './native-channel-mirror.ts';
 import {channelDeadline} from './channel-deadline.ts';
 import {deliveryDraft,DeliveryMessageMissing,type DeliveryRoute} from './channel-delivery.ts';
 import {safety} from './safety-runtime.ts';
@@ -645,15 +647,15 @@ export class ChatCore {
  }
 
  /** Follows a run started for this conversation elsewhere (after an upgrade restart, `/resume`): live view and answer, no reply reference. */
- async follow(target:ChatTarget,runId:string,notice:string,notifyFinal=false){
+ async follow(target:ChatTarget,runId:string,notice:string,notifyFinal=false,wakeLine?:string|null){
   if(this.#followed.has(runId)||!this.agent.watch)return;
   let refs=this.#byRef.get(target.ref);
   if(!refs){refs=new Set();this.#byRef.set(target.ref,refs);}
   refs.add(runId);
   // A resumed run shows the typing indicator too, until its live view ends.
   const typing=new AbortController();
-  this.#typing(target,AbortSignal.any([this.transport.signal(),typing.signal]));
-  try{await this.#live(target,runId,'',notice,typing,notifyFinal);}
+  if(wakeLine===undefined)this.#typing(target,AbortSignal.any([this.transport.signal(),typing.signal]));
+  try{await this.#live(target,runId,'',notice,typing,notifyFinal,wakeLine);}
   finally{typing.abort();refs.delete(runId);if(!refs.size&&this.#byRef.get(target.ref)===refs)this.#byRef.delete(target.ref);}
  }
 
@@ -662,10 +664,12 @@ export class ChatCore {
   * first, then the run it started followed like a resumed one (live view, interim replies, answer, question). Messages from the chat
   * itself are never told, and a run followed already is not followed twice.
   */
- async outside(target:ChatTarget,item:{runId:string;line:string|null;follow:boolean;notifyFinal?:boolean;mode?:'queued'|'steered'|'merged'}){
-  if(item.line)await this.reply(target,item.line,undefined,undefined,false,true);
-  // Only a run the message started: one it was steered into is followed already, and may have ended meanwhile.
-  if(item.follow&&(item.mode??'queued')==='queued')await this.follow(target,item.runId,'',item.notifyFinal);
+ async outside(target:ChatTarget,item:Pick<NativeOutsideMessage,'runId'|'line'|'follow'|'notifyFinal'|'mode'|'deferredWake'>){
+  const following=item.follow&&(item.mode??'queued')==='queued'&&!!this.agent.watch;
+  const deferred=item.deferredWake?item.line:undefined;
+  if(item.line&&(deferred===undefined||!following&&!isQuietCompletion(await this.agent.completion(item.runId,this.transport.signal()))))
+   await this.reply(target,item.line,undefined,undefined,false,true);
+  if(following)await this.follow(target,item.runId,'',item.notifyFinal,deferred);
  }
 
  /** The persistent final delivery runs even when there is no live subscriber. */
@@ -704,6 +708,7 @@ export class ChatCore {
     }
     await t.edit(target,id,chunk.text,{retry:chunk.retry,signal:task});
    },'final'),
+   remove:(id,task)=>t.lane(target.chatId).run(()=>{task.throwIfAborted();return t.remove?.(target,id)??Promise.resolve();},'final'),
    close:(liveId,answerId,_guild,task)=>t.lane(target.chatId).run(()=>{
     task.throwIfAborted();
     const url=t.platform==='slack'?`https://app.slack.com/archives/${target.chatId}/p${answerId.replace('.','')}`:target.chatId.startsWith('-100')?`https://t.me/c/${target.chatId.slice(4)}/${answerId}`:null;
@@ -735,14 +740,14 @@ export class ChatCore {
   if(owner&&result.state==='failed')void this.options.failures?.record({chatId:target.chatId,threadId:target.threadId,messageId:owner.messageId,userId:owner.userId,reason:answer});
   else if(owner&&result.state==='succeeded')void this.options.failures?.resolve(target.chatId,owner.messageId);
   const durable=await this.durable(target,runId,replyTo,notifyFinal,owner&&result.state==='failed'?owner.messageId:undefined,this.#guestRuns.has(runId)&&this.#requesters.get(runId)?guestSessionKey(target.ref,this.#requesters.get(runId)!):target.ref);
-  if(durable?.tracked)return durable.id;
+  if(durable?.tracked||isQuietCompletion(result))return durable?.id??null;
   const answerId=text.trim()?await this.reply(target,text,replyTo,owner&&result.state==='failed'?owner.messageId:undefined,this.#guestRuns.has(runId),!replyTo&&!notifyFinal,undefined,'final'):null;
   if(asked)await this.postAsk(target,runId,asked,result.question??asked.question);
   return answerId;
  }
 
  /** Follows a run live: one message edited as it works, then the answer as new messages, and the live message cut to a status line. */
- async #live(target:ChatTarget,runId:string,messageId:string,notice:string,typing:AbortController,notifyFinal=false){
+ async #live(target:ChatTarget,runId:string,messageId:string,notice:string,typing:AbortController,notifyFinal=false,wakeLine?:string|null){
   const t=this.transport,signal=t.signal(),lane=t.lane(target.chatId);
   this.#followed.add(runId);
   try{
@@ -757,9 +762,10 @@ export class ChatCore {
   const shield=(markdown:string)=>this.#guestRuns.has(runId)?safety.guestRedact(t.redact(markdown)):markdown;
   const io={send:(markdown:string)=>t.send(target,shield(markdown),{silent:true}),edit:(id:string,markdown:string)=>t.edit(target,id,shield(markdown))};
   let view=new LiveView({...io,posted:id=>{void this.agent.delivery?.view(runId,target.ref,id).catch(()=>{});}},lane,t.limits.live,report);
+  const deferred=new DeferredWake(wakeLine,text=>this.reply(target,text,undefined,undefined,false,true));
   const childTitle=(id:string)=>children.get(id)?.title;
   let drawn=0;
-  const refresh=()=>{if(!main.terminal){drawn=Date.now();statusSource.warm(target.ref);view.set(renderLive(main,links(),{childTitle,context:statusSource.context()}));}};
+  const refresh=()=>{if(deferred.visible&&!main.terminal){drawn=Date.now();statusSource.warm(target.ref);view.set(renderLive(main,links(),{childTitle,context:statusSource.context()}));}};
   // Intermediate replies (discord-live.ts InterimReplies): what the agent answers mid-run, to a steered message or at length, is sent
   // at once as its own reply; the live view moves below it (the old one is deleted, or cut to a pointer). The answer never repeats it.
   const prefix=t.platform+':'+target.chatId+':';
@@ -769,6 +775,7 @@ export class ChatCore {
    interimWork=interimWork.then(async()=>{
     // Written before tools: unless the owner switched channel messages off (agent.interimMessages), or it answers a steered message.
     if(interim.interim&&!interim.steers.length&&this.options.interim&&!(await this.options.interim()))return;
+    await deferred.reveal();
     await this.reply(target,interim.text,undefined,undefined,this.#guestRuns.has(runId),true);
     shown=(interim.last??interim.text).trim();
     for(const steer of interim.steers)if(steer)this.#answerSteer(target,runId,steer);
@@ -787,13 +794,14 @@ export class ChatCore {
   const listener=(event:NativeEvent)=>{
    if(event.runId===runId){
     main.apply(event);
+    if(!deferred.visible&&(event.type==='message.delta'||event.type==='message.final')&&typeof event.payload.text==='string'&&event.payload.text.trim())void deferred.reveal().then(refresh);
     const interim=interims.feed(event);
     if(interim)batcher.add(interim);
     if(main.state==='running')this.#runReaction(runId,'working');
     else if(main.state==='queued'&&main.position>0)this.#runReaction(runId,'queued');
     if(event.payload.name==='spawn_agent'&&event.type==='tool.start'&&typeof event.payload.input==='object'&&event.payload.input!==null)tasks.push(spawnTask(event.payload.input as Record<string,unknown>));
     // A question asked while the run goes on (ask_user, waiting in its call or with wait:false) is shown at once; its answer goes into the run.
-    if(event.type==='run.question'&&event.payload.state==='asked'){const asked=NativeQuestion.safeParse(event.payload.ask);if(asked.success)void this.postAsk(target,runId,asked.data,asked.data.question,true,typeof event.payload.askId==='string'?event.payload.askId:undefined).catch(()=>undefined);}
+    if(event.type==='run.question'&&event.payload.state==='asked'){const asked=NativeQuestion.safeParse(event.payload.ask);if(asked.success)void deferred.reveal().then(()=>this.postAsk(target,runId,asked.data,asked.data.question,true,typeof event.payload.askId==='string'?event.payload.askId:undefined)).then(refresh).catch(()=>undefined);}
     refresh();
     return;
    }
@@ -830,6 +838,14 @@ export class ChatCore {
   typing.abort();
   if(!main.terminal||main.state!==result.state){main.state=result.state;main.tools.clear();main.pending='';}
   try{
+   if(isQuietCompletion(result)){
+    if(deferred.visible)await view.flush();
+    if(view.id)await this.agent.delivery?.view(runId,target.ref,view.id).catch(()=>{});
+    const delivered=await this.durable(target,runId);
+    if(!delivered?.tracked&&view.id)await t.remove?.(target,view.id).catch(()=>{});
+    return;
+   }
+   await deferred.reveal();
    if(view.id)void this.agent.delivery?.view(runId,target.ref,view.id).catch(()=>{});
    const asked=result.state==='succeeded'&&!!result.ask;
    let answerId:string|null=null;
