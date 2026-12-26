@@ -159,6 +159,8 @@ import {registerRemoteVmRoutes} from './remote-vm-routes.ts';
 import {installRemoteVm} from './remote-vm-tool.ts';
 import {ProjectService} from './projects.ts';
 import {installProjects} from './project-tools.ts';
+import {ensureWorkspaceProjectWorktree} from './native-worktree.ts';
+import {ProjectSidebarGroups} from './project-sidebar.ts';
 import {registerProjectRoutes} from './projects-routes.ts';
 import {ProjectDiscordLinks} from './project-discord.ts';
 import {DiscordPlaceNames} from './chat-place-names.ts';
@@ -175,6 +177,10 @@ import {registerSkillRoutes} from './skill-import.ts';
 import {installAgentTools} from './agent-tools.ts';
 import {everywhereSources,installPluginAgent} from './plugin-wiring.ts';
 import {registerOpenAiCompatRoutes} from './openai-compat-routes.ts';
+import {ModelArena} from './model-arena.ts';
+import {ArenaRecorder} from './model-arena-record.ts';
+import {registerModelArenaRoutes} from './model-arena-routes.ts';
+import {DiscordModelArena} from './model-arena-discord.ts';
 import {ControlGeneration,EffectorFence,effectorsPreparingMessage,generationFromEnv,isLeaderProcess,leadership,registerGenerationRoutes} from './control-generation.ts';
 import {AgentOSStatus,AgentOSVersionTracker,drainNote,readUpdateState} from './agentos-status.ts';
 import {installAgentOSStatus} from './agentos-status-tool.ts';
@@ -400,7 +406,10 @@ pluginServices['host-bridge:feeds']={summarize:(system:string,content:string,sig
 pluginServices['host-bridge:package-update']={home:config.home,store:hostPrivate,onError:(error:unknown)=>app.log.warn({err:error},'npm update check failed')};
 // Owner approvals (upgrade proposals) are also asked in Discord: in the conversation whose run proposed, else the owner's DM.
 const approvals=new DiscordApprovals(hostPrivate,upgrade,{publicUrl:config.publicUrl,sessionChannel:async id=>{const session=await nativeAgent.getSession(id).catch(()=>null);return session?.channel==='discord'&&!/^(telegram|slack):/.test(session.externalRef??'')?session.externalRef??null:null;},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord approvals reported a problem')});
-const nativeAgent=new NativeAgentService(db,{memoryPressure:async()=>(await readHostMemory()).level!==1,home:config.home,workspaceRoot:agentWorkspace,memory:memoryFacade,protectedRoots:[await realpath(config.privateDir)],environment:await detectEnvironmentKind(),models,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},browser:(input,signal)=>{effectors.assert();return realChrome.agentAction(input,signal);},...generation?{generation}:{},onError:error=>app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Native agent could not record an event')});
+let arenaNotice=async()=>{};
+const arena=new ModelArena({store:{get:name=>hostPrivate.get(name),set:(name,value)=>hostPrivate.setAtomic(name,value)},leader:()=>effectors.ready&&effectors.alone&&isLeaderProcess(),connections:()=>models.arenaConnections(),notify:()=>arenaNotice(),onError:()=>app.log.warn('Arena 데이터 확인 실패: 기존 표와 스냅샷을 유지합니다.')});
+const arenaRecorder=new ArenaRecorder(db,arena);
+const nativeAgent=new NativeAgentService(db,{arenaObserve:input=>arenaRecorder.start(input),memoryPressure:async()=>(await readHostMemory()).level!==1,home:config.home,workspaceRoot:agentWorkspace,memory:memoryFacade,protectedRoots:[await realpath(config.privateDir)],environment:await detectEnvironmentKind(),models,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},browser:(input,signal)=>{effectors.assert();return realChrome.agentAction(input,signal);},...generation?{generation}:{},onError:error=>app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Native agent could not record an event')});
 nativeAgent.delivery=new ChannelDelivery(db,()=>app.log.warn('Chat final delivery pending or unconfirmed'));
 // Plugins start once every service they get exists, before the agent takes runs (memory provider, plugin tools), so a run continued
 // after an upgrade restart already has agentos_upgrade. Their tools and prompt guides (agentos_upgrade in dev mode, agentos_update everywhere).
@@ -455,6 +464,12 @@ const destinations=contentDestinations({
 const historySources=[discord.history,telegram.history,slack.history];
 const automations=await startAutomations({app,auth:ownerAuth,store:hostPrivate,liveRoot,agent:nativeAgent,upgrade,approvals,publicUrl:config.publicUrl,reports:connectorReports,destinations,checkContext:async value=>{await checkAutomationContext(historySources,value);}});
 models.setReauthenticationNotice(text=>automations.notifyOwner(text));
+const arenaDiscord=new DiscordModelArena(arena,id=>discord.isManager(id),config.publicUrl?`${config.publicUrl.replace(/\/$/,'')}/agent-settings/model-arena`:undefined);
+discord.connectCards(arenaDiscord);
+arenaNotice=async()=>{if(!await arenaDiscord.send())await automations.notifyOwner('작업별 모델 표 제안이 있습니다. 설정 › 모델 › 작업별 모델 표에서 확인하세요. 지금은 기록만 합니다.');};
+let arenaTimer:ReturnType<typeof setInterval>|undefined;
+app.addHook('onReady',async()=>{void arena.collect();arenaTimer=setInterval(()=>void arena.collect(),5*60_000);arenaTimer.unref();});
+app.addHook('preClose',async()=>{clearInterval(arenaTimer);await arena.abort();});
 
 // MCP servers the owner connects (mcp-servers.ts): owner-only routes, and their tools in every native run.
 const mcpServers=await installMcpServers(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,origin:config.origin,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'MCP servers reported a problem')});
@@ -498,13 +513,14 @@ await projects.start();
 // Workspace project spine (workspace-projects.ts, docs/workspace-projects.md): which project a folder or chat channel is, a project's conversations.
 const controlHostId=()=>localHostId();
 const workspaceProjects=new WorkspaceProjectService({db,hostId:controlHostId,home:canonicalHome,projects:{create:input=>projects.create(input,{requester:{kind:'owner'},role:'owner'})},
- protectedRoots:[await realpath(config.privateDir)],worktreeRoot:join(config.home,'worktrees','projects'),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}});
+ protectedRoots:[await realpath(config.privateDir)],worktreeRoot:join(config.home,'worktrees','projects'),webGit:{ensureWorktree:async plan=>{await nativeAgent.checkProjectSessionFolder(plan.path,false);return ensureWorkspaceProjectWorktree(plan);}},checkWebFolder:folder=>nativeAgent.checkProjectSessionFolder(folder),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}});
+nativeAgent.projectSessionFolder=id=>workspaceProjects.webSessionFolder(id);
 // A project's report route is the default of the automations that belong to it (automation.ts routeOf).
 automations.connectProjects({find:ref=>projects.reportOf(ref)});
 // A project's Discord text channel and its "<channel>-task" forum (project-discord.ts, discord-projects.ts; docs/orchestrators.md §11 D4, O5).
 const projectDiscord=new ProjectDiscordLinks({db,projects,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Project Discord channels reported a problem')});
 await projectDiscord.start();discord.connectProjects(projectDiscord);
-installProjects(nativeAgent,projects,projectDiscord);registerProjectRoutes(app,{projects,auth:ownerAuth,discord:projectDiscord});
+installProjects(nativeAgent,projects,projectDiscord);registerProjectRoutes(app,{projects,auth:ownerAuth,discord:projectDiscord,sidebar:new ProjectSidebarGroups(db),workspaces:workspaceProjects});
 // Periodic checks and the daily cost notice (project-check.ts, docs/orchestrators.md §15, steps O3/O4): scheduled on the leader generation only.
 const projectChecks=new ProjectChecks({db,projects,agent:nativeAgent,notifyOwner:text=>automations.notifyOwner(text),notifyProject:(projectId,text)=>automations.notifyProject(projectId,text),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Project checks reported a problem')});
 projectChecks.start();
@@ -586,7 +602,9 @@ const storageClean=new StorageCleaner({home:await realpath(config.home),
  },
  runActive:async record=>{
   if(!record.sessionId||!record.parentSessionId)return true;
-  const owned=await db.sql`SELECT id FROM native_runs WHERE session_id IN (${record.sessionId},${record.parentSessionId}) AND state IN ('queued','running') LIMIT 1`;
+  // A conversation that is never quiet must not keep what its sub-agents finished days ago: then only the sub-agent's own runs count.
+  const old=Date.now()-Date.parse(record.finishedAt??'')>=3*24*3600_000,parent=old?record.sessionId:record.parentSessionId;
+  const owned=await db.sql`SELECT id FROM native_runs WHERE session_id IN (${record.sessionId},${parent}) AND state IN ('queued','running') LIMIT 1`;
   if(owned.length)return true;
   const [last]=await db.sql`SELECT state FROM native_runs WHERE session_id=${record.sessionId} ORDER BY created_at DESC,rowid DESC LIMIT 1`;
   return last?.state!=='succeeded';
@@ -631,6 +649,7 @@ await registerCliRoutes(app,{mcpServers,mcpCallbackOrigin:config.origin,kubernet
  }},
  packageUpdate:async()=>{const state=UpdateState.parse(JSON.parse(await readFile(join(config.home,'update','state.json'),'utf8')));return {current:state.current,last:state.last};}});
 registerRemoteAccessRoutes(app,{remote:remoteAccess,auth:ownerAuth,settings:agentosSettings});
+registerModelArenaRoutes(app,{arena,recorder:arenaRecorder,auth});
 registerAgentOSSettingsRoutes(app,{settings:agentosSettings,auth:ownerAuth});
 // Scoped API tokens and the OpenAI-compatible API (/v1/chat/completions, /v1/models): owner-issued bearer tokens only (api-tokens.ts, openai-compat-routes.ts).
 const apiTokens=new ApiTokenService({store:hostPrivate,aroundExposure:(next,commit)=>externalAccess.aroundApiExposure(next,commit),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'API tokens reported a problem')});

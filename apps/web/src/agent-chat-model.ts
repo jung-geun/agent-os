@@ -141,7 +141,8 @@ const toolVerbs:Record<string,string>={
 };
 const clip=(value:string,max:number)=>{const line=value.split('\n').find(part=>part.trim())?.trim()??'';return line.length>max?line.slice(0,max-1)+'…':line;};
 /** One line saying what a tool call does, taken from its input. `childTitle` names the children wait_agent and cancel_agent act on. */
-export function toolLabel(step:Pick<ToolStep,'name'|'input'>,options:Pick<ToolBriefOptions,'childTitle'>={}):{verb:string;detail:string}{
+export function toolLabel(step:Pick<ToolStep,'name'|'input'|'source'>,options:Pick<ToolBriefOptions,'childTitle'>={}):{verb:string;detail:string}{
+ if(step.source==='antigravity-cli')return {verb:step.name,detail:typeof step.input==='string'?clip(step.input,140):''};
  const input=typeof step.input==='object'&&step.input!==null?step.input as Record<string,unknown>:{};
  const text=(key:string)=>typeof input[key]==='string'?input[key]:'';
  let detail='';
@@ -224,7 +225,7 @@ export const todoStatus=(todo:NativeTodo,stopped:boolean):TodoStatus=>stopped&&t
 export function runTodos(timeline:readonly TimelineStep[]):NativeTodo[]|null{
  for(let index=timeline.length-1;index>=0;index--){
   const step=timeline[index]!;
-  if(step.kind!=='tool'||step.name!=='todo_write'&&step.name!=='progress_card'||step.state!=='done')continue;
+  if(step.kind!=='tool'||step.source||step.name!=='todo_write'&&step.name!=='progress_card'||step.state!=='done')continue;
   // progress_card (OpenClaw parity): its plan is shown as the same list; a card with only a note shows that note as one item.
   if(step.name==='progress_card'){const card=progressCardTodos(step.input);if(card)return card;continue;}
   const parsed=NativeTodoList.safeParse(step.input);

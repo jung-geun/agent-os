@@ -76,8 +76,14 @@ describe.skipIf(chrome===null)('설정 › 모델 등급: the tier table',()=>{
    expect(await openai.locator('.tier-pick-line code').allTextContents()).toEqual(['gpt-6.2-astra','gpt-6.3-astra']);
    expect(await openai.locator('.tier-billing').allTextContents()).toEqual(['구독','API']);
    expect(await frontier.locator('[data-provider="google"]').innerText()).toContain('자동 선택 안 함');
-   expect(await ladder.locator('figcaption').innerText()).toMatch(/더 깊이 생각.*다음 등급.*낮은 등급에서 실패한 뒤에만/s);
-   await backend.put('agent.subagentModels',{top:'allow'});await page.reload();
+   expect(await ladder.locator('figcaption').innerText()).toMatch(/더 깊이 생각.*다음 등급.*꺼짐 · 승인하면 사용/s);
+   const control=page.locator('[data-tier="frontier"] .tier-frontier-control');
+   await control.getByText('제공사·계열별 허용').click();
+   await control.getByRole('switch',{name:'Astra'}).check();
+   await expect.poll(()=>last('agent.subagentModels')).toMatchObject({value:{top:['astra']}});
+   await expect.poll(()=>control.getByText('일부 켜짐').isVisible()).toBe(true);
+   await control.getByRole('switch',{name:'고비용 모델 전체 허용'}).click();
+   await expect.poll(()=>last('agent.subagentModels')).toMatchObject({value:{top:'allow'}});
    await expect.poll(()=>ladder.locator('figcaption').innerText()).toContain('frontier에서 바로 시작할 수 있어요.');
   }finally{await page.close();backend.reset();}
  },60_000);
@@ -246,11 +252,11 @@ describe.skipIf(chrome===null)('설정 › 모델 등급: the tier table',()=>{
   const backend=tierSettingsBackend(),page=await open(backend);
   bodies.length=0;
   const ladder=(id:string)=>page.locator(`.tier-ladders [data-ladder="${id}"] .tier-steps`).innerText();
-  expect(await ladder('anthropic')).toBe('light haiku·low → effort high → effort xhigh → standard sonnet·medium → effort high → effort xhigh → heavy opus·medium → effort high → effort xhigh → frontier fable·medium → effort high → effort xhigh');
+  expect(await ladder('anthropic')).toBe('light haiku·low → effort high → effort xhigh → standard sonnet·medium → effort high → effort xhigh → heavy opus·medium → effort high → effort xhigh');
   expect(await ladder('openai')).toContain('light luna·low → effort high → effort xhigh → standard sol·medium');
   expect(await page.locator('.tier-ladders [data-ladder="google"]').count()).toBe(0);
   // Steps past the attempt limit (6) are dimmed.
-  expect(await page.locator('.tier-ladders [data-ladder="anthropic"] .tier-step[data-beyond]').count()).toBe(6);
+  expect(await page.locator('.tier-ladders [data-ladder="anthropic"] .tier-step[data-beyond]').count()).toBe(3);
   expect(await page.locator('.tier-ladders [data-ladder="anthropic"] small').innerText()).toContain('최대 시도 6회');
   // 시작 effort of light → agent.modelTierEfforts (every tier), and the ladder follows.
   await effort(page,'light').selectOption('medium');
@@ -269,12 +275,12 @@ describe.skipIf(chrome===null)('설정 › 모델 등급: the tier table',()=>{
   // and no cell starts on frontier.
   expect(await row('moderate')).toEqual(['standardmedium','standardmedium','standardhigh','standard최대']);
   expect(await row('hard')).toEqual(['standardmedium','standardhigh','standard최대','heavymedium']);
-  expect(await row('expert')).toEqual(['standardhigh','standard최대','heavymedium','heavyhigh']);
+  expect(await row('expert')).toEqual(['standardhigh','standard최대','heavy최대','heavy최대']);
   expect(await start.locator('select,input,button').count()).toBe(0);
   // agent.modelEscalation: attempts and learning as the object the row takes, the mode alone as its word.
   await page.getByRole('combobox',{name:'최대 시도 수'}).selectOption('8');
   await expect.poll(()=>last('agent.modelEscalation')).toEqual({value:{mode:'progressive',maxAttempts:8}});
-  await expect.poll(()=>page.locator('.tier-ladders [data-ladder="anthropic"] .tier-step[data-beyond]').count()).toBe(4);
+  await expect.poll(()=>page.locator('.tier-ladders [data-ladder="anthropic"] .tier-step[data-beyond]').count()).toBe(1);
   await page.getByRole('switch',{name:'성공한 단계 학습'}).click();
   await expect.poll(()=>last('agent.modelEscalation')).toMatchObject({value:{mode:'progressive',maxAttempts:8,learn:false}});
   await page.getByRole('combobox',{name:'최대 시도 수'}).selectOption('');
@@ -357,7 +363,7 @@ describe.skipIf(chrome===null)('설정 › 모델 등급: the tier table',()=>{
    const frame=page.locator('#audit-window');
    expect(await page.locator('.tier-table tbody tr').first().evaluate(node=>getComputedStyle(node).display)).toBe('table-row');
    expect(await fits(page)).toBe(true);
-   await page.evaluate(()=>document.getElementById('audit-window')!.style.setProperty('--window-w','1200px'));
+   await page.evaluate(()=>document.getElementById('audit-window')!.style.setProperty('--window-w','1360px'));
    expect(await page.locator('.tier-table tbody tr').first().evaluate(node=>getComputedStyle(node).display)).toBe('table-row');
    expect(await fits(page)).toBe(true);
    // The settings window's default width (990px): three providers stack into cards with the cells side by side.
@@ -365,10 +371,10 @@ describe.skipIf(chrome===null)('설정 › 모델 등급: the tier table',()=>{
    await page.waitForTimeout(300);
    expect(await page.locator('.tier-table tbody tr').first().evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(3);
    expect(await fits(page)).toBe(true);
-   await page.evaluate(()=>document.getElementById('audit-window')!.style.setProperty('--window-w','1200px'));
+   await page.evaluate(()=>document.getElementById('audit-window')!.style.setProperty('--window-w','1360px'));
    await page.waitForTimeout(300);
    await growFrame(page,'.model-tier-settings');await page.waitForTimeout(200);
-   await frame.screenshot({path:`${shots}/agentos-model-tiers-${scheme}-1200.png`,animations:'disabled'});
+   await frame.screenshot({path:`${shots}/agentos-model-tiers-${scheme}-1360.png`,animations:'disabled'});
    // The settings section is a dark card in dark, a light one in light.
    const background=await page.locator('.tier-main').evaluate(node=>getComputedStyle(node).backgroundColor.match(/\d+/g)!.slice(0,3).map(Number));
    expect(background.every(channel=>scheme==='dark'?channel<80:channel>200),scheme+' '+background.join(',')).toBe(true);
@@ -420,10 +426,10 @@ describe.skipIf(chrome===null)('설정 › 모델 등급: the tier table',()=>{
   expect(await page.locator('a[href="/agent-settings/model-tiers"]').count()).toBeGreaterThan(0);
   expect(await page.locator('#audit-title').innerText()).toContain('모델 등급');
   await page.close();
-  // Claude and OpenAI only (no Gemini connection): two provider columns, still a table in the settings window's default 990px.
+  // Claude and OpenAI only (no Gemini connection): two provider columns, shown in compact rows at the settings window's default 990px.
   const two=tierSettingsBackend({gemini:false}),narrow=await open(two,{width:990});
   expect((await narrow.locator('.tier-table thead th').allInnerTexts()).map(text=>text.trim())).toEqual(['등급 · 역할','Claude','OpenAI','역할 설정']);
-  expect(await narrow.locator('.tier-table tbody tr').first().evaluate(node=>getComputedStyle(node).display)).toBe('table-row');
+  expect(await narrow.locator('.tier-table tbody tr').first().evaluate(node=>getComputedStyle(node).display)).toBe('grid');
   expect(await narrow.locator('.tier-providers [role="switch"]').count()).toBe(0);
   expect(await narrow.locator('.tier-foot').innerText()).toContain('Gemini 등 다른 프로바이더는 계정을 연결하면 열로 나타나며 기본은 제외입니다');
   expect(await fits(narrow)).toBe(true);

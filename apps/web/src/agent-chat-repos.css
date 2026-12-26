@@ -76,7 +76,7 @@
 .chat-repo-card-head .chat-repo-avatar{width:26px;height:26px;border-radius:7px;font-size:14px}
 .chat-repo-card-icon{flex:none;display:grid;place-items:center;width:26px;height:26px;border-radius:7px;background:#e6ebf1;background:light-dark(#e6ebf1,#262c33)}
 .chat-repo-card-title{display:grid;min-width:0}
-.chat-repo-card-title strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1d2a38;color:light-dark(#1d2a38,#cbd3db);font-size:13.5px;font-weight:600}
+.chat-repo-card-title strong{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere;color:#1d2a38;color:light-dark(#1d2a38,#cbd3db);font-size:13.5px;font-weight:600}
 .chat-repo-card-title small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#56677a;color:light-dark(#56677a,#acb4be);font-size:11.5px}
 .chat-repo-chips{display:flex;flex-wrap:wrap;gap:4px 6px;margin:0}
 .chat-repo-chip{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;padding:1px 8px;border:1px solid #d5dee8;border:1px solid light-dark(#d5dee8,#363c42);border-radius:999px;background:#fff;background:light-dark(#fff,var(--surface-2,#22262c));color:#33475b;color:light-dark(#33475b,#bac4cf);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -101,7 +101,7 @@
 .chat-repo-commits,.chat-repo-tree-list{display:grid;grid-template-columns:minmax(0,1fr);gap:1px;margin:0;padding:0;list-style:none;border:1px solid #e1e8ef;border:1px solid light-dark(#e1e8ef,#33373c);border-radius:6px;overflow:hidden}
 .chat-repo-commits li{display:flex;align-items:baseline;gap:8px;min-width:0;min-height:26px;padding:3px 8px;box-sizing:border-box;font-size:12px}
 .chat-repo-commits code{flex:none;color:#3b5b85;color:light-dark(#3b5b85,#99bbe8);font-size:11.5px}
-.chat-repo-commit-subject{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1f2d3a;color:light-dark(#1f2d3a,#c9d1d9)}
+.chat-repo-commit-subject{display:-webkit-box;flex:1;min-width:0;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere;color:#1f2d3a;color:light-dark(#1f2d3a,#c9d1d9)}
 .chat-repo-commits time{flex:none;color:#56677a;color:light-dark(#56677a,#acb4be);font-size:11.5px;white-space:nowrap}
 .chat-repo-commits .chat-repo-ahead{flex:none;font-weight:700}
 .chat-panel-side .chat-repo-tree-item{display:flex;align-items:center;gap:6px;width:100%;min-width:0;box-sizing:border-box;min-height:28px;padding:2px 8px;border-radius:0;text-align:left}

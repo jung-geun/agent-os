@@ -59,7 +59,7 @@ describe.skipIf(chrome===null)('설정 app (macOS System Settings layout)',()=>{
   // Each section of the area, each item a coloured icon and a name; the account sits in the card, not the list; the other area's
   // related items come last as links.
   expect(await sidebar.locator('.mac-source-group-title').allTextContents()).toEqual(['모델','에이전트','도구','다른 영역의 관련 항목']);
-  expect((await sidebar.locator('.mac-source-group').first().locator('.mac-source-item').allTextContents()).map(text=>text.replace('↗','').trim())).toEqual(['AI 프로바이더','모델 등급','CLI 계정']);
+  expect((await sidebar.locator('.mac-source-group').first().locator('.mac-source-item').allTextContents()).map(text=>text.replace('↗','').trim())).toEqual(['AI 프로바이더','모델 등급','작업별 모델 표','CLI 계정']);
   expect(await sidebar.locator('.mac-source-item .mac-app-icon').count()).toBe(await sidebar.locator('.mac-source-item').count());
   // The overview names both areas.
   expect(await page.locator('.settings-overview .settings-area>h2').allTextContents()).toEqual(['에이전트','AgentOS']);

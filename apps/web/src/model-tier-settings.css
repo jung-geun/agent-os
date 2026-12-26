@@ -72,7 +72,7 @@
  * name of its column. A provider cell needs about 185px (the select, a warning badge, the model id) beside the 150px name and effort
  * columns, so the table of three or more providers (data-wide) stacks earlier than that of one or two (a table still in the
  * settings window's default 990px). */
-@container tier-pane (max-width:700px){
+@container tier-pane (max-width:719px){
  .tier-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
  .tier-table,.tier-table tbody{display:block;width:100%}
  .tier-table tr{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:0 16px;margin:0 0 12px;padding:4px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
@@ -86,7 +86,7 @@
  .tier-table .tier-roles tr:first-child :is(th,td){border-top:0}
  .tier-table .tier-roles tr:first-child{margin-top:20px}
 }
-@container tier-pane (max-width:890px){
+@container tier-pane (max-width:999px){
  .tier-table[data-wide] thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
  .tier-table[data-wide],.tier-table[data-wide] tbody{display:block;width:100%}
  .tier-table[data-wide] tr{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:0 16px;margin:0 0 12px;padding:4px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
@@ -131,9 +131,14 @@
 .tier-start{table-layout:fixed;width:100%;min-width:0}
 .tier-start :is(th,td){white-space:normal;overflow-wrap:anywhere}
 .tier-start .tier-start-corner,.tier-start .tier-start-corner>small{white-space:nowrap}
-@container tier-pane (max-width:500px){
+@container tier-pane (max-width:479px){
  .tier-start :is(th,td){padding:4px 2px;font-size:11px}
  .tier-start :is(th,td)>small{font-size:11px}
 }
-@container tier-pane (max-width:890px){.tier-table .tier-start-effort{margin-top:0}}
+@container tier-pane (max-width:999px){.tier-table .tier-start-effort{margin-top:0}}
 @media(forced-colors:active){.tier-billing[data-billing=api],.tier-pin-warning,.tier-access-row{border-color:CanvasText;background:Canvas;color:CanvasText}}
+
+.tier-frontier-control{display:grid;gap:4px;flex:1 1 100%;min-width:0;overflow-wrap:anywhere}
+.tier-frontier-control .aos-switch{flex-wrap:wrap;min-height:28px}
+.tier-frontier-control summary{min-height:28px;cursor:pointer}
+@media(pointer:coarse){.tier-frontier-control :is(.aos-switch,summary){min-height:36px}}

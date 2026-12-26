@@ -1,10 +1,10 @@
 import {randomUUID} from 'node:crypto';
-import {join,parse as parsePath} from 'node:path';
+import {isAbsolute,join,parse as parsePath} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import type {NativeRequester} from '@agent-os/contracts/native-agent';
-import {OriginAddress,OriginAuthorize,ProjectChannelGroupList,ProjectOrigin,ProjectSession,ProjectSessionCreate,ProjectSessionList,ProjectSessionOpened,ProjectSessionResume,ProjectWorkspace,
+import {OriginAddress,OriginAuthorize,ProjectChannelGroupList,ProjectOrigin,ProjectSidebarResolve,ProjectSidebarStart,ProjectSession,ProjectSessionCreate,ProjectSessionList,ProjectSessionOpened,ProjectSessionResume,ProjectWorkspace,
  WorkspaceLinkRequest,WorkspaceLocation,WorkspaceProjectRef,WorkspaceResolution,WorkspaceResolveRequest,originStableKey,workspaceProjectLimits,worktreeBranch,
  type HarnessId,type SessionCheckout,type SpineViewer,type UploadScope,type WorkspaceGitAdapter,type WorktreePlan} from '@agent-os/contracts/workspace-projects';
 import type {Database,Sql} from '@agent-os/db';
@@ -41,6 +41,10 @@ export interface WorkspaceProjectOptions {
  worktreeRoot:string;
  /** Makes planned worktrees real; without one they stay `planned` (docs §7). */
  git?:WorkspaceGitAdapter|undefined;
+ /** Realizes only worktrees created from the web; does not change the terminal adapter. */
+ webGit?:WorkspaceGitAdapter|undefined;
+ /** Checks the actual path against the native agent's current scope. */
+ checkWebFolder?:(path:string)=>Promise<string>;
  audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;
  now?:()=>number;
 }
@@ -50,7 +54,7 @@ const text=(value:unknown)=>value==null?null:String(value);
 /** A time column as ISO text (the database layer may hand back a Date). */
 const at=(value:unknown)=>value instanceof Date?value.toISOString():String(value);
 const atOrNull=(value:unknown)=>value==null?null:at(value);
-const owner:SpineViewer={kind:'owner'};
+const owner:SpineViewer={kind:'owner'},webKeyPrefix='web:';
 const notFound=(what:string)=>new AppError('not_found',what+'을(를) 찾을 수 없습니다.',404);
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** A path of another machine as an identity: no file system here knows it, so only the trailing separators are dropped. */
@@ -232,7 +236,7 @@ export class WorkspaceProjectService {
   * one existing project whose working directory it is, else (create) gets a new project named after the folder; several such
   * projects are `ambiguous` and none is chosen. A folder of another machine is only looked up.
   */
- async resolve(input:unknown):Promise<WorkspaceResolution>{
+ async resolve(input:unknown,newName?:string):Promise<WorkspaceResolution>{
   const request=WorkspaceResolveRequest.parse(input),place=await this.place(request.location);
   if('neutral' in place)return {state:'neutral',reason:place.neutral};
   return this.serial(place.hostId+'\n'+place.root,async()=>{
@@ -246,7 +250,7 @@ export class WorkspaceProjectService {
    try{
     const taken=await this.claim(place,async()=>{
      if(candidates[0])return String(candidates[0].id);
-     const name=(parsePath(place.root).base||'workspace').slice(0,80);
+     const name=newName??(parsePath(place.root).base||'workspace').slice(0,80);
      const made=await this.options.projects.create({name,workDir:place.root});
      created=true;
      return made.id;
@@ -261,6 +265,44 @@ export class WorkspaceProjectService {
     throw error;
    }
   });
+ }
+ /** A browser cannot supply the host identity. Its path is on the Control computer. */
+ async resolveWeb(input:unknown):Promise<WorkspaceResolution>{
+  const {name,cwd}=ProjectSidebarResolve.parse(input),path=cwd==='~'||cwd.startsWith('~/')?join(await this.options.home(),cwd.slice(2)):cwd;
+  if(!isAbsolute(path))throw new AppError('invalid_input','작업 폴더의 절대 경로를 입력하세요.',422);
+  return this.resolve({location:{hostId:await this.options.hostId(),cwd:path}},name);
+ }
+ /** Opens a native session without linking an ambiguous folder or taking over another project's binding. */
+ async createWebSession(ref:string,input:unknown):Promise<ProjectSessionOpened>{
+  const {key}=ProjectSidebarStart.parse(input),project=await this.projectRow(ref),id=String(project.id),cwd=String(project.work_dir);
+  if(project.state==='archived')throw new AppError('conflict','보관된 프로젝트에서는 새 대화를 시작할 수 없습니다.',409);
+  const start={key:webKeyPrefix+key,harness:'native',title:'새 대화'};
+  const [prior]=await this.db.sql`SELECT workspace_id FROM project_sessions WHERE project_id=${id} AND create_key=${start.key}`;
+  if(prior)return this.openWebSession(id,{...start,workspaceId:text(prior.workspace_id)??undefined});
+  const location={hostId:await this.options.hostId(),cwd};
+  const folder=await this.place(location);
+  if('neutral' in folder)throw new AppError('invalid_input','이 폴더에서는 프로젝트 대화를 시작할 수 없습니다.',422);
+  const resolved=await this.resolve({location,create:false});
+  const workspace=resolved.state==='bound'&&resolved.project.id===id?resolved.workspace:undefined;
+  await this.options.checkWebFolder?.(workspace?.root??cwd);
+  return this.openWebSession(id,{...start,workspaceId:workspace?.id});
+ }
+ private async openWebSession(id:string,input:unknown){
+  const opened=await this.createSession(id,input);
+  if(opened.session.checkout.kind==='worktree'&&opened.session.checkout.state!=='ready')throw new AppError('worktree_failed','프로젝트 작업 트리를 만들 수 없습니다.',409);
+  return opened;
+ }
+ /** Only new web sessions opt in to native execution here. Sidebar moves never affect this lookup. */
+ async webSessionFolder(sessionId:string):Promise<string|null>{
+  const [row]=await this.db.sql`SELECT ps.checkout,ps.worktree_state,ps.worktree_path,p.work_dir,w.root,w.on_control
+   FROM project_sessions ps JOIN projects p ON p.id=ps.project_id LEFT JOIN project_workspaces w ON w.id=ps.workspace_id
+   WHERE ps.session_id=${sessionId} AND ps.create_key LIKE ${webKeyPrefix+'%'}`;
+  if(!row)return null;
+  if(row.checkout==='worktree'){
+   if(row.worktree_state==='ready'&&row.worktree_path)return String(row.worktree_path);
+   throw new AppError('worktree_failed','프로젝트 작업 트리를 열 수 없습니다.',409);
+  }
+  return row.checkout==='root'&&Number(row.on_control)===1?String(row.root):String(row.work_dir);
  }
  /**
   * Links a workspace to a project the owner named (id or slug): for an ambiguous folder, or a folder of another machine. The same
@@ -306,11 +348,12 @@ export class WorkspaceProjectService {
  /** Has the git adapter make a planned worktree; without an adapter (or when it fails) the plan stays for the caller to see. */
  private async realize(project:Row,sessionId:string):Promise<void>{
   const row=await this.sessionRow(sessionId);
-  if(!row||row.checkout!=='worktree'||row.worktree_state==='ready'||!this.options.git||!row.workspace_id)return;
+  const git=String(row?.create_key??'').startsWith(webKeyPrefix)?this.options.webGit??this.options.git:this.options.git;
+  if(!row||row.checkout!=='worktree'||row.worktree_state==='ready'||!git||!row.workspace_id)return;
   const [workspace]=await this.db.sql`SELECT * FROM project_workspaces WHERE id=${String(row.workspace_id)}`;
   if(!workspace)return;
   try{
-   const made=await this.options.git.ensureWorktree({...this.plan(project,workspace,sessionId),path:String(row.worktree_path),branch:String(row.worktree_branch)});
+   const made=await git.ensureWorktree({...this.plan(project,workspace,sessionId),path:String(row.worktree_path),branch:String(row.worktree_branch)});
    await this.db.sql`UPDATE project_sessions SET worktree_path=${made.path},worktree_branch=${made.branch},worktree_state='ready' WHERE session_id=${sessionId}`;
   }catch{
    await this.db.sql`UPDATE project_sessions SET worktree_state='failed' WHERE session_id=${sessionId}`;

@@ -28,9 +28,10 @@ function opaqueToken(match:string):boolean{
 const mixed=(text:string)=>/[A-Z]/.test(text)&&/\d/.test(text);
 /** Whether `offset` lies inside an llm-redaction placeholder (`⟦secret:kind:N⟧`): never a secret itself. */
 function insidePlaceholder(input:string,offset:number):boolean{
- const open=input.lastIndexOf('⟦secret:',offset);
- if(open<0||offset-open>40)return false;
- const close=input.indexOf('⟧',open);
+ // A placeholder is at most 39 characters long: looking further back made this quadratic over a text without any.
+ const from=Math.max(0,offset-40),before=input.slice(from,offset+8),open=before.lastIndexOf('⟦secret:');
+ if(open<0)return false;
+ const close=input.indexOf('⟧',from+open);
  return close<0||close>=offset;
 }
 
@@ -166,3 +167,31 @@ export function redactSecretPatterns(text:string,marker?:string):{text:string;co
 
 /** Text only, same masking. */
 export function redactSecretText(text:string):string{return redactSecretPatterns(text).text;}
+
+const placeholderKinds=[...new Set(['secret','credential','password','api-key','private-key','access-key','token',...SECRET_PATTERNS.map(rule=>rule.kind)])].join('|');
+/** A placeholder as llm-redaction.ts writes it (also with escaped brackets), or the unnumbered one of a job. Only the kinds in use, so that no other text passes as one. */
+const placeholders=new RegExp('([⟦⟪]secret(?::(?:'+placeholderKinds+'):\\d{1,6})?[⟧⟫])');
+/**
+ * Replaces exact values, in the order given (longest first), by their labels. Placeholders already in the text and labels put in by this
+ * call are never searched: a value such as `secret` or `token` is a part of every placeholder, and replacing it there made the text
+ * several times longer with each value and each pass, until the heap was full.
+ */
+export function replaceValues(text:string,values:Iterable<readonly [value:string,label:string|(()=>string)]>):string{
+ let parts:string[]|undefined;
+ for(const [value,label] of values){
+  if(!value||!text.includes(value))continue;
+  // Even entries are open text, odd ones are finished.
+  parts??=text.split(placeholders);
+  const next:string[]=[];let shown:string|undefined;
+  for(let index=0;index<parts.length;index++){
+   const part=parts[index]!;
+   if(index%2||!part.includes(value)){next.push(part);continue;}
+   shown??=typeof label==='string'?label:label();
+   let from=0;
+   for(let at=part.indexOf(value);at>=0;at=part.indexOf(value,from)){next.push(part.slice(from,at),shown);from=at+value.length;}
+   next.push(part.slice(from));
+  }
+  parts=next;
+ }
+ return parts?parts.join(''):text;
+}

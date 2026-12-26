@@ -6,6 +6,8 @@ import {currentAgentAuthority} from './agent-principal.ts';
 import type {AuthService} from './auth.ts';
 import {ProjectCreate,ProjectDiscordLink} from '@agent-os/contracts/projects';
 import {ProjectTodoFilter} from '@agent-os/contracts/project-todos';
+import type {WorkspaceProjectService} from './workspace-projects.ts';
+import type {ProjectSidebarGroups} from './project-sidebar.ts';
 import type {ProjectService} from './projects.ts';
 import type {ProjectDiscordLinks} from './project-discord.ts';
 import {requestHeaders} from './settings.ts';
@@ -31,7 +33,7 @@ const SessionId=z.object({sessionId:z.uuid()});
 const Filter=z.object({filter:ProjectTodoFilter.optional()});
 const owner={requester:{kind:'owner' as const},role:'owner' as const};
 
-export function registerProjectRoutes(app:FastifyInstance,{projects,auth,discord}:{projects:ProjectService;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;discord?:ProjectDiscordLinks}){
+export function registerProjectRoutes(app:FastifyInstance,{projects,auth,discord,sidebar,workspaces}:{workspaces?:WorkspaceProjectService;sidebar?:ProjectSidebarGroups;projects:ProjectService;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;discord?:ProjectDiscordLinks}){
  const only=async(request:FastifyRequest,mutation=false)=>{
   const denied=()=>new AppError('forbidden','소유자만 프로젝트를 관리할 수 있습니다.',403);
   if(currentAgentAuthority())throw denied();
@@ -40,6 +42,16 @@ export function registerProjectRoutes(app:FastifyInstance,{projects,auth,discord
   if(principal.delegated||currentAgentAuthority())throw denied();
  };
  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/projects'))reply.header('cache-control','no-store');return payload;});
+ if(sidebar)app.put('/api/projects/sidebar/sessions/:sessionId',async request=>{
+  await only(request,true);return sidebar.move(SessionId.parse(request.params).sessionId,request.body);
+ });
+ if(workspaces){
+  app.post('/api/projects/sidebar/resolve',async request=>{await only(request,true);return workspaces.resolveWeb(request.body);});
+  app.post('/api/projects/:id/sidebar/sessions',async(request,reply)=>{
+   await only(request,true);const opened=await workspaces.createWebSession(Id.parse(request.params).id,request.body);
+   return reply.code(opened.created?201:200).send(opened);
+  });
+ }
  app.get('/api/projects',async request=>{await only(request);return projects.list();});
  app.post('/api/projects',async(request,reply)=>{
   await only(request,true);

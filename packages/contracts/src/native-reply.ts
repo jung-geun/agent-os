@@ -76,7 +76,7 @@ export function replyTokenText(tokens:ReplyTokens|undefined):string{
 export function externalToolHeading(meta:ExternalToolReply,state:'running'|'done'|'failed',durationMs?:number|null):string{
  const report=meta.reply??meta.reportedReply,ms=report?.durationMs??durationMs;
  const states={running:'실행 중',done:'완료',failed:'실패'};
- return [externalToolLabels[meta.source],meta.sourceName,states[state],...meta.source==='mcp'?[]:[meta.reply?.name??meta.reportedReply?.model??'모델 정보 없음',report?.effort,meta.reply?.connectionLabel,replyTokenText(report?.tokens)],typeof ms==='number'?`${ms}ms`:null].filter(Boolean).join(' · ');
+ return [externalToolLabels[meta.source],meta.sourceName,states[state],...meta.source==='mcp'?[]:[meta.reply?.name??meta.reportedReply?.model??(state==='running'?null:'모델 정보 없음'),report?.effort,meta.reply?.connectionLabel,replyTokenText(report?.tokens)],typeof ms==='number'?`${ms}ms`:null].filter(Boolean).join(' · ');
 }
 
 const ExternalModelSource=z.enum(['neon','advisor','a2a','cli']);

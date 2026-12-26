@@ -36,7 +36,7 @@ import {resetPassSettingRows} from './reset-passes.ts';
 import {backgroundModelSettingRows,readBackgroundModelMode} from './background-model.ts';
 import {instructionSettingRows} from './native-instructions.ts';
 import {queueModeSettingRows} from './native-queue-mode.ts';
-import {readSubagentModels,subagentModelSettingRows,tierPins} from './native-subagent-models.ts';
+import {readSubagentModels,SubagentModels,subagentModelSettingRows,tierPins} from './native-subagent-models.ts';
 import {modelEscalationSettingRows,readModelEscalation,startEffortSettingRows} from './native-model-escalation.ts';
 import {modelTierSettingRows,readAutoSlots} from './model-allowlist.ts';
 import {modelTierView,type ModelTierView} from './model-tier-view.ts';
@@ -546,6 +546,10 @@ export class AgentOSSettings {
   if(permit)throw new AppError('forbidden',permit,403);
   const old=await setting.read();
   if(!ownerClient&&setting.key==='agent.subagentModels'&&JSON.stringify(tierPins(value))!==JSON.stringify(tierPins(old))&&[...tierPins(value),...tierPins(old)].some(list=>list.length))throw new AppError('forbidden','정확한 계정의 등급 모델은 소유자가 설정 화면 또는 CLI에서 직접 바꿔야 합니다.',403);
+  if(!ownerClient&&setting.key==='agent.subagentModels'){
+   const top=(input:unknown)=>{const parsed=SubagentModels.safeParse(input);return parsed.success?parsed.data.top??'blocked':'blocked';};
+   if(JSON.stringify(top(value))!==JSON.stringify(top(old)))throw new AppError('forbidden','고비용 모델 허용은 설정 화면 또는 CLI에서 직접 바꿔야 합니다.',403);
+  }
   return {setting,value,old};
  }
  /**

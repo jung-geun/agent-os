@@ -20,6 +20,7 @@ const settingsFile='tool-output.json';
 const keepFiles=100,keepMs=3*24*60*60_000;
 export {plainLines,stripAnsi,foldLines,errorLine} from './output-plan.ts';
 import {planOutput} from './output-plan.ts';
+import {timedStep} from './slow-step.ts';
 import {planLargeOutput} from './output-offload.ts';
 const bytes=(s:string)=>Buffer.byteLength(s,'utf8');
 export interface CompactOptions {
@@ -32,7 +33,7 @@ export interface Compacted {text:string;changed:boolean;cut:boolean;savedTo:stri
 
 /** The output as the model should read it. */
 export async function compactOutput(raw:string,options:CompactOptions):Promise<Compacted>{
- const plan=raw.length<128*1024?planOutput(raw,options.limitBytes,!!options.save):await planLargeOutput(raw,options.limitBytes,!!options.save);
+ const plan=raw.length<128*1024?timedStep('tool-output.plan',()=>planOutput(raw,options.limitBytes,!!options.save)):await planLargeOutput(raw,options.limitBytes,!!options.save);
  if(!plan.cut)return {...plan,savedTo:null};
  const savedTo=options.save&&plan.full!==null?await options.save(plan.full).catch(()=>null):null;
  const where=savedTo?'전체 출력: '+savedTo+' (read_file'+(plan.firstLine!==null?'로 offset '+plan.firstLine+'부터':'로')+' 볼 수 있습니다)':'전체 출력은 저장하지 못했습니다';

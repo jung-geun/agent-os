@@ -128,7 +128,7 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   // A column beside the conversation, not over it.
   const main=(await page.locator('.chat-main').boundingBox())!,side=(await panel(page).boundingBox())!;
   expect(main.x+main.width).toBeLessThanOrEqual(side.x+0.5);
-  expect(Math.round(side.width)).toBe(320);
+  expect(Math.round(side.width)).toBe(333);
   // 환경 (read-only: host, folder, git, model, instructions), 표시 (this browser's own option and the browser screen), 변경 사항.
   expect(await panel(page).locator('.chat-side-sub').allInnerTexts()).toEqual(['환경','표시','변경 사항']);
   await expect.poll(()=>panel(page).innerText()).toContain('owner-mac.local');

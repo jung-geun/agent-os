@@ -4,6 +4,7 @@ import type {JobView,RunView,TimelineStep,ToolStep} from './task-console-model.t
 import {attemptLabel,formatElapsed,isLiveState,threadState,toolLabel} from './agent-chat-model.ts';
 import {koreanCount} from './agent-chat-panel-model.ts';
 import {Markdown,ToolRow} from './agent-chat-message.tsx';
+import {FoldText} from './agent-chat-fold-text.tsx';
 import {messageOf} from './agent-chat-settings.tsx';
 import {jobElapsed,jobKind,jobStateText,liveTokens,monitorText,WakeNotice,type WorkTarget} from './agent-chat-work.tsx';
 
@@ -44,7 +45,7 @@ function AgentRun({view,nowMs}:{view:RunView;nowMs:number}){
  const {run}=view,live=isLiveState(run.state),items=useMemo(()=>groupSteps(view.timeline),[view.timeline]);
  const calls=view.timeline.filter(step=>step.kind==='tool').length,from=Date.parse(run.startedAt??run.createdAt),to=run.finishedAt?Date.parse(run.finishedAt):nowMs,tokens=liveTokens(view);
  return <>
-  {run.prompt&&<p className="chat-work-task" tabIndex={0} role="region" aria-label="맡긴 일">{run.prompt}</p>}
+  {run.prompt&&<FoldText className="chat-work-task" label="맡긴 일">{run.prompt}</FoldText>}
   <p className="chat-work-facts">{attemptLabel(view.attempt)||run.model||'모델 정보 없음'} · {threadState(run.state).label}</p>
   <div className="chat-work-steps">
    {items.map(item=>item.kind==='tools'?<ToolGroup key={item.id} name={item.name} steps={item.steps} nowMs={nowMs}/>
@@ -93,12 +94,12 @@ function JobDetail({job,sessionId,nowMs}:{job:JobView;sessionId:string;nowMs:num
   finally{setStopping(false);}
  }
  return <>
-  <p className="chat-work-task" tabIndex={0} role="region" aria-label="명령"><code>{job.command??job.label}</code></p>
+  <FoldText className="chat-work-task" label="명령"><code>{job.command??job.label}</code></FoldText>
   <p className="chat-work-facts">{[jobKind(job),jobStateText(job),jobElapsed(job,nowMs),job.jobId].join(' · ')}</p>
   {monitor&&<p className="chat-work-facts">{monitorText(job)}{monitor.filter&&<> · 필터 <code>{monitor.filter}</code></>}{job.state==='running'&&left>0&&' · 최대 '+formatElapsed(0,left)+' 뒤 끝남'}</p>}
   {monitor?.throttled&&<p role="note" className="chat-work-said">출력이 많아 대화에 전달하는 것을 줄였습니다. 이제 끝날 때 한 번만 알립니다.</p>}
   {job.note&&<p>{job.note}</p>}
-  <pre className="chat-work-output" tabIndex={0} aria-label="출력 끝부분">{job.summary??(job.state==='running'?'아직 출력이 없습니다.':'출력이 없습니다.')}</pre>
+  <FoldText as="pre" className="chat-work-output" label="출력 끝부분" height={280}>{job.summary??(job.state==='running'?'아직 출력이 없습니다.':'출력이 없습니다.')}</FoldText>
   {job.state==='running'&&<div><button type="button" disabled={stopping} onClick={()=>void stop()}>{stopping?'멈추는 중…':'멈추기'}</button></div>}
   {said&&<p role={said.ok?'status':'alert'} className={said.ok?undefined:'chat-error'}>{said.text}</p>}
  </>;
@@ -109,10 +110,11 @@ export function WorkPanel({target,runs,jobs,sessionId,titleOf,nowMs,truncated,on
  const job=target.kind==='job'?jobs.find(item=>item.runId===target.runId&&item.jobId===target.jobId):undefined,title=useRef<HTMLHeadingElement>(null),key=target.kind==='agent'?target.sessionId:target.runId+target.jobId;
  // The keyboard goes where the reader looks: to the title of what was opened.
  useEffect(()=>{title.current?.focus({preventScroll:true});},[key]);
+ const heading=last?titleOf(last):job?job.label||job.tool:'백그라운드 작업';
  return <article className="chat-work-view">
   <header>
    <button type="button" className="chat-work-back" aria-label="작업 목록으로" title="작업 목록으로" onClick={onBack}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg></button>
-   <h3 ref={title} tabIndex={-1}>{last?titleOf(last):job?job.label||job.tool:'백그라운드 작업'}</h3>
+   <h3 ref={title} tabIndex={-1} title={heading}>{heading}</h3>
    {last&&<button type="button" className="chat-link-button" onClick={()=>onOpenSession(last.run.sessionId)}>전체 기록 ›</button>}
   </header>
   {last?<>

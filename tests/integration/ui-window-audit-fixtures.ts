@@ -253,6 +253,33 @@ const antigravityAgent=CliAgentStatus.parse({
 const nativeSessions=[0,1,2,3,4,5].map(index=>({id:uuid(800+index),title:['2026.12 릴리스 준비와 마이그레이션 롤백 경로 검토','#release-planning','라이브러리 창 디자인 점검','Working directory: /Users/owner/Library/Application Supp…','통합 테스트 결과 분석','마이그레이션 롤백 경로 조사'][index]!,channel:index===1?'discord':'console',externalRef:index===1?'1234567890':null,parentSessionId:index>=3?uuid(800):null,
  origin:index===1?{kind:'guild',channelId:'1234567890',channelName:'release-planning',guildId:'31313131',guildName:'AgentOS 팀',userId:'123456789',userName:'owner'}:null,connectionId:index===2?uuid(701):null,model:index===2?'gpt-5.1-codex':null,createdAt:iso(600-index*100),updatedAt:iso(index*10),
  role:index===3?'coding':index>=4?'task':'main',lastState:(['succeeded','running','failed','succeeded','running','failed'] as const)[index],preview:['모든 마이그레이션에 롤백이 있습니다. 통합 테스트 42개가 통과했습니다.','릴리스 일정 공유해 줘','표 열 너비를 고쳤습니다.','✓ 42 tests passed','테스트 로그를 읽는 중','모델 공급자 오류'][index]!}));
+// The project audit only overrides the opted-in list; legacy/default chat fixtures keep the existing flat list.
+export const tarsusProjects=[
+ {id:uuid(31001),name:'tarsus-릴리스',orchestratorSessionId:uuid(31011)},
+ {id:uuid(31002),name:'tarsus-문서와 작업 공간 정리 프로젝트'.repeat(2),orchestratorSessionId:uuid(31012)},
+];
+export const tarsusNewProject={id:uuid(31003),name:'tarsus-새 프로젝트',orchestratorSessionId:uuid(31013)};
+export const tarsusNewChat={...nativeSessions[0]!,id:uuid(31021),title:'새 대화',lastState:null,preview:'',updatedAt:iso(-1)};
+const tarsusLeader=tarsusProjects.map((project,index)=>({...nativeSessions[0]!,id:project.orchestratorSessionId,title:'프로젝트 · '+project.name,updatedAt:iso(20+index)}));
+const tarsusMore=Array.from({length:5},(_,index)=>({...nativeSessions[0]!,id:uuid(31030+index),title:`tarsus-이전 대화 ${index+1}`,updatedAt:iso(30+index)}));
+export const tarsusProjectList={items:[...nativeSessions,...tarsusLeader,...tarsusMore],sidebar:{projects:tarsusProjects,groups:{
+ [uuid(800)]:tarsusProjects[0]!.id,[uuid(802)]:tarsusProjects[1]!.id,
+ ...Object.fromEntries(tarsusProjects.map(project=>[project.orchestratorSessionId,project.id])),
+ ...Object.fromEntries(tarsusMore.map(item=>[item.id,tarsusProjects[0]!.id])),
+}}};
+export const tarsusProjectRef=(project:typeof tarsusNewProject)=>({...project,slug:project.id,workDir:'/work/tarsus-repo',state:'active',lastHarness:null,lastSessionId:null});
+export const tarsusProjectOpened={project:tarsusProjectRef(tarsusProjects[0]!),created:true,moved:false,session:{sessionId:tarsusNewChat.id,
+ projectId:tarsusProjects[0]!.id,title:tarsusNewChat.title,source:{kind:'project'},harness:'native',checkout:{kind:'none'},lastState:null,active:false,archived:false,
+ createdAt:tarsusNewChat.createdAt,lastUsedAt:tarsusNewChat.updatedAt}};
+export const tarsusProjectBinding={state:'bound',created:true,project:tarsusProjectRef(tarsusNewProject),sessions:[],workspace:{id:uuid(31051),projectId:tarsusNewProject.id,
+ hostId:`h-${'1'.repeat(32)}`,hostLabel:null,root:'/work/tarsus-repo',rootKind:'dir',onControl:true,createdAt:iso(5),lastUsedAt:iso(5)}};
+export const tarsusProjectNewDetail={session:tarsusNewChat,runs:[],events:[],lastSeq:0,truncated:false};
+export function tarsusProjectAnswer(method:string,pathname:string,query:URLSearchParams):Answer|null{
+ if(method==='GET'&&pathname==='/api/native-agent/sessions'&&query.get('projects')==='1')return {body:tarsusProjectList};
+ if(method==='GET'&&pathname==='/api/native-agent/sessions/'+tarsusNewChat.id)return {body:tarsusProjectNewDetail};
+ if(method==='POST'&&pathname==='/api/projects/'+tarsusProjects[0]!.id+'/sidebar/sessions')return {status:201,body:tarsusProjectOpened};
+ return null;
+}
 const finalText='모든 마이그레이션에 롤백이 있습니다. 통합 테스트 42개가 통과했고 릴리스 노트 초안을 `docs/releases/2026-12.md`에 작성했습니다.\n\n| 항목 | 결과 |\n|---|---|\n| 마이그레이션 | 36개 확인 |\n| 테스트 | 42 통과 |';
 const childRun=(n:number,state:string,prompt:string,patch:Record<string,unknown>={})=>({id:uuid(820+n),sessionId:uuid(800+n),parentRunId:uuid(820),role:n===3?'coding':'task',prompt,state,finalText:null,errorCode:null,errorMessage:null,model:'claude-sonnet-4-5-20250929',totalTokens:0,turns:0,createdAt:iso(40-n),startedAt:iso(40-n),finishedAt:state==='running'?null:iso(34-n),...patch});
 const nativeRuns=[{id:uuid(820),sessionId:uuid(800),parentRunId:null,role:'main',prompt:'2026.12 릴리스를 준비해 줘. 모든 데이터베이스 마이그레이션에 롤백 경로가 있는지 확인하고 통합 테스트를 돌린 뒤 릴리스 노트 초안을 써 줘.',state:'succeeded',finalText,errorCode:null,errorMessage:null,model:'claude-sonnet-4-5-20250929',totalTokens:182340,turns:14,createdAt:iso(40),startedAt:iso(40),finishedAt:iso(30)},
@@ -887,6 +914,8 @@ const routes:[RegExp,Handler][]=[
 export interface AuditWindow {id:string;path:string;prepare?:(page:import('playwright').Page)=>Promise<void>;
  /** The surface is the desktop itself: size the viewport as well as the audit frame. */
  viewportSized?:boolean;
+ /** A view of the chat's side panel: measured at panel widths (UI_AUDIT_PANEL_WIDTHS) in a wide window, not at window widths. */
+ panel?:true;
  /** Answers that replace the shared ones for this window only (e.g. the collector switched off). */
  answer?:(method:string,pathname:string,query:URLSearchParams)=>Answer|null}
 type Page=import('playwright').Page;
@@ -897,6 +926,11 @@ const auditAutomationApprovals=[0,1].map(index=>{
    options:[automationApprovalChoices.enable,automationApprovalChoices.trial,automationApprovalChoices.refuse,automationApprovalChoices.revise].map(label=>({label})),automation:{id,name,operation,automationId:uuid(2800+index),hash:hex('audit-definition-'+index),ownerOnly:true,expiresAt:'2099-12-31T00:00:00Z',next:[iso(-900)],perDay:1,
    details:`실행 조건: 매일 오전 9시\n명령: printf %s ${'release-report-'.repeat(18)}\n작업 폴더: /home/owner/Documents/Projects/AgentOS\n다음 실행: ${iso(-900)}\n보고: 소유자 콘솔`}}});
 });
+export const tarsusShowList=async(page:Page)=>{
+ const toggle=page.locator('.chat-list-toggle:visible').first();
+ if(await toggle.isVisible()&&await page.locator('.agent-chat').getAttribute('data-list')!=='open')await toggle.click({timeout:8000});
+ await page.locator('.chat-project-fold').first().waitFor({timeout:8000});
+};
 const openDashboard=async(page:Page)=>{
  const open=page.locator('.chat-dashboard-button');await open.waitFor({state:'attached',timeout:5000});
  const toggle=page.locator('.chat-list-toggle:visible').first();
@@ -1154,6 +1188,23 @@ export const auditWindows:AuditWindow[]=[
  {id:'cli-accounts-unreadable',path:'/agent-settings/cli-accounts',answer:(_method,pathname)=>pathname.startsWith('/api/cli-account-panes/')?{status:503,body:{error:{code:'fake',message:pathname.endsWith('/tasks')?'작업 패널 목록을 읽지 못했습니다.':'CLI 계정 사용 설정을 읽지 못했습니다. 안전을 위해 모든 계정의 작업을 막았습니다.'}}}:null},
  {id:'agent-screen',path:'/agent-screen'},
  {id:'task-console',path:'/task-console',...chatState?chatStates[chatState]:{}},
+ {id:'tarsus-task-console-projects',path:'/task-console',answer:tarsusProjectAnswer,prepare:async page=>{
+  await tarsusShowList(page);await page.locator('.chat-project-fold').nth(1).click({timeout:5000});
+ }},
+ {id:'tarsus-task-console-project-menu',path:'/task-console',answer:tarsusProjectAnswer,prepare:async page=>{
+  await tarsusShowList(page);await page.getByLabel('#release-planning 메뉴').click({timeout:5000});
+  await page.getByRole('menuitem',{name:'프로젝트로 옮기기'}).waitFor({timeout:5000});
+ }},
+ {id:'tarsus-task-console-project-new',path:'/task-console',answer:tarsusProjectAnswer,prepare:async page=>{
+  await tarsusShowList(page);await page.getByRole('button',{name:'＋ 새 프로젝트',exact:true}).click({timeout:5000});await page.locator('.chat-project-dialog[open]').waitFor({timeout:5000});
+ }},
+ {id:'tarsus-task-console-project-move',path:'/task-console',answer:tarsusProjectAnswer,prepare:async page=>{
+  await tarsusShowList(page);await page.getByLabel('#release-planning 메뉴').click({timeout:5000});
+  await page.getByRole('menuitem',{name:'프로젝트로 옮기기'}).click({timeout:5000});await page.locator('.chat-project-dialog[open]').waitFor({timeout:5000});
+ }},
+ {id:'tarsus-task-console-project-composer',path:'/task-console',answer:tarsusProjectAnswer,prepare:async page=>{
+  await tarsusShowList(page);await page.getByRole('button',{name:'tarsus-릴리스 새 대화'}).click({timeout:5000});await page.locator('.chat-composer-project').waitFor({timeout:5000});
+ }},
  {id:'task-console-long',path:'/task-console',prepare:pickLongSession},
  // The sidebar's 저장소 section with a repository's row pressed: the side panel's 저장소 view (changed files, one diff, commits, worktrees).
  {id:'task-console-repos',path:'/task-console',prepare:async page=>{
@@ -1416,3 +1467,80 @@ export function answer(method:string,pathname:string,query:URLSearchParams):Answ
  for(const [pattern,handler] of routes)if(pattern.test(pathname)){const body=handler(query,method,pathname);return body===undefined?null:{body};}
  return null;
 }
+
+/*
+ * Every view of the chat's side panel with the content that breaks narrow columns (docs/ui-tokens.md 적응형 레이아웃): a long Korean title,
+ * words without a space, many items, and the empty and failed states. Measured at panel widths, each step of the convention.
+ */
+const panelTitle='좁은 창에서 제목이 세로로 쪼개지는 문제와 키보드로 창 크기를 바꾸는 기능을 함께 조사하고 결과 정리하기 AgentOSWindowKeyboardResizeHandlerRegressionReport',panelWord='unbroken_identifier_'.repeat(7);
+const sessionUrl='/api/native-agent/sessions/'+uuid(800);
+/** The shared answers of the chat with background work, its sub-agent and commands given long names, instructions and output. */
+const panelAnswer=(method:string,pathname:string,query:URLSearchParams):Answer|null=>{
+ if(method!=='GET'||!/^\/api\/native-agent\/sessions(?:\/|$)/.test(pathname))return null;
+ const own=pathname===sessionUrl?workAuditAnswer(method,pathname):answer(method,pathname,query);if(!own)return null;
+ const body=JSON.parse(JSON.stringify(own.body).replaceAll('통합 테스트 결과 분석',panelTitle)) as {runs?:{id:string;prompt?:string}[];events?:{type:string;payload:Record<string,unknown>}[];items?:unknown};
+ for(const run of body.runs??[])if(run.id===uuid(824))run.prompt=panelTitle+'\n\n'+Array.from({length:9},(_,index)=>(index+1)+'. 창 폭이 420px일 때와 1760px일 때 옆 패널의 제목, 버튼, 표가 어떻게 놓이는지 확인하고 고칠 점을 적어 주세요.').join('\n')+'\n'+panelWord;
+ for(const event of body.events??[])if(event.type==='run.job')Object.assign(event.payload,{label:'exec "pnpm vitest run tests/integration/'+panelWord+'.test.ts"',command:'pnpm vitest run tests/integration/'+panelWord+'.test.ts --reporter=verbose',summary:Array.from({length:40},(_,index)=>'✓ '+(index+1)+'번째 시험을 통과했습니다 · '+(index%7?'12ms':panelWord)).join('\n')});
+ return {...own,body};
+};
+const panelFails=(pattern:RegExp)=>(method:string,pathname:string):Answer|null=>method==='GET'&&pattern.test(pathname)?{status:503,body:{error:{code:'fake',message:'시험용 오류입니다. 서버가 잠시 답하지 않습니다. '+panelWord}}}:null;
+/** A conversation without runs: nothing was read, started, asked or changed. */
+const panelEmpty=(method:string,pathname:string,query:URLSearchParams):Answer|null=>{
+ if(method!=='GET')return null;
+ if(pathname===sessionUrl){const {body}=workAuditAnswer(method,pathname)! as {body:Record<string,unknown>};return {body:{...body,runs:[],events:[],lastSeq:0}};}
+ if(pathname===sessionUrl+'/git')return {body:{kind:'none',cwd:'/work/'+panelWord}};
+ if(pathname.startsWith('/api/projects/session/'))return {body:{...answer(method,pathname,query)!.body as object,items:[]}};
+ if(pathname==='/api/native-agent/questions')return {body:{...answer(method,pathname,query)!.body as object,questions:[]}};
+ return null;
+};
+/** Many changed files with long names and a long diff, for the 변경 사항 view. */
+const panelChanges=(method:string,pathname:string,query:URLSearchParams):Answer|null=>{
+ if(method!=='GET'||pathname!==sessionUrl+'/git')return null;
+ const body=answer(method,pathname,query)!.body as {diff:{files:Record<string,unknown>[];patch?:{text:string}|null}},file=body.diff.files[0]!;
+ return {body:{...body,diff:{...body.diff,files:[...body.diff.files,...Array.from({length:30},(_,index)=>({...file,path:'apps/web/src/'+(index%4?'적응형-레이아웃-점검-결과-'+index+'.tsx':panelWord+index+'.tsx')}))],
+  ...body.diff.patch?{patch:{...body.diff.patch,text:body.diff.patch.text+Array.from({length:80},(_,index)=>(index%3?'+':' ')+'const line'+index+'="'+(index%9?'짧은 줄':panelWord)+'";').join('\n')+'\n'}}:{}}}};
+};
+const panelOpen=(view:string,name:string|RegExp)=>async(page:Page)=>{
+ const panel=page.locator('#chat-side-panel');
+ if(await panel.getAttribute('data-view')!==view||!await panel.isVisible())await page.locator('.chat-main-tools').getByRole('button',{name}).first().click({timeout:8000});
+ await page.locator('#chat-side-panel[data-view="'+view+'"]').waitFor({timeout:8000});await page.waitForTimeout(500);
+};
+const panelWork=(text:string)=>async(page:Page)=>{await page.locator('.chat-work-item',{hasText:text}).locator('.chat-thread-open').first().click({timeout:8000});await page.locator('.chat-work-view').waitFor({timeout:5000});await page.waitForTimeout(300);};
+/** Unfolds what the view folds: 더 보기, the tool groups and their calls. */
+const panelUnfold=async(page:Page)=>{
+ for(const selector of ['#chat-side-panel .chat-work-group>button[aria-expanded="false"]','#chat-side-panel .chat-tool>button[aria-expanded="false"]','#chat-side-panel .chat-fold-more[aria-expanded="false"]'])
+  for(let left=12;left&&await page.locator(selector).count();left--)await page.locator(selector).first().click({timeout:5000});
+ await page.waitForTimeout(200);
+};
+const windowView=(id:string)=>{const {path,answer:own,prepare}=auditWindows.find(spec=>spec.id===id)!;return {path,...own?{answer:own}:{},...prepare?{prepare}:{}};};
+const panelView=(id:string,prepare:NonNullable<AuditWindow['prepare']>,own?:AuditWindow['answer']):AuditWindow=>({id:'tarsus-panel-'+id,path:'/task-console',panel:true,prepare,...own?{answer:own}:{}});
+export const panelViews=():AuditWindow[]=>[
+ panelView('work',panelWork('제목이 세로로'),panelAnswer),
+ panelView('work-open',async page=>{await panelWork('제목이 세로로')(page);await panelUnfold(page);},panelAnswer),
+ panelView('job',panelWork('pnpm vitest'),panelAnswer),
+ panelView('job-open',async page=>{await panelWork('pnpm vitest')(page);await panelUnfold(page);},panelAnswer),
+ panelView('tasks',panelOpen('tasks',/^태스크/),(method,pathname,query)=>taskGraphAnswer(method,pathname)??taskBoardAnswer(method,pathname)??panelAnswer(method,pathname,query)),
+ panelView('tasks-empty',panelOpen('tasks',/^태스크/),panelEmpty),
+ {...windowView('task-console-project-todo'),id:'tarsus-panel-project-todo',panel:true},
+ panelView('project-todo-empty',async page=>{await panelOpen('tasks',/^태스크/)(page);await page.getByRole('tab',{name:/^프로젝트 TODO/}).click({timeout:5000});await page.waitForTimeout(300);},panelEmpty),
+ panelView('sources',panelOpen('sources',/^출처/)),
+ panelView('sources-files',async page=>{await panelOpen('sources',/^출처/)(page);await page.locator('#chat-side-panel').getByRole('tab',{name:/^파일/}).click();await page.waitForTimeout(200);}),
+ panelView('sources-empty',panelOpen('sources',/^출처/),panelEmpty),
+ {...windowView('task-console-questions'),id:'tarsus-panel-questions',panel:true},
+ panelView('questions-review',async page=>{
+  await page.locator('.chat-questions-chip').click({timeout:8000});const panel=page.locator('#chat-side-panel');await panel.locator('.chat-question-item').first().waitFor({timeout:5000});
+  const boxes=panel.getByRole('checkbox',{name:/자동화 승인/});await boxes.nth(0).check();await boxes.nth(1).check();
+  await panel.getByRole('button',{name:'선택한 자동화 2개 승인'}).click();await panel.getByRole('region',{name:'자동화 일괄 결정 확인'}).waitFor({timeout:5000});
+ },(method,pathname,query)=>{
+  if(method!=='GET'||pathname!=='/api/native-agent/questions')return null;
+  const shared=answer(method,pathname,query)!.body as {questions:NativeQueuedQuestion[]};return {body:{...shared,questions:[...shared.questions,...auditAutomationApprovals]}};
+ }),
+ {...windowView('task-console-context'),id:'tarsus-panel-context',panel:true},
+ panelView('context-error',async page=>{await page.locator('.chat-ring').click({timeout:8000});await page.locator('#chat-side-panel [role=alert]').waitFor({timeout:5000});},panelFails(/\/context$/)),
+ panelView('session',async page=>{await panelOpen('session','세션 정보')(page);const panel=page.locator('#chat-side-panel');await panel.getByRole('button',{name:'열기',exact:true}).click({timeout:5000});await panel.getByRole('button',{name:'자세히',exact:true}).click({timeout:5000});}),
+ panelView('changes',panelOpen('changes',/변경 사항/),panelChanges),
+ panelView('changes-empty',panelOpen('changes',/변경 사항/),panelEmpty),
+ panelView('changes-error',async page=>{await panelOpen('changes',/변경 사항/)(page);await page.locator('#chat-side-panel [role=alert]').waitFor({timeout:5000});},panelFails(/\/git$/)),
+ {...windowView('task-console-browser'),id:'tarsus-panel-browser',panel:true},
+ {...windowView('task-console-repos'),id:'tarsus-panel-repo',panel:true},
+];

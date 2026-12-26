@@ -1,3 +1,5 @@
+import {Link} from 'react-router';
+import {catalogueSettingsPath} from './settings-tabs.ts';
 import {AutomationApprovalCard} from './automation-approval-card.tsx';
 import {ExternalReplyCard,ReplyStretchLine,ReplySummary} from './agent-chat-replies.tsx';
 import {Fragment,useId,useMemo,useState,type FormEvent,type ReactNode} from 'react';
@@ -111,7 +113,7 @@ export function ToolRow({step,nowMs,childTitle,below,card}:{step:ToolStep;nowMs:
  const [open,setOpen]=useState(step.state==='failed'),{verb,detail}=toolLabel(step,childTitle?{childTitle}:{}),more=useId();
  const started=step.startedAt?Date.parse(step.startedAt):Number.NaN;
  const time=step.state==='running'?'실행 중'+(Number.isFinite(started)?' · '+formatElapsed(started,Math.max(started,nowMs)):''):step.durationMs!=null?formatElapsed(0,step.durationMs):step.state==='failed'?'실패':'완료';
- const status=step.name==='exec'&&step.state!=='running'?toolOutcome('exec',step.summary,false,step.exitCode):'';
+ const status=!step.source&&step.name==='exec'&&step.state!=='running'?toolOutcome('exec',step.summary,false,step.exitCode):'';
  return <li className="chat-tool" data-state={step.state}>
   <button type="button" aria-expanded={open} aria-controls={open?more:undefined} onClick={()=>setOpen(value=>!value)}>
    <i className="chat-tool-mark" aria-hidden="true"/>
@@ -120,7 +122,7 @@ export function ToolRow({step,nowMs,childTitle,below,card}:{step:ToolStep;nowMs:
    {detail&&<span className="chat-tool-detail">{detail}</span>}
    {step.state==='failed'&&<span className="chat-tool-failed">실패</span>}
    {card&&<span className="chat-tool-confirm" data-tone={card.tone}>{card.badge}</span>}
-   <small>{time}{status&&' · '+status}</small>
+   <small>{step.source==='antigravity-cli'?'Antigravity CLI · ':''}{time}{status&&' · '+status}</small>
   </button>
   {step.hook&&<p className="chat-tool-hook" title={step.hook}>🪝 {step.hook}</p>}
   {below}
@@ -396,6 +398,7 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
    </button>}
    {work&&<BackgroundLine work={work} nowMs={nowMs} onOpenSession={onOpenSession}/>}
    {asyncLine&&<p className="chat-async-status" role="status">{asyncLine}</p>}
+   {run.state==='queued'&&run.waitReason&&<p className="chat-muted" role="status">{run.waitReason}{run.waitSetting&&<> <Link to={catalogueSettingsPath+'#agent.limits'}>동시 실행 한도 설정</Link></>}</p>}
    {waiting&&<p className="chat-typing" role="status"><i/><i/><i/><span className="chat-sr">{run.state==='queued'?'대기 중':'생각 중'}</span></p>}
    {!terminal&&run.state!=='queued'&&<LiveMeter view={view} nowMs={nowMs}/>}
    {run.state==='failed'&&<div role="alert" className="chat-failure">

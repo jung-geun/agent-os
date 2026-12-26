@@ -1,3 +1,4 @@
+import {StringDecoder} from 'node:string_decoder';
 import {ReportedReply} from '@agent-os/contracts/native-reply';
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
@@ -67,6 +68,7 @@ export interface BoundedResult {stdout:string;stderr:string;exitCode:number|null
 export function runBounded(params:{file:string;args:readonly string[];cwd:string;env:Record<string,string>;timeoutMs:number;maxBytes:number;signal?:AbortSignal|undefined;onStop?:(()=>void)|undefined;onStdoutLine?:((line:string)=>void)|undefined;/** Streams stderr lines too; its bytes then count toward `maxBytes`. */onStderrLine?:((line:string)=>void)|undefined}):Promise<BoundedResult>{
  return new Promise((resolve,reject)=>{
   const started=Date.now();
+  const stdoutDecoder=new StringDecoder('utf8');
   let stdout='',bytes=0,stderr='',timedOut=false,truncated=false,cancelled=false,partial='',partialErr='',ended=false;
   const child=spawn(params.file,[...params.args],{cwd:params.cwd,env:params.env,detached:true,stdio:['ignore','pipe','pipe'],windowsHide:true});
   const group=(signal:NodeJS.Signals)=>{if(child.pid===undefined)return;try{process.kill(-child.pid,signal);}catch{/* the group is gone */}};
@@ -85,7 +87,7 @@ export function runBounded(params:{file:string;args:readonly string[];cwd:string
    const room=params.maxBytes-bytes;
    const kept=chunk.length>room?chunk.subarray(0,Math.max(0,room)):chunk;
    bytes+=kept.length;
-   const text=kept.toString('utf8');stdout+=text;
+   const text=stdoutDecoder.write(kept);stdout+=text;
    if(params.onStdoutLine){partial+=text;const lines=partial.split('\n');partial=lines.pop()??'';for(const item of lines)line(item);}
    if(chunk.length>room){truncated=true;stop();}
   });
@@ -103,7 +105,8 @@ export function runBounded(params:{file:string;args:readonly string[];cwd:string
    clearTimeout(timer);params.signal?.removeEventListener('abort',abort);
    // Helpers the CLI left in its group go with it.
    group('SIGTERM');setTimeout(()=>{group('SIGKILL');if(killTimer)clearTimeout(killTimer);},killGraceMs).unref();
-   if(partial&&!truncated)line(partial);
+   const tail=stdoutDecoder.end();stdout+=tail;
+   if((partial||tail)&&!truncated)line(partial+tail);
    if(partialErr&&params.onStderrLine){try{params.onStderrLine(partialErr);}catch{/* ignored */}}
    resolve({stdout,stderr,exitCode,signal,timedOut,truncated,cancelled,durationMs:Date.now()-started});
   };

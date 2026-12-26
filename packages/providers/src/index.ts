@@ -334,7 +334,8 @@ export class ProviderCatalogRuntime {
     };
     const onExit = () => { exited = true; childExit.resolve(); wake.resolve(); };
     child.on('message', onMessage); child.once('exit', onExit); child.once('error', onExit);
-    const cancel = () => { if (child.connected) child.send({ type: 'abort' }); child.kill('SIGTERM'); wake.resolve(); };
+    // The callback takes a send that fails because the worker is just ending (EPIPE); without it that is an uncaught error in Control.
+    const cancel = () => { if (child.connected) child.send({ type: 'abort' }, () => {}); child.kill('SIGTERM'); wake.resolve(); };
     this.workers.set(connection.id, { child, exited: childExit.promise, cancel });
     authority.signal?.addEventListener('abort', cancel, { once: true });
     // A stream is bounded by silence, not length: a long reply of a large model can stream for well over five minutes, and the

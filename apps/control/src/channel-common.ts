@@ -753,6 +753,7 @@ export class ChatCore {
   try{
   if(messageId)this.#latest.set(runId,messageId);
   const main=new RunFold(runId,'main');
+  let mainSessionId:string|undefined;
   main.notice=notice;
   const statusSource=new RunStatusSource(this.agent,{platform:t.platform});
   statusSource.warm(target.ref);
@@ -765,7 +766,7 @@ export class ChatCore {
   const deferred=new DeferredWake(wakeLine,text=>this.reply(target,text,undefined,undefined,false,true));
   const childTitle=(id:string)=>children.get(id)?.title;
   let drawn=0;
-  const refresh=()=>{if(deferred.visible&&!main.terminal){drawn=Date.now();statusSource.warm(target.ref);view.set(renderLive(main,links(),{childTitle,context:statusSource.context()}));}};
+  const refresh=()=>{if(deferred.visible&&!main.terminal){if(main.state==='queued'&&mainSessionId&&this.agent.mainWaiting)main.waitReason=this.agent.mainWaiting(mainSessionId).waitReason??null;drawn=Date.now();statusSource.warm(target.ref);view.set(renderLive(main,links(),{childTitle,context:statusSource.context()}));}};
   // Intermediate replies (discord-live.ts InterimReplies): what the agent answers mid-run, to a steered message or at length, is sent
   // at once as its own reply; the live view moves below it (the old one is deleted, or cut to a pointer). The answer never repeats it.
   const prefix=t.platform+':'+target.chatId+':';
@@ -793,6 +794,7 @@ export class ChatCore {
   const batcher=new InterimBatcher(postInterim);
   const listener=(event:NativeEvent)=>{
    if(event.runId===runId){
+    mainSessionId=event.sessionId;
     main.apply(event);
     if(!deferred.visible&&(event.type==='message.delta'||event.type==='message.final')&&typeof event.payload.text==='string'&&event.payload.text.trim())void deferred.reveal().then(refresh);
     const interim=interims.feed(event);

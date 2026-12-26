@@ -191,6 +191,8 @@ stage(){ # stage NAME command… — runs in this shell (stages set variables), 
   log "▶ $name"
   "$@" >"$STAGE_LOG" 2>&1; rc=$?
   tail -n 40 "$STAGE_LOG"
+  # The names of failed tests are above the last lines of a long run.
+  if [ $rc -ne 0 ]; then grep -aE "FAIL |[[:space:]]×[[:space:]]" "$STAGE_LOG" | sort -u | head -n 60 || true; fi
   emit "stage_$name" "$((SECONDS - t))"
   if [ $rc -ne 0 ]; then failed_stage="$name"; error="$(grep -v '^[[:space:]]*$' "$STAGE_LOG" | tail -n 3 | tr '\n' ' ' | cut -c1-400)"; [ -n "$error" ] || error="exit $rc"; log "✗ $name failed (exit $rc)"; fi
   return $rc

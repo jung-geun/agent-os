@@ -144,12 +144,12 @@ export function pickTierModel(connections:readonly RouterConnection[],of:RouterC
 
 /**
  * `pickTierModel` with heavy read as before 2026-12-19 (heavy or frontier: the provider's heavy model, else its frontier one, as
- * OpenAI has Astra only; frontier the other way round), for choices that must not change with the fourth tier (a project's
+ * OpenAI uses Sol if Astra is blocked or absent; frontier the other way round), for choices that must not change with the fourth tier (a project's
  * orchestrator tier, failover stand-ins, /goal evaluator tiers).
  */
-export function pickLegacyTierModel(connections:readonly RouterConnection[],of:RouterConnection,tier:NativeTier){
- if(tier==='heavy')return pickTierModel(connections,of,'heavy')??pickTierModel(connections,of,'frontier');
- if(tier==='frontier')return pickTierModel(connections,of,'frontier')??pickTierModel(connections,of,'heavy');
+export function pickLegacyTierModel(connections:readonly RouterConnection[],of:RouterConnection,tier:NativeTier):ReturnType<typeof pickTierModel>{
+ if(tier==='heavy')return pickTierModel(connections,of,'heavy')??pickTierModel(connections,of,'frontier')??(isOpenAIChatGPT(of)||of.providerId==='openai'?pickTierModel(connections,of,'standard'):null);
+ if(tier==='frontier')return pickTierModel(connections,of,'frontier')??pickLegacyTierModel(connections,of,'heavy');
  return pickTierModel(connections,of,tier);
 }
 

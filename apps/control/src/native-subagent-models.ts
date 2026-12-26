@@ -6,7 +6,7 @@ import {AppError} from '@agent-os/contracts';
 import {NativeTier,type NativeEffort} from '@agent-os/contracts/native-agent';
 import {compareModels,findCatalogModel,groupProviders,providerKey,type ProviderGroup} from '@agent-os/contracts/model-catalog';
 import {accountTier,type AccountOptions,type AccountTier} from './native-account-balancer.ts';
-import {latestGeneration,rankTierModels} from './model-tiers.ts';
+import {latestGeneration,rankTierModels,tierEntry as modelTierEntry} from './model-tiers.ts';
 import {autoTierOf} from './model-allowlist.ts';
 import {findModel,isFable,modelRefused,needsPayment,confirmedSpentWindows,serving,tierOf,tierOrder,type Choice,type RouterConnection} from './native-model-router.ts';
 
@@ -21,9 +21,7 @@ import {findModel,isFable,modelRefused,needsPayment,confirmedSpentWindows,servin
  *   heavy    Claude Opus · Gemini Carbon/Neon/Pro · Muse Wonder (OpenAI has none: Sol stands in at high effort)
  *   frontier Claude Fable/Mythos · OpenAI Astra (Gemini has none)
  * Each connected provider offers its best model of the tier (the table's pick order, the newest generation of a family unless an
- * older one is meaningfully cheaper: model-tiers `latestGeneration`); a provider without a model of the tier offers the nearest one
- * (`standIns`), never a frontier model. A spawn picks one of them. Frontier models are reached by a failing child's ladder only,
- * unless the owner sets `top` to "allow".
+ * older one is meaningfully cheaper: model-tiers `latestGeneration`). Frontier models require an enabled scope or per-child approval.
  *
  * Subscriptions first, API keys as the fallback (2026-12-18, owner request: "모델을 자동으로 선택할 때에는 구독 계정들만 먼저 LB로
  * 거치고 api들은 fallback으로만 동작하게 해"). The candidates come in two layers, across providers:
@@ -47,6 +45,8 @@ import {findModel,isFable,modelRefused,needsPayment,confirmedSpentWindows,servin
 const entry=z.string().trim().min(1).max(160);
 export const PinnedTierModel=z.object({connectionId:z.string().min(1).max(200),model:z.string().min(1).max(256),provider:z.string().min(1).max(200),billing:z.enum(['subscription','api'])}).strict();
 export type PinnedTierModel=z.infer<typeof PinnedTierModel>;
+export const frontierScopes=['anthropic','openai','fable','mythos','astra'] as const;
+const FrontierScopes=z.array(z.enum(frontierScopes)).min(1).max(frontierScopes.length);
 const tierEntry=z.union([entry,PinnedTierModel]);
 export function tierPins(value:unknown){
  const setting=SubagentModels.safeParse(value);
@@ -63,8 +63,8 @@ export const SubagentModels=z.object({
  heavy:z.array(tierEntry).max(12).optional(),
  frontier:z.array(tierEntry).max(12).optional(),
  exclude:z.array(entry).max(24).default([]),
- /** Whether a spawn may start on a frontier model (Fable, Astra); absent: only a child whose cheaper models failed reaches one. */
- top:z.literal('allow').optional(),
+ /** Automatic use: absent/blocked, all (legacy allow), or selected providers/families. */
+ top:z.union([z.enum(['blocked','allow']),FrontierScopes]).optional(),
 }).strict().superRefine((setting,ctx)=>{
  for(const tier of tierOrder){
   const list=setting[tier];
@@ -76,8 +76,36 @@ export const defaultSubagentModels:SubagentModels=SubagentModels.parse({});
 export const subagentModelsFile='subagent-models.json';
 type Store={get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
 
+// Keep the legacy strict file readable on downgrade: it knows only an omitted top or "allow".
+const frontierScopesFile='subagent-frontier-scopes.json';
 export async function readSubagentModels(store:Pick<Store,'get'>|undefined):Promise<SubagentModels>{
- try{const text=await store?.get(subagentModelsFile);return text?SubagentModels.parse(JSON.parse(text)):defaultSubagentModels;}catch{return defaultSubagentModels;}
+ try{
+  const text=await store?.get(subagentModelsFile),saved=text?SubagentModels.parse(JSON.parse(text)):defaultSubagentModels;
+  if(saved.top!==undefined)return saved;
+  const scopes=await store?.get(frontierScopesFile).then(value=>value?FrontierScopes.safeParse(JSON.parse(value)):undefined).catch(()=>undefined);
+  return scopes?.success?{...saved,top:scopes.data}:saved;
+ }catch{return defaultSubagentModels;}
+}
+export async function writeSubagentModels(store:Store,setting:SubagentModels){
+ const {top,...legacy}=setting;
+ await store.set(frontierScopesFile,JSON.stringify(Array.isArray(top)?top:null));
+ const saved={...legacy,...top==='allow'?{top}:{}};
+ await store.set(subagentModelsFile,JSON.stringify(isDefault(saved)?{}:saved));
+}
+
+export const isFrontier=(model:{id:string;name?:string|undefined})=>tierOf(model)==='frontier'||autoTierOf(model)==='frontier';
+export function permitsModel(setting:Pick<SubagentModels,'top'>,model:{id:string;name?:string|undefined},provider?:string|null):boolean{
+ if(!isFrontier(model)||setting.top==='allow')return true;
+ if(!Array.isArray(setting.top))return false;
+ const entry=modelTierEntry(model),key=entry?.provider??(provider==='openai-codex'?'openai':provider);
+ return setting.top.some(scope=>scope==='anthropic'||scope==='openai'?key===scope:entry?.family===scope||familyOf(scope,model));
+}
+export function permitsBinding(setting:Pick<SubagentModels,'top'>,connections:readonly RouterConnection[],binding:Choice):boolean{
+ const connection=connections.find(item=>item.id===binding.connectionId);
+ return permitsModel(setting,findCatalogModel(connection?.models??[],binding.model)??{id:binding.model},connection?.providerId);
+}
+export function frontierFiltered(setting:Pick<SubagentModels,'top'>,connections:readonly RouterConnection[]):RouterConnection[]{
+ return connections.map(connection=>({...connection,models:connection.models.filter(model=>permitsModel(setting,model,connection.providerId))}));
 }
 
 /** Words the owner and the agent use for a provider, to the provider ids of the connections. */
@@ -228,7 +256,7 @@ export function tierLayers(connections:readonly RouterConnection[],tier:NativeTi
  const list=setting[tier],entryOf=new Map<Candidate,number>();
  const textOnly:Candidate[]=[];
  const ordered=orderedTier(setting,tier);
- const allowed=(item:Candidate)=>!setting.exclude.some(excluded=>entryMatches(groups.all,excluded,item))&&(ordered||setting.mode!=='parent'||item.provider===ownKey);
+ const allowed=(item:Candidate)=>permitsBinding(setting,connections,item)&&!setting.exclude.some(excluded=>entryMatches(groups.all,excluded,item))&&(ordered||setting.mode!=='parent'||item.provider===ownKey);
  const layer=(billing:Billing):Candidate[]=>{
   const scope=groups[billing];
   let out:Candidate[]=[];
@@ -245,7 +273,7 @@ export function tierLayers(connections:readonly RouterConnection[],tier:NativeTi
   });}
   else{
    const toolless=(group:Group)=>group.providerId===antigravityGemini.providerId;
-   const offered=(from:readonly Group[])=>from.map(group=>tierModel(group,tier,own?.id,billing)).filter((item):item is Candidate=>!!item);
+   const offered=(from:readonly Group[])=>from.map(group=>tierModel({...group,models:group.models.filter(model=>permitsModel(setting,model,group.providerId))},tier,own?.id,billing)).filter((item):item is Candidate=>!!item);
    if(billing==='subscription')textOnly.push(...offered(scope.filter(toolless)).filter(allowed));
    out=offered(scope.filter(group=>!toolless(group)&&!isOllamaProvider(group.providerId)));
    if(out.some(item=>!dearer(item,tier)))out=out.filter(item=>!dearer(item,tier));
@@ -274,6 +302,8 @@ export function namesFrontier(connections:readonly RouterConnection[],model:stri
 }
 
 export interface ChildPickOptions {
+ /** Only for resolving the exact billing route to show in a blocked frontier tier approval. */
+ explicitFrontier?:boolean;
  own?:RouterConnection|undefined;
  tier:NativeTier;
  /** A model the main agent named (spawn_agent `model`). */
@@ -401,7 +431,7 @@ export function pickChildModel(connections:readonly RouterConnection[],options:C
  if(!ready.length&&layers.textOnly.some(open))return null;
  const opus=subscribedOpus(prepaid);
  if(opus)return pickOf(opus,[opus],false,'heavy',fableReason);
- const apis=layers.api.filter(item=>open(item)&&(item.pinned||exhausted(prepaid)));
+ const apis=layers.api.filter(item=>open(item)&&(item.pinned||options.explicitFrontier||exhausted(prepaid)));
  // A refusal can remove a provider from the visible tier but cannot create paid permission.
  const refused=connections.some(item=>item.status==='configured'&&kind(item)==='subscription'&&item.models.some(model=>autoTierOf(model)===options.tier&&modelRefused(item,model.id)&&!confirmed(item,model.id)));
  if(ready.length){candidates=prepaid;pool=ready;}
@@ -441,15 +471,15 @@ function parseSetting(input:unknown):SubagentModels{
  if(!parsed.success)throw invalid('형식: {"mode":"spread|ordered|parent","api":"fallback|mix|never","light":["claude:haiku","openai:luna","gemini:flash-lite"],"standard":[…],"heavy":[…],"frontier":[…],"exclude":["google","gpt-5.4-nano"]} — '+parsed.error.issues.map(issue=>issue.path.join('.')+': '+issue.message).join('; '));
  return parsed.data;
 }
-const isDefault=(value:SubagentModels)=>value.mode==='spread'&&value.api==='fallback'&&!value.light&&!value.standard&&!value.heavy&&!value.frontier&&!value.exclude.length&&!value.ordered?.length&&!value.top;
+const isDefault=(value:SubagentModels)=>value.mode==='spread'&&value.api==='fallback'&&!value.light&&!value.standard&&!value.heavy&&!value.frontier&&!value.exclude.length&&!value.ordered?.length&&(!value.top||value.top==='blocked');
 export function subagentModelSettingRows(store:Store){
  return [{
   key:'agent.subagentModels',group:'에이전트',
-  description:'하위 에이전트(spawn_agent)의 모델 선택. auto(기본): 구독(OAuth) 계정이 있는 프로바이더(Claude·OpenAI/Codex·Gemini 등)에서 등급별 모델(등급표 docs/model-tiers.md — light: Haiku·Luna·Flash-Lite, standard: Sonnet·Sol·Terra·Hydrogen, heavy: Opus·Carbon·Neon, frontier: Fable·Astra; 같은 계열은 최신 세대만)을 후보로 두고, 지금 일하는 하위 에이전트가 적은 프로바이더부터 번갈아 고릅니다(구독끼리 분산). API 키 연결은 대체로만: 구독 후보가 없거나 모두 한도 소진·대기·오류 격리일 때만 쓰고, 응답에 "API 대체"와 이유를 적습니다. api: "fallback"(기본) | "mix"(API도 일반 후보, 구독 다음 순서) | "never"(하위 에이전트에 API 키를 쓰지 않음). ordered: 후보 순서대로 첫 번째(쓸 수 있는 것). parent: 메인 에이전트와 같은 프로바이더만(이전 동작). 등급별 후보·순서(light/standard/heavy/frontier 배열, "provider:family" 또는 모델 id)와 제외(exclude: 프로바이더·모델·계열)를 JSON으로 정할 수 있습니다. 메인 에이전트가 model을 직접 지정하면 그 모델을 내는 구독 연결을 먼저, 없으면 API 키를 씁니다(제외한 것은 빼고). top: "allow"면 하위 에이전트가 처음부터 frontier(Fable·Astra)로 시작할 수 있습니다. 없으면(기본) 하위 모델이 실패한 뒤에만 씁니다. 다음 spawn부터 적용.',
+  description:'하위 에이전트(spawn_agent)의 모델 선택. auto(기본): 구독(OAuth) 계정이 있는 프로바이더(Claude·OpenAI/Codex·Gemini 등)에서 등급별 모델(등급표 docs/model-tiers.md — light: Haiku·Luna·Flash-Lite, standard: Sonnet·Sol·Terra·Hydrogen, heavy: Opus·Carbon·Neon, frontier: Fable·Astra; 같은 계열은 최신 세대만)을 후보로 두고, 지금 일하는 하위 에이전트가 적은 프로바이더부터 번갈아 고릅니다(구독끼리 분산). API 키 연결은 대체로만: 구독 후보가 없거나 모두 한도 소진·대기·오류 격리일 때만 쓰고, 응답에 "API 대체"와 이유를 적습니다. api: "fallback"(기본) | "mix"(API도 일반 후보, 구독 다음 순서) | "never"(하위 에이전트에 API 키를 쓰지 않음). ordered: 후보 순서대로 첫 번째(쓸 수 있는 것). parent: 메인 에이전트와 같은 프로바이더만(이전 동작). 등급별 후보·순서(light/standard/heavy/frontier 배열, "provider:family" 또는 모델 id)와 제외(exclude: 프로바이더·모델·계열)를 JSON으로 정할 수 있습니다. 메인 에이전트가 model을 직접 지정하면 그 모델을 내는 구독 연결을 먼저, 없으면 API 키를 씁니다(제외한 것은 빼고). 고비용 모델(top)은 기본 꺼짐입니다. "allow"는 모두 켜고, ["anthropic","openai","fable","mythos","astra"]에서 골라 켤 수도 있습니다. 다음 spawn부터 적용.',
   values:'"auto" | "ordered" | "parent" | {"mode":"spread|ordered|parent","api":"fallback|mix|never","light":["claude:haiku","openai:luna","gemini:flash-lite"],"standard":[…],"heavy":[…],"frontier":[…],"exclude":["google","gpt-5.4-nano"]}',
   who:'manager' as const,
   read:async()=>{const value=await readSubagentModels(store);return isDefault(value)?'auto':value;},
   parse:(input:unknown)=>parseSetting(input),
-  write:async(value:unknown)=>{const item=value as SubagentModels;await store.set(subagentModelsFile,JSON.stringify(isDefault(item)?{}:item));},
+  write:async(value:unknown)=>{const item=value as SubagentModels;await writeSubagentModels(store,item);},
  }];
 }

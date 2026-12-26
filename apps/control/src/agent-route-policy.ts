@@ -2,6 +2,9 @@ import {pluginRoutePolicy} from './plugin-policy.ts';
 /** Explicit route inventory. The onRoute hook rejects unclassified registered routes at startup. */
 export type AgentRoutePolicy='allow'|'deny'|'owner-approval';
 export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePolicy])[]=[
+ ['GET','/api/model-arena','deny'],
+ ['PUT','/api/model-arena','deny'],
+ ['POST','/api/model-arena/proposals/:id','deny'],
  ['GET','/api/host/approval-policy','deny'],
  ['PUT','/api/host/approval-policy','deny'],
  ['GET','/api/host/approval-scopes','deny'],
@@ -633,6 +636,9 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/native-agent/cli-agents/:id/update','deny'],
  // Projects (projects-routes.ts, docs/orchestrators.md §6.3): the owner's web app only; agents use their project tool.
  ['GET','/api/projects','deny'],
+ ['PUT','/api/projects/sidebar/sessions/:sessionId','deny'],
+ ['POST','/api/projects/sidebar/resolve','deny'],
+ ['POST','/api/projects/:id/sidebar/sessions','deny'],
  ['POST','/api/projects','deny'],
  ['GET','/api/projects/:id','deny'],
  ['POST','/api/projects/:id/state','deny'],

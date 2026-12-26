@@ -1,3 +1,4 @@
+import {frontierFiltered,permitsModel,readSubagentModels} from './native-subagent-models.ts';
 import {reauthenticationCode,reauthenticationRequired} from './provider-health.ts';
 import type {Binding} from './native-failover.ts';
 import {redactSecretPatterns} from './secret-patterns.ts';
@@ -35,13 +36,14 @@ const smallName=/haiku|luna|(?:^|[-_.\s])(?:mini|nano|flash|lite|small|instant)(
 /** The configured background choice: an opted-in local model, otherwise the default provider's light tier.
  * Never infer a light model by name or fall back to the default conversation model. */
 export async function backgroundLightModel(models:Pick<NativeModels,'connections'|'models'>,store:Pick<NonNullable<LightModelHost['options']['store']>,'get'>|undefined,connectionId:string|null|undefined,first?:LightModelHost['firstAccount']):Promise<{connectionId:string;spec:Spec}|null>{
- const connections=(await models.connections()).items as RouterConnection[];
+ const policy=await readSubagentModels(store);
+ const connections=frontierFiltered(policy,(await models.connections()).items as RouterConnection[]);
  const own=connections.find(item=>item.id===connectionId);
  const choice=await ollamaLightChoice(store,connections)??(own?pickTierModel(connections,own,'light')??(reauthenticationRequired(own)?pickTierModel([{...own,health:undefined}],own,'light'):null):null);
  if(!choice)return null;
  const using=await first?.(choice)??choice.connectionId;
  const spec=(await models.models(using)).items.find(item=>item.id===choice.model&&item.input.includes('text'));
- return spec?{connectionId:using,spec}:null;
+ return spec&&permitsModel(policy,spec,spec.provider)?{connectionId:using,spec}:null;
 }
 
 /** Continue only a confirmed sign-in failure; other failures keep the caller's existing behavior. */
@@ -80,7 +82,8 @@ export async function lightCandidates(host:LightModelHost):Promise<{connectionId
  const {config}=await host.status();
  if(!config.connectionId||!config.model)return [];
  const models=host.options.models,connectionId=config.connectionId;
- const connections=(await models.connections().catch(()=>({items:[]}))).items as RouterConnection[];
+ const policy=await readSubagentModels(host.options.store);
+ const connections=frontierFiltered(policy,(await models.connections().catch(()=>({items:[]}))).items as RouterConnection[]);
  const own=connections.find(item=>item.id===connectionId);
  const tier=own?pickTierModel(connections,own,'light'):null;
  const out:{connectionId:string;spec:Spec}[]=[];
@@ -88,7 +91,7 @@ export async function lightCandidates(host:LightModelHost):Promise<{connectionId
  const add=async(connection:string,model:string|undefined,pick?:(items:Spec[])=>Spec|undefined)=>{
   const items=(await models.models(connection).catch(()=>({items:[] as Spec[]}))).items;
   const spec=pick?pick(items):items.find(item=>item.id===model);
-  if(spec&&spec.input.includes('text')&&!out.some(item=>item.connectionId===connection&&item.spec.id===spec.id))out.push({connectionId:connection,spec});
+  if(spec&&permitsModel(policy,spec,spec.provider)&&spec.input.includes('text')&&!out.some(item=>item.connectionId===connection&&item.spec.id===spec.id))out.push({connectionId:connection,spec});
  };
  // A local Ollama model the owner switched on for background requests goes first (ollama-light.ts; off by default).
  const local=await ollamaLightChoice(host.options.store,connections);
@@ -96,7 +99,7 @@ export async function lightCandidates(host:LightModelHost):Promise<{connectionId
  if(tier)await add(await use(tier.connectionId,tier.model),tier.model);
  const main=await use(connectionId,config.model);
  // On an Ollama connection no other model is picked by its name: the default model itself answers (docs/ollama.md).
- if(!isOllamaProvider(own?.providerId))await add(main,undefined,items=>items.filter(item=>item.input.includes('text')&&autoEligible(item)&&smallName.test(item.id)).sort((a,b)=>a.cost.input+a.cost.output-b.cost.input-b.cost.output)[0]);
+ if(!isOllamaProvider(own?.providerId))await add(main,undefined,items=>items.filter(item=>item.input.includes('text')&&permitsModel(policy,item,item.provider)&&autoEligible(item)&&smallName.test(item.id)).sort((a,b)=>a.cost.input+a.cost.output-b.cost.input-b.cost.output)[0]);
  await add(main,config.model);
  return out;
 }

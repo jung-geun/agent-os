@@ -23,6 +23,8 @@ export interface RunStatus {
  model:string|null;name:string|null;effort:string|null;
  /** Model calls so far and the tokens they used. */
  turns:number;tokens:number;
+ /** A CLI usage snapshot is replaced, not summed, when its request reports final usage. */
+ provisionalUsage?:true;
  /** The label of the connection (account) serving the run, to find its quota window; never printed. */
  connection:string|null;
  /** Set while another model stands in: the readable name of the one it replaced. */
@@ -65,8 +67,11 @@ export function applyRunStatus(status:RunStatus,event:RunStatusEvent):void{
    const used=count(payload.contextTokens),window=count(payload.contextWindow);
    if(used!==null&&window!==null&&window>0)status.context={tokens:used,window};
    const turns=count(payload.turns),tokens=count(payload.totalTokens);
-   if(turns!==null&&turns>0)status.turns=Math.max(status.turns,turns);
-   if(tokens!==null&&tokens>0)status.tokens=Math.max(status.tokens,tokens);
+   const snapshot=payload.provisional===true||status.provisionalUsage;
+   if(turns!==null&&(snapshot||turns>0))status.turns=snapshot?turns:Math.max(status.turns,turns);
+   if(tokens!==null&&(snapshot||tokens>0))status.tokens=snapshot?tokens:Math.max(status.tokens,tokens);
+   if(payload.provisional===true)status.provisionalUsage=true;
+   else if(status.provisionalUsage){delete status.provisionalUsage;if(!reply||reply.stopReason==='aborted'||reply.stopReason==='error')delete status.reply;}
    break;
   }
   case 'run.finished':{
@@ -75,8 +80,9 @@ export function applyRunStatus(status:RunStatus,event:RunStatusEvent):void{
    // A change still pending when the run ended is the next run's model, not this run's.
    status.pending=null;
    const turns=count(payload.turns),tokens=count(payload.totalTokens);
-   if(turns!==null)status.turns=Math.max(status.turns,turns);
-   if(tokens!==null)status.tokens=Math.max(status.tokens,tokens);
+   if(turns!==null)status.turns=status.provisionalUsage?turns:Math.max(status.turns,turns);
+   if(tokens!==null)status.tokens=status.provisionalUsage?tokens:Math.max(status.tokens,tokens);
+   if(status.provisionalUsage){delete status.provisionalUsage;delete status.reply;}
    break;
   }
   case 'run.failover':{
@@ -178,6 +184,12 @@ export function contextWord(context:RunStatus['context']):string{
  if(!context||context.window<=0)return '';
  return '컨텍스트 '+compactTokens(context.tokens)+'/'+compactTokens(context.window)+' ('+Math.min(100,Math.round(context.tokens/context.window*100))+'%)';
 }
+/** agy reports cache as a subset of input and reasoning as a subset of output. */
+function agyTokenSplit(status:RunStatus):string{
+ const reply=status.reply,t=reply?.provider==='antigravity-cli'?reply.tokens:undefined;
+ if(!t)return '';
+ return [t.input!=null?'입력 '+compactTokens(t.input+(t.cacheRead??0)):'',t.cacheRead?'캐시 '+compactTokens(t.cacheRead):'',t.output!=null?'출력 '+compactTokens(t.output):'',t.reasoning!=null?'추론 '+compactTokens(t.reasoning):''].filter(Boolean).join(' · ');
+}
 export function runStatusLine(status:RunStatus,context:RunStatusContext={},options:{besideComposer?:boolean}={}):string{
  const now=context.now??Date.now(),parts:string[]=[];
  const name=statusModelName(status);
@@ -193,6 +205,7 @@ export function runStatusLine(status:RunStatus,context:RunStatusContext={},optio
  // Shown beside the composer too: the model button names what the conversation chose, this line what the run still works with.
  if(status.pending&&status.pending.model!==status.model)parts.push('다음 턴: '+status.pending.name);
  if(status.turns>0||(name&&context.turnLimit))parts.push('턴 '+status.turns+(context.turnLimit?'/'+(context.turnLimit.unlimited?'∞':context.turnLimit.turns):''));
+ const split=!options.besideComposer&&agyTokenSplit(status);if(split)parts.push(split);
  const quota=quotaText(accountWindows(context.usages,status.connection,now),now);
  if(quota)parts.push('쿼터 '+quota);
  else if(status.tokens>0)parts.push('토큰 '+compactTokens(status.tokens));
@@ -234,7 +247,8 @@ export function runSummaryLine(status:RunStatus,options:RunSummaryOptions={}):st
  if(options.stats===false)return parts.join(' · ');
  if(options.effort!==false&&status.effort)parts.push('effort '+status.effort);
  if(status.turns>0)parts.push('턴 '+status.turns+(options.turnLimit?'/'+(options.turnLimit.unlimited?'∞':options.turnLimit.turns):''));
- if(status.tokens>0)parts.push('토큰 '+compactTokens(status.tokens));
+ const split=agyTokenSplit(status);
+ if(split)parts.push(split);else if(status.tokens>0)parts.push('토큰 '+compactTokens(status.tokens));
  const used=contextWord(status.context);if(used)parts.push(used);
  const took=options.elapsedMs!==undefined&&options.elapsedMs!==null?shortDuration(options.elapsedMs):'';
  if(took)parts.push(took);

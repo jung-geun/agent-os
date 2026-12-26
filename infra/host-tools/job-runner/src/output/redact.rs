@@ -42,11 +42,35 @@ fn mixed_upper_lower(bytes: &[u8]) -> bool {
     bytes.iter().any(u8::is_ascii_uppercase) && bytes.iter().any(u8::is_ascii_lowercase)
 }
 
-pub fn clean<'a>(bytes: &'a [u8], masks: &[(String, String)]) -> Cow<'a, str> {
-    let mut text = String::from_utf8_lossy(bytes);
-    for (value, label) in masks {
-        if text.contains(value) { text = Cow::Owned(text.replace(value, label)); }
+/// Labels already in the text, or put in here, are never searched: a value such as `secret` is part
+/// of every label, and replacing it there multiplies the text with each value.
+pub fn replace_values<'a>(text: Cow<'a, str>, masks: &[(String, String)]) -> Cow<'a, str> {
+    let mut parts: Vec<(&str, bool)> = vec![(&text, false)];
+    let mut changed = false;
+    let present: Vec<_> = masks.iter().filter(|(value, _)| !value.is_empty() && text.contains(value.as_str())).collect();
+    let labels = present.iter().map(|(_, label)| (label.as_str(), label.as_str()));
+    let values = present.iter().map(|(value, label)| (value.as_str(), label.as_str()));
+    for (find, label) in labels.filter(|(label, _)| !label.is_empty()).chain(values) {
+        let mut next = Vec::with_capacity(parts.len());
+        for (part, done) in parts {
+            if done { next.push((part, true)); continue; }
+            let mut from = 0;
+            for (at, _) in part.match_indices(find) {
+                next.push((&part[from..at], false));
+                next.push((label, true));
+                from = at + find.len();
+                changed = true;
+            }
+            next.push((&part[from..], false));
+        }
+        parts = next;
     }
+    if !changed { return text; }
+    Cow::Owned(parts.into_iter().map(|(part, _)| part).collect())
+}
+
+pub fn clean<'a>(bytes: &'a [u8], masks: &[(String, String)]) -> Cow<'a, str> {
+    let text = replace_values(String::from_utf8_lossy(bytes), masks);
     let b = text.as_bytes();
     let mut out = String::new();
     let mut at = 0;

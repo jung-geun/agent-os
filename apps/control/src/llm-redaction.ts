@@ -2,7 +2,8 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {createCipheriv,createDecipheriv,createHash,createHmac,randomBytes} from 'node:crypto';
 import type {AgentTool} from '@earendil-works/pi-agent-core';
 import {type ModelStreamRequest} from '@agent-os/contracts';
-import {mapSecretPatterns,secretKind,secretSpan} from './secret-patterns.ts';
+import {replaceValues,mapSecretPatterns,secretKind,secretSpan} from './secret-patterns.ts';
+import {timedStep} from './slow-step.ts';
 import {parseShell,sendsData} from './tool-permissions.ts';
 import {rowBool as bool} from './settings-rows-common.ts';
 
@@ -136,9 +137,7 @@ export class SecretVault {
  get next(){return this.#next;}
  #exactValues():string[]{return this.#exact??=this.#order.filter(value=>value.length>=minExact).sort((a,b)=>b.length-a.length);}
  #replaceAll(text:string,values:readonly string[],kind:(value:string)=>string):string{
-  let out=text;
-  for(const value of values)if(out.includes(value))out=out.split(value).join(this.placeholderOf(value,kind(value)));
-  return out;
+  return timedStep('secrets.vault',()=>replaceValues(text,values.map(value=>[value,()=>this.placeholderOf(value,kind(value))] as const)));
  }
  /** Full masking: placeholders the boundary escaped back to their form, known values, then the secret shapes. */
  text(input:string,known:readonly string[]=[]):string{
