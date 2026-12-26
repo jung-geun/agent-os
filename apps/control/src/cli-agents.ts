@@ -64,14 +64,18 @@ export interface BoundedResult {stdout:string;stderr:string;exitCode:number|null
  * Runs one process as the leader of its own group, without stdin. Ends it (SIGTERM to the group, SIGKILL after a grace period) on
  * timeout, on abort, or when stdout passes `maxBytes`; whatever it left in its group is stopped when it exits.
  */
-export function runBounded(params:{file:string;args:readonly string[];cwd:string;env:Record<string,string>;timeoutMs:number;maxBytes:number;signal?:AbortSignal|undefined;onStdoutLine?:((line:string)=>void)|undefined;/** Streams stderr lines too; its bytes then count toward `maxBytes`. */onStderrLine?:((line:string)=>void)|undefined}):Promise<BoundedResult>{
+export function runBounded(params:{file:string;args:readonly string[];cwd:string;env:Record<string,string>;timeoutMs:number;maxBytes:number;signal?:AbortSignal|undefined;onStop?:(()=>void)|undefined;onStdoutLine?:((line:string)=>void)|undefined;/** Streams stderr lines too; its bytes then count toward `maxBytes`. */onStderrLine?:((line:string)=>void)|undefined}):Promise<BoundedResult>{
  return new Promise((resolve,reject)=>{
   const started=Date.now();
   let stdout='',bytes=0,stderr='',timedOut=false,truncated=false,cancelled=false,partial='',partialErr='',ended=false;
   const child=spawn(params.file,[...params.args],{cwd:params.cwd,env:params.env,detached:true,stdio:['ignore','pipe','pipe'],windowsHide:true});
   const group=(signal:NodeJS.Signals)=>{if(child.pid===undefined)return;try{process.kill(-child.pid,signal);}catch{/* the group is gone */}};
   let killTimer:NodeJS.Timeout|undefined;
-  const stop=()=>{group('SIGTERM');killTimer??=setTimeout(()=>group('SIGKILL'),killGraceMs);killTimer.unref();};
+  const stop=()=>{
+   group('SIGTERM');
+   if(killTimer)return;killTimer=setTimeout(()=>group('SIGKILL'),killGraceMs);killTimer.unref();
+   params.onStop?.();
+  };
   const timer=setTimeout(()=>{timedOut=true;stop();},params.timeoutMs);timer.unref();
   const abort=()=>{cancelled=true;stop();};
   if(params.signal?.aborted)abort();else params.signal?.addEventListener('abort',abort,{once:true});

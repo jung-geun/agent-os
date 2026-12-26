@@ -1,3 +1,5 @@
+import {agyRunTools,agyCallRecord,agyCallHistory,type AgyCallData} from './antigravity-run-tools.ts';
+import type {AgyReplyTools} from './antigravity-mcp.ts';
 import {approvalQuestion,parseApprovalAnswer,type StoredApproval} from './automation-approval.ts';
 import type {AutomationService} from './automation.ts';
 import {automationApprovalChoices,type AutomationApprovalResult} from '@agent-os/contracts/automation-approval';
@@ -18,9 +20,9 @@ import {hostname,homedir,platform} from 'node:os';
 import {dirname,join,relative,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
-import {Agent,type AgentMessage,type AgentTool,type AgentToolResult} from '@earendil-works/pi-agent-core';
+import {Agent,type AgentEvent,type AgentMessage,type AgentTool,type AgentToolCall,type AgentToolResult,type ToolCallHooks} from '@earendil-works/pi-agent-core';
 import {Type} from 'typebox';
-import {validateToolArguments,type ImageContent,type Model,type TextContent} from '@earendil-works/pi-ai';
+import {validateToolArguments,type ImageContent,type Model,type TextContent,type ToolResultMessage} from '@earendil-works/pi-ai';
 import {AppError,type ModelSpec,type ModelStreamEvent,type ModelStreamRequest} from '@agent-os/contracts';
 import {nativeQueueLimits,NativeQueueMode,NativeQueue,parseQueuePrefix,type NativeQueueItem,NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeAskUserInput,NativeQuestion,NativeRun,NativeTodoList,NativeSession,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,type NativeSessionTrait,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
 import type {Database} from '@agent-os/db';
@@ -199,7 +201,7 @@ const fastApis=new Set(['openai-responses','openai-chatgpt-responses']);
 const StoredMessage=z.looseObject({role:z.enum(['user','assistant','toolResult']),requiresProviderReasoning:z.boolean().optional(),toolCallId:z.string().optional(),content:z.union([z.string(),z.array(z.looseObject({type:z.string(),id:z.string().optional()}))]).optional()});
 const StoredMessages=z.array(StoredMessage);
 const SpawnInput=z.object({role:z.enum(['coding','task']),task:z.string().trim().min(1).max(12000),cwd:z.string().min(1).max(4096).optional(),tier:z.union([NativeTier,z.literal('auto')]).optional(),model:z.string().trim().min(1).max(120).optional(),effort:NativeEffort.optional(),engine:ChildEngine.optional(),isolation:z.enum(['none','worktree']).optional(),agent:z.string().trim().min(1).max(64).optional(),sandbox:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/).optional(),host:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/).optional()}).strict();
-const WaitInput=z.object({runId:z.uuid().optional(),runIds:z.array(z.uuid()).min(1).max(24).optional(),timeoutMs:z.number().int().min(1000).max(600000).optional(),any:z.boolean().optional()}).strict().refine(input=>(input.runId===undefined)!==(input.runIds===undefined),{message:'Give runId or runIds, not both.'});
+const WaitInput=z.object({runId:z.uuid().optional(),runIds:z.array(z.uuid()).min(1).max(24).optional(),timeoutMs:z.number().int().min(0).max(600000).optional(),any:z.boolean().optional()}).strict().refine(input=>(input.runId===undefined)!==(input.runIds===undefined),{message:'Give runId or runIds, not both.'});
 const RunIdInput=z.object({runId:z.uuid()}).strict();
 const NoInput=z.object({}).strict();
 const iso=(value:unknown)=>String(value);
@@ -230,7 +232,7 @@ export interface NativeModels {
  /** Reads a connection's subscription quota again (stored with the connection), so accounts can be ranked by it. Optional. */
  usage?(connectionId:string,authority:{signal?:AbortSignal;assertCurrent:()=>Promise<void>}):Promise<unknown>;
  models(connectionId:string):Promise<{items:z.infer<typeof ModelSpec>[];issues?:{code:string;message:string;modelId?:string}[]}>;
- streamApproved(connectionId:string,modelId:string,request:ModelStreamRequest,authority:{signal:AbortSignal;assertCurrent:()=>Promise<void>},outputLimit?:number):AsyncIterable<ModelStreamEvent>;
+ streamApproved(connectionId:string,modelId:string,request:ModelStreamRequest,authority:{signal:AbortSignal;assertCurrent:()=>Promise<void>;agyTools?:AgyReplyTools},outputLimit?:number):AsyncIterable<ModelStreamEvent>;
  /** Neon plans (neon-plans.ts): where the exact model is offered, and one planning run on it. */
  neonPlanner?():Promise<import('./antigravity-model-connections.ts').NeonPlanner>;
  streamNeonPlan?(connectionId:string,request:ModelStreamRequest,authority:{signal:AbortSignal;assertCurrent:()=>Promise<void>},timeoutMs:number):AsyncIterable<ModelStreamEvent>;
@@ -4498,14 +4500,14 @@ export class NativeAgentService implements NativeChannelGateway {
   * the run read untrusted content (docs/guest-safety.md §4.2). Only the approve choice approves; no answer in time refuses; 중단
   * (aborted) refuses and the caller cancels the run.
   */
- private async confirmTaint(run:ActiveRun,text:string,tool:string,toolCallId:string,mode?:PermissionMode,offer?:ConfirmOffer|null,call?:NativeQuestionCall|null,args?:unknown):Promise<{state:'approved'|'refused'|'aborted'|'timeout'|'held';always?:ToolRuleScope;reason?:string;by?:string}>{
+ private async confirmTaint(run:ActiveRun,text:string,tool:string,toolCallId:string,mode?:PermissionMode,offer?:ConfirmOffer|null,call?:NativeQuestionCall|null,args?:unknown,signal?:AbortSignal):Promise<{state:'approved'|'refused'|'aborted'|'timeout'|'held';always?:ToolRuleScope;reason?:string;by?:string}>{
   const root=this.rootRun(run);
   // A user message is read before a card is waited for (the owner: input goes in at once, not after a card someone may not be looking
   // at). With the call's input (`args`), a message arriving while the card waits puts the call on hold: it ends unrun, telling the
   // model to read the message and call again if still needed, and the card stays open. The same call again (same tool, input and
   // card text) waits for that card, or takes the answer it got meanwhile; a message already waiting unread holds it before any card.
   const same=args===undefined?null:tool+'\n'+createHash('sha256').update(JSON.stringify(args)??'').digest('hex')+'\n'+text;
-  if(run.closing)return {state:'refused',reason:'분리된 호출이 새 승인을 요청하여 실행을 중단했습니다.'};
+  if(run.closing||signal?.aborted)return {state:'refused',reason:'분리된 호출이 새 승인을 요청하여 실행을 중단했습니다.'};
   const kept=same?run.heldCards?.get(same):undefined;
   if(kept)run.heldCards!.delete(same!);
   if(kept?.state==='answered'){
@@ -4543,7 +4545,7 @@ export class NativeAgentService implements NativeChannelGateway {
   // The wait ends with the run that asked (cancelled, failed, out of time) as well as with the answer: a card must not outlive its call.
   // Not with the conversation's run finishing: a sub-agent ends with it anyway (cancelled), and a project's worker goes on after it
   // (step O2), so its call still waits; /stop of the conversation's run still ends it.
-  const ending=[run.controller.signal,root.controller.signal,...[run.asksDone?.signal].filter((signal):signal is AbortSignal=>!!signal)];
+  const ending=[run.controller.signal,root.controller.signal,...[run.asksDone?.signal,signal].filter((signal):signal is AbortSignal=>!!signal)];
   const answered=await this.questions.wait([ask],this.options.taintConfirmMs??asyncLimits.maxWaitMs,AbortSignal.any(ending),same?run.attention:undefined);
   if(!answered.length&&same&&ask.state==='waiting'&&run.attention.pending&&!ending.some(signal=>signal.aborted)){
    ask.held=true;
@@ -5253,13 +5255,14 @@ export class NativeAgentService implements NativeChannelGateway {
    }),
    tool('wait_agent','Collect child agents (runId or runIds): state and final answer, or what a working one is doing now. Returns when all finish, when the first does with any:true, when the user sends a message, or after timeoutMs (default 60000). You are told when a child finishes, so keep working; background:true registers a wait as a job.',WaitInput,async (input,signal)=>{
     const ids=[...new Set(input.runIds??[input.runId!])];
+    const timeout=input.timeoutMs??60_000;
     const waits=parent.waitingFor??=new Map();for(const id of ids)waits.set(id,(waits.get(id)??0)+1);
     const message=parent.attention.next(),timer=new AbortController();
     try{
      for(const id of ids)await own(id);
      const running=ids.flatMap(id=>{const active=this.active.get(id);return active?[active.done]:[];});
-     if(running.length)await Promise.race([input.any?Promise.race(running):Promise.all(running),message.arrived,
-      delay(input.timeoutMs??60000,undefined,{signal:signal?AbortSignal.any([signal,timer.signal]):timer.signal,ref:false})]);
+     if(running.length&&timeout>0)await Promise.race([input.any?Promise.race(running):Promise.all(running),message.arrived,
+      delay(timeout,undefined,{signal:signal?AbortSignal.any([signal,timer.signal]):timer.signal,ref:false})]);
     }finally{timer.abort();message.off();for(const id of ids){const n=waits.get(id)!-1;if(n)waits.set(id,n);else waits.delete(id);}}
     const runs=await Promise.all(ids.map(id=>own(id)));
     const open=runs.filter(run=>!nativeTerminalStates.includes(run.state)).length;
@@ -5825,7 +5828,7 @@ export class NativeAgentService implements NativeChannelGateway {
    */
   /** Why the tool does not accept the input a hook wrote, or null. */
   const hookInputProblem=(toolCall:{id:string;name:string},args:unknown):string|null=>{
-   const tool=agent.state.tools.find(item=>item.name===toolCall.name);
+   const tool=agent.state.tools.find(item=>item.name===toolCall.name)??optional.find(item=>item.name===toolCall.name);
    // pi-ai coerces a copy for model-generated calls. The exact hook input must pass,
    // since that is what the guard and the tool will see; never log validation payloads.
    if(tool)try{
@@ -5834,7 +5837,7 @@ export class NativeAgentService implements NativeChannelGateway {
    }catch{/* missing or invalid arguments */}
    return 'A hook changed the input into one the tool does not accept, so it was not run.';
   };
-  const guardCall=async(toolCall:{id:string;name:string},args:unknown,hookAsk?:string,hookAllowed=false):Promise<{block:true;reason:string}|undefined>=>{
+  const guardCall=async(toolCall:{id:string;name:string},args:unknown,hookAsk?:string,hookAllowed=false,signal?:AbortSignal):Promise<{block:true;reason:string}|undefined>=>{
    await safety.ready();
    const role=this.runRole(run),policy=safety.policies()[role],state=safety.state(),name=toolCall.name;
    const input=(args&&typeof args==='object'?args:{}) as Record<string,unknown>;
@@ -5911,7 +5914,7 @@ export class NativeAgentService implements NativeChannelGateway {
     if(requested.updatedInput){
      applyUpdatedInput(name,args,requested.updatedInput);
      const wrong=hookInputProblem(toolCall,args);
-     return wrong?{block:true,reason:wrong}:guardCall(toolCall,args,undefined,true);
+     return wrong?{block:true,reason:wrong}:guardCall(toolCall,args,undefined,true,signal);
     }
     await this.emit(run,'safety.taint_confirm',{state:'auto',tool:name,by:'hook',mode:moded.mode}).catch(error=>this.options.onError?.(error));
     return undefined;
@@ -5919,12 +5922,12 @@ export class NativeAgentService implements NativeChannelGateway {
    // The auto mode classifier (auto-mode.ts, off by default) may answer in the card's place; whatever is not a clear answer is this card.
    const eligible=async()=>autoModeEligible({enabled:(await this.autoMode.settings()).enabled,role:this.runRole(run),mode:(await this.permissionMode(run.sessionId)).mode,mustAsk:outboundA2a||projectCmd||!!hookAsk||moded.decision==='confirm',tainted:taint.tainted||verdict!=='allow',readSecret:taint.readSecret,tool:name,args:input});
    if(role==='owner'&&sessionMode==='auto'&&await eligible()){
-    const review=await this.autoMode.review({run:{id:run.id,sessionId:run.sessionId},conversation:await this.mainSession(run.sessionId),toolCallId:toolCall.id,tool:name,args,call:callDetail(name,args,safety.knownSecrets()),why:cardText,signal:run.controller.signal,current:eligible});
+    const review=await this.autoMode.review({run:{id:run.id,sessionId:run.sessionId},conversation:await this.mainSession(run.sessionId),toolCallId:toolCall.id,tool:name,args,call:callDetail(name,args,safety.knownSecrets()),why:cardText,signal:signal??run.controller.signal,current:eligible});
     if(review.kind==='allow')return undefined;
     if(review.kind==='block')return {block:true,reason:review.reason};
    }
    if(secretLeaving)this.secretCards.add(toolCall.id);
-   const answer=await this.confirmTaint(run,cardText,name,toolCall.id,moded.decision==='confirm'?moded.mode:undefined,offer,callDetail(name,args,safety.knownSecrets()),args).finally(()=>this.secretCards.delete(toolCall.id));
+   const answer=await this.confirmTaint(run,cardText,name,toolCall.id,moded.decision==='confirm'?moded.mode:undefined,offer,callDetail(name,args,safety.knownSecrets()),args,signal).finally(()=>this.secretCards.delete(toolCall.id));
    if(answer.state==='approved'){
     approvedCalls.add(toolCall.id);this.autoMode.resume(await this.mainSession(run.sessionId).catch(()=>run.sessionId));
     if(answer.always&&suggestion)await this.addCardRules(run,suggestion,answer.always,answer.by);
@@ -6154,6 +6157,100 @@ export class NativeAgentService implements NativeChannelGateway {
   };
   // The transcript kept for the next run is the compacted one, so a later run starts from the summary too.
   const kept=()=>compaction?compactedView(agent.state.messages,compaction):agent.state.messages;
+  const toolHooks:ToolCallHooks={
+   afterToolCall:async({toolCall,args,isError,result})=>{
+    const note=loopGuard.after({id:toolCall.id,name:toolCall.name,args},isError,result.content);
+    if(note)agent.steer({role:'user',content:[{type:'text',text:note}],timestamp:Date.now()});
+    // A long text result of any other tool is compacted too (exec compacts its own output).
+    const compacted=await compactToolResult(toolCall.name,result,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024,save:toolOutputSaver(context)});
+    // Provenance and the data boundary (docs/guest-safety.md §4.1-4.2): the result is data the content cannot break out of.
+    // A page web_fetch read from the owner's trusted sites only (https, every redirect hop) does not taint the run; it stays wrapped as data.
+    if(!(toolCall.name==='web_fetch'&&trustedFetch((result as {details?:unknown}).details,safety.state().trustedSites)))taint.record(toolCall.name,toolCall.id,args);
+    const content=(compacted?.content??result.content??[]).map(block=>block.type==='text'?{...block,text:wrapToolResult(block.text,{source:toolCall.name,trust:trustOf(toolCall.name),id:toolCall.id,nonce})}:block);
+    // PostToolUse hooks (lifecycle-hooks.ts): their feedback and additionalContext follow the result, outside its data boundary (the
+    // owner's hooks say it, not the tool); `continue: false` ends the run after this batch (finishTurn).
+    const hooked=await hookRun.postToolUse(toolCall,args,result,isError).catch(error=>{this.options.onError?.(error);return {text:'',stop:null,output:null};});
+    if(hooked.stop)hookStopped??=hooked.stop;
+    // updatedToolOutput stands in the result's place, still inside its data boundary.
+    const kept=hooked.output===null?content:[{type:'text' as const,text:wrapToolResult(hooked.output,{source:toolCall.name,trust:trustOf(toolCall.name),id:toolCall.id,nonce})}];
+    return {...compacted??{},content:hooked.text?[...kept,{type:'text' as const,text:'\n[AgentOS] 소유자의 훅이 이 도구 호출에 덧붙인 말:\n'+hooked.text}]:kept};
+   },
+   beforeToolCall:async({toolCall,args},signal)=>{
+    // PreToolUse hooks (lifecycle-hooks.ts) first, as in Claude Code: they may refuse the call, change its input or ask for a card,
+    // but never allow more. Everything below judges the call as the hooks left it.
+    const hooked=await hookRun.preToolUse(toolCall,args).catch(error=>{this.options.onError?.(error);return {} as {block?:string;ask?:string;changed?:boolean;stop?:string};});
+    if(hooked.stop)hookStopped??=hooked.stop;
+    if(hooked.block){permissionRefusals.add(toolCall.id);await this.safetyBlocked(run,this.runRole(run),toolCall.name,'hook');return {block:true,reason:hooked.block};}
+    if(hooked.changed){
+     const wrong=hookInputProblem(toolCall,args);
+     if(wrong)return {block:true,reason:wrong};
+    }
+    // The run policy next: nothing else runs for a call the run's role may not make.
+    const refused=await guardCall(toolCall,args,hooked.ask,false,signal);
+    if(refused){permissionRefusals.add(toolCall.id);return refused;}
+    const looped=loopGuard.before({id:toolCall.id,name:toolCall.name,args});
+    if(looped)return looped;
+    // Hidden secrets would leave this machine (an exec that sends data out, llm-redaction.ts): the requester approves on a card first,
+    // which shows the placeholders, never the values. Other roles cannot approve it.
+    // 전체 권한 asks this only of a run that read untrusted content (fullKeepsCard).
+    if(redaction&&!sandbox&&!approvedCalls.has(toolCall.id)&&sendsSecrets(toolCall.name,args)&&!(fullCalls.has(toolCall.id)&&!fullKeepsCard({tainted:taint.tainted,secretLeaving:true}))){
+     const role=this.runRole(run);
+     if(role!=='owner'&&role!=='manager'){permissionRefusals.add(toolCall.id);await this.safetyBlocked(run,role,toolCall.name,'secret-send');return {block:true,reason:secretSendRefused};}
+     this.secretCards.add(toolCall.id);
+     const answer=await this.confirmTaint(run,secretSendText(toolCall.name),toolCall.name,toolCall.id,undefined,null,callDetail(toolCall.name,args,safety.knownSecrets()),args,signal).finally(()=>this.secretCards.delete(toolCall.id));
+     if(answer.state==='aborted'||answer.state==='refused')permissionRefusals.add(toolCall.id);
+     if(answer.state==='aborted'){this.abortFromCard(run,answer.by);return {block:true,reason:'The requester chose 중단 (abort) on the confirmation card: this call was not run and the run is cancelled.'};}
+     if(answer.state==='held')return {block:true,reason:answer.reason??heldCallNote};
+     if(answer.state!=='approved')return {block:true,reason:(answer.state==='refused'?'The requester did not approve sending the hidden secret values out, so the call was not run; do not send them another way.':'Nobody approved sending the hidden secret values out in time, so the call was not run.')+(answer.reason?' Their reason: "'+answer.reason+'"':'')};
+     approvedCalls.add(toolCall.id);
+    }
+    // ask_user waits for its answer inside the call (askInRun), so it never ends the run: it goes beside other calls and children.
+    hookRun.callStarted(toolCall.id);
+    return undefined;
+   },
+  };
+  const afterToolBatch=async(calls:AgentToolCall[],results:ToolResultMessage[]):Promise<string>=>{
+   if(!calls.length||hookStopped||controller.signal.aborted||failure)return '';
+   const batch=await hookRun.batch(calls,results).catch(error=>{this.options.onError?.(error);return {stop:null,text:''};});
+   if(batch.stop)hookStopped=batch.stop;
+   return batch.text;
+  };
+  const maskAgy=(text:string)=>guardText(currentGuard(),redaction?redaction.vault.text(text,safety.knownSecrets()):text).text;
+  const recordToolEvent=async(event:Extract<AgentEvent,{type:'tool_execution_start'|'tool_execution_end'}>,agyCall?:AgyCallData)=>{
+   if(event.type==='tool_execution_start'){
+     progressed=true;
+     await flush();
+     // A tool the run's role may not use, called by name although it was never offered: the loop answers "not found"; journaled as refused.
+     if(hiddenByPolicy.has(event.toolName))await this.safetyBlocked(run,this.runRole(run),event.toolName,'not-offered');
+     else if(hiddenByMode.has(event.toolName))await this.safetyBlocked(run,this.runRole(run),event.toolName,'mode-'+startMode);
+     if(event.toolName==='board'){
+      await this.emit(run,'tool.start',{toolCallId:event.toolCallId,name:event.toolName,input:{}});
+      return;
+     }
+     const input=JSON.stringify(event.args)??'null',guard=currentGuard(),masked=guard?guard(input):null;
+     // A guest or member run's tool input is journaled masked (as text) when the guard changed something in it.
+     if(masked&&masked.text!==input)await this.emit(run,'tool.start',{toolCallId:event.toolCallId,name:event.toolName,input:{truncated:masked.text.slice(0,4000)}});
+     else await this.emit(run,'tool.start',{toolCallId:event.toolCallId,name:event.toolName,input:input.length>4096?{...keyFields(event.args),...aboutFields(event.args),truncated:input.slice(0,4000)}:event.args});
+    }else{
+     const permissionRefused=permissionRefusals.delete(event.toolCallId);
+     if(event.toolName==='board'){
+      await this.emit(run,'tool.result',{toolCallId:event.toolCallId,name:event.toolName,isError:event.isError,permissionRefused,durationMs:event.durationMs??null,summary:boardStoredLabel});
+      return;
+     }
+     const result=z.object({content:z.array(z.looseObject({type:z.string()})).optional(),details:z.looseObject({sources:NativeToolSources.optional().catch(undefined),exitCode:z.number().int().optional().catch(undefined)}).optional().catch(undefined)}).safeParse(event.result);
+     const sources=result.success?result.data.details?.sources:undefined,exitCode=result.success&&event.toolName==='exec'?result.data.details?.exitCode:undefined;
+     // The journal shows what the tool said, without the data boundary the model reads it in; guarded for guests and members.
+     const said=guardText(currentGuard(),textOf((result.success?result.data.content??[]:[]).map(block=>block.type==='text'&&typeof block.text==='string'?{...block,text:unwrapToolText(block.text,nonce)}:block))).text;
+     // A command's exit code is kept apart: the summary is only the start of a long output, so its last line may be cut off.
+     const details=result.success?result.data.details:undefined;
+     const isMcp=event.toolName.startsWith('mcp__')||event.toolName==='mcp_resources';
+     const externalReply=event.toolName==='neon_plan'?ModelReply.safeParse(details?.reply).data:undefined;
+     const reportedReply=event.toolName===a2aToolName?ReportedReply.safeParse(details?.reportedReply).data:undefined;
+     const externalName=event.toolName===a2aToolName?z.string().regex(/^[a-z][a-z0-9-]{0,31}$/).safeParse(details?.externalName).data:undefined;
+     const loaded=['tool_search','enable_tools','mcp_tool_search'].includes(event.toolName)&&Array.isArray(details?.loaded)?details.loaded.filter((n):n is string=>typeof n==='string').slice(0,100):[];
+     await this.emit(run,'tool.result',{toolCallId:event.toolCallId,name:event.toolName,...externalReply?{reply:externalReply}:{},...reportedReply?{reportedReply}:{},...externalName?{externalName}:{},...details?.externalFailed===true?{externalFailed:true}:{},...loaded.length?{loaded}:{},...isMcp?{mcpCalled:typeof details?.serverId==='string',mcpServerId:details?.serverId,mcpTool:details?.tool,mcpFailed:details?.failed===true||details?.isError===true}:{},...['exec','dev_sync'].includes(event.toolName)&&typeof details?.host==='string'?{devHost:details.host}:{},...fullCalls.has(event.toolCallId)?{permissionMode:'full'}:{},isError:event.isError,permissionRefused:permissionRefused||isMcp&&details?.permissionRefused===true,durationMs:event.durationMs??null,summary:preview(said,2000),...agyCall?{agyCall:agyCallRecord(event.toolName,agyCall,said,event.isError,maskAgy)}:{},...hookRun.lines.has(event.toolCallId)?{hook:hookRun.lines.get(event.toolCallId)}:{},...sources?{sources}:{},...exitCode!==undefined?{exitCode}:{}});
+    }
+  };
   agent=new Agent({
    // Older screen images give way to newer ones before the size check (computer-batch.ts pruneScreenImages); the transcript keeps them.
    // After a model change, what only another model can read back is left out of the request (native-model-switch.ts switchedView).
@@ -6192,56 +6289,7 @@ export class NativeAgentService implements NativeChannelGateway {
     const notes:AgentMessage[]=[...added.length&&missed.length?[{role:'user' as const,content:[{type:'text' as const,text:'[AgentOS] '+missed.join(', ')+' was not loaded yet; it is loaded now, so call it again.'}],timestamp:Date.now()}]:[],...advice?[advice]:[]];
     return {...added.length?{context:{...turn.context,tools:[...turn.context.tools??[],...added]}}:{},...notes.length?{messages:notes}:{}};
    },
-   afterToolCall:async({toolCall,args,isError,result})=>{
-    const note=loopGuard.after({id:toolCall.id,name:toolCall.name,args},isError,result.content);
-    if(note)agent.steer({role:'user',content:[{type:'text',text:note}],timestamp:Date.now()});
-    // A long text result of any other tool is compacted too (exec compacts its own output).
-    const compacted=await compactToolResult(toolCall.name,result,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024,save:toolOutputSaver(context)});
-    // Provenance and the data boundary (docs/guest-safety.md §4.1-4.2): the result is data the content cannot break out of.
-    // A page web_fetch read from the owner's trusted sites only (https, every redirect hop) does not taint the run; it stays wrapped as data.
-    if(!(toolCall.name==='web_fetch'&&trustedFetch((result as {details?:unknown}).details,safety.state().trustedSites)))taint.record(toolCall.name,toolCall.id,args);
-    const content=(compacted?.content??result.content??[]).map(block=>block.type==='text'?{...block,text:wrapToolResult(block.text,{source:toolCall.name,trust:trustOf(toolCall.name),id:toolCall.id,nonce})}:block);
-    // PostToolUse hooks (lifecycle-hooks.ts): their feedback and additionalContext follow the result, outside its data boundary (the
-    // owner's hooks say it, not the tool); `continue: false` ends the run after this batch (finishTurn).
-    const hooked=await hookRun.postToolUse(toolCall,args,result,isError).catch(error=>{this.options.onError?.(error);return {text:'',stop:null,output:null};});
-    if(hooked.stop)hookStopped??=hooked.stop;
-    // updatedToolOutput stands in the result's place, still inside its data boundary.
-    const kept=hooked.output===null?content:[{type:'text' as const,text:wrapToolResult(hooked.output,{source:toolCall.name,trust:trustOf(toolCall.name),id:toolCall.id,nonce})}];
-    return {...compacted??{},content:hooked.text?[...kept,{type:'text' as const,text:'\n[AgentOS] 소유자의 훅이 이 도구 호출에 덧붙인 말:\n'+hooked.text}]:kept};
-   },
-   beforeToolCall:async({toolCall,args})=>{
-    // PreToolUse hooks (lifecycle-hooks.ts) first, as in Claude Code: they may refuse the call, change its input or ask for a card,
-    // but never allow more. Everything below judges the call as the hooks left it.
-    const hooked=await hookRun.preToolUse(toolCall,args).catch(error=>{this.options.onError?.(error);return {} as {block?:string;ask?:string;changed?:boolean;stop?:string};});
-    if(hooked.stop)hookStopped??=hooked.stop;
-    if(hooked.block){permissionRefusals.add(toolCall.id);await this.safetyBlocked(run,this.runRole(run),toolCall.name,'hook');return {block:true,reason:hooked.block};}
-    if(hooked.changed){
-     const wrong=hookInputProblem(toolCall,args);
-     if(wrong)return {block:true,reason:wrong};
-    }
-    // The run policy next: nothing else runs for a call the run's role may not make.
-    const refused=await guardCall(toolCall,args,hooked.ask);
-    if(refused){permissionRefusals.add(toolCall.id);return refused;}
-    const looped=loopGuard.before({id:toolCall.id,name:toolCall.name,args});
-    if(looped)return looped;
-    // Hidden secrets would leave this machine (an exec that sends data out, llm-redaction.ts): the requester approves on a card first,
-    // which shows the placeholders, never the values. Other roles cannot approve it.
-    // 전체 권한 asks this only of a run that read untrusted content (fullKeepsCard).
-    if(redaction&&!sandbox&&!approvedCalls.has(toolCall.id)&&sendsSecrets(toolCall.name,args)&&!(fullCalls.has(toolCall.id)&&!fullKeepsCard({tainted:taint.tainted,secretLeaving:true}))){
-     const role=this.runRole(run);
-     if(role!=='owner'&&role!=='manager'){permissionRefusals.add(toolCall.id);await this.safetyBlocked(run,role,toolCall.name,'secret-send');return {block:true,reason:secretSendRefused};}
-     this.secretCards.add(toolCall.id);
-     const answer=await this.confirmTaint(run,secretSendText(toolCall.name),toolCall.name,toolCall.id,undefined,null,callDetail(toolCall.name,args,safety.knownSecrets()),args).finally(()=>this.secretCards.delete(toolCall.id));
-     if(answer.state==='aborted'||answer.state==='refused')permissionRefusals.add(toolCall.id);
-     if(answer.state==='aborted'){this.abortFromCard(run,answer.by);return {block:true,reason:'The requester chose 중단 (abort) on the confirmation card: this call was not run and the run is cancelled.'};}
-     if(answer.state==='held')return {block:true,reason:answer.reason??heldCallNote};
-     if(answer.state!=='approved')return {block:true,reason:(answer.state==='refused'?'The requester did not approve sending the hidden secret values out, so the call was not run; do not send them another way.':'Nobody approved sending the hidden secret values out in time, so the call was not run.')+(answer.reason?' Their reason: "'+answer.reason+'"':'')};
-     approvedCalls.add(toolCall.id);
-    }
-    // ask_user waits for its answer inside the call (askInRun), so it never ends the run: it goes beside other calls and children.
-    hookRun.callStarted(toolCall.id);
-    return undefined;
-   },
+   ...toolHooks,
    // At a checkpoint the run ends after the tools of this turn have run (every result of the batch asks to stop), so their results
    // are kept; the run then ends by asking the owner whether to continue.
    finishTurn:async({message,toolResults},signal)=>{
@@ -6249,11 +6297,8 @@ export class NativeAgentService implements NativeChannelGateway {
     if(asked)return;
     // PostToolBatch hooks: all calls of the reply are done; a block ends the run here, their context goes with the next request.
     const calls=message.content.filter(block=>block.type==='toolCall');
-    if(calls.length&&!hookStopped&&!controller.signal.aborted&&!failure){
-     const batch=await hookRun.batch(calls,toolResults).catch(error=>{this.options.onError?.(error);return {stop:null,text:''};});
-     if(batch.stop)hookStopped=batch.stop;
-     else if(batch.text)agent.steer({role:'user',content:[{type:'text',text:batch.text}],timestamp:Date.now()});
-    }
+    const feedback=await afterToolBatch(calls,toolResults);
+    if(feedback)agent.steer({role:'user',content:[{type:'text',text:feedback}],timestamp:Date.now()});
     // A hook said `continue: false`: the run ends after this batch, saying why.
     if(hookStopped&&!controller.signal.aborted&&!failure){
      const text='⛔ 훅이 실행을 멈췄습니다: '+hookStopped;hookStopped=null;finalText=text;
@@ -6330,7 +6375,19 @@ export class NativeAgentService implements NativeChannelGateway {
     run.replyTurn=(run.replyTurn??0)+1;
     requestRoute={provider:spec.provider,connectionId:via,connectionLabel:run.connectionLabel,model:viaModel,name:spec.name||viaModel,effort:options?.reasoning??(spec.reasoning?'off':undefined),turn:run.replyTurn};
     if(selected.id!==actual.id||selected.provider!==actual.provider||selected.api!==actual.api)this.options.onError?.(new Error('native agent: the loop asked for '+selected.provider+'/'+selected.id+' while the run serves '+actual.provider+'/'+actual.id));
-    return createHostPiStream(actual,transcript,{...options,serviceTier,...run.role==='main'?{cacheRetention:'long' as const}:{},maxTokens:Math.min(actual.maxTokens,outputLimit,hardTokens-fresh),timeoutMs:limits.timeoutMs},{signal:controller.signal,onProviderMessage:text=>{providerSaid=hostProviderMessage(text,safety.knownSecrets());},streamModel:(request,signal)=>timed(requestTimer=streamTimer(),redactedStream(redaction,wireJson(request),body=>this.options.models.streamApproved(via,viaModel,body,{signal:signal?AbortSignal.any([signal,controller.signal]):controller.signal,assertCurrent:current},outputLimit)))},error=>{if(!controller.signal.aborted)failure??=error instanceof AppError?error:new AppError('operation_uncertain','모델 요청 결과를 확인하지 못했습니다. 요청은 자동으로 다시 보내지 않았습니다.',503);});
+    const open=async (body:ModelStreamRequest,signal?:AbortSignal)=>{
+     const agyTools=run.role==='main'&&actual.api===antigravityGemini.api&&startMode!=='plan'&&(await this.permissionMode(run.sessionId)).mode!=='plan'
+      ?agyRunTools(agent,actual,optional,{...toolHooks,beforeToolCall:async(context,signal)=>hookStopped?{block:true,reason:hookStopped}:toolHooks.beforeToolCall?.(context,signal)},
+       recordToolEvent,afterToolBatch,maskAgy):undefined;
+     return this.options.models.streamApproved(via,viaModel,body,{signal:signal?AbortSignal.any([signal,controller.signal]):controller.signal,assertCurrent:current,...agyTools?{agyTools}:{}},outputLimit);
+    };
+    return createHostPiStream(actual,transcript,{...options,serviceTier,...run.role==='main'?{cacheRetention:'long' as const}:{},maxTokens:Math.min(actual.maxTokens,outputLimit,hardTokens-fresh),timeoutMs:limits.timeoutMs},{signal:controller.signal,onProviderMessage:text=>{providerSaid=hostProviderMessage(text,safety.knownSecrets());},streamModel:(request,signal)=>timed(requestTimer=streamTimer(),(async function*(db:Database){
+     // Only the outbound request gets the journal; Pi's message ordering and durable transcript stay unchanged.
+     const history=run.role==='main'?await agyCallHistory(db,run.sessionId,nonce,maskAgy):'';
+     const context=request.context as {systemPrompt?:string};
+     const body=history?{...request,context:{...context,systemPrompt:history+(context.systemPrompt??'')}}:request;
+     yield* redactedStream(redaction,wireJson(body),async function*(masked){yield* await open(masked,signal);});
+    })(this.db))},error=>{if(!controller.signal.aborted)failure??=error instanceof AppError?error:new AppError('operation_uncertain','모델 요청 결과를 확인하지 못했습니다. 요청은 자동으로 다시 보내지 않았습니다.',503);});
    },
   });
   run.agent=agent;this.pokeBoards();
@@ -6438,39 +6495,7 @@ export class NativeAgentService implements NativeChannelGateway {
      else if(fresh>hardTokens)fail(new AppError('budget_exceeded','이 실행의 모델 토큰 한도를 넘었습니다.',422));
      // A sub-agent's transcript is kept too (in its sub-session), so it can be resumed later (native-resume.ts).
      await this.saveTranscript(run.sessionId,kept());
-    }else if(event.type==='tool_execution_start'){
-     progressed=true;
-     await flush();
-     // A tool the run's role may not use, called by name although it was never offered: the loop answers "not found"; journaled as refused.
-     if(hiddenByPolicy.has(event.toolName))await this.safetyBlocked(run,this.runRole(run),event.toolName,'not-offered');
-     else if(hiddenByMode.has(event.toolName))await this.safetyBlocked(run,this.runRole(run),event.toolName,'mode-'+startMode);
-     if(event.toolName==='board'){
-      await this.emit(run,'tool.start',{toolCallId:event.toolCallId,name:event.toolName,input:{}});
-      return;
-     }
-     const input=JSON.stringify(event.args)??'null',guard=currentGuard(),masked=guard?guard(input):null;
-     // A guest or member run's tool input is journaled masked (as text) when the guard changed something in it.
-     if(masked&&masked.text!==input)await this.emit(run,'tool.start',{toolCallId:event.toolCallId,name:event.toolName,input:{truncated:masked.text.slice(0,4000)}});
-     else await this.emit(run,'tool.start',{toolCallId:event.toolCallId,name:event.toolName,input:input.length>4096?{...keyFields(event.args),...aboutFields(event.args),truncated:input.slice(0,4000)}:event.args});
-    }else if(event.type==='tool_execution_end'){
-     const permissionRefused=permissionRefusals.delete(event.toolCallId);
-     if(event.toolName==='board'){
-      await this.emit(run,'tool.result',{toolCallId:event.toolCallId,name:event.toolName,isError:event.isError,permissionRefused,durationMs:event.durationMs??null,summary:boardStoredLabel});
-      return;
-     }
-     const result=z.object({content:z.array(z.looseObject({type:z.string()})).optional(),details:z.looseObject({sources:NativeToolSources.optional().catch(undefined),exitCode:z.number().int().optional().catch(undefined)}).optional().catch(undefined)}).safeParse(event.result);
-     const sources=result.success?result.data.details?.sources:undefined,exitCode=result.success&&event.toolName==='exec'?result.data.details?.exitCode:undefined;
-     // The journal shows what the tool said, without the data boundary the model reads it in; guarded for guests and members.
-     const said=guardText(currentGuard(),textOf((result.success?result.data.content??[]:[]).map(block=>block.type==='text'&&typeof block.text==='string'?{...block,text:unwrapToolText(block.text,nonce)}:block))).text;
-     // A command's exit code is kept apart: the summary is only the start of a long output, so its last line may be cut off.
-     const details=result.success?result.data.details:undefined;
-     const isMcp=event.toolName.startsWith('mcp__')||event.toolName==='mcp_resources';
-     const externalReply=event.toolName==='neon_plan'?ModelReply.safeParse(details?.reply).data:undefined;
-     const reportedReply=event.toolName===a2aToolName?ReportedReply.safeParse(details?.reportedReply).data:undefined;
-     const externalName=event.toolName===a2aToolName?z.string().regex(/^[a-z][a-z0-9-]{0,31}$/).safeParse(details?.externalName).data:undefined;
-     const loaded=['tool_search','enable_tools','mcp_tool_search'].includes(event.toolName)&&Array.isArray(details?.loaded)?details.loaded.filter((n):n is string=>typeof n==='string').slice(0,100):[];
-     await this.emit(run,'tool.result',{toolCallId:event.toolCallId,name:event.toolName,...externalReply?{reply:externalReply}:{},...reportedReply?{reportedReply}:{},...externalName?{externalName}:{},...details?.externalFailed===true?{externalFailed:true}:{},...loaded.length?{loaded}:{},...isMcp?{mcpCalled:typeof details?.serverId==='string',mcpServerId:details?.serverId,mcpTool:details?.tool,mcpFailed:details?.failed===true||details?.isError===true}:{},...['exec','dev_sync'].includes(event.toolName)&&typeof details?.host==='string'?{devHost:details.host}:{},...fullCalls.has(event.toolCallId)?{permissionMode:'full'}:{},isError:event.isError,permissionRefused:permissionRefused||isMcp&&details?.permissionRefused===true,durationMs:event.durationMs??null,summary:preview(said,2000),...hookRun.lines.has(event.toolCallId)?{hook:hookRun.lines.get(event.toolCallId)}:{},...sources?{sources}:{},...exitCode!==undefined?{exitCode}:{}});
-    }
+    }else if(event.type==='tool_execution_start'||event.type==='tool_execution_end')await recordToolEvent(event);
    }catch(error){fail(error instanceof Error?error:new Error('event persistence failed'));}
   });
   controller.signal.addEventListener('abort',()=>agent.abort(),{once:true});

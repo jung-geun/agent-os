@@ -13,6 +13,7 @@ import {requestHeaders} from './settings.ts';
 import {parseModelRequest} from './model-auth-validation.ts';
 import {ModelConnectionService} from './model-connections.ts';
 import {AntigravityGemini,agyModelName,type AntigravityOptions} from './antigravity-gemini.ts';
+import type {AgyReplyTools} from './antigravity-mcp.ts';
 import type {LoginAuthority} from './model-auth-flows.ts';
 
 /*
@@ -103,7 +104,7 @@ export class AntigravityModelConnectionService extends ModelConnectionService {
   if(profile.modelSpec&&(profile.modelSpec.id!==resolved.id||profile.modelSpec.provider!==resolved.provider||profile.modelSpec.api!==resolved.api))throw new AppError('model_unavailable','The pinned model routing identity has changed',409);
   return resolved;
  }
- private async *run(connectionId:string,model:z.infer<typeof ModelSpec>,request:ModelStreamRequest,authority:StreamAuthority,maxTokens:number,exactAlias?:string,plan?:{timeoutMs:number}):AsyncIterable<ModelStreamEvent>{
+ private async *run(connectionId:string,model:z.infer<typeof ModelSpec>,request:ModelStreamRequest,authority:StreamAuthority,maxTokens:number,exactAlias?:string,plan?:{timeoutMs:number},replyTools?:AgyReplyTools):AsyncIterable<ModelStreamEvent>{
   const parsed=parseModelRequest(request,maxTokens);
   const aliases=model.antigravityEffortAliases;
   let cliModelId=exactAlias??model.id;
@@ -115,7 +116,7 @@ export class AntigravityModelConnectionService extends ModelConnectionService {
   }
   await authority.assertCurrent();
   authority.signal.throwIfAborted();
-  const events=this.antigravity.stream({modelId:model.id,cliModelId,context:parsed.context as never,signal:authority.signal,plan});
+  const events=this.antigravity.stream({modelId:model.id,cliModelId,context:parsed.context as never,signal:authority.signal,plan,replyTools});
   try{
    for await(const event of this.watched(connectionId,spec.providerId,model.id,events,authority.signal)){await authority.assertCurrent();yield event;}
   }finally{await events.return(undefined);}
@@ -151,12 +152,12 @@ export class AntigravityModelConnectionService extends ModelConnectionService {
   if(!mine||!model)throw new AppError('provider_not_configured',planner.reason??'Neon 오케스트레이터를 쓸 수 있는 Antigravity 연결이 없습니다.',409);
   yield* this.run(mine.id,model,request,authority,model.maxTokens,neonModelId,{timeoutMs});
  }
- override async *streamApproved(connectionId:string,modelId:string,request:ModelStreamRequest,authority:StreamAuthority,outputLimit=8192):AsyncIterable<ModelStreamEvent>{
+ override async *streamApproved(connectionId:string,modelId:string,request:ModelStreamRequest,authority:StreamAuthority&{agyTools?:AgyReplyTools},outputLimit=8192):AsyncIterable<ModelStreamEvent>{
   const mine=await this.mine(connectionId);
   if(!mine){yield* super.streamApproved(connectionId,modelId,request,authority,outputLimit);return;}
   const model=findCatalogModel(catalog(mine),modelId);
   if(!model)throw new AppError('model_unavailable','The approved model is absent from this connection',422);
-  yield* this.run(mine.id,model,request,authority,outputLimit);
+  yield* this.run(mine.id,model,request,authority,outputLimit,undefined,undefined,authority.agyTools);
  }
 
  /** "모델 목록 갱신": the CLI's list again (needs the CLI installed and signed in). */
