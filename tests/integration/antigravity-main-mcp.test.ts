@@ -1,3 +1,4 @@
+import {RunFold,stateLine,statusSubtext} from '../../apps/control/src/discord-live.ts';
 import {randomUUID} from 'node:crypto';
 import {mkdir,readFile,stat,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -79,6 +80,105 @@ describe('Antigravity main runs over reply-local MCP',()=>{
   await expect(stat(row.cwd)).rejects.toMatchObject({code:'ENOENT'});
   await expect(post(settings,'initialize',initialize,1)).rejects.toThrow();
  };
+
+ it('tarsus-live: records CLI progress before exit, without replaying or duplicating tools',async()=>{
+  const {agent,session}=await start();
+  const run=await ask(agent,session.id,'tarsus-live');
+  await until(async()=> (await seen()).find(row=>row.step==='tarsus-live-held'),'fake live CLI hold');
+  try{
+   const live=(await events(run.runId,'tool.start')).find(row=>row.payload.source==='antigravity-cli');
+   expect(live?.payload).toMatchObject({name:'exec'});
+   expect(await events(run.runId,'message.delta')).toMatchObject([{payload:{text:'파일을 보겠습니다.'}}]);
+   expect(await events(run.runId,'message.interim')).toMatchObject([{payload:{text:'파일을 보겠습니다.'}}]);
+   expect(await events(run.runId,'run.usage')).toMatchObject([{payload:{turns:1,totalTokens:112,reply:{tokens:{input:40,cacheRead:60,output:12,reasoning:8}}}}]);
+   const discord=new RunFold(run.runId,'main');
+   for(const event of (await agent.detail(session.id)).events)if(event.runId===run.runId)discord.apply(event);
+   expect(statusSubtext(discord)).toContain('입력 100 · 캐시 60 · 출력 12 · 추론 8');
+   expect((await seen()).some(row=>row.step==='tarsus-live-ended')).toBe(false);
+  }finally{await writeFile(join(dir,'tarsus-live-release'),'');}
+  expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:'확정 답변'});
+  const rows=await f.db.sql`SELECT type,payload FROM native_events WHERE run_id=${run.runId} ORDER BY seq`;
+  expect(rows.filter(row=>row.type==='tool.start'||row.type==='tool.result').map(row=>[row.type,row.payload.name])).toEqual([
+   ['tool.start','exec'],['tool.result','exec'],['tool.start','list_agents'],['tool.result','list_agents'],['tool.start','read_file'],['tool.result','read_file'],
+  ]);
+  expect(rows.find(row=>row.type==='tool.result'&&row.payload.name==='exec')?.payload).toMatchObject({source:'antigravity-cli',durationMs:300,summary:expect.stringContaining('found')});
+  expect(JSON.stringify(rows)).not.toContain('tarsusFake'.repeat(5));
+  expect(JSON.stringify(rows)).not.toContain('must not show');
+  expect(rows.filter(row=>row.type==='message.final')).toMatchObject([{payload:{text:'확정 답변'}}]);
+  expect(rows.filter(row=>row.type==='run.usage').at(-1)?.payload).toMatchObject({turns:1,totalTokens:270,reply:{tokens:{input:100,cacheRead:140,output:30,reasoning:18}}});
+ },30000);
+
+ it('tarsus-live: cancels mid-stream and closes the display tool and reply-local endpoint',async()=>{
+  const {agent,session}=await start();
+  const run=await ask(agent,session.id,'tarsus-live cancel');
+  const row=await opened('tarsus-live cancel'),settings=await config(row);
+  await until(async()=> (await events(run.runId,'tool.start')).find(item=>item.payload.source==='antigravity-cli'),'CLI start event');
+  await agent.cancel(run.runId);
+  expect(await finished(agent,run.runId)).toMatchObject({state:'cancelled',finalText:null});
+  expect(await events(run.runId,'tool.result')).toMatchObject([{payload:{source:'antigravity-cli',name:'exec',isError:true}}]);
+  expect(await events(run.runId,'message.final')).toEqual([]);
+  expect((await seen()).some(item=>item.step==='tarsus-live-ended')).toBe(false);
+  await gone(row,settings);
+ },30000);
+
+ it('tarsus-live: keeps the CLI steps out of the replacement model request',async()=>{
+  const {agent,session,claude}=await start({maxRecoveries:1,child:()=>({text:'tarsus replacement'})});
+  const run=await ask(agent,session.id,'tarsus-live failover');
+  await until(async()=> (await events(run.runId,'tool.start')).find(item=>item.payload.source==='antigravity-cli'),'CLI tool before failover');
+  await writeFile(join(dir,'tarsus-live-release'),'');
+  expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:'tarsus replacement'});
+  const requests=JSON.stringify(claude.requests);
+  expect(requests).toContain('tarsus-live failover');
+  expect(requests).not.toContain('agy-cli-');
+  expect(requests).not.toContain('파일을 보겠습니다.');
+  expect(requests).not.toContain('echo ');
+  expect(await events(run.runId,'run.question')).toEqual([]);
+  expect(await events(run.runId,'tool.start')).toHaveLength(1);
+ },30000);
+
+ it('tarsus-legacy-output: retries explicit stream format rejection with JSON, retaining the MCP gate',async()=>{
+  const {agent,session}=await start();
+  const run=await ask(agent,session.id,'tarsus-legacy-output');
+  expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:'구버전 응답'});
+  const attempts=await replies('tarsus-legacy-output');
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]?.cwd).toBe(attempts[0]?.cwd);
+  expect(attempts[1]?.allow).toEqual(attempts[0]?.allow);
+  expect(await events(run.runId,'tool.start')).toMatchObject([{payload:{name:'list_agents'}}]);
+  expect(await events(run.runId,'run.usage')).toMatchObject([{payload:{turns:1,totalTokens:120,reply:{tokens:{reasoning:4}}}}]);
+ },30000);
+
+ it('tarsus-queue: writes the main limit reason into history and live status until a slot opens',async()=>{
+  await f.store.set('native-agent-limits.json',JSON.stringify({concurrentMainRuns:1}));
+  const {agent,session}=await start();
+  const busy=await ask(agent,session.id,'hold protocol tarsus-queue');
+  await opened('hold protocol tarsus-queue');
+  const next=await agent.createSession({});
+  const queued=await ask(agent,next.id,'tarsus-queue next');
+  const reason='다른 대화 1개가 실행 중이라 차례를 기다립니다 (한도 1개).';
+  const waiting={state:'queued',waitReason:reason,waitSetting:'agent.limits.concurrentMainRuns'};
+  const detail=await agent.detail(next.id,true);
+  expect(detail.runs.find(run=>run.id===queued.runId)).toMatchObject(waiting);
+  expect((await agent.historyPage(next.id,{waitReasons:true})).runs.find(run=>run.id===queued.runId)).toMatchObject(waiting);
+  const fold=new RunFold(queued.runId,'main');
+  for(const event of detail.events)if(event.runId===queued.runId)fold.apply(event);
+  expect(stateLine(fold)).toContain(reason);
+  await agent.cancel(busy.runId);
+  await finished(agent,queued.runId);
+  const updated=await agent.detail(next.id,true);
+  expect(updated.runs.find(run=>run.id===queued.runId)).not.toHaveProperty('waitReason');
+  for(const event of updated.events)if(event.runId===queued.runId)fold.apply(event);
+  expect(stateLine(fold)).not.toContain(reason);
+ },30000);
+
+ it('tarsus-late-notice: a collected child is not announced again, and narration stays out of the final answer',async()=>{
+  const {agent,session}=await start();
+  const run=await ask(agent,session.id,'tarsus-late-notice');
+  expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:'답은 43입니다.'});
+  expect((await seen()).filter(row=>row.step==='started'&&row.attached)).toHaveLength(1);
+  expect((await events(run.runId,'message.interim')).map(row=>row.payload.text)).toEqual(['하위 에이전트를 시작하겠습니다.']);
+  expect(await events(run.runId,'message.final')).toMatchObject([{payload:{text:'답은 43입니다.'}}]);
+ },60000);
 
  it('uses an actual Claude child result and records the native calls',async()=>{
   let release!:()=>void;const hold=new Promise<void>(resolve=>{release=resolve;});

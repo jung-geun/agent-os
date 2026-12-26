@@ -1,0 +1,10 @@
+.arena-settings,.arena-card,.arena-kind,.arena-facts{display:grid;min-width:0;gap:.45rem;overflow-wrap:anywhere}
+.arena-settings{gap:.8rem}
+.arena-settings :is(h3,h4,p,ol,ul){margin:0}
+.arena-card{padding:.8rem;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface)}
+.arena-kind{border-top:1px solid var(--line);padding-top:.55rem}
+.arena-actions{display:flex;flex-wrap:wrap;gap:.4rem;margin:.25rem 0}
+.arena-actions button{min-height:2.3rem;max-width:100%;white-space:normal}
+.arena-facts select{min-width:0;max-width:100%;width:100%}
+.arena-settings :is(ol,ul){padding-inline-start:1.35rem}
+.arena-settings li+li{margin-top:.45rem}

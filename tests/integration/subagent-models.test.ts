@@ -1,3 +1,4 @@
+import type {NativeQuestion} from '@agent-os/contracts/native-agent';
 import {mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {afterEach,beforeEach,describe,expect,it} from 'vitest';
@@ -10,7 +11,7 @@ import {NativeAgentService,type NativeModels} from '../../apps/control/src/nativ
 import {autoTierFor,findModel,pickTierModel,tierOf,type Choice,type RouterConnection} from '../../apps/control/src/native-model-router.ts';
 import {accountWeights,candidatesOf} from '../../apps/control/src/native-account-balancer.ts';
 import {modelTiers,rankTierModels,tierEntry} from '../../apps/control/src/model-tiers.ts';
-import {SubagentModels,availability,billingKind,billingNote,groupsBy,namesFrontier,pickChildModel,resolveModelName,subagentModelSettingRows,subagentModelsFile,tierCandidates,type Candidate,type SubagentModels as Setting} from '../../apps/control/src/native-subagent-models.ts';
+import {SubagentModels,availability,billingKind,billingNote,groupsBy,namesFrontier,pickChildModel,resolveModelName,subagentModelSettingRows,subagentModelsFile,tierCandidates,readSubagentModels,permitsBinding,type Candidate,type SubagentModels as Setting} from '../../apps/control/src/native-subagent-models.ts';
 import {defaultAutoSlots,modelTiersFile,useAutoSlots} from '../../apps/control/src/model-allowlist.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {nativeSpec,scriptedModel,systemPromptOf,toolResults,type Turn} from './native-model.ts';
@@ -248,7 +249,8 @@ describe('a ChatGPT subscription next to an OpenAI API key without credit',()=>{
   mixed[0]!.models=[...mixed[1]!.models]; // Both listings confirm the id, but billing routes are not interchangeable.
   expect(candidatesOf(mixed,explicit.binding).map(item=>item.id)).toEqual([KEY]);
   expect(candidatesOf(mixed,{connectionId:SUB,model:explicit.binding.model}).map(item=>item.id)).toEqual([SUB]);
-  expect(tierCandidates(list(),'heavy',parse({heavy:['gpt-6.3-astra']})).map(item=>[item.connectionId,item.model])).toEqual([[SUB,'gpt-6.2-astra']]);
+  expect(tierCandidates(list(),'heavy',parse({heavy:['gpt-6.3-astra']}))).toEqual([]);
+  expect(tierCandidates(list(),'heavy',parse({top:'allow',heavy:['gpt-6.3-astra']})).map(item=>[item.connectionId,item.model])).toEqual([[SUB,'gpt-6.2-astra']]);
   expect(pick(list())!.binding).toEqual({connectionId:SUB,model:'gpt-6.2-sol'});
  });
  it('leaves an API key that failed for lack of credit out of automatic choices until a request on it works, and says 결제 필요',()=>{
@@ -337,16 +339,17 @@ describe('sub-agents on other providers',()=>{
  afterEach(async()=>{for(const service of services.splice(0))await service.close();await f?.close();},60000);
  const isChild=(request:ModelStreamRequest)=>systemPromptOf(request).includes('agent started by AgentOS Agent');
 
- async function make(spawns:Record<string,unknown>[],accounts:RouterConnection[]=three(),failChildOn?:string,/** Models on which a child says it could not do the task. */gaveUpOn:(model:string)=>boolean=()=>false){
+ async function make(spawns:Record<string,unknown>[],accounts:RouterConnection[]=three(),failChildOn?:string,/** Models on which a child says it could not do the task. */gaveUpOn:(model:string)=>boolean=()=>false,options:{answer?:'한 번 허용'|'거절';full?:boolean;automated?:boolean;fullWhileWaiting?:boolean;refuseSecond?:boolean;mainTier?:boolean;direct?:boolean}={}){
   const served:{connectionId:string;model:string}[]=[],children:{connectionId:string;model:string}[]=[];
   let current={connectionId:'',model:''};
   const decide=(request:ModelStreamRequest):Turn=>{
    if(isChild(request))return current.connectionId===failChildOn?{fail:{message:'429 quota exhausted',code:'rate_limited'}}:{text:(gaveUpOn(current.model)?'FAILED: 끝내지 못했습니다. ':'')+'done on '+current.model};
    const results=toolResults(request);
+   if(!spawns.length)return {text:'done on '+current.model};
    if(!results.length)return {tools:spawns.map(args=>({name:'spawn_agent',args:{role:'task',...args}}))};
    if(!results.some(item=>item.name==='wait_agent')){
     const ids=results.filter(item=>item.name==='spawn_agent').map(item=>/agent ([0-9a-f-]{36})/.exec(item.text)?.[1]).filter(Boolean);
-    return {tools:[{name:'wait_agent',args:{runIds:ids,timeoutMs:20000}},{name:'list_agents',args:{}}]};
+    if(ids.length)return {tools:[{name:'wait_agent',args:{runIds:ids,timeoutMs:20000}},{name:'list_agents',args:{}}]};
    }
    return {text:results.filter(item=>item.name==='spawn_agent'||item.name==='list_agents').map(item=>item.text).join('\n')};
   };
@@ -361,15 +364,37 @@ describe('sub-agents on other providers',()=>{
     yield* base.api.streamApproved(connectionId,modelId,request,authority,limit);
    },
   };
-  const service=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:api,store:f.store,audit:async(type,payload)=>{await appendEvent(f.db.sql,{type,payload});}});
+  const service=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:api,store:f.store,taintConfirmMs:options.answer?5_000:45,audit:async(type,payload)=>{await appendEvent(f.db.sql,{type,payload});}});
   services.push(service);await service.start();
-  await service.updateConfig({enabled:true,connectionId:C,model:'claude-opus-5-5',restrictToWorkspace:false});
+  await service.updateConfig({enabled:true,connectionId:options.mainTier?O:C,model:options.mainTier?'gpt-6-luna':'claude-opus-5-5',restrictToWorkspace:false});
   const session=await service.createSession({});
-  const accepted=await service.submit(session.id,{message:'나눠서 해 줘',idempotencyKey:'s1'});
+  if(options.mainTier)service.projects={prompt:async()=>'',tier:()=>({tier:'heavy',project:true}),workerLimit:()=>null};
+  if(options.direct)await service.setSessionModel(session.id,{connectionId:O,model:'gpt-6.3-astra'});
+  if(options.full)await service.setSessionPermissionMode(session.id,{mode:'full',duration:'8h'});
+  const accepted=await service.submit(session.id,{message:'나눠서 해 줘',idempotencyKey:'s1'},options.automated?{kind:'automation',id:'fixture'}:undefined);
+  const cards:NativeQuestion[]=[];
+  if(options.answer){
+   for(let index=0;index<(options.refuseSecond?2:1);index++){
+    let question:NativeQuestion|undefined;
+    await expect.poll(async()=>{
+     const asked=(await service.detail(session.id)).events.filter(event=>event.type==='run.question'&&event.payload.state==='asked').map(event=>event.payload.ask as NativeQuestion);
+     question=asked.filter(card=>card.call?.tool==='frontier_model')[index];return !!question;
+    },{timeout:3500}).toBe(true);
+    cards.push(question!);
+    if(index===0)expect(children).toHaveLength(0);
+    if(options.fullWhileWaiting){
+     await service.setSessionPermissionMode(session.id,{mode:'full',duration:'8h'});
+     expect((await service.detail(session.id)).events.some(event=>event.type==='run.question'&&event.payload.state==='answered')).toBe(false);
+    }
+    const message='질문: '+question!.question+'\n답변: '+(index===0?options.answer:'거절');
+    await expect(service.submit(session.id,{message,idempotencyKey:'bad:'+index},{kind:'automation',id:'fixture'})).rejects.toMatchObject({code:'forbidden'});
+    await service.submit(session.id,{message,idempotencyKey:'answer:'+index});
+   }
+  }
   const result=await service.completion(accepted.runId,AbortSignal.timeout(30_000));
   const detail=await service.detail(session.id);
   const started=detail.events.filter(event=>event.type==='run.started'&&event.runId!==accepted.runId).map(event=>event.payload as {model:string;provider:string;effort?:string;tier?:string});
-  return {result,served,children,started};
+  return {result,served,children,started,cards,events:detail.events};
  }
 
  it('tries the exact ordered main, then its first fallback on a live quota error without trying an unlisted paid account',async()=>{
@@ -399,17 +424,66 @@ describe('sub-agents on other providers',()=>{
   expect(served.filter(item=>item.model!=='claude-opus-5-5')).toEqual([{connectionId:O,model:astra}]);
  });
 
- it('starts a child asked for on Astra at heavy, and reaches Astra only after the other provider\'s heavy model failed too',async()=>{
-  const top=await make([{task:'한 작업',tier:'frontier'},{task:'다른 작업',model:'openai:astra'}]);
-  expect(top.started.map(item=>item.model).sort()).toEqual(['claude-opus-5-5','gpt-6.2-sol']);
-  expect(top.result.finalText).toContain('Fable·Astra는 하위 모델이 실패한 뒤에만');
-  for(const service of services.splice(0))await service.close();
-  // Sol gives up at every effort, then Opus does: only then Astra.
+ it('stops the failure ladder at heavy and reports that high-cost use needs approval',async()=>{
   await f.store.set(subagentModelsFile,JSON.stringify({standard:['openai:sol']}));
   await f.store.set('model-escalation.json',JSON.stringify({maxAttempts:12}));
-  const climbed=await make([{task:'한 작업',tier:'standard'}],three(),undefined,model=>model!=='gpt-6.3-astra');
+  const climbed=await make([{task:'한 작업',tier:'standard'}],three(),undefined,()=>true);
   const models=climbed.children.map(item=>item.model).filter((model,index,all)=>model!==all[index-1]);
-  expect(models).toEqual(['gpt-6.2-sol','claude-opus-5-5','gpt-6.3-astra']);
+  expect(models).toEqual(['gpt-6.2-sol','claude-opus-5-5']);
+  expect(JSON.stringify(climbed.events)).toContain('고비용 모델은 승인하면 사용할 수 있습니다.');
+ });
+
+ it('approves one named child and its retries, but asks again for the next child',async()=>{
+  let tries=0;
+  const run=await make([{task:'첫 작업',model:'openai:astra',modelReason:'긴 검토가 필요합니다.'},{task:'둘째 작업',tier:'frontier'}],three(),undefined,()=>tries++===0,{answer:'한 번 허용',refuseSecond:true});
+  expect(run.cards[0]?.question).toMatch(/gpt-6.3-astra.*구독.*입력 \$8.*출력 \$40.*MTok[\s\S]*첫 작업[\s\S]*긴 검토/);
+  expect(run.cards[0]?.options?.map(item=>item.label)).toEqual(['한 번 허용','거절']);
+  expect(new Set(run.events.filter(event=>event.type==='run.started'&&event.role!=='main').map(event=>event.runId)).size).toBe(1);
+  expect(run.children.map(item=>item.model)).toEqual(['gpt-6.3-astra','gpt-6.3-astra']);
+  expect(run.result.finalText).toContain('heavy로 계속하세요');
+ });
+
+ it.each([{answer:'거절' as const,fullWhileWaiting:true},{},{automated:true},{full:true}])('does not start blocked frontier without approval: %j',async options=>{
+  const run=await make([{task:'고비용 작업',tier:'frontier'}],three(),undefined,()=>false,options);
+  expect(run.started).toEqual([]);
+  expect(run.result.finalText).toContain('heavy로 계속하세요');
+  const states=run.events.filter(event=>event.type==='safety.taint_confirm').map(event=>event.payload.state);
+  expect(states).toEqual('automated' in options?[]:['asked','answer' in options?'refused':'timeout']);
+ });
+
+ it('uses Sol high for the OpenAI orchestrator but keeps a conversation model choice',async()=>{
+  const first=await make([],three(),undefined,()=>false,{mainTier:true});
+  expect(first.events.find(event=>event.type==='run.started')?.payload).toMatchObject({model:'gpt-6.2-sol',effort:'high'});
+  const second=await make([],three(),undefined,()=>false,{mainTier:true,direct:true});
+  expect(second.events.find(event=>event.type==='run.started')?.payload.model).toBe('gpt-6.3-astra');
+ });
+
+ it('accepts a manager’s direct frontier setting command but not a member’s',async()=>{
+  await make([]);
+  const service=services.at(-1)!;
+  service.chatRoster=()=>({isAllowed:()=>true,isManager:id=>id==='manager'});
+  service.discordManager=id=>id==='manager';
+  const base={channel:'discord' as const,externalRef:'fake-channel'};
+  expect((await service.side({...base,userId:'member',message:'/settings frontier allow'}))?.text).toContain('관리자만');
+  expect((await readSubagentModels(f.store)).top).toBeUndefined();
+  expect((await service.side({...base,userId:'manager',message:'/settings frontier openai,fable'}))?.text).toContain('openai, fable 허용');
+  expect((await readSubagentModels(f.store)).top).toEqual(['openai','fable']);
+  await service.side({...base,userId:'manager',message:'/settings frontier off'});
+  expect((await readSubagentModels(f.store)).top).toBeUndefined();
+ });
+
+ it('stores scoped top without changing the legacy file format and preserves explicit allow',async()=>{
+  const [row]=subagentModelSettingRows(f.store);
+  await row!.write(row!.parse({top:['astra'],mode:'parent'}));
+  const legacy=JSON.parse((await f.store.get(subagentModelsFile))!);
+  expect(legacy).toMatchObject({mode:'parent'});expect(legacy.top).toBeUndefined();
+  const setting=await readSubagentModels(f.store);
+  expect(setting.top).toEqual(['astra']);
+  expect(permitsBinding(setting,three(),{connectionId:O,model:'gpt-6.3-astra'})).toBe(true);
+  expect(permitsBinding(setting,three(),{connectionId:C,model:'claude-fable-5-2'})).toBe(false);
+  await row!.write(row!.parse({...setting,top:'allow'}));
+  expect((await readSubagentModels(f.store)).top).toBe('allow');
+  expect(JSON.parse((await f.store.get(subagentModelsFile))!).top).toBe('allow');
  });
 
  it('starts light children on the two subscriptions, not on the API key, and says so',async()=>{

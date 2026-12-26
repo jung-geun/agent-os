@@ -5,7 +5,7 @@ import {afterEach,beforeEach,describe,expect,it} from 'vitest';
 import type {ModelStreamRequest} from '@agent-os/contracts';
 import {isSideCommand,parseNativeCommand,type NativeRequester} from '@agent-os/contracts/native-agent';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
-import {advisorSettingsFile,goalSettingRows,parseGoalCommand,parseLoopCommand,parseVerdict,stepsText} from '../../apps/control/src/native-goals.ts';
+import {advisorSettingsFile,auxCandidates,goalSettingRows,parseGoalCommand,parseLoopCommand,parseVerdict,stepsText} from '../../apps/control/src/native-goals.ts';
 import {classifyMigration} from '../../apps/control/src/migration-compat.ts';
 import {buildRunTree,consoleHistoryReducer,parseSessionDetail,type NoticeStep} from '../../apps/web/src/task-console-model.ts';
 import {goalView} from '../../apps/web/src/agent-chat-goal.tsx';
@@ -19,6 +19,13 @@ import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolResults,userTex
 const isEvaluator=(request:ModelStreamRequest)=>systemPromptOf(request).startsWith('You are the goal evaluator');
 const isAdvisor=(request:ModelStreamRequest)=>systemPromptOf(request).startsWith('You are the advisor');
 const lastUser=(request:ModelStreamRequest)=>userTexts(request).at(-1)??'';
+
+it('filters blocked models from goal and advisor tiers, explicit ids and default fallbacks',async()=>{
+ const connection={id:connectionId,providerId:'openai-codex',status:'configured' as const,methodId:'oauth',models:[{id:'gpt-6.2-astra'},{id:'gpt-6.2-sol'}]};
+ const want={connectionId,model:'gpt-6.2-astra'},heavy={connectionId,model:'gpt-6.2-sol'};
+ const host={connections:async()=>[connection],defaultBinding:()=>want,lightCandidates:async()=>[want]};
+ for(const choice of ['heavy','frontier','openai:astra','gpt-6.2-astra','light'])expect(await auxCandidates(host,choice),choice).toEqual([expect.objectContaining(heavy)]);
+});
 
 describe('goals, loops and the advisor of a conversation',()=>{
  let f:IntegrationFixture,workspace:string;

@@ -1,6 +1,8 @@
 .agent-chat-frame{position:absolute;inset:0;min-width:0;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));color:#1d2a38;color:light-dark(#1d2a38,#cbd3db);overflow:hidden}
 .agent-chat{position:relative;display:grid;grid-template-columns:272px minmax(0,1fr);height:100%;min-height:0;line-height:1.55;font-size:14px}
-.agent-chat[data-side="open"]:not([data-narrow]){grid-template-columns:272px minmax(0,1fr) 320px}
+/* The side panel's column: 36% of what the list leaves, 320 to 480px, or the width chosen at its separator (agent-chat-side-width.tsx),
+   up to 640px; never so wide that the conversation gets under 400px. */
+.agent-chat[data-side="open"]:not([data-narrow]){grid-template-columns:272px minmax(0,1fr) clamp(320px,var(--chat-side-choice,min(480px,(100cqw - 272px)*.36)),min(640px,100cqw - 672px))}
 .agent-chat button{font:inherit}
 /* Compact chat buttons whose own rule is a single class: their 13px (the --control-h-sm size) must win over the inherit above. */
 .agent-chat :is(.chat-to-bottom,.chat-branch-toggle){font-size:13px}
@@ -198,7 +200,7 @@
 .chat-error{margin:0;padding:6px 10px;border-radius:6px;background:#fdf1f1;background:light-dark(#fdf1f1,#2f1f1f);color:#7e2222;color:light-dark(#7e2222,#faa9a2);font-size:13px}
 
 /* side panel */
-.chat-panel-side{display:flex;flex-direction:column;min-width:0;min-height:0;border-left:1px solid #dde5ed;border-left:1px solid light-dark(#dde5ed,#34393e);background:#fff;background:light-dark(#fff,var(--surface,#1b1e23))}
+.chat-panel-side{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23))}
 .chat-panel-body{flex:1;min-height:0;overflow-y:auto;padding:12px 16px 24px}
 .chat-settings{display:grid;gap:12px}
 .chat-env{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;padding:10px 12px;border:1px solid #d5dee7;border:1px solid light-dark(#d5dee7,#363c41);border-radius:8px;background:#f6f9fc;background:light-dark(#f6f9fc,#1e2226);font-size:13px}
@@ -253,13 +255,9 @@ ol.chat-source-results>li::before{content:counter(result);padding-top:5px;color:
 @keyframes chat-pulse{50%{opacity:.3}}
 @media(prefers-reduced-motion:reduce){.chat-dot,.chat-typing i,.chat-tool[data-state="running"] .chat-tool-mark{animation:none}}
 
-/* narrower windows: the side panel column narrows, under 900px (data-narrow, measured by the chat) it covers the conversation, then the thread list becomes a drawer */
-@container app-window (max-width:1099px){
- .agent-chat[data-side="open"]:not([data-narrow]){grid-template-columns:272px minmax(0,1fr) 296px}
- .agent-chat[data-side="open"]:not([data-narrow]):has(>.chat-panel-side[data-view="browser"]){grid-template-columns:272px minmax(0,1fr) 320px}
-}
-.agent-chat[data-narrow] .chat-panel-side{position:absolute;top:0;right:0;bottom:0;z-index:6;width:min(380px,100%);box-sizing:border-box;box-shadow:-8px 0 24px #0002}
-.agent-chat[data-narrow] .chat-panel-side[data-view="browser"]{width:min(320px,100%)}
+/* narrower windows: under 1000px (data-narrow, measured by the chat) the side panel is a sheet over the conversation, then the thread list becomes a drawer */
+.agent-chat[data-narrow] .chat-panel-side{position:absolute;top:0;right:0;bottom:0;z-index:6;width:min(400px,100%);box-sizing:border-box;box-shadow:inset 1px 0 0 var(--chat-side-line),-8px 0 24px #0002}
+@container app-window (max-width:479px){.agent-chat[data-narrow] .chat-panel-side{width:100%}}
 @container app-window (max-width:759px){
  .agent-chat,.agent-chat[data-side="open"]:not([data-narrow]){grid-template-columns:minmax(0,1fr)}
  .chat-sidebar{position:absolute;top:0;bottom:0;left:0;z-index:7;width:min(300px,86%);transform:translateX(-102%);transition:transform .15s;box-shadow:8px 0 24px #0002}
@@ -721,8 +719,6 @@ label.chat-ask-option:has(input:checked){border-color:#1266dc;background:#eaf1fb
 .web-desktop[data-shell="mobile"] .agent-chat .chat-row{--row-lead:34px;--row-menu:32px}
 .web-desktop[data-shell="mobile"] .agent-chat .chat-fold{width:32px;height:32px}
 .web-desktop[data-shell="mobile"] .agent-chat .chat-sidebar ul.chat-subsessions{margin-left:17px}
-@container app-window (max-width:480px){.agent-chat[data-narrow] .chat-panel-side[data-view="changes"]{width:100%}}
-@media(max-width:480px){.agent-chat[data-narrow] .chat-panel-side[data-view="changes"]{width:100%}}
 
 /* The one small chip that stands for the finished sub-agents of a run (their cards live in the 태스크 side panel). */
 .chat-children-chip{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;min-height:26px;margin:4px 0 2px;padding:0 10px;border:1px solid #cfd8e3;border:1px solid light-dark(#cfd8e3,#363c42);border-radius:999px;background:#f7fafd;background:light-dark(#f7fafd,var(--surface-2,#22262c));color:#46596c;color:light-dark(#46596c,#b2bbc5);font-size:12px;cursor:pointer}

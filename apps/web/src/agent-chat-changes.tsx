@@ -5,6 +5,7 @@ import {NativeWorktreeInfo} from '@agent-os/contracts/native-agent';
 import {api} from './api.ts';
 import {diffLines,gitPath,splitPatch} from './agent-chat-changes-model.ts';
 import {RepoWorktree,RepoDiff,RepoCommit,type RepoDiffFile} from './agent-chat-repos-model.ts';
+import {FoldText} from './agent-chat-fold-text.tsx';
 import {ChangeFiles} from './agent-chat-change-files.tsx';
 import './agent-chat-changes.css';
 
@@ -12,7 +13,7 @@ import './agent-chat-changes.css';
 export function DiffBlock({text,truncated=false}:{text:string;truncated?:boolean}){
  const {lines,hidden}=diffLines(text);
  return <>
-  {lines.length>0&&<pre className="chat-changes-pre" tabIndex={0}>{lines.map((line,index)=><span key={index} className="chat-diff-line" data-kind={line.kind}>{line.text+'\n'}</span>)}</pre>}
+  {lines.length>0&&<FoldText as="pre" className="chat-changes-pre" label="변경 내용" height={420} wide>{lines.map((line,index)=><span key={index} className="chat-diff-line" data-kind={line.kind}>{line.text+'\n'}</span>)}</FoldText>}
   {(hidden>0||truncated)&&<p className="chat-muted chat-changes-note">{hidden>0?'… '+hidden+'줄 더 있음 (화면 상한). ':''}{truncated?'diff가 커서 잘렸습니다.':''}</p>}
  </>;
 }

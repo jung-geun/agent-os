@@ -92,8 +92,8 @@ describe('what the tier slots resolve to (model-tier-view)',()=>{
 
  it('shows the ladder the settings run as: effort first, then the next tier; fixed as before',()=>{
   const data=view();
-  expect(provider(data,'anthropic').ladder).toEqual({attempts:6,steps:['light haiku·low','effort high','effort xhigh','standard sonnet·medium','effort high','effort xhigh','heavy opus·medium','effort high','effort xhigh','frontier fable·medium','effort high','effort xhigh']});
-  expect(provider(data,'openai').ladder.steps.filter(step=>!step.startsWith('effort'))).toEqual(['light luna·low','standard sol·medium','frontier astra·medium']);
+  expect(provider(data,'anthropic').ladder).toEqual({attempts:6,steps:['light haiku·low','effort high','effort xhigh','standard sonnet·medium','effort high','effort xhigh','heavy opus·medium','effort high','effort xhigh']});
+  expect(provider(data,'openai').ladder.steps.filter(step=>!step.startsWith('effort'))).toEqual(['light luna·low','standard sol·medium']);
   expect(provider(data,'google').ladder.steps).toEqual([]);
   expect(data.escalation).toEqual({mode:'progressive',attempts:6,learn:true,startTier:'light'});
   const fixed=view({escalation:ModelEscalation.parse({mode:'fixed'})});
@@ -101,6 +101,7 @@ describe('what the tier slots resolve to (model-tier-view)',()=>{
   expect(fixed.escalation).toMatchObject({mode:'fixed',startTier:'standard'});
   expect(view({escalation:ModelEscalation.parse({maxAttempts:4,learn:false})}).escalation).toMatchObject({attempts:4,learn:false});
   // The difficulty × importance table is the classifier's own.
+  expect(data.startTable.expert!.critical).toEqual({tier:'heavy',stage:2});
   expect(data.startTable.hard!.critical).toEqual({tier:'heavy',stage:0});
   // Start low, climb one step at a time (owner, 2026-12-21): an ordinary development task starts on standard, nothing starts on frontier.
   expect(data.startTable.moderate!.normal).toEqual({tier:'standard',stage:0});

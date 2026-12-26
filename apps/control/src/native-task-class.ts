@@ -52,14 +52,17 @@ export interface RuleClass extends TaskClass {
 export const startTable:Record<Difficulty,Record<Importance,{tier:NativeTier;stage:number}>>={
  // Owner, 2026-12-21: "대부분의 태스크는 사소하고 낮은 등급으로 처리할 수 있고, 개발도 보통(moderate)의 normal로 충분해. 거기서 힘들면
  // hard의 normal이나 moderate의 high로 올라가게." So everything starts on light or standard: hard work first asks standard for more
- // effort, heavy only when it is hard and important, and frontier is never a start rung (the ladder reaches it only after failures).
+ // effort, heavy only when it is hard and important, and frontier is never an automatic start rung.
  trivial:{low:{tier:'light',stage:0},normal:{tier:'light',stage:0},high:{tier:'light',stage:0},critical:{tier:'light',stage:1}},
  simple:{low:{tier:'light',stage:0},normal:{tier:'light',stage:0},high:{tier:'light',stage:1},critical:{tier:'standard',stage:0}},
  moderate:{low:{tier:'standard',stage:0},normal:{tier:'standard',stage:0},high:{tier:'standard',stage:1},critical:{tier:'standard',stage:2}},
  hard:{low:{tier:'standard',stage:0},normal:{tier:'standard',stage:1},high:{tier:'standard',stage:2},critical:{tier:'heavy',stage:0}},
- expert:{low:{tier:'standard',stage:1},normal:{tier:'standard',stage:2},high:{tier:'heavy',stage:0},critical:{tier:'heavy',stage:1}},
+ expert:{low:{tier:'standard',stage:1},normal:{tier:'standard',stage:2},high:{tier:'heavy',stage:2},critical:{tier:'heavy',stage:2}},
 };
-export const startRung=(cls:Pick<TaskClass,'difficulty'|'importance'>):Rung=>({...startTable[cls.difficulty][cls.importance]});
+export const startRung=(cls:Pick<TaskClass,'difficulty'|'importance'>):Rung=>{
+ const rung=startTable[cls.difficulty][cls.importance];
+ return rung.tier==='frontier'?{tier:'heavy',stage:2}:{...rung};
+};
 
 // ---- the rules ----
 const has=(pattern:RegExp,text:string)=>pattern.test(text);

@@ -20,7 +20,7 @@ import type {ModelConnectionService} from './model-connections.ts';
 import {guardedFetch} from './native-web-guard.ts';
 import {isSecretRef,resolveSecret} from './secret-ref.ts';
 import {autoSlots} from './model-allowlist.ts';
-import {SubagentModels,readSubagentModels,subagentModelsFile} from './native-subagent-models.ts';
+import {SubagentModels,readSubagentModels,writeSubagentModels} from './native-subagent-models.ts';
 import {readOllamaSettings,writeOllamaSettings} from './ollama-light.ts';
 
 /*
@@ -401,8 +401,7 @@ export class OllamaConnectionService {
    if(list.length===auto.length&&list.every((item,index)=>item===auto[index]))list=[];
   }
   const next=SubagentModels.parse({...setting,[tier]:list.length?list:undefined});
-  const isDefault=next.mode==='spread'&&next.api==='fallback'&&!next.light&&!next.standard&&!next.heavy&&!next.frontier&&!next.exclude.length;
-  await store.set(subagentModelsFile,JSON.stringify(isDefault?{}:next));
+  await writeSubagentModels(store,next);
   return {tier,model,on,list:next[tier]??[],assigned:await this.assignments(stored.providerId)};
  }
  /** Names (or clears) the local model AgentOS's small background requests try first (ollama-light.ts). Off until the owner sets it. */

@@ -48,7 +48,7 @@ export type ActivityStep=
  /** A line AgentOS adds: a command moved to a background job because a message arrived (handoffNotice). */
  |{kind:'note';text:string}
  |{kind:'think';text:string;hidden:boolean;open:boolean}
- |{kind:'tool';id:string;name:string;input:unknown;group:number;startedAt:number;state:'running'|'done'|'failed';durationMs?:number;outcome?:string};
+ |{kind:'tool';id:string;name:string;input:unknown;source?:'antigravity-cli';group:number;startedAt:number;state:'running'|'done'|'failed';durationMs?:number;outcome?:string};
 /** Steps a fold keeps (older ones are only counted), and how much of a reasoning it keeps: its end, which is what is shown. */
 const keptSteps=40,keptThinking=1200;
 const eventTime=(event:NativeEvent)=>{const at=Date.parse(event.at);return Number.isFinite(at)?at:Date.now();};
@@ -57,6 +57,7 @@ const eventTime=(event:NativeEvent)=>{const at=Date.parse(event.at);return Numbe
 export class RunFold {
  state:NativeRunState='queued';
  position=0;
+ waitReason:string|null=null;
  todos:NativeTodo[]=[];
  /** Text streamed since the last complete message, and the last complete message. */
  pending='';
@@ -118,12 +119,12 @@ export class RunFold {
    case 'tool.start':{
     const name=typeof payload.name==='string'?payload.name:'tool';
     // The todo list is shown whole above the log, not as a step.
-    if(name==='todo_write')break;
+    if(name==='todo_write'&&payload.source!=='antigravity-cli')break;
     this.#closeThinking();
     this.toolCalls++;
     // A call that starts while the previous one of its turn still runs ran beside it.
     const parallel=last?.kind==='tool'&&this.steps.some(step=>step.kind==='tool'&&step.group===last.group&&step.state==='running');
-    this.#push({kind:'tool',id:typeof payload.toolCallId==='string'?payload.toolCallId:'seq-'+event.seq,name,input:payload.input,group:parallel?last.group:++this.#groups,startedAt:eventTime(event),state:'running'});
+    this.#push({kind:'tool',id:typeof payload.toolCallId==='string'?payload.toolCallId:'seq-'+event.seq,name,input:payload.input,...payload.source==='antigravity-cli'?{source:'antigravity-cli'}:{},group:parallel?last.group:++this.#groups,startedAt:eventTime(event),state:'running'});
     break;
    }
    case 'tool.result':{
@@ -132,7 +133,7 @@ export class RunFold {
     if(!step)break;
     step.state=payload.isError===true?'failed':'done';
     step.durationMs=typeof payload.durationMs==='number'?payload.durationMs:Math.max(0,eventTime(event)-step.startedAt);
-    step.outcome=toolOutcome(step.name,payload.summary,payload.isError===true,payload.exitCode);
+    step.outcome=step.source==='antigravity-cli'&&typeof payload.summary==='string'?oneLine(payload.summary):toolOutcome(step.name,payload.summary,payload.isError===true,payload.exitCode);
     break;
    }
    case 'run.job':
@@ -153,8 +154,8 @@ export class RunFold {
   applyRunStatus(this.status,event);
   this.lastActivityAt=Date.now();
   switch(event.type){
-   case 'run.queued':this.position=typeof payload.position==='number'?payload.position:0;break;
-   case 'run.started':this.state='running';this.startedAt??=eventTime(event);if(payload.permissionMode==='full')this.fullAccess=true;break;
+   case 'run.queued':this.position=typeof payload.position==='number'?payload.position:0;this.waitReason=typeof payload.waitReason==='string'?clip(oneLine(payload.waitReason),200):null;break;
+   case 'run.started':this.state='running';this.waitReason=null;this.startedAt??=eventTime(event);if(payload.permissionMode==='full')this.fullAccess=true;break;
    case 'run.mode':this.fullAccess=payload.permissionMode==='full';break;
    case 'message.delta':this.pending+=text;break;
    case 'message.final':this.lastText=text;this.pending='';break;
@@ -162,9 +163,9 @@ export class RunFold {
    case 'message.interim':this.pending='';break;
    case 'tool.start':{
     const name=typeof payload.name==='string'?payload.name:'tool';
-    if(name==='todo_write'){const list=NativeTodoList.safeParse(payload.input);if(list.success)this.todos=list.data.todos;}
+    if(name==='todo_write'&&payload.source!=='antigravity-cli'){const list=NativeTodoList.safeParse(payload.input);if(list.success)this.todos=list.data.todos;}
     const key=typeof payload.toolCallId==='string'?payload.toolCallId:'seq-'+event.seq;
-    this.tools.set(key,toolLine(name,payload.input));
+    this.tools.set(key,payload.source==='antigravity-cli'?name+' (Antigravity CLI)'+(typeof payload.input==='string'&&payload.input?' · '+clip(oneLine(payload.input),90):''):toolLine(name,payload.input));
     this.toolKinds.set(key,name);
     break;
    }
@@ -335,7 +336,7 @@ export function tail(value:string,max:number){
 }
 
 export function stateLine(fold:RunFold){
- if(fold.state==='queued')return stateIcons.queued+' '+(fold.position>0?'대기 중 ('+fold.position+'번째)':'시작하는 중');
+ if(fold.state==='queued')return stateIcons.queued+' '+(fold.waitReason?'대기 중 · '+plain(fold.waitReason):fold.position>0?'대기 중 ('+fold.position+'번째)':'시작하는 중');
  if(fold.state==='running')return (fold.tool?clip(plain(fold.tool),110):fold.pending?activityIcons.writing+' 답변 작성 중':activityIcons.thinking+' 생각하는 중')+'…';
  return stateIcons[fold.state]+' '+stateNames[fold.state];
 }
@@ -389,9 +390,9 @@ const quietResults=new Set(['read_file','list_dir','vault_read','memory_search']
 export function toolActivity(step:ActivityStep&{kind:'tool'},now:number,options:LiveOptions={}):string{
  const brief=toolBrief(step.name,step.input,{taskTitle:task=>taskTitle(task),...options.childTitle?{childTitle:options.childTitle}:{},max:100});
  const arg=brief.arg?(codeArgs.has(step.name)?code(brief.arg):plain(brief.arg)):'';
- const label=brief.icon+' '+(step.name==='exec'&&arg?arg:brief.name+(arg?' · '+arg:''));
+ const label=step.source==='antigravity-cli'?'🔧 '+plain(step.name)+' (Antigravity CLI)'+(typeof step.input==='string'&&step.input?' · '+plain(clip(oneLine(step.input),100)):''):brief.icon+' '+(step.name==='exec'&&arg?arg:brief.name+(arg?' · '+arg:''));
  if(step.state==='running')return label+' · '+shortDuration(Math.max(0,now-step.startedAt))+'…';
- const outcome=step.outcome&&(step.state==='failed'||!quietResults.has(step.name))?' · '+plain(clip(step.outcome,80)):'';
+ const outcome=step.outcome&&(step.state==='failed'||step.source==='antigravity-cli'||!quietResults.has(step.name))?' · '+plain(clip(step.outcome,80)):'';
  return (step.state==='failed'?'❌ ':'✅ ')+label+(step.durationMs!=null?' · '+shortDuration(step.durationMs):'')+outcome;
 }
 /** A reasoning as one small italic line: its last sentences (the newest one longer), or that it was kept hidden. */

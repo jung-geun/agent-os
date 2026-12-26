@@ -184,3 +184,15 @@ export interface WorkspacePickerSource {
  * workspace, chat origin): the adapter must then keep the file in its own store and never write to a client path.
  */
 export interface UploadScope {projectId:string;sessionId:string;workspaceId:string|null;originId:string|null;checkoutPath:string|null}
+
+/** Owner-only presentation data returned with the web chat's unarchived session list. */
+export const ProjectSidebar=z.object({
+ projects:z.array(z.object({id:z.uuid(),name:z.string(),orchestratorSessionId:z.uuid()})),
+ groups:z.record(z.uuid(),z.uuid()),
+ suggestions:z.record(z.uuid(),z.uuid()).optional(),
+});
+export type ProjectSidebar=z.infer<typeof ProjectSidebar>;
+export const ProjectSidebarMove=z.object({projectId:z.uuid().nullable()}).strict();
+
+export const ProjectSidebarResolve=z.object({name:z.string().trim().min(1).max(80),cwd:z.union([WorkspacePath,z.string().max(workspaceProjectLimits.rootMax).regex(/^~(?:\/[^\0-\x1f]*)?$/)])}).strict();
+export const ProjectSidebarStart=z.object({key:z.uuid()}).strict();

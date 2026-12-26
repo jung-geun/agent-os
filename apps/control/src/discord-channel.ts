@@ -2583,6 +2583,7 @@ export class DiscordChannelService {
    /** Its model (from its start) and worktree (`run.worktree`), and the worktree state already shown in its post. */
    model?:string|undefined;worktree?:WorktreeNote|undefined;worktreeShown?:string|undefined};
   const main=new RunFold(runId,'main'),children=new Map<string,Child>(),spawns:{toolCallId:string;role:string;task:string}[]=[];
+  let mainSessionId:string|undefined;
   /** Titles that arrived before their child's first step. */
   const early=new Map<string,string>();
   main.notice=notice;
@@ -2596,7 +2597,7 @@ export class DiscordChannelService {
   let ended:(()=>void)|null=null;
   // wait_agent names the children it waits for by their titles; `drawn` is when a view was last redrawn (see the ticker below).
   const childTitle=(id:string)=>children.get(id)?.title,drawn=new Map<RunFold,number>();
-  const refresh=()=>{if(deferred.visible&&!main.terminal){drawn.set(main,Date.now());statusSource.warm(channelId);mainMessage.set(renderLive(main,links(),{childTitle,context:statusSource.context()}));}};
+  const refresh=()=>{if(deferred.visible&&!main.terminal){if(main.state==='queued'&&mainSessionId&&this.agent.mainWaiting)main.waitReason=this.agent.mainWaiting(mainSessionId).waitReason??null;drawn.set(main,Date.now());statusSource.warm(channelId);mainMessage.set(renderLive(main,links(),{childTitle,context:statusSource.context()}));}};
   const refreshChild=(child:Child)=>{if(!child.fold.terminal){drawn.set(child.fold,Date.now());child.message?.set(renderLive(child.fold,[],{childTitle,context:statusSource.context()}));}};
   const titleWait=this.options.titleWaitMs??45_000,threadTitleWait=this.options.threadTitleWaitMs??4_000;
   const renameWindow=this.options.renameWindowMs??600_000,renameLimit=2;
@@ -2873,6 +2874,7 @@ export class DiscordChannelService {
    if(event.runId===runId){
     // The conversation's own title (also from before this view started: the replay): shown on the post or thread.
     if(event.type==='session.titled'&&typeof event.payload.title==='string')this.#titlePost(channelId,event.payload.title);
+    mainSessionId=event.sessionId;
     main.apply(event);
     if(!deferred.visible&&(((event.type==='message.delta'||event.type==='message.final')&&typeof event.payload.text==='string'&&event.payload.text.trim())||(event.type==='run.question'&&event.payload.state==='asked')))void reveal();
     syncReaction();

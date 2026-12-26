@@ -5,8 +5,8 @@ import {autoSlots,autoTierOf,defaultAutoSlots,modelFamily,providerOfModel,untier
 import {latestGeneration,rankTierModels,tierEntry,tiersCheckedAt,type TierProvider} from './model-tiers.ts';
 import {needsPayment,pickTierModel,raisedEffort,refusedModels,serving,tierEffort,tierOrder,type RouterConnection} from './native-model-router.ts';
 import {attemptsOf,ladderEffort,raiseEffort,rungEffort,rungLabel,startEfforts,startTier,type ModelEscalation,type StartEfforts} from './native-model-escalation.ts';
-import {billingKind,type Billing,type SubagentModels} from './native-subagent-models.ts';
-import {difficulties,importances,startTable} from './native-task-class.ts';
+import {billingKind,permitsModel,type Billing,type SubagentModels} from './native-subagent-models.ts';
+import {difficulties,importances,startRung} from './native-task-class.ts';
 import type {AccountOptions} from './native-account-balancer.ts';
 import type {BackgroundModelMode} from './background-model.ts';
 
@@ -176,7 +176,7 @@ export function modelTierView(input:ModelTierViewInput):ModelTierView{
   });
   // The ladder of a failing child (native-agent `climb`): the tier's start effort, high, the model's highest, then the next tier that has another model.
   const steps:string[]=[];
-  const now=(tier:NativeTier)=>cells[tier].resolved.subscription??cells[tier].resolved.api;
+  const now=(tier:NativeTier)=>best(subscription.filter(model=>permitsModel(input.subagents,model,provider)),tier)??best(api.filter(model=>permitsModel(input.subagents,model,provider)),tier);
   if(input.escalation.mode==='progressive'){
    let previous:string|null=null;
    for(const tier of tierOrder){
@@ -235,7 +235,7 @@ export function modelTierView(input:ModelTierViewInput):ModelTierView{
   slots,defaults:defaultAutoSlots,suggested:suggestedSlots,excluded,
   startEffort:{...startEfforts()},defaultStartEffort:{...ladderEffort},
   escalation:{mode:input.escalation.mode,attempts:attemptsOf(input.escalation),learn:input.escalation.learn,startTier:startTier(input.escalation)},
-  difficulties,importances,startTable,
+  difficulties,importances,startTable:Object.fromEntries(difficulties.map(difficulty=>[difficulty,Object.fromEntries(importances.map(importance=>[importance,startRung({difficulty,importance})]))])),
   roles:{main,small,background:{mode:input.background,model:input.background==='light'?small??main?.model??null:main?.model??null},subagentLists,frontierStartAllowed:input.subagents.top==='allow'},
  };
 }
