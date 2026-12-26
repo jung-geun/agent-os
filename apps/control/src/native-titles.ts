@@ -1,3 +1,4 @@
+import {permitsModel,readSubagentModels} from './native-subagent-models.ts';
 /**
  * Conversation and sub-session titles of the native agent. NativeAgentService (native-agent.ts) keeps
  * thin methods of the same names. A small model names a conversation from its first message (titleFirst) and follows where it went
@@ -225,7 +226,8 @@ export class NativeTitles {
  }
  private async sideModelText(wanted:TitleBinding,system:string,content:string,owner?:{id:string;sessionId:string},side?:SideRequest):Promise<string>{
   const binding={...wanted,connectionId:await this.host.firstAccount?.(wanted)??wanted.connectionId};
-  const specs=(await this.host.options.models.models(binding.connectionId)).items,own=specs.find(item=>item.id===binding.model);
+  const policy=await readSubagentModels(this.host.options.store);
+  const specs=(await this.host.options.models.models(binding.connectionId)).items.filter(item=>permitsModel(policy,item,item.provider)),own=specs.find(item=>item.id===binding.model);
   // (An Ollama connection's other models are never picked by name: the conversation's own model writes the title.)
   const small=specs.filter(item=>item.input.includes('text')&&!isOllamaProvider(item.provider)&&autoEligible(item)&&/haiku|luna|(?:^|[-_.\s])(?:mini|nano|flash|lite|small|instant)(?=$|[-_.\s])/i.test(item.id)).sort((a,b)=>a.cost.input+a.cost.output-b.cost.input-b.cost.output)[0];
   for(const spec of [...new Set([small,own])]){

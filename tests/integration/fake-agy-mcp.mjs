@@ -18,6 +18,9 @@ const settings=await readFile(configPath,'utf8').then(JSON.parse,error=>{if(erro
 const kind=prompt.includes('You write the title')?'title':prompt.includes('agent started by AgentOS Agent')?'child':flags.includes('json')?'planning':'main';
 const index=flags.indexOf('--settings'),allow=index<0?null:JSON.parse(flags[index+1]).permissions.allow;
 await write({step:'started',kind,attached:!!settings,prompt,allow});
+if(last.startsWith('tarsus-legacy-output')&&flags.includes('stream-json')){
+ console.error('invalid value "stream-json" for --output-format');process.exit(2);
+}
 if(index>=0&&last.startsWith('legacy CLI without settings')){
  console.error('Error: unknown flag: --settings');process.exit(1);
 }
@@ -54,7 +57,51 @@ const call=async (name,args)=>{
  return read(await send('tools/call',{name,arguments:args,_meta:{progressToken:seq}}));
 };
 const text=result=>result.content.map(part=>part.text).join('\n');
-if(last.startsWith('[AgentOS]')&&last.includes('분리 실행한 하위')){
+if(last.startsWith('tarsus-legacy-output')){
+ assert(flags.includes('json'));
+ const result=await call('list_agents',{});assert.equal(result.isError,false);
+ console.log(JSON.stringify({status:'SUCCESS',response:'구버전 응답',num_turns:1,usage:{input_tokens:110,output_tokens:10,thinking_tokens:4,total_tokens:120}},null,2));
+}else if(last.startsWith('tarsus-live')){
+ const emit=(event,payload)=>console.log(JSON.stringify({event,[event]:payload}));
+ const step=(step_index,state,step_type,extra={})=>emit('step_update',{conversation_id:'tarsus-live',step_index,state,step_type,...extra});
+ const usage=(input_tokens,cache_read_tokens,output_tokens,thinking_tokens)=>({input_tokens,cache_read_tokens,output_tokens,thinking_tokens,total_tokens:input_tokens+output_tokens});
+ const tool=(id,state,name,parameters,extra={})=>step(id,state,'tool',{tool_name:name,tool_info:{name,parameters,...extra},...state==='DONE'?{duration_seconds:0.3}:{}});
+ const example='sk_live_'+ 'tarsusFake'.repeat(5);
+ emit('init',{model:'gemini-3.5-flash-lite'});
+ step(1,'ACTIVE','agent_response',{text_delta:'파일을 보겠습니다.'});
+ await delay(400);
+ step(1,'DONE','agent_response',{usage:usage(100,60,12,8)});
+ console.log('{broken line');
+ step(99,'ACTIVE','future_kind',{text_delta:'must not show'});
+ tool(2,'ACTIVE','exec',{Command:'echo '+example});
+ await write({step:'tarsus-live-held'});
+ while(!(await stat(join(dir,'tarsus-live-release')).then(()=>true,()=>false)))await delay(25);
+ tool(2,'DONE','exec',{Command:'echo '+example},{output:'found '+example});
+ if(last.startsWith('tarsus-live failover')){emit('result',{status:'ERROR',error:'RESOURCE_EXHAUSTED: quota exceeded'});process.exitCode=1;}
+ else {
+ tool(3,'ACTIVE','mcp__agentos__list_agents',{});await call('list_agents',{});tool(3,'DONE','mcp__agentos__list_agents',{},{output:'excluded'});
+ tool(4,'DONE','read_file',{Path:'/tmp/tarsus-example'},{output:'1 lines, 5 bytes'});
+ step(5,'ACTIVE','agent_response',{text_delta:'임시 결론'});
+ step(5,'DONE','agent_response',{usage:usage(140,80,18,10)});
+ await delay(400);
+ emit('result',{status:'SUCCESS',response:'확정 답변',num_turns:1,usage:usage(240,140,30,18)});
+ process.stdout.write('{partial');
+ await write({step:'tarsus-live-ended'});
+ }
+}else if(last.startsWith('tarsus-late-notice')){
+ const step=(step_index,state,step_type,extra={})=>console.log(JSON.stringify({event:'step_update',step_update:{step_index,state,step_type,...extra}}));
+ step(1,'DONE','agent_response',{text_delta:'하위 에이전트를 시작하겠습니다.'});
+ const spawned=text(await call('spawn_agent',{role:'task',task:'cross-provider child task',model:'claude-sonnet-4-5-20250929'}));
+ step(2,'DONE','tool',{tool_name:'mcp__agentos__spawn_agent',tool_info:{name:'mcp__agentos__spawn_agent'}});
+ const runId=/agent ([0-9a-f-]{36})/.exec(spawned)?.[1];assert(runId,spawned);
+ // The child ends while nobody waits for it, so its notice is queued; then its result is collected.
+ for(let i=0;i<80&&!/succeeded/.test(text(await call('list_agents',{})));i++)await delay(100);
+ await delay(300);
+ assert.match(text(await call('wait_agent',{runId})),/child answer: 43/);
+ step(3,'DONE','tool',{tool_name:'mcp__agentos__wait_agent',tool_info:{name:'mcp__agentos__wait_agent'}});
+ step(4,'DONE','agent_response',{text_delta:'답은 43입니다.'});
+ output('하위 에이전트를 시작하겠습니다.\n답은 43입니다.');
+}else if(last.startsWith('[AgentOS]')&&last.includes('분리 실행한 하위')){
  output('handled child wake');
 }else if(last.startsWith('inspect earlier MCP history')){
  output('history inspected');

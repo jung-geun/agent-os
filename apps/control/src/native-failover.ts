@@ -1,3 +1,4 @@
+import {frontierFiltered,permitsBinding,type SubagentModels} from './native-subagent-models.ts';
 import {astraAccessReason,isGatedModel,isOpenAIChatGPT,sameAstraRoute} from '@agent-os/contracts/openai-model-access';
 import {isOllamaProvider} from '@agent-os/contracts/ollama';
 import {antigravityGemini} from '@agent-os/contracts/antigravity-gemini';
@@ -75,6 +76,7 @@ export interface FailoverHost {
  /** The chain setting (NativeConfig.fallbacks): undefined = automatic. */
  fallbacks():NativeFallbacks|undefined;
  /** An explicit fallback does not override a child policy that forbids API routing. */
+ frontierPolicy?():Promise<Pick<SubagentModels,'top'>>;
  childAllowsApi?():Promise<boolean>;
  refreshQuota?(list:readonly RouterConnection[],binding:Binding):Promise<boolean>;
  binding(sessionId:string):Promise<Binding|null>;
@@ -194,10 +196,12 @@ function offering(list:readonly RouterConnection[],of:RouterConnection,model:str
  * for a main run (`tier` undefined) as they are, for a sub-agent each named model stands for its provider, whose model of the
  * sub-agent's tier is used. [] means no fallback.
  */
-export function fallbackChain(list:readonly RouterConnection[],start:Binding,{setting,tier}:{setting?:NativeFallbacks|undefined;tier?:NativeTier|undefined}={}):Binding[]{
+export function fallbackChain(list:readonly RouterConnection[],start:Binding,{setting,tier,policy={}}:{setting?:NativeFallbacks|undefined;tier?:NativeTier|undefined;policy?:Pick<SubagentModels,'top'>}={}):Binding[]{
+ const catalog=list;
+ list=frontierFiltered(policy,list);
  const own=list.find(item=>item.id===start.connectionId);
  const out:Binding[]=[],seen=new Set([modelKey(list,start)]);
- const push=(binding:Binding|null|undefined)=>{if(!binding)return;const key=modelKey(list,binding);if(seen.has(key))return;seen.add(key);out.push(binding);};
+ const push=(binding:Binding|null|undefined)=>{if(!binding||!permitsBinding(policy,catalog,binding))return;const key=modelKey(list,binding);if(seen.has(key))return;seen.add(key);out.push(binding);};
  if(setting){
   for(const entry of setting){
    const named=list.find(item=>item.id===entry.connectionId);
@@ -371,8 +375,8 @@ export class NativeFailover {
   */
  rebase(run:object){const state=this.runs.get(run);if(!state)return;state.origin=undefined;state.tried.clear();state.retries=0;}
  /** The chain of a run from where it started: the main agent's setting, mapped to its tier for a sub-agent. */
- chain(list:readonly RouterConnection[],run:FailoverRun,start:Binding):Binding[]{
-  return fallbackChain(list,start,{setting:this.host.fallbacks(),tier:run.role==='main'?undefined:run.tier});
+ async chain(list:readonly RouterConnection[],run:FailoverRun,start:Binding):Promise<Binding[]>{
+  return fallbackChain(list,start,{setting:this.host.fallbacks(),tier:run.role==='main'?undefined:run.tier,policy:await this.host.frontierPolicy?.()??{}});
  }
  private names(list:readonly RouterConnection[],binding:Binding){
   const connection=list.find(item=>item.id===binding.connectionId);
@@ -401,7 +405,7 @@ export class NativeFailover {
   for(const entry of this.host.fallbacks()??[]){
    const target=list.find(item=>item.id===entry.connectionId);
    if(!origin||!target||!payPerUse(target)||providerKey(origin)!==providerKey(target)||!sameAstraRoute(origin,target,from.model)||modelKey(list,entry)!==modelKey(list,from))continue;
-   if(this.paidAllowed(list,from,entry)&&await this.host.accounts.servable(list,entry))return entry;
+   if(permitsBinding(await this.host.frontierPolicy?.()??{},list,entry)&&this.paidAllowed(list,from,entry)&&await this.host.accounts.servable(list,entry))return entry;
   }
   return null;
  }
@@ -421,18 +425,20 @@ export class NativeFailover {
  }
  /** The next model of the run's chain that was not tried yet and is not skipped by the breaker, or null. `servable` also skips models no account can serve now. */
  private async next(list:readonly RouterConnection[],run:FailoverRun,state:RunState,current:Binding,servable?:(binding:Binding)=>Promise<boolean>,exhaustion=false):Promise<Binding|null>{
-  const currentKey=modelKey(list,current),chain=this.chain(list,run,state.origin??current);
+  const currentKey=modelKey(list,current),chain=await this.chain(list,run,state.origin??current);
   const allowsApi=run.role==='main'||!this.host.childAllowsApi||!list.some(account=>payPerUse(account)&&chain.some(item=>item.connectionId===account.id))||await this.host.childAllowsApi();
   // Healthy models first; one whose every account is set aside (provider-health.ts) only when nothing healthy is left.
-  for(const healthyOnly of [true,false])for(const item of chain){
+  // Out of quota without an owner's list: a model of the same tier first, else the nearest tier the chain found. A provider may have
+  // none of the tier (OpenAI has no heavy model while Astra is off), and stopping there would leave its sign-in unused.
+  const sameTier=(item:Binding)=>{
+   const from=run.tier??tierOf({id:(state.origin??current).model}),to=tierOf({id:item.model});
+   return !from||!to||legacyTier(from)===legacyTier(to);
+  };
+  const order=exhaustion&&!this.host.fallbacks()?[...chain.filter(sameTier),...chain.filter(item=>!sameTier(item))]:chain;
+  for(const healthyOnly of [true,false])for(const item of order){
    const key=modelKey(list,item);
    const account=list.find(connection=>connection.id===item.connectionId);
    if(!account||reauthenticationRequired(account)&&unservable(list,item)||!allowsApi&&payPerUse(account)||!this.paidAllowed(list,state.origin??current,item))continue;
-   if(exhaustion&&!this.host.fallbacks()){
-    const origin=state.origin??current;
-    const fromTier=run.tier??tierOf({id:origin.model}),toTier=tierOf({id:item.model});
-    if(fromTier&&toTier&&legacyTier(fromTier)!==legacyTier(toTier))continue;
-   }
    if(key===currentKey||state.tried.has(key)||this.breaker.isOpen(key))continue;
    if(healthyOnly&&unservable(list,item))continue;
    if(servable&&!await servable(item))continue;
@@ -448,16 +454,17 @@ export class NativeFailover {
   */
  private async standInFor(list:readonly RouterConnection[],run:FailoverRun,state:RunState,binding:Binding):Promise<Binding|null>{
   if(binding.pinned||astraAccessReason(list.find(item=>item.id===binding.connectionId),binding.model))return null;
+  const policy=await this.host.frontierPolicy?.()??{};
   const fallback=this.host.defaultBinding();
   const fallbackAccount=list.find(item=>item.id===fallback?.connectionId);
-  if(fallback&&fallbackAccount&&(fallback.connectionId!==binding.connectionId||fallback.model!==binding.model)&&implicitFallbackAllowed(list,state.origin??binding,fallbackAccount)&&!unservable(list,fallback))return fallback;
+  if(fallback&&fallbackAccount&&permitsBinding(policy,list,fallback)&&(fallback.connectionId!==binding.connectionId||fallback.model!==binding.model)&&implicitFallbackAllowed(list,state.origin??binding,fallbackAccount)&&!unservable(list,fallback))return fallback;
   const setting=this.host.fallbacks();
   const chained=await this.next(list,run,state,binding);
   if(chained&&!unservable(list,chained))return chained;
   if(setting!==undefined||list.some(item=>item.id===binding.connectionId&&item.status==='configured'))return null;
   // The automatic chain starts from the binding's provider; with no such connection, every healthy provider is a candidate.
   const level=run.tier??tierOf({id:binding.model})??'heavy';
-  const candidates=list.filter(item=>usable(item)&&implicitFallbackAllowed(list,state.origin??binding,item));
+  const candidates=frontierFiltered(policy,list.filter(item=>usable(item)&&implicitFallbackAllowed(list,state.origin??binding,item)));
   for(const group of groupProviders(candidates)){
    for(const near of [legacyTier(level)!,...legacyOrder.filter(tier=>tier!==legacyTier(level))]){
     const picked=pickLegacyTierModel(candidates,group.connections[0]!,near);
@@ -475,7 +482,7 @@ export class NativeFailover {
   const route={...from,billingRoute:payPerUse(own)?'api' as const:'subscription' as const};
   const candidates=list.filter(item=>item.id===from.connectionId||!triedHere.has(item.id)&&payPerUse(item)===payPerUse(own));
   const other=await this.host.accounts?.other(candidates,route,from.connectionId);
-  if(other)return {connectionId:other.id,model:from.model};
+  if(other&&permitsBinding(await this.host.frontierPolicy?.()??{},list,{connectionId:other.id,model:from.model}))return {connectionId:other.id,model:from.model};
   const state:RunState={origin:from,retries:0,recoveries:0,compacted:false,accountSwitches:0,tried:new Set(attempted.map(item=>modelKey(list,item)))};
   return this.next(list,{role:'main'} as FailoverRun,state,from);
  }
@@ -653,6 +660,6 @@ export class NativeFailover {
   const setting=this.host.fallbacks(),start=this.host.defaultBinding(),list=await this.host.connections();
   const groups=groupProviders(list.filter(usable)),providerName=(binding:Binding)=>{const connection=list.find(item=>item.id===binding.connectionId);return groups.find(group=>connection&&group.key===providerKey(connection))?.name??'';};
   const describe=(binding:Binding):NativeChainModel=>({connectionId:binding.connectionId,model:binding.model,name:this.names(list,binding),provider:providerName(binding),open:this.breaker.isOpen(modelKey(list,binding))});
-  return {mode:setting===undefined?'auto':setting.length?'custom':'off',model:start?describe(start):null,chain:start?fallbackChain(list,start,{setting}).map(describe):[]};
+  return {mode:setting===undefined?'auto':setting.length?'custom':'off',model:start?describe(start):null,chain:start?fallbackChain(list,start,{setting,policy:await this.host.frontierPolicy?.()??{}}).map(describe):[]};
  }
 }

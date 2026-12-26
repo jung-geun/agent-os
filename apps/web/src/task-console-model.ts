@@ -10,12 +10,12 @@ import {isQuietCompletion,isQuietWake,wakeOf,type NativeWake} from '@agent-os/co
 const count=z.number().int().nonnegative();
 const replyField=z.unknown().optional();
 const text=z.object({text:z.string(),reply:replyField});
-const tool=z.object({toolCallId:z.string(),name:z.string()});
+const tool=z.object({source:z.literal('antigravity-cli').optional().catch(undefined),toolCallId:z.string(),name:z.string()});
 /** Fields a newer server may add to a payload: kept as they come and read leniently (see `textOf`), so a malformed one never drops the event. */
 const extra=z.unknown().optional();
 /** The envelope is the shared contract; each type's payload is checked on top of it so a malformed step is dropped, not rendered. */
 export const ConsoleEvent=NativeEvent.and(z.discriminatedUnion('type',[
- z.object({type:z.literal('run.queued'),payload:z.object({position:count,waitReason:z.string().optional()})}),
+ z.object({type:z.literal('run.queued'),payload:z.object({position:count,waitReason:z.string().optional(),waitSetting:z.literal('agent.limits.concurrentMainRuns').optional().catch(undefined)})}),
  z.object({type:z.literal('run.started'),payload:z.object({model:z.string().nullable(),engine:extra,effort:extra,tier:extra,connectionLabel:extra,auto:extra})}),
  z.object({type:z.literal('message.delta'),payload:text}),
  // Reasoning the model showed: `final` closes it, `redacted` says the provider kept it hidden.
@@ -25,7 +25,7 @@ export const ConsoleEvent=NativeEvent.and(z.discriminatedUnion('type',[
  z.object({type:z.literal('message.interim'),payload:z.object({text:z.string(),web:extra,reply:replyField})}),
  z.object({type:z.literal('tool.start'),payload:tool.extend({input:z.unknown()})}),
  z.object({type:z.literal('tool.result'),payload:tool.extend({isError:z.boolean(),durationMs:count.nullable(),summary:z.string(),sources:z.unknown().optional(),exitCode:extra,hook:extra,reply:replyField,reportedReply:extra,externalName:extra,externalFailed:extra})}),
- z.object({type:z.literal('run.usage'),payload:z.object({contextTokens:count,contextWindow:count,totalTokens:count,turns:count,reply:replyField,changeReason:extra})}),
+ z.object({type:z.literal('run.usage'),payload:z.object({contextTokens:count,contextWindow:count,totalTokens:count,turns:count,reply:replyField,changeReason:extra,provisional:z.boolean().optional()})}),
  z.object({type:z.literal('run.aux_reply'),payload:z.object({reply:extra,purpose:extra})}),
  z.object({type:z.literal('run.steered'),payload:z.object({text:z.string(),attachments:z.array(NativeAttachment).optional().catch(undefined),sender:z.string().max(100).optional().catch(undefined),wake:extra})}),
  z.object({type:z.literal('session.titled'),payload:z.object({title:z.string()})}),
@@ -118,8 +118,8 @@ function foldRun(current:NativeRun|undefined,event:ConsoleEvent):NativeRun{
  // A terminal state is final: a late or replayed event never reopens a finished run.
  if(nativeTerminalStates.includes(run.state))return run;
  switch(event.type){
-  case 'run.queued':return event.payload.waitReason&&run.state==='queued'?{...run,waitReason:event.payload.waitReason}:run;
-  case 'run.started':return {...run,state:'running',model:event.payload.model??run.model,startedAt:event.at};
+  case 'run.queued':return event.payload.waitReason&&run.state==='queued'?{...run,waitReason:event.payload.waitReason,waitSetting:event.payload.waitSetting}:run;
+  case 'run.started':return {...run,state:'running',waitReason:undefined,waitSetting:undefined,model:event.payload.model??run.model,startedAt:event.at};
   case 'message.final':return {...run,finalText:event.payload.text};
   case 'run.usage':return {...run,totalTokens:event.payload.totalTokens,turns:event.payload.turns};
   // A waiting message edited (here, in another window or the CLI) shows its new text.
@@ -228,7 +228,7 @@ export function consoleHistoryReducer(history:ConsoleHistory|null,action:History
  return {...history,lastSeq:event.seq,runs:run===current?history.runs:new Map(history.runs).set(event.runId,run),events,truncated:history.truncated||overflow};
 }
 
-export interface ToolStep {kind:'tool';id:string;name:string;state:'running'|'done'|'failed';input?:unknown;summary?:string;durationMs?:number|null;sources?:NativeToolSources;/** When the call started, and a command's exit code. */startedAt?:string;exitCode?:number;/** What lifecycle hooks said about the call (docs/hooks.md), one line. */hook?:string}
+export interface ToolStep {kind:'tool';id:string;name:string;source?:'antigravity-cli'|undefined;state:'running'|'done'|'failed';input?:unknown;summary?:string;durationMs?:number|null;sources?:NativeToolSources;/** When the call started, and a command's exit code. */startedAt?:string;exitCode?:number;/** What lifecycle hooks said about the call (docs/hooks.md), one line. */hook?:string}
 export interface TextStep {kind:'text';id:string;text:string}
 /** Reasoning the model showed while it worked: `live` while more of it streams, `hidden` when the provider kept it hidden. */
 export interface ThinkingStep {kind:'thinking';id:string;text:string;live:boolean;hidden:boolean}
@@ -338,6 +338,9 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
    case 'run.usage':{
     const {data:reply}=ModelReply.safeParse(event.payload.reply);
     if(!reply||reply.stopReason==='error'||reply.stopReason==='aborted')break;
+    const prior=fold.stretch?.turns.at(-1);
+    // Each live usage sample replaces the previous snapshot of this reply (including the terminal sample).
+    if(reply.turn!=null&&prior?.turn===reply.turn){fold.stretch!.turns[fold.stretch!.turns.length-1]=reply;break;}
     const last=fold.stretch?.turns[0];
     if(last&&last.model===reply.model&&last.provider===reply.provider&&last.connectionId===reply.connectionId&&last.connectionLabel===reply.connectionLabel&&last.effort===reply.effort)fold.stretch!.turns.push(reply);
     else{
@@ -382,17 +385,17 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
    }
    case 'run.steered':{const wake=wakeOf(event.payload.wake,event.payload.sender,event.payload.text);fold.timeline.push({...wake?{wake}:{},kind:'owner',id:'owner-'+event.seq,text:event.payload.text,at:event.at,...event.payload.attachments?.length?{attachments:event.payload.attachments}:{},...event.payload.sender?{sender:event.payload.sender}:{}});break;}
    case 'tool.start':{
-    const {toolCallId:id,name,input}=event.payload;
+    const {toolCallId:id,name,input,source:toolSource}=event.payload;
     closeThinking(fold.timeline);
-    const source=externalToolSource(name);
-    if(!fold.tools.has(id)){fold.tools.set(id,fold.timeline.length);fold.timeline.push(source?{kind:'external',id,source,state:'running',sourceName:source==='a2a'?textOf((input as {peer?:unknown}|null)?.peer,32):undefined}:{kind:'tool',id,name,input,state:'running',startedAt:event.at});}
+    const source=toolSource?undefined:externalToolSource(name);
+    if(!fold.tools.has(id)){fold.tools.set(id,fold.timeline.length);fold.timeline.push(source?{kind:'external',id,source,state:'running',sourceName:source==='a2a'?textOf((input as {peer?:unknown}|null)?.peer,32):undefined}:{kind:'tool',id,name,input,source:toolSource,state:'running',startedAt:event.at});}
     break;
    }
    case 'tool.result':{
     // Malformed web sources are dropped on their own; the step they came with is still shown.
     const {toolCallId:id,name,isError,summary,durationMs}=event.payload,sources=NativeToolSources.safeParse(event.payload.sources),at=fold.tools.get(id),raw=event.payload.exitCode,hook=typeof event.payload.hook==='string'?event.payload.hook.slice(0,400):'',exitCode=typeof raw==='number'&&Number.isInteger(raw)?raw:undefined;
-    const meta=externalToolReply(event.payload);
-    const step:ToolStep|ExternalStep=meta?{kind:'external',id,source:meta.source,body:summary,durationMs,state:isError||event.payload.externalFailed===true?'failed':'done',reply:meta.reply,reported:meta.reportedReply,sourceName:meta.sourceName}:{kind:'tool',id,name,summary,durationMs,state:isError?'failed':'done',...hook?{hook}:{},...sources.success?{sources:sources.data}:{},...exitCode!==undefined?{exitCode}:{}};
+    const meta=event.payload.source?undefined:externalToolReply(event.payload);
+    const step:ToolStep|ExternalStep=meta?{kind:'external',id,source:meta.source,body:summary,durationMs,state:isError||event.payload.externalFailed===true?'failed':'done',reply:meta.reply,reported:meta.reportedReply,sourceName:meta.sourceName}:{kind:'tool',id,name,summary,durationMs,source:event.payload.source,state:isError?'failed':'done',...hook?{hook}:{},...sources.success?{sources:sources.data}:{},...exitCode!==undefined?{exitCode}:{}};
     if(at===undefined){fold.tools.set(id,fold.timeline.length);fold.timeline.push(step);}
     else {const previous=fold.timeline[at]!;fold.timeline[at]=previous.kind==='tool'&&step.kind==='tool'?{...previous,...step}:step;}
     break;

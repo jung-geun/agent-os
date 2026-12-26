@@ -87,6 +87,12 @@ mod tests {
         assert!(text.ends_with("last-line\n"));
     }
     #[test]
+    fn labels_are_not_masked_again() {
+        let label = |n: u8| format!("\u{27e6}secret:secret:{n}\u{27e7}");
+        let masks = [("password".into(), label(1)), ("secret".into(), label(2))];
+        assert_eq!(redact::replace_values(format!("{} secret password", label(1)).into(), &masks), format!("{} {} {}", label(1), label(2), label(1)));
+    }
+    #[test]
     fn redact_long_names_without_rescanning() {
         let text = "abc-def_ghi.".repeat(20_000);
         assert_eq!(redact::clean(text.as_bytes(), &[]), text);

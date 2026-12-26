@@ -133,6 +133,8 @@ export const ladderLine=(steps:readonly string[])=>steps.join(' → ');
 
 /** A child's ladder while it runs (native-agent ActiveRun.escalation). */
 export interface EscalationState {
+ /** One exact binding, approved interactively for this child only. Never inherited or restored. */
+ frontierApproval?:{connectionId:string;model:string};
  mode:ModelEscalation['mode'];
  /** Attempts it gets, the first included. */
  max:number;

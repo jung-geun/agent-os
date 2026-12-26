@@ -9,6 +9,7 @@ import type {NativeEvent,NativeOrigin,NativeQuestion,NativeRequester,NativeRunSt
 /** `ask` is the same question with its choices, so a channel that can show buttons does (absent from older records). */
 export interface NativeCompletion {state:NativeRunState;finalText:string|null;errorMessage:string|null;question:string|null;ask?:NativeQuestion|null}
 export interface NativeChannelGateway {
+ mainWaiting?(sessionId:string):{waitReason?:string};
  readonly delivery?:ChannelDelivery|undefined;
  /** Finds or creates the session bound to (channel, externalRef) and queues the message. Same idempotencyKey returns the same run. */
  /** `steered`: the message went into the run already working in that conversation, which a channel is already following. */

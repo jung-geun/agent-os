@@ -176,6 +176,16 @@ export class ModelConnectionService {
   * connection a recent request found broken carries `health` (quarantined until …). None of them hides the healthy connections or
   * blocks the agent.
   */
+ /** Arena shadow catalogue: local rows and bundled manifests only. Do not call connections(), which inspects provider usage. */
+ async arenaConnections():Promise<import('./model-arena-rules.ts').ArenaConnection[]>{
+  return Promise.all((await this.runtime.connections()).map(async connection=>{
+   const modelList=await this.runtime.modelsChecked(connection.id).then(value=>safeModels(value.models).models,()=>[]);
+   const refusals=this.health.unavailable(connection.id)??[];
+   const models=modelList.filter(model=>!refusals.some(item=>item.id===model.id&&Date.parse(item.until)>Date.now()));
+   const status=this.unavailable.has(connection.id)||(await this.reauthenticationHealth(connection.id,connection.label).catch(()=>undefined))?'disconnected':connection.status;
+   return {providerId:connection.providerId,status,models};
+  }));
+ }
  /** Stored public connection data only; does not inspect accounts or contact providers. */
  async automationConnectionSnapshot(){return this.runtime.connections();}
  async connections(){

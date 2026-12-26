@@ -147,7 +147,7 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.post('/api/native-agent/questions/dismiss',async(request,reply)=>{await owner(request,true);return queueReply(reply,await agent.questionQueue.dismiss(request.body));});
  // The 닫기 of question cards in one conversation (the given ones, or every open one): closed without an answer, the agent told so.
  app.post('/api/native-agent/sessions/:id/questions/close',async(request,reply)=>{await owner(request,true);return queueReply(reply,await agent.questionQueue.closeIn(Id.parse(request.params).id,request.body));});
- app.get('/api/native-agent/sessions',async request=>{await owner(request);const query=SessionListQuery.parse(request.query??{});return agent.listSessions(query.archived,{background:query.background==='1'});});
+ app.get('/api/native-agent/sessions',async request=>{await owner(request);const query=SessionListQuery.parse(request.query??{});return agent.listSessions(query.archived,{background:query.background==='1',projects:query.projects==='1'});});
  // Work the conversation started that still runs after its last run (native-background.ts); the open conversation polls it while there is any.
  app.get('/api/native-agent/sessions/:id/background',async request=>{await owner(request);return agent.sessionBackground(Id.parse(request.params).id);});
  // Its task graphs (native-task-graph.ts): the 태스크 panel shows every task with its state, dependencies and sub-agent.

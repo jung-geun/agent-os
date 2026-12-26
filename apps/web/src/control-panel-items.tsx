@@ -34,6 +34,7 @@ import {LifecycleHooksSettings} from './hooks-settings.tsx';
 import {AgentDefinitionsSettings} from './agent-definitions-settings.tsx';
 import {AgentGlobalSettings} from './agent-global-settings.tsx';
 import {ModelTierSettings} from './model-tier-settings.tsx';
+import {ModelArenaSettings} from './model-arena-settings.tsx';
 import {NativeStatus} from '@agent-os/contracts/native-agent';
 
 /**
@@ -85,6 +86,7 @@ const useAgent:LiveStatus=()=>status<NativeStatus>(useQuery({queryKey:['native-a
 export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'model-connections',title:'AI 프로바이더',icon:'provider',group:'에이전트',section:'모델',summary:'AI 프로바이더 앱에서 구독 로그인·API 키 연결, 계정과 남은 한도 확인',path:'/model-connections'},
  {id:'model-tiers',title:'모델 등급',icon:'gauge',group:'에이전트',section:'모델',summary:'등급(light·standard·heavy·frontier) × 프로바이더 표로 자동 선택 모델 고르기 · 시작 effort · 점진 상향 사다리 · 난이도·중요도별 시작 등급 · 지금 선택되는 모델과 제외된 모델',path:'/agent-settings/model-tiers',component:ModelTierSettings},
+ {id:'model-arena',title:'작업별 모델 표',icon:'gauge',group:'에이전트',section:'모델',summary:'Arena 자료로 만든 작업별 후보 · 승인 · 실행 비교. 지금은 기록만 합니다.',path:'/agent-settings/model-arena',component:ModelArenaSettings},
  {id:'cli-accounts',title:'CLI 계정',icon:'terminal',group:'에이전트',section:'모델',summary:'Claude Code·Codex CLI를 계정별 프로필로 분리 · 별칭 등록 · 내 터미널 로그인 안내 · 계정을 골라 작업 시작·중지',path:'/agent-settings/cli-accounts',component:CliAccounts,useStatus:useCliAccounts},
  {id:'agent',title:'에이전트',icon:'agents',group:'에이전트',section:'에이전트',summary:'탭: 기본 · 모델·추론 · 장애 대비 · 권한·안전 · 컨텍스트·압축 · 도구 · 고급 — 켜기·기본 모델·추론 강도·모델 전환 순서·작업 폴더 제한 · 빠른 모드·자동 압축 · 권한 모드·대기열 기본값·하위 에이전트 모델 · 음성 · 실행 환경 상태',path:'/agent-settings/agent',component:AgentGlobalSettings,useStatus:useAgent},
  {id:'subagents',title:'서브 에이전트 정의',icon:'wrench',group:'에이전트',section:'에이전트',summary:'서브 에이전트 정의(Claude Code agents 형식) · 지시문·도구 제한·모델 · 프로젝트 정의 승인 (실행 중인 서브 에이전트는 서브 에이전트 앱)',path:'/agent-settings/subagents',component:AgentDefinitionsSettings},

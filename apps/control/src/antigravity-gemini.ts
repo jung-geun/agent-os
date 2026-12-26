@@ -8,6 +8,7 @@ import {cliAgentDefinitions} from '@agent-os/contracts/cli-agents';
 import {AntigravityConnection,antigravityGemini as spec,type AntigravityProbe,type AntigravityUsage} from '@agent-os/contracts/antigravity-gemini';
 import {formatProviderFailure,providerErrorCodes,type ProviderErrorType} from '@agent-os/providers/provider-errors';
 import {agyMcpServer,attachAgyMcp,type AgyReplyTools} from './antigravity-mcp.ts';
+import {agyCount,agyLine,agySteps,agyUsage,record,str,type AgyProgress,type AgyUsage} from './antigravity-stream.ts';
 import {cliEnvironment,findCliBinary,runBounded,type BoundedResult,type CliEnvironmentOptions} from './cli-agents.ts';
 
 /*
@@ -26,12 +27,10 @@ import {cliEnvironment,findCliBinary,runBounded,type BoundedResult,type CliEnvir
  */
 
 const definition=cliAgentDefinitions.antigravity;
-const record=(value:unknown):Record<string,unknown>=>value!==null&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:{};
-const str=(value:unknown)=>typeof value==='string'?value:'';
 const clip=(text:string,max:number)=>text.length>max?text.slice(0,Math.max(0,max-1))+'…':text;
 /** One line fit to show: no links (a sign-in URL carries a state value), no control characters. */
 const excerpt=(text:string,max=200)=>clip(text.replace(/https?:\/\/\S+/g,'[링크]').replace(/[\u0000-\u001f\u007f]+/g,' ').replace(/\s+/g,' ').trim(),max);
-const jsonLines=(stdout:string)=>stdout.split('\n').flatMap(line=>{const trimmed=line.trim();if(!trimmed.startsWith('{'))return [];try{return [record(JSON.parse(trimmed))];}catch{return [];}});
+const jsonLines=(stdout:string)=>stdout.split('\n').map(agyLine).filter(event=>Object.keys(event).length>0);
 
 export interface AntigravityOptions extends CliEnvironmentOptions {
  /** A fixed binary instead of the search (tests). Never taken from a request. */
@@ -123,6 +122,7 @@ export function classifyAgyFailure(text:string,exitCode:number|null):AgyFailure{
 
 const headlessMcpDenial=/required the.{0,16}\bmcp\b.{0,16}permission.{0,80}headless mode cannot prompt/i;
 const rejectedSettings=(text:string)=>/--?settings\b/i.test(text)&&/unknown|unrecogni[sz]ed|unsupported|not defined|unexpected|no such/i.test(text);
+const rejectedStreamJson=(text:string)=>text.split('\n').some(line=>/stream-json/i.test(line)&&/invalid|unknown|unrecogni[sz]ed|unsupported|not supported|must be one of/i.test(line)&&/format|value|choice|argument/i.test(line));
 function deniedAgyTool(action:unknown,names:readonly string[]):boolean{
  const text=typeof action==='string'?action:JSON.stringify(action)??'';
  return headlessMcpDenial.test(text)||text.includes(agyMcpServer)&&(/\bmcp\b|mcp__/i.test(text)||names.some(name=>text.includes(name)));
@@ -132,24 +132,24 @@ const toolPermissionFailure=(legacy:boolean):AgyFailure=>({type:'invalid_request
  message:'Antigravity CLI가 이 응답의 AgentOS MCP 도구 권한을 거부했습니다. '+(legacy?'이 버전은 --settings를 지원하지 않습니다. agy를 업데이트한 뒤 다시 시도하세요.':'CLI 버전과 MCP 권한 설정을 확인한 뒤 다시 시도하세요.')});
 
 /** The envelope (`--output-format json`) or the events (`stream-json`) the CLI printed: the answer, its status and whether anything was recognized. */
-export function readAgyOutput(stdout:string):{seen:boolean;status:string;response:string;error:string;deltas:string;totalTokens:number;inputTokens:number;outputTokens:number;deniedActions:unknown[]}{
- let seen=false,status='',response='',error='',deltas='',totalTokens=0,inputTokens=0,outputTokens=0;
+export function readAgyOutput(stdout:string){
+ let seen=false,status='',response:string|undefined,error='',deltas='',usage:AgyUsage|undefined,numTurns:number|undefined;
  const deniedActions:unknown[]=[];
- const tokens=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0?Math.round(value):0;
  for(const event of jsonLines(stdout)){
   const result=event.event==='result'?record(event.result):!('event' in event)&&typeof event.status==='string'?event:undefined;
   if(result){
-   seen=true;status=str(result.status)||status;response=str(result.response)||response;error=str(result.error)||str(record(result.error).message)||str(result.message)||error;
+   seen=true;status=str(result.status)||status;if(typeof result.response==='string')response=result.response;
+   error=str(result.error)||str(record(result.error).message)||str(result.message)||error;
    const denied=result.denied_actions??event.denied_actions;
    if(Array.isArray(denied))for(const action of denied)deniedActions.push(action);
-   const usage=record(result.usage),total=usage.total_tokens??usage.totalTokens;if(typeof total==='number'&&Number.isFinite(total)&&total>=0)totalTokens=Math.round(total);
-   inputTokens=tokens(usage.input_tokens??usage.inputTokens)||inputTokens;outputTokens=tokens(usage.output_tokens??usage.outputTokens)||outputTokens;
+   if(Object.keys(record(result.usage)).length)usage=agyUsage(result.usage);
+   numTurns=agyCount(result.num_turns)??numTurns;
   }else if(event.event==='step_update'){
    const step=record(event.step_update);
    if(step.step_type==='agent_response'&&typeof step.text_delta==='string'){seen=true;deltas+=step.text_delta;}
-  }else if(event.event==='error'||typeof event.error==='string'){seen=true;error=str(event.error)||str(event.message)||error;status=status||'ERROR';}
+  }else if(event.event==='error'||typeof event.error==='string'){seen=true;error=str(event.error)||str(record(event.error).message)||str(event.message)||error;status=status||'ERROR';}
  }
- return {seen,status,response,error,deltas,totalTokens,inputTokens,outputTokens,deniedActions};
+ return {seen,status,response,error,deltas,usage,numTurns,totalTokens:usage?.totalTokens??0,deniedActions};
 }
 /** The one envelope of `--output-format json`, printed on one line or over several. */
 function oneLine(stdout:string):string{try{return JSON.stringify(JSON.parse(stdout));}catch{return stdout;}}
@@ -360,39 +360,61 @@ export class AntigravityGemini {
    const planFlags=input.plan?await this.flagsForPlan(binary,cwd,signal):[];
    if(input.signal?.aborted){yield failed(cancelled);return;}
    const replyTools=input.plan?undefined:input.replyTools;
-   let deadline=Infinity;
+   let deadline=Infinity,mcpCalled=false;
    const margin=Math.min(120_000,Math.floor(timeoutMs/5));
-   try{if(replyTools)endpoint=await attachAgyMcp(cwd,replyTools,signal,timeoutMs,()=>deadline-performance.now()-margin);}
+   try{if(replyTools)endpoint=await attachAgyMcp(cwd,{...replyTools,call:(...args)=>{mcpCalled=true;return replyTools.call(...args);}},signal,timeoutMs,()=>deadline-performance.now()-margin);}
    catch{yield failed(signal.aborted?cancelled:{type:'unknown',reason:'local MCP setup failed',message:'Antigravity CLI에 AgentOS 도구를 연결하지 못했습니다.'});return;}
    const cliModelId=input.cliModelId??input.modelId,offered=replyTools?.tools.map(tool=>tool.name)??[];
    // The CLI's headless gate is scoped to these tools for this reply; AgentOS still checks every call.
    const mcpFlags=endpoint?['--settings',JSON.stringify({permissions:{allow:offered.map(name=>`mcp(${agyMcpServer}/${name})`)}})]:[];
-   const args=['-p',buildAgyPrompt(input.context,spec,offered),'--output-format',input.plan?'json':'stream-json',...planFlags,...mcpFlags,...cliModelId===spec.defaultModelId?[]:['--model',cliModelId]];
-   const queue:string[]=[];let wake:(()=>void)|undefined,finished=false;
+   const args=(format:string)=>['-p',buildAgyPrompt(input.context,spec,offered),'--output-format',format,...planFlags,...mcpFlags,...cliModelId===spec.defaultModelId?[]:['--model',cliModelId]];
+   let queue:(AgyProgress|string)[]=[],wake:(()=>void)|undefined,finished=false;
    const onStop=endpoint?()=>{void endpoint?.close();}:undefined;
+   const steps=agySteps('agy-cli-'+randomUUID()+'-',offered,event=>{
+    // Adjacent deltas can share one update; never move one past a tool or an interim boundary.
+    const last=queue.at(-1);
+    if(typeof event==='string'&&typeof last==='string'&&last.length+event.length<=4096)queue[queue.length-1]=last+event;
+    else queue.push(event);
+    wake?.();
+   });
    deadline=performance.now()+timeoutMs;
-   running=this.exec(binary,args,cwd,timeoutMs,{signal,onStop,maxBytes:this.options.maxOutputBytes??spec.maxOutputBytes,onStdoutLine:line=>{const {deltas}=readAgyOutput(line);if(deltas){queue.push(deltas);wake?.();}}});
-   void running.catch(()=>undefined).finally(()=>{void endpoint?.close();finished=true;wake?.();});
+   const exec=(format:string)=>this.exec(binary,args(format),cwd,Math.max(1,Math.ceil(deadline-performance.now())),{signal,onStop,maxBytes:this.options.maxOutputBytes??spec.maxOutputBytes,onStdoutLine:format==='stream-json'?steps.read:undefined});
+   running=exec(input.plan?'json':'stream-json');
+   void running.then(()=>{finished=true;wake?.();},()=>{finished=true;wake?.();});
    let text='',opened=false;
    const partial=()=>message(opened?[{type:'text',text}]:[]);
    yield {type:'start',partial:partial()};
-   for(;;){
-    while(queue.length){
-     const delta=queue.shift()!;
+   while(!signal.aborted){
+    const batch=queue;queue=[];
+    for(const event of batch){
+     if(signal.aborted)break;
+     if(typeof event!=='string'){
+      if(event.type==='agy.interim')text='';
+      yield event;continue;
+     }
      if(!opened){opened=true;yield {type:'text_start',contentIndex:0,partial:partial()};}
-     text+=delta;yield {type:'text_delta',contentIndex:0,delta,partial:partial()};
+     for(let offset=0;offset<event.length;offset+=4096){const delta=event.slice(offset,offset+4096);text+=delta;yield {type:'text_delta',contentIndex:0,delta,partial:partial()};}
     }
-    if(finished)break;
+    if(queue.length)continue;
+    if(finished||signal.aborted)break;
     await new Promise<void>(resolve=>{wake=resolve;});wake=undefined;
    }
+   let result:BoundedResult,output:ReturnType<typeof readAgyOutput>;
+   try{
+    result=await running;
+    output=readAgyOutput(oneLine(result.stdout));
+    // Explicit option rejection is the only safe retry. Keep the reply-local MCP gate and the original deadline.
+    const diagnostic=[output.error,result.stderr,result.stdout.slice(0,4096)].join('\n');
+    if(!input.plan&&!steps.activity&&!mcpCalled&&!signal.aborted&&!result.timedOut&&!result.truncated&&result.exitCode!==0&&deadline>performance.now()&&rejectedStreamJson(diagnostic)){
+     running=exec('json');result=await running;output=readAgyOutput(oneLine(result.stdout));
+    }
+   }catch{yield failed({type:'unknown',reason:'CLI could not be started',message:'Antigravity CLI를 실행하지 못했습니다.'});return;}
    await endpoint?.close();
    if(endpoint)await clean();
-   let result:BoundedResult;
-   try{result=await running;}catch{yield failed({type:'unknown',reason:'CLI could not be started',message:'Antigravity CLI를 실행하지 못했습니다.'});return;}
+   if(!signal.aborted)yield* steps.unfinished();
    if(result.cancelled||input.signal?.aborted){yield failed(cancelled);return;}
    if(result.timedOut){const seconds=Math.round(timeoutMs/1000);yield failed({type:'timeout',reason:'request timed out after '+seconds+'s',message:'Antigravity CLI가 '+seconds+'초 안에 답하지 않아 멈췄습니다. 다시 시도하거나 더 짧게 물어보세요.'});return;}
    if(result.truncated){yield failed({type:'unknown',reason:'CLI output over the size limit',message:'Antigravity CLI의 출력이 크기 제한을 넘어 멈췄습니다.'});return;}
-   const output=readAgyOutput(input.plan?oneLine(result.stdout):result.stdout);
    if(endpoint){
     const diagnostics=output.error+'\n'+result.stderr,legacy=rejectedSettings(diagnostics);
     // Older CLIs reject the flag. Do not silently rerun without the MCP permissions.
@@ -400,12 +422,20 @@ export class AntigravityGemini {
    }
    if(result.exitCode!==0||output.error||(output.status&&output.status!=='SUCCESS')){yield failed(classifyAgyFailure([output.error,output.status==='SUCCESS'?'':output.status,result.stderr].join(' '),result.exitCode));return;}
    if(!output.seen){yield failed({type:'unknown',reason:'CLI output not recognized',message:'Antigravity CLI의 출력을 알아볼 수 없습니다(버전이 바뀌었을 수 있습니다)'+(excerpt(result.stdout,120)?': '+excerpt(result.stdout,120):'.')});return;}
-   const answer=text||output.response||output.deltas;
+   // The CLI's response repeats what it said between its tools; that was shown as interim messages, so the answer is what came after the last one.
+   const bare=(value:string)=>value.replace(/\s+/g,''),repeats=!!output.response&&!!steps.segment.trim()&&bare(output.response)===bare(steps.said);
+   const answer=repeats?steps.segment.trim():output.response??(steps.segment||output.deltas);
    if(!answer.trim()){yield failed({type:'unknown',reason:'CLI returned an empty response',message:'Antigravity CLI가 빈 답을 돌려주었습니다.'});return;}
-   if(!opened){opened=true;yield {type:'text_start',contentIndex:0,partial:partial()};text=answer;yield {type:'text_delta',contentIndex:0,delta:answer,partial:partial()};}
+   if(!opened){opened=true;yield {type:'text_start',contentIndex:0,partial:partial()};}
+   if(!text){for(let offset=0;offset<answer.length;offset+=4096){const delta=answer.slice(offset,offset+4096);text+=delta;yield {type:'text_delta',contentIndex:0,delta,partial:partial()};}}
+   // The terminal response, not the drafts or interim narration, is the durable answer and next model's context.
+   text=answer;
    yield {type:'text_end',contentIndex:0,content:text,partial:partial()};
    this.signedInUntil=this.now()+60_000;
-   yield {type:'done',reason:'stop',message:{...partial(),usage:{...zeroUsage(output.totalTokens),input:output.inputTokens,output:output.outputTokens}}};
+   const usage=output.usage??steps.measured??zeroUsage();
+   yield {type:'agy.usage',usage,turns:Math.max(1,output.numTurns??steps.turns),final:true} satisfies AgyProgress;
+   yield {type:'done',reason:'stop',message:{...partial(),usage}};
+
   }finally{
    // A consumer that stopped early ends the process; the scratch directory goes once it has.
    stop.abort();

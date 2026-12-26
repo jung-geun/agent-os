@@ -95,6 +95,17 @@ async function gitOk(args:string[],cwd:string,env?:Record<string,string>):Promis
  if(result.code!==0)throw new AppError('worktree_failed','git '+args.slice(0,3).join(' ')+' 실패: '+(result.stderr||result.stdout).trim().slice(0,600),409);
  return result.stdout;
 }
+/** The web project's checkout (not a child-run worktree; the project's session keeps it). */
+export async function ensureWorkspaceProjectWorktree({root,path,branch,base}:{root:string;path:string;branch:string;base:string}){
+ const registered=async()=>(await gitOk(['worktree','list','--porcelain','-z'],root)).split('\0\0')
+  .some(entry=>entry.split('\0').includes('worktree '+path)&&entry.split('\0').includes('branch refs/heads/'+branch));
+ if(!await registered()){
+  await mkdir(dirname(path),{recursive:true});
+  try{await gitOk(['-c','core.hooksPath=/dev/null','worktree','add','-q','-b',branch,path,base],root);}
+  catch(error){if(!await registered())throw error;}
+ }
+ return {path,branch};
+}
 /** Commits AgentOS makes itself (snapshots, a child's leftovers, the copy baseline): its own identity, no signing prompt, no hooks. */
 const agentIdentity={GIT_AUTHOR_NAME:'AgentOS sub-agent',GIT_AUTHOR_EMAIL:'agentos@localhost',GIT_COMMITTER_NAME:'AgentOS',GIT_COMMITTER_EMAIL:'agentos@localhost'};
 /** For commits in the owner's main tree (a merge): their identity when configured, else AgentOS's. */

@@ -18,6 +18,8 @@ import type {NativeBackgroundItem} from '@agent-os/contracts/native-agent';
 import {QuestionsPanel} from './agent-chat-questions.tsx';
 import {ChangesPanel} from './agent-chat-changes.tsx';
 import {RepoPanel} from './agent-chat-repos.tsx';
+import {SideSeparator} from './agent-chat-side-width.tsx';
+import {FoldText} from './agent-chat-fold-text.tsx';
 import {TodoCard} from './agent-chat-message.tsx';
 import {ProjectTodoPanel,useSessionProjectTodos} from './project-todos.tsx';
 import type {NativeTodo} from '@agent-os/contracts/native-agent';
@@ -114,7 +116,7 @@ export function SettingsLink({path=agentSettingsPath,className,title,children}:{
 
 export interface ChatSidePanelProps {
  /** The one view shown; null closes the panel. */
- view:SideView|null;overlay:boolean;onClose:()=>void;
+ view:SideView|null;overlay:boolean;/** Keeps a chosen width (null: follow the window again). */onWidth:(width:number|null)=>void;onClose:()=>void;
  /** Switches to another view from inside the panel (브라우저 보기, diff 보기). */
  onShow:(view:SideView)=>void;
  /** Bumped when the keyboard should move to the panel's title (a narrow window's overlay opened on request). */
@@ -168,7 +170,7 @@ function TaskViews(props:ChatSidePanelProps){
 
 export function ChatSidePanel(props:ChatSidePanelProps){
  const {view,overlay,onClose,onShow,focusRequest,status,sessionId,subsession,nowMs,events}=props;
- const base=useId().replace(/:/g,'')+'-',title=useRef<HTMLHeadingElement>(null),cache=useQueryClient(),showThinking=useShowThinking();
+ const base=useId().replace(/:/g,'')+'-',title=useRef<HTMLHeadingElement>(null),panel=useRef<HTMLElement>(null),cache=useQueryClient(),showThinking=useShowThinking();
  // Only a new request moves the keyboard; switching views with the header buttons leaves it on the button.
  const handled=useRef(0);
  useEffect(()=>{if(focusRequest!==handled.current&&view){handled.current=focusRequest;title.current?.focus({preventScroll:true});}},[focusRequest,view]);
@@ -247,7 +249,7 @@ export function ChatSidePanel(props:ChatSidePanelProps){
     </Row>
     {preview&&workspace&&(()=>{const file=workspace.instructions.find(item=>item.name===preview)??workspace.instructions[0]!;return <li className="chat-side-preview">
      {workspace.instructions.length>1&&<div className="chat-side-tabs">{workspace.instructions.map(item=><button key={item.name} type="button" aria-pressed={item.name===file.name} onClick={()=>setPreview(item.name)}>{item.name}</button>)}</div>}
-     <pre tabIndex={0} aria-label={file.name+' 내용'}>{file.preview}{file.truncated&&'\n… (앞부분만 표시)'}</pre>
+     <FoldText key={file.name} as="pre" className="chat-side-preview-text" label={file.name+' 내용'} height={200}>{file.preview}{file.truncated&&'\n… (앞부분만 표시)'}</FoldText>
      <small title={file.path}>{shortPath(file.path,paths)} · {typeof file.injectedBytes==='number'?'넣은 양 '+koreanCount(file.injectedBytes)+' / '+koreanCount(file.bytes)+'바이트'+(file.trust==='untrusted'?' · 신뢰 안 함(경계로 감쌈)':'')+(file.importedFrom?' · @import':''):koreanCount(file.bytes)+'바이트'}</small>
     </li>;})()}
    </ul>
@@ -276,8 +278,9 @@ export function ChatSidePanel(props:ChatSidePanelProps){
   <p className="chat-side-note chat-side-settings-note">기본 모델·빠른 모드·자동 압축·메신저 연결처럼 모든 대화에 걸리는 설정은 설정 앱에 있습니다. <SettingsLink className="chat-link-button">설정 › 에이전트 ↗</SettingsLink></p>
  </>;
 
- return <aside className="chat-panel-side" id="chat-side-panel" aria-labelledby={base+'title'} data-view={view??undefined} data-overlay={overlay||undefined} hidden={!view}
+ return <aside ref={panel} className="chat-panel-side" id="chat-side-panel" aria-labelledby={base+'title'} data-view={view??undefined} data-overlay={overlay||undefined} hidden={!view}
   onKeyDown={event=>{if(event.key==='Escape'&&overlay){event.preventDefault();onClose();}}}>
+  {!overlay&&<SideSeparator panel={panel} onWidth={props.onWidth}/>}
   <header className="chat-side-top">
    <h2 id={base+'title'} ref={title} tabIndex={-1} className="chat-side-title">{view?sideTitles[view]:'사이드 패널'}{count>0&&<span className="chat-side-head-count">{count}</span>}</h2>
    {loading&&<span className="chat-side-loading">불러오는 중…</span>}
