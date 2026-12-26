@@ -9,7 +9,7 @@ export function ModelSettingsLadder({mode,allowFrontier=false,children}:{mode:'p
  return <figure className="model-ladder" data-models={!!children||undefined}>
   <figcaption className="model-ladder-caption">
    <span className="model-ladder-path"><strong>실패하면</strong> <span>더 깊이 생각</span><span aria-hidden="true">→</span> <span>{mode==='fixed'?'한 등급만 올림':'다음 등급'}</span></span>
-   <small>{allowFrontier?'frontier에서 바로 시작할 수 있어요.':'frontier는 낮은 등급에서 실패한 뒤에만 써요.'}</small>
+   <small>{allowFrontier?'frontier에서 바로 시작할 수 있어요.':'고비용 모델은 기본 꺼짐 · 승인하면 사용'}</small>
   </figcaption>
   <ol className="model-ladder-steps" aria-label="낮은 등급부터 높은 등급까지">
    {modelSteps.map((tier,index)=><li key={tier} data-step={tier}>

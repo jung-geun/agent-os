@@ -78,6 +78,14 @@ describe('model failover: the policy',()=>{
   expect(fallbackChain([claudeConnection,{...codexConnection,status:'disconnected'}],{connectionId:A,model:'claude-opus-5-5'},{setting})).toEqual([]);
  });
 
+ it('does not fall back to frontier automatically or through a saved chain unless allowed',()=>{
+  const list=[{...claudeConnection,models:[...claudeConnection.models,fable]},codexConnection];
+  const start={connectionId:A,model:'claude-opus-5-5'},target={connectionId:A,model:fable.id};
+  expect(fallbackChain(list,start)).not.toContainEqual(target);
+  expect(fallbackChain(list,start,{setting:[target]})).toEqual([]);
+  expect(fallbackChain(list,start,{setting:[target],policy:{top:['fable']}})).toEqual([target]);
+ });
+
  it('keeps both Ollama providers out of implicit fallback but accepts explicitly named models',()=>{
   const start={connectionId:A,model:'claude-opus-5-5'};
   for(const providerId of ['ollama','ollama-cloud']){
@@ -96,7 +104,8 @@ describe('model failover: the policy',()=>{
   const key={...codexConnection,id:G,methodId:'api-key',models:[{id:api.model}]};
   const list=[sub,key];
   expect(fallbackChain(list,start)).toEqual([{connectionId:C,model:'gpt-6.2-sol'}]);
-  expect(fallbackChain(list,start,{setting:[api]})).toEqual([api]);
+  expect(fallbackChain(list,start,{setting:[api]})).toEqual([]);
+  expect(fallbackChain(list,start,{setting:[api],policy:{top:'allow'}})).toEqual([api]);
  });
 
  it('opens the circuit breaker after N failures within the window and closes it after the pause',()=>{
@@ -251,6 +260,28 @@ describe('model failover: runs',()=>{
   ]);
   const [done]=await eventsOf(service,session.id,'run.finished');
   expect(ModelReplySummary.array().parse(done!.replies).filter(reply=>!reply.purpose)).toMatchObject([{model:'claude-opus-5-5',turns:2,tokens:{input:20,output:10}}]);
+ },30000);
+
+ it('goes on at another provider\'s sign-in when every account of the provider is out of quota, though it has no model of the same tier; never on a paid key',async()=>{
+  const B='22222222-2222-4222-8222-222222222222',limit={fail:{message:'429 rate_limit_error: usage limit reached',code:'rate_limited'}};
+  const run=async(rest:RouterConnection[])=>{
+   const {service,served,requests}=await make((request,current)=>{
+    if(current.connectionId===A&&!toolResults(request).length)return {tools:[{name:'list_dir',args:{path:'.'}}]};
+    return current.connectionId===A||current.connectionId===B?limit:{text:'Sol이 이어서 끝냄'};
+   },{accounts:[claudeConnection,{...claudeConnection,id:B,label:'Claude B'},...rest]});
+   const session=await service.createSession({});
+   return {service,served,requests,session,result:await ask(service,session.id,'목록을 보고 정리해')};
+  };
+  const {service,served,requests,session,result}=await run([codexConnection]);
+  expect(result).toMatchObject({state:'succeeded',finalText:'Sol이 이어서 끝냄'});
+  expect(served.map(item=>item.connectionId)).toEqual([A,A,B,C]);
+  expect(served.at(-1)?.model).toBe('gpt-6.2-sol');
+  expect(await eventsOf(service,session.id,'tool.start')).toHaveLength(1);
+  expect(userTexts(requests.at(-1)!.request).join('\n')).toContain('[AgentOS: result of list_dir]');
+  expect(await eventsOf(service,session.id,'run.failover')).toMatchObject([{kind:'quota',to:{connectionId:C,model:'gpt-6.2-sol'}}]);
+  const paid=await run([{...codexConnection,providerId:'openai',methodId:'api-key'}]);
+  expect(paid.result.state).toBe('failed');
+  expect(paid.served.map(item=>item.connectionId)).toEqual([A,A,B]);
  },30000);
 
  it('tries another Fable login, then subscribed Opus without repeating a completed tool',async()=>{

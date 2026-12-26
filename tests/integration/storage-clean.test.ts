@@ -170,7 +170,16 @@ describe('storage cleanup in temporary AgentOS homes',()=>{
   await clean.tick();await clean.tick();expect(notices).toHaveLength(1);expect(existsSync(mods)).toBe(true);
   f.active.idle=true;await clean.tick();expect((await clean.view()).history[0]?.source).toBe('low-space');expect(existsSync(mods)).toBe(false);
   f.time.free=40*GIB;await clean.checkSpace();f.time.free=14*GIB;f.time.total=100*GIB;await clean.checkSpace();expect(notices).toHaveLength(2);
+ }); it('tarsus-busy: agents that never pause do not put the cleaning off for ever',async()=>{
+  const f=await fixture(),notices:string[]=[],clean=f.cleaner({notify:text=>{notices.push(text);}});await clean.settings({areas:['node-modules']});
+  await clean.tick();const mods=await f.output();f.active.idle=false;
+  // One interval late: still waits for a quiet moment. Two: it goes on beside the running agents.
+  f.time.now+=25*HOUR;await clean.tick();expect(existsSync(mods)).toBe(true);
+  f.time.now+=24*HOUR;f.active.running=true;await clean.tick();expect(existsSync(mods)).toBe(true);
+  f.active.running=false;f.time.now+=48*HOUR;await clean.tick();expect(existsSync(mods)).toBe(false);
+  expect((await clean.view()).history[0]).toMatchObject({source:'scheduled'});
  });
+
  it('runs prevention after the child retention window without deleting the worktree',async()=>{
   const f=await fixture(),clean=f.cleaner();const mods=await f.output(),dist=await f.output('dist');
   f.record.finishedAt=new Date(f.time.now-5*HOUR).toISOString();await clean.tick();expect(existsSync(mods)).toBe(true);

@@ -81,6 +81,129 @@ macOS 스타일 앱 키트(`mac-app/`)의 `--mac-*`는 다크에서 위 토큰�
 - 그래서 라이트에서 흰색인 면은 다크 값을 숫자로 박지 않고 `light-dark(#fff,var(--surface))`로 씁니다. 그러면 카드 안에서도 카드 색을 따릅니다.
 - 라이트에서 옅은 회색 위에 놓인 흰 카드는 다크에서 바깥보다 살짝 어두워집니다(밝은 면일수록 어두운 쪽으로 뒤집기 때문). 이런 카드가 눈에 띄게 가라앉으면 바깥을 `--surface`로, 카드를 `--surface-2`로 맞춥니다.
 
+## 적응형 레이아웃
+
+화면 요소는 **가장 가까운 컨테이너의 폭**에 맞춰 바뀝니다. 창은 데스크톱 안에서 아무 크기나 될 수 있으므로, 창 안에서는 뷰포트 폭(`@media (max-width…)`)을 쓰지 않습니다.
+
+### 1. 무엇의 폭을 보는가
+
+| 컨테이너 | 이름 | 선언하는 곳 |
+|---|---|---|
+| 창 내용 | `app-window` | `.desktop-window-content`(`desktop.css`), 키트의 `.mac-content` |
+| 창 안의 나뉜 칸 | `pane` | 목록·상세처럼 나란히 놓인 칸 |
+| 옆 패널 | `side-panel` | 채팅의 `.chat-panel-side`(`agent-chat-panel.css`) |
+| 카드 | `card` | 폭이 제각각인 자리에 놓이는 카드 |
+
+- `container:이름/inline-size`로 선언하고 조회할 때도 이름을 씁니다: `@container side-panel (max-width:479px)`. 이름이 없는 조회는 나중에 누가 사이에 컨테이너를 넣으면 뜻이 바뀝니다.
+- 조회하는 폭은 컨테이너의 **안쪽 폭**입니다. 단계가 어긋나지 않게 컨테이너에는 좌우 테두리와 안쪽 여백을 두지 않습니다(경계선은 `box-shadow:inset`).
+- 컨테이너는 자기 조회로 자기 모양을 바꿀 수 없습니다. 바꿀 모양은 안쪽 요소에 둡니다. 컨테이너 자신의 폭은 바깥 레이아웃이 정합니다.
+- `@media` 폭 조회는 셸(데스크톱, Dock, 메뉴바, 모바일 셸, 화면 전체 알림)과 데스크톱 밖 페이지(로그인, 공유 보기)만 씁니다. `prefers-reduced-motion`, `pointer`, `print`처럼 폭이 아닌 조건은 어디서나 씁니다.
+
+### 2. 폭 단계
+
+| 단계 | 컨테이너 폭 | 조회 | 바뀌는 것 |
+|---|---|---|---|
+| `xs` | 359px 이하 | `max-width:359px` | 입력과 버튼도 위아래로. 버튼은 한 줄을 다 씀 |
+| `s` | 360–479px | `max-width:479px` | 한 열. 제목 아래로 동작이 내려감. 표는 이름표 붙은 카드 |
+| `m` | 480–719px | `max-width:719px` | 목록과 상세는 위아래로. 짧은 항목만 두 열 |
+| `l` | 720–999px | `max-width:999px` | 두 칸까지. 덜 중요한 표 열을 숨기고 상세에서 보여 줌 |
+| `xl` | 1000px 이상 | `min-width:1000px` | 세 칸, 모든 열 |
+
+- 기본 모양을 쓰고 한쪽 방향(`max-width` 또는 `min-width`)으로만 덮습니다. 같은 경계의 두 쪽을 함께 쓰면 359.5px 같은 폭이 빠집니다.
+- `min-width`는 `360`·`480`·`720`·`1000`만 씁니다. 셸의 화면 폭 단계는 `479`·`719`·`983`입니다.
+- 옛 값은 이렇게 옮깁니다: 359 이하 → `359`, 360–599 → `479`, 600–859 → `719`, 860–1100 → `999`, 그보다 큰 값 → 조회를 없애고 `xl` 기본 모양으로. 옮긴 뒤에는 새 경계의 양쪽을 눈으로 확인합니다.
+- 단계 없이도 되면 조회를 쓰지 않습니다: `flex-wrap`, `minmax(0,1fr)`, `repeat(auto-fit,minmax(min(100%,200px),1fr))`, `clamp()`.
+
+### 3. 지킬 것
+
+- **머리글**: 제목이 한 줄 폭을 다 쓰고 최대 두 줄, 넘치면 말줄임표입니다. 전체 글은 `title`로 보여 줍니다. 뒤로 가기와 동작 버튼은 제목 위나 아래 줄에 두어 제목을 좁히지 않습니다. 초점이 옮겨 가는 순서는 화면에 보이는 순서와 같습니다.
+- **스크롤**: 칸마다 세로 스크롤은 하나입니다. 옆 패널 안에는 세로 스크롤 상자를 또 두지 않습니다. 긴 글은 접고 `더 보기`(`aria-expanded`)로 펼칩니다. 코드와 diff는 가로로만 스크롤합니다. 직접 입력하는 `textarea`는 예외입니다.
+- **읽는 폭**: 글이 줄바꿈되는 칸은 글자 크기의 6.5배보다 좁아지지 않습니다(창 감사의 `narrow-wrap`). 못 지키면 열을 나누지 말고 쌓습니다.
+- **이름표 → 아이콘**: 자리가 없어 글을 숨기면 `aria-label`과 `title`이 남아야 합니다.
+- **누르는 크기**: 마우스 24px 이상(되도록 28px), 터치(`pointer:coarse`, 모바일 셸) 36px 이상. 글 속 링크는 제외합니다.
+- **넘침**: 그리드·플렉스의 글 칸에는 `min-width:0`(그리드 열은 `minmax(0,1fr)`), 띄어쓰기 없는 글에는 `overflow-wrap:anywhere`를 둡니다. 창과 패널은 가로로 스크롤하지 않습니다.
+
+### 4. 채팅 옆 패널
+
+- 기본 폭은 `clamp(320px, 목록을 뺀 폭의 36%, 480px)`입니다. 대화가 400px보다 좁아지게 넓히지 않습니다.
+- 경계선을 끌거나 화살표 키로 320–640px 사이에서 바꿉니다. 브라우저마다 기억하고, 두 번 누르면 기본 폭으로 돌아갑니다.
+- 채팅이 1000px보다 좁으면 대화 위에 덮는 시트로 열립니다(400px까지, 채팅이 479px 이하면 전체 폭).
+
+### 5. 새 화면을 넣을 때
+
+1. 어느 컨테이너 안인지 정하고, 가장 좁은 단계부터 한 열로 만듭니다.
+2. 두 열이 필요하면 표의 단계 하나를 골라 `@container 이름 (…)`으로 넣습니다.
+3. 옆 패널의 새 보기는 `ui-window-audit-fixtures.ts`의 `panelViews`에 `tarsus-panel-…`으로 넣습니다. 긴 한국어, 띄어쓰기 없는 영문, 빈 상태와 오류를 함께 둡니다.
+4. `ui-adaptive-css.test.ts`(폭 규칙, 몇 초)와 `UI_AUDIT_ONLY=<이름>`으로 `ui-window-audit.test.ts`(실제 배치)를 라이트와 다크로 돌립니다. 패널 보기는 창 폭이 아니라 패널 폭 320·360·480·640px에서 잽니다.
+
+### 6. 아직 옛 폭을 쓰는 파일
+
+새 파일은 이 표에 넣지 않습니다. 표에 있는 파일을 고치면 폭을 단계로 옮기고 줄을 지웁니다. 표에 없는 옛 폭이 생기거나, 이미 없앤 폭이 표에 남아 있으면 `ui-adaptive-css.test.ts`가 실패합니다. 단위는 px입니다.
+
+<!-- old-widths:start -->
+| 파일 | 컨테이너 폭 | 뷰포트 폭 |
+|---|---|---|
+| `activity.css` | - | max 600 |
+| `agent-chat-header.css` | max 759 | - |
+| `agent-chat.css` | max 519, max 759 | - |
+| `agent-migration.css` | max 520 | - |
+| `agent-routines.css` | max 600 | max 600 |
+| `agent-screen-monitor.css` | max 600, max 700 | max 600 |
+| `agent-settings.css` | max 700 | max 700 |
+| `agent-vault.css` | max 520, max 760, max 860, max 900 | - |
+| `agentos-settings-page.css` | max 440 | - |
+| `agents.css` | - | max 760 |
+| `api-tokens.css` | max 900 | - |
+| `automation.css` | max 640 | max 640 |
+| `cli-accounts.css` | max 640 | - |
+| `connections.css` | max 640, max 820 | max 640 |
+| `control-panel.css` | max 700 | max 700 |
+| `desktop.css` | - | max 420, max 900 |
+| `docker.css` | max 620, max 700, max 760 | max 620, max 760 |
+| `external-agents-settings.css` | max 620 | - |
+| `external-agents.css` | max 560, max 640, min 900 | max 640 |
+| `fs-explorer.css` | max 760 | - |
+| `hooks-settings.css` | - | max 520 |
+| `layout.css` | max 600, max 700, max 900 | max 700 |
+| `library-marketplace.css` | max 560 | - |
+| `login-security.css` | max 520 | - |
+| `mac-app/mac-app.css` | max 600, max 700, max 1000, max 1280, min 701 | max 700 |
+| `macos-vm.css` | max 500 | - |
+| `mcp-servers.css` | max 700 | max 700 |
+| `memory-usage-bar.css` | max 640 | max 983 |
+| `menubar.css` | - | max 599, max 1439, max 1519 |
+| `metric-charts.css` | - | max 983 |
+| `metrics-history.css` | - | max 560 |
+| `model-connections.css` | max 480, max 600, max 860 | max 600 |
+| `model-settings-ladder.css` | max 320, max 500, min 501 | - |
+| `neon-plan.css` | max 759 | - |
+| `next-input-suggestions.css` | max 759 | max 1024 |
+| `ontology.css` | max 600 | max 600 |
+| `permission-card.css` | - | max 1024 |
+| `remote-access.css` | max 560, max 900 | max 560 |
+| `remote-agents.css` | max 520 | - |
+| `remote-vm.css` | - | max 480 |
+| `responsive-shell.css` | - | max 1099 |
+| `run-flow.css` | max 860 | max 860 |
+| `screen-overlay.css` | - | max 1024 |
+| `settings.css` | max 700 | max 700 |
+| `shared-desktop.css` | - | max 719 |
+| `sign-in.css` | - | max 480, min 481 |
+| `studio-share.css` | - | max 560 |
+| `studio.css` | max 640, max 700, max 900 | max 560 |
+| `style.css` | - | max 600 |
+| `system-metrics.css` | max 560 | max 560 |
+| `task-manager-perf.css` | max 700 | max 1024 |
+| `task-manager-prometheus.css` | - | max 560 |
+| `task-manager.css` | max 600, max 700, max 760, max 860, max 1000, min 601 | - |
+| `ui-modal.css` | max 640 | max 640 |
+| `update-indicator.css` | - | max 1519, max 1699 |
+| `usage-stats.css` | max 480, max 760, max 1000 | - |
+| `viewer.css` | max 700 | max 700 |
+| `voice-call.css` | max 519 | - |
+| `voice-live.css` | - | max 520 |
+<!-- old-widths:end -->
+
 ## 확인 방법
 
 - `tests/integration/ui-window-audit.test.ts`: 모든 창을 데스크톱 420/760/1200/1600, 모바일 390/768 폭에서 잽니다. `UI_AUDIT_SCHEME=light|dark|system-dark|system-light`(콘솔과 같은 방식으로 적용하고 루트 속성까지 확인), Chrome이 없는 개발 서버에서는 `UI_AUDIT_CHROMIUM=1`을 씁니다.

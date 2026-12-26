@@ -66,7 +66,7 @@ export function gitSourcesTool(service:GitSourceService,run:NativeRunContext):Ag
 
 /** Prompt line: how many hosts are registered (the list itself is git_sources' answer). */
 export function gitSourcesPromptLine(count:number):string{
- return count?'\nGit hosts: '+count+' registered by the owner (git_sources). git clone/pull/push to them authenticates through AgentOS; never handle tokens or keys yourself.':'';
+ return count?'\nGit hosts: '+count+' registered by the owner (git_sources). git clone/pull/push to them authenticates through AgentOS; never handle tokens or keys yourself. Clone with --depth 1 unless you need history.':'';
 }
 export interface GitAuthHook {forRun(run:NativeRunContext):GitExec|undefined}
 /** Wiring (main.ts, after installDevHosts): exec's relay sessions, git_sources and the prompt line. */

@@ -28,7 +28,9 @@ describe('the models an automatic choice may pick',()=>{
   expect(modelsOf(list,'standard')).toEqual(['claude-sonnet-5-5','gpt-6.2-sol']);
   // OpenAI has no heavy model: Sol stands in (at high effort), never Astra (owner, 2026-12-26).
   expect(modelsOf(list,'heavy')).toEqual(['claude-opus-5-5','gpt-6.2-sol']);
-  expect(modelsOf(list,'frontier')).toEqual(['claude-fable-5-2','gpt-6.3-astra']);
+  // High-cost models are off until the owner turns them on (2026-12-26).
+  expect(modelsOf(list,'frontier')).toEqual([]);
+  expect(tierCandidates(list,'frontier',{...setting,top:'allow'},list[0]).map(item=>item.model)).toEqual(['claude-fable-5-2','gpt-6.3-astra']);
   // OpenAI alone: heavy is Sol too; the name rule's "pro → heavy" no longer puts gpt-5.5-pro there.
   expect(modelsOf([openai()],'heavy')).toEqual(['gpt-6.2-sol']);
   expect(modelsOf([openai(['gpt-5.6-pro','gpt-6.3-astra-pro'])],'heavy')).toEqual(['gpt-6.2-sol']);
@@ -99,7 +101,8 @@ describe('the models an automatic choice may pick',()=>{
   for(const id of ['gpt-5.5-pro','gpt-6.3-astra-mini','gpt-6.3-astra-pro','gpt-6.4-codex','claude-sonnet-5-6-preview','claude-opus-5-5-fast','gpt-5.4-nano','gemini-4-carbon'])expect(autoTierOf({id}),id).toBeNull();
   const list=[claude(['claude-sonnet-5-6']),openai(['gpt-6.4-astra'])];
   expect(modelsOf(list,'standard')).toEqual(['claude-sonnet-5-6','gpt-6.2-sol']);
-  expect(modelsOf(list,'frontier')).toEqual(['claude-fable-5-2','gpt-6.4-astra']);
+  expect(modelsOf(list,'frontier')).toEqual([]);
+  expect(tierCandidates(list,'frontier',{...setting,top:'allow'},list[0]).map(item=>item.model)).toEqual(['claude-fable-5-2','gpt-6.4-astra']);
  });
 
  it('a model the owner or the main agent names is used even when it is not on the list',()=>{

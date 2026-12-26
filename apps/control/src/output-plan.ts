@@ -12,7 +12,7 @@ const progressLine=new RegExp([
  String.raw`\[[=#>\-.\s*]{4,}\]`,
  '[█▓▒░■□▏▎▍▌▋▊▉⣿⣀]{3,}',
  String.raw`^\s*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒⣾⣽⣻⢿⡿⣟⣯⣷|/\\-]\s+\S`,
- String.raw`\d+(?:\.\d+)?\s?[kKMG]i?B\s*/\s*\d+(?:\.\d+)?\s?[kKMG]i?B`,
+ String.raw`(?<!\d)\d+(?:\.\d+)?\s?[kKMG]i?B\s*/\s*\d+(?:\.\d+)?\s?[kKMG]i?B`,
  String.raw`^\s*Progress: resolved \d+`,
  String.raw`^\s*[0-9a-f]{12}: (?:Pulling fs layer|Waiting|Downloading|Verifying Checksum|Download complete|Extracting|Pull complete|Already exists)`,
  String.raw`^\s*(?:Downloading|Extracting|Fetching|Resolving|Receiving objects|Resolving deltas|Counting objects|Compressing objects|Writing objects)\b.*\d`,
@@ -29,13 +29,17 @@ interface Line {text:string;/** 1-based line number in the saved full output, or
 function drawn(line:string):string{
  let text=line;
  if(text.includes('\r')){const frames=text.split('\r');text=frames.reverse().find(frame=>frame.trim()!=='')??'';}
- while(/[^\x08\n]\x08/.test(text))text=text.replace(/[^\x08\n]\x08/g,'');
+ if(text.includes('\b')){
+  const kept:string[]=[];
+  for(const unit of text.split(''))if(unit!=='\b')kept.push(unit);else kept.pop();
+  text=kept.join('');
+ }
  return text.replace(/[\x00-\x08\x0b-\x1f\x7f]/g,'').trimEnd();
 }
 
 /** The output as plain lines (what is saved and what line numbers refer to). */
 export function plainLines(raw:string):string[]{
- return stripAnsi(raw).replace(/\r+\n/g,'\n').split('\n').map(drawn);
+ return stripAnsi(raw).replace(/(?<!\r)\r+\n/g,'\n').split('\n').map(drawn);
 }
 
 /** Folds repeated lines, progress runs and runs of lines of one shape; every kept line keeps its number. */

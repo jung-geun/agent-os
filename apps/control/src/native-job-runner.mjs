@@ -10,7 +10,7 @@ import {mkdirSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 
 const headKept=64*1024,tailKept=192*1024,headRaw=2*headKept,tailRaw=tailKept+headKept;
-let header,child,kept=false,keepAsked=false,controlGone=false,timedOut=false,ended=null,dirty=false,redact,redactorReady;
+let header,child,kept=false,keepAsked=false,controlGone=false,timedOut=false,ended=null,dirty=false,redact,replaceValues,redactorReady;
 // A termination signal this process did not send itself (a shutdown of the computer signals every process).
 let stopping=false,signalled=false,startedAt=0,snapshotTimer;
 const head=[],tail=[];let headBytes=0,tailBytes=0,total=0;
@@ -23,10 +23,10 @@ process.stdout.on('error',()=>{});process.stderr.on('error',()=>{});
 
 /** Loaded only for a kept job: the emitted secret-patterns.js of a package, else the source. An installed release lives under node_modules, where Node does not strip types: tsx loads it there. */
 const loadRedactor=()=>redactorReady??=(async()=>{
- try{redact=(await import('./secret-patterns.js')).redactSecretText;}
- catch{try{redact=(await import('./secret-patterns.ts')).redactSecretText;}
+ try{({redactSecretText:redact,replaceValues}=await import('./secret-patterns.js'));}
+ catch{try{({redactSecretText:redact,replaceValues}=await import('./secret-patterns.ts'));}
  catch{
-  try{const {tsImport}=await import('tsx/esm/api');redact=(await tsImport('./secret-patterns.ts',import.meta.url)).redactSecretText;}
+  try{const {tsImport}=await import('tsx/esm/api');({redactSecretText:redact,replaceValues}=await tsImport('./secret-patterns.ts',import.meta.url));}
   // Without the shapes nothing is written that was not masked.
   catch{redact=()=>'[output not kept: it could not be masked]';}
  }}
@@ -40,9 +40,8 @@ const writeAtomic=(name,text)=>{
 };
 function masked(){
  const clean=chunks=>{
-  let text=Buffer.concat(chunks).toString('utf8');
-  for(const [value,label] of header.mask??[])if(value)text=text.split(value).join(label);
-  return redact(text);
+  const text=Buffer.concat(chunks).toString('utf8');
+  return redact(replaceValues?replaceValues(text,header.mask??[]):text);
  };
  if(total<=headKept+tailKept)return clean([...head,...tail]);
  // Cut after masking, so a secret is never split by the cut and left readable.

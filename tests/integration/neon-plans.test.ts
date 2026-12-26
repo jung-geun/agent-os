@@ -92,7 +92,7 @@ describe('the plan format',()=>{
   expect(agyPlanFlags(fullHelp)).toEqual(['--mode','plan','--sandbox']);
   expect(agyPlanFlags('  --mode string   one of auto, accept-edits\n  --plan-file string  x\n')).toEqual([]);
   expect(agyPlanFlags('  --sandbox\n')).toEqual(['--sandbox']);
-  expect(readAgyOutput('{"status":"SUCCESS","response":"x","usage":{"input_tokens":10,"output_tokens":4,"total_tokens":14}}')).toMatchObject({inputTokens:10,outputTokens:4,totalTokens:14});
+  expect(readAgyOutput('{"status":"SUCCESS","response":"x","usage":{"input_tokens":10,"output_tokens":4,"total_tokens":14}}')).toMatchObject({usage:{input:10,output:4},totalTokens:14});
  });
 });
 

@@ -198,7 +198,7 @@ export const NativeSessionSummary=NativeSession.extend({background:NativeBackgro
 export type NativeSessionSummary=z.infer<typeof NativeSessionSummary>;
 
 /** The query of both session lists (web and CLI). `background=1`: the client knows NativeSessionSummary.background. */
-export const SessionListQuery=z.object({archived:z.enum(['hide','only']).default('hide'),background:z.enum(['0','1']).optional()});
+export const SessionListQuery=z.object({archived:z.enum(['hide','only']).default('hide'),background:z.enum(['0','1']).optional(),projects:z.enum(['0','1']).optional()});
 
 /** Pictures the agent can be given with a message: what the model providers accept. */
 export const nativeImageTypes=['image/png','image/jpeg','image/gif','image/webp'] as const;
@@ -211,6 +211,7 @@ export const NativeAttachment=z.object({id:z.uuid(),name:z.string().min(1).max(2
 export type NativeAttachment=z.infer<typeof NativeAttachment>;
 export const NativeRun=z.object({
  waitReason:z.string().max(200).optional(),
+ waitSetting:z.literal('agent.limits.concurrentMainRuns').optional(),
  id:z.uuid(),sessionId:z.uuid(),parentRunId:z.uuid().nullable(),role:NativeRole,
  prompt:z.string(),state:NativeRunState,finalText:z.string().nullable(),
  errorCode:z.string().nullable(),errorMessage:z.string().nullable(),
@@ -424,7 +425,7 @@ export const nativeCommands=[
  {name:'new',args:'[제목]',description:'채널(Discord)에 새 세션을 열어 맥락 없이 다시 시작합니다 (이전 세션은 남습니다)'},
  {name:'sessions',args:'',description:'이 채널의 최근 세션 목록을 봅니다'},
  {name:'resume',args:'[메모|세션 id]',description:'멈춘 작업(중단·실패·취소)을 이어서 진행합니다 · 채널에서 세션 id를 주면 이전 세션으로 되돌립니다'},
- {name:'settings',args:'',description:'AgentOS 설정 목록과 현재 값을 봅니다 (읽기 전용)'},
+ {name:'settings',args:'[frontier [off|allow|이름,…]]',description:'AgentOS 설정을 봅니다. 채팅 관리자는 고비용 모델을 켜거나 끌 수 있습니다.'},
  {name:'hooks',args:'',description:'수명주기 훅(유형·이벤트·출처) 목록과 승인 대기·최근 실행을 봅니다 (읽기 전용)'},
  {name:'agents',args:'',description:'하위 에이전트 정의(.claude/agents·.agents/agents·전역) 목록과 승인 상태를 봅니다 (읽기 전용)'},
  {name:'review',args:'[--base 브랜치|커밋..커밋|pr 번호|파일…] [--cross]',description:'작업 폴더의 변경(git diff)을 검토 전용 하위 에이전트가 읽고 심각도별로 보고합니다 (고치지 않음)'},

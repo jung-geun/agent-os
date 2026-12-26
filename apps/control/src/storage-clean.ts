@@ -26,6 +26,8 @@ import {isLeaderProcess} from './control-generation.ts';
 
 const childAreas=['node-modules','build-cache'] as const;
 const budgetAreas=new Set<StorageArea>([...childAreas,'scratch','temp','tool-output','update-cache']);
+/** What an overdue run may clean while agents work: finished sub-agents' folders and closed conversations' scratch. */
+const busyAreas=new Set<StorageArea>(['worktree','node-modules','build-cache','scratch']);
 const outputFile=/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[a-f0-9]{8}\.txt$/;
 const updateFile=/\.(?:tgz|tar\.gz|tar\.zst)$/;
 const DAY=86_400_000,HOUR=3_600_000,GIB=1024**3;
@@ -646,7 +648,7 @@ export class StorageCleaner {
    this.progress={state:'cleaning',done:0,total:chosen.length,bytes:0,current:null};
    const roots=await this.roots();
    for(const item of chosen){
-    if(controller.signal.aborted||!this.canWrite||opts.automatic&&!await this.idle()){entry.cancelled=true;break;}
+    if(controller.signal.aborted||!this.canWrite||opts.automatic&&!await this.mayRun()){entry.cancelled=true;break;}
     this.progress.current=item.cand.label;
     const record:StorageHistoryItem={id:item.cand.id,area:item.cand.area,class:item.cand.class,label:item.cand.label,paths:item.cand.paths,bytes:item.cand.bytes,status:'skipped'};
     entry.items.push(record);
@@ -654,7 +656,7 @@ export class StorageCleaner {
      await this.deps.beforeItem?.(item.cand);
      const why=await item.guard();
      if(why)record.reason=why;
-     else if(controller.signal.aborted||!this.canWrite||opts.automatic&&!await this.idle()){entry.cancelled=true;record.reason='정리가 중단되었습니다.';}
+     else if(controller.signal.aborted||!this.canWrite||opts.automatic&&!await this.mayRun()){entry.cancelled=true;record.reason='정리가 중단되었습니다.';}
      else {
       const remove=()=>this.remove(item,roots,async restore=>{
        record.status='pending';record.restore=restore;
@@ -754,10 +756,11 @@ export class StorageCleaner {
  /** A run by the stored rules: class A and B items of the allowed areas, biggest first, a few at a time. */
  async runAutomatic(source:Source):Promise<StorageHistoryEntry|null>{
   const settings=await this.settings();
-  const areas=source==='budget'?settings.areas.filter(area=>budgetAreas.has(area)):source==='finished-child'?settings.areas.filter(area=>(childAreas as readonly string[]).includes(area)):settings.areas;
-  if((source==='finished-child'||source==='budget')&&!areas.length)return null;
+  const chosen=source==='budget'?settings.areas.filter(area=>budgetAreas.has(area)):source==='finished-child'?settings.areas.filter(area=>(childAreas as readonly string[]).includes(area)):settings.areas;
+  const areas=this.overdue?chosen.filter(area=>busyAreas.has(area)):chosen;
+  if((this.overdue||source==='finished-child'||source==='budget')&&!areas.length)return null;
   const preview=await this.preview(areas,{measureBytes:source==='low-space'});
-  if(!this.canWrite||!await this.idle())return null;
+  if(!this.canWrite||!await this.mayRun())return null;
   const ids=preview.items.filter(item=>source!=='budget'||item.class==='A').map(item=>item.id);
   if(!ids.length){
    const release=await this.lock();try{await this.mutate(state=>{if(source==='budget')state.lastBudget=this.now();else if(source==='finished-child')state.lastChild=this.now();else state.last=this.now();if(source==='low-space')state.lastLow=this.now();});}finally{await release();}return null;
@@ -778,11 +781,21 @@ export class StorageCleaner {
   }finally{await release();}
  }
  private async idle(){return await this.deps.idle?.()??true;}
+ /** An automatic run normally waits for a quiet moment. Agents that never pause would put it off for ever, so an overdue one goes on
+  * beside them, for the areas whose every item is checked on its own (finished, clean, nothing open) right before it goes. */
+ private overdue=false;
+ private async mayRun(){return this.overdue||await this.idle();}
  async tick():Promise<void>{
   if(!this.canWrite||this.busy||this.scan)return;
   const state=await this.load(),now=this.now();
   const low=await this.checkSpace();
-  if(!await this.idle())return;
+  if(!await this.idle()){
+   const waited=(at:number|null)=>at===null?Infinity:now-at,wait=state.settings.intervalHours*HOUR;
+   const source=low&&waited(state.lastLow)>=HOUR&&waited(state.last)>=HOUR?'low-space' as const:waited(state.last)>=2*wait?'scheduled' as const:null;
+   if(!state.settings.enabled||!source)return;
+   this.overdue=true;try{await this.runAutomatic(source);}finally{this.overdue=false;}
+   return;
+  }
   if(!state.settings.enabled){await this.refreshUsage();return;}
   if(low&&(state.lastLow===null||now-state.lastLow>=HOUR)){await this.runAutomatic('low-space');return;}
   const budget=await this.budget(true);

@@ -26,12 +26,14 @@
 .chat-live-meter{margin:6px 0 0;color:#55636f;color:light-dark(#55636f,#aab3bb);font-size:12px;font-variant-numeric:tabular-nums}
 
 .chat-work-view{display:grid;gap:12px;min-width:0;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
-.chat-work-view>header{display:flex;align-items:center;gap:8px;min-width:0}
-.chat-work-view>header h3{flex:1;min-width:0;margin:0;font-size:14px;line-height:1.4}
-.chat-work-view .chat-work-back{display:grid;place-items:center;flex:none;width:32px;height:32px;min-height:0;padding:0;border:0;border-radius:6px;background:none;color:inherit;cursor:pointer}
+/* The way back and 전체 기록 share a row; the title has the next one to itself. */
+.chat-work-view>header{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:2px 8px;min-width:0}
+.chat-work-view>header h3{display:-webkit-box;grid-row:2;grid-column:1/-1;min-width:0;margin:0;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;font-size:14px;line-height:1.4}
+.chat-work-view>header .chat-link-button{grid-row:1;grid-column:2;justify-self:end;min-height:28px}
+.chat-work-view .chat-work-back{margin-left:-8px;display:grid;place-items:center;flex:none;width:32px;height:32px;min-height:0;padding:0;border:0;border-radius:6px;background:none;color:inherit;cursor:pointer}
 .chat-work-view .chat-work-back:hover{background:#e8edf3;background:light-dark(#e8edf3,#212932)}
 .chat-work-view .chat-work-back:focus-visible,.chat-work-view .chat-work-group>button:focus-visible{outline:2px solid #1266dc;outline-color:light-dark(#1266dc,#82b1f9)}
-.chat-work-task{margin:0;padding:8px 12px;max-height:220px;overflow:auto;border-radius:8px;background:#eef2f6;background:light-dark(#eef2f6,#20262c);white-space:pre-wrap}
+.chat-work-task{margin:0;padding:8px 12px;border-radius:8px;background:#eef2f6;background:light-dark(#eef2f6,#20262c);white-space:pre-wrap}
 .chat-work-facts{margin:0;color:#55636f;color:light-dark(#55636f,#aab3bb);font-size:12px}
 .chat-work-steps{display:grid;gap:8px;min-width:0}
 .chat-work-steps>p{margin:0}
@@ -39,9 +41,12 @@
 .chat-work-group>button{display:flex;align-items:center;gap:6px;width:100%;min-height:28px;padding:2px 4px;border:0;border-radius:6px;background:none;color:#4a5866;color:light-dark(#4a5866,#b2bbc5);font:inherit;font-size:12.5px;text-align:left;cursor:pointer}
 .chat-work-group>ol{margin:0;padding:0;list-style:none}
 .chat-work-said{padding:6px 10px;border-inline-start:2px solid #1266dc;border-color:light-dark(#1266dc,#82b1f9);white-space:pre-wrap}
-.chat-work-output{margin:0;padding:8px 10px;max-height:320px;overflow:auto;border-radius:6px;background:#f1f4f8;background:light-dark(#f1f4f8,#20252a);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.chat-work-output{margin:0;padding:8px 10px;border-radius:6px;background:#f1f4f8;background:light-dark(#f1f4f8,#20252a);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 .chat-work-send{position:sticky;bottom:-28px;display:grid;gap:6px;margin:0;padding:10px 0;border-top:1px solid #e3e8ee;border-color:light-dark(#e3e8ee,#34373b);background:var(--chat-side-bg,Canvas)}
 .chat-work-send p{margin:0;font-size:12px}
-.chat-work-send>div{display:flex;align-items:flex-end;gap:8px}
-.chat-work-send textarea{flex:1;min-width:0;min-height:36px;max-height:160px;box-sizing:border-box;resize:vertical;font:inherit}
+/* The field has the row, its button the next one; side by side from 480px. */
+.chat-work-send>div{display:grid;grid-template-columns:minmax(0,1fr);justify-items:end;gap:6px}
+@container side-panel (min-width:480px){.chat-work-send>div{grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}}
+@container side-panel (max-width:359px){.chat-work-send>div>button{width:100%}}
+.chat-work-send textarea{width:100%;min-width:0;min-height:36px;max-height:160px;box-sizing:border-box;resize:vertical;font:inherit}
 .chat-report-open{margin:0 12px 10px}

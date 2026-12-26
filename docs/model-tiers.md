@@ -2,6 +2,13 @@
 
 확인 날짜: **2026-12-18** (4단 사다리·이전 세대 배제·점진적 상향: 2026-12-19, 가격·성능 수치는 그대로). 코드의 등급표는 `apps/control/src/model-tiers.ts`(이 문서와 같은 내용)이고, 하위 에이전트 모델 선택(`spawn_agent`의 `tier`, `agent.subagentModels`), 메인 모델의 등급 매핑(`orchestrator.mainTier`·`orchestrator.tier`), 실패 재시도의 "한 등급 위 모델", 제목·요약용 소형 모델(`light`)이 모두 이 표를 씁니다. 표에 없는 새 모델은 이름 규칙(Haiku/Luna/Flash-Lite → light, Sonnet/Sol/Terra/Hydrogen/Flash → standard, Opus/Carbon/Neon/Pro → heavy, Fable/Mythos/Astra → frontier)으로 등급을 정하고, 같은 등급의 표에 있는 모델보다 버전이 새로우면 먼저 고릅니다.
 
+## 고비용 모델: 기본 꺼짐 (2026-12-26)
+
+- 설정 › 모델 등급의 `frontier`에서 전체 또는 제공사·계열별로 켭니다. `agent.subagentModels.top`을 비우거나 `"blocked"`로 두면 꺼집니다. 기존 `"allow"`는 전체 허용을 유지합니다. 예: `{"top":["openai","fable"]}`. 선택 항목은 `anthropic`, `openai`, `fable`, `mythos`, `astra`입니다. 선택 허용 목록은 같은 설정의 구버전 호환 보조 파일에 저장합니다. 채팅 관리자는 `/settings frontier openai,fable`처럼 직접 바꿀 수 있습니다(`off`: 끄기, `allow`: 모두 켜기).
+- 꺼진 모델은 하위 작업, 자동 상향, 오류 대체, 오케스트레이터, 목표 판정·조언자가 고르지 않습니다. OpenAI의 heavy 대용은 Sol(high)입니다. heavy까지 실패하면 승인 후 고비용 모델을 쓸 수 있다고 알립니다.
+- `spawn_agent`가 꺼진 `model` 또는 `tier: "frontier"`를 요청하면 연결·과금 종류, 등급표의 입력·출력 단가(USD/MTok), 작업 제목, 이유(`modelReason`)를 카드로 보여 줍니다. 소유자·관리자의 **한 번 허용**은 같은 하위 작업과 그 재시도에만 적용됩니다. 거절·시간 초과·승인할 사람 없음이면 시작하지 않고 heavy로 계속하라고 알립니다. 전체 권한에서도 따로 승인해야 합니다.
+- 사람이 `/model`이나 모델 칩에서 그 대화의 모델을 직접 고르면 그대로 사용합니다. 메인 에이전트가 하위 모델을 지정하는 것은 이 예외가 아닙니다.
+
 ## 4단 사다리와 점진적 상향 (2026-12-19)
 
 소유자 방침: "같은 계열은 최신 세대만, 기본은 낮은 등급부터, 실패하면 effort를 먼저 올리고 그다음 등급을 올린다(haiku < sonnet < opus < fable)".
@@ -10,17 +17,17 @@
 |---|---|---|---|---|
 | light | Haiku 5.5 | GPT-6 Luna | 3.5 Flash-Lite | low |
 | standard | Sonnet 5.5 | GPT-6.2 Sol · 6.1 Terra | Helium · 4 Hydrogen | medium |
-| heavy | Opus 5.5 | (없음 → 하위 후보는 Astra로 채움) | 4 Carbon · 4 Neon | medium |
+| heavy | Opus 5.5 | Sol (high, heavy 대용) | 4 Carbon · 4 Neon | medium |
 | frontier | Fable 5.2 · Mythos 5.2 | Astra (각 연결이 제공하는 최신 세대) | (없음 — 사다리가 heavy에서 끝남) | medium |
 
 - **이전 세대 배제**: 같은 프로바이더·같은 계열(표의 family: opus, sonnet, astra, flash-lite …)에서 새 버전을 같은 과금 종류(구독/API 키) 연결이 내주면 옛 버전은 자동 선택 후보에서 빠집니다. 옛 버전의 입력+출력 단가 합이 새 버전보다 **20% 이상 낮을 때만** 남깁니다. 가격이 같거나 표에 없으면 최신만. 지금 표에서는 모든 이전 세대가 같은 가격이거나 더 비싸서 빠집니다(예: GPT-6.2 Astra = 6.3과 같은 $8/$40 → 6.3만; Haiku 4.5 $1/$5 → Haiku 5.5만). 표에 없는 새 모델은 기존 규칙(표의 최신보다 버전이 높으면 먼저)을 따르고, 소유자·메인 에이전트가 정확히 지정한 모델(`/model`, `spawn_agent` `model`, 정의 파일 `model`)은 그대로 씁니다. 다른 계열(예: Gemini 3.8 Flash와 4 Hydrogen)은 같은 계열로 보지 않습니다.
-- **시작 등급**: 하위 에이전트는 `model`·`tier`가 없으면 작업의 난이도·중요도로 시작 등급을 고르고(아래 "작업의 난이도·중요도"), `tier`는 시작 등급입니다. 메인 에이전트의 모델(기본 모델·`/model`·프로젝트 `orchestrator.mainTier`)은 바꾸지 않습니다(heavy 설정은 예전처럼 heavy 또는 frontier 모델을 그대로 둠).
+- **시작 등급**: 하위 에이전트는 `model`·`tier`가 없으면 작업의 난이도·중요도로 시작 등급을 고르고(아래 "작업의 난이도·중요도"), `tier`는 시작 등급입니다. 대화에서 `/model`로 고른 모델은 바꾸지 않습니다. 자동 기본값과 오케스트레이터는 고비용 차단을 따릅니다.
 - **실패 시 상향**(실행 오류·시간 한도·도구/턴 한도, 하위가 최종 답을 `FAILED:`로 시작해 스스로 실패를 보고한 경우): ① 같은 모델에서 effort를 high로(이미 high 이상이면 한 단계씩) 모델 최대(xhigh)까지 → ② 같은 프로바이더의 다음 등급 모델(그 등급 시작 effort) → ③ 다시 effort … 최대 `maxAttempts`회(기본 6, 첫 시도 포함). 정확히 지정한 모델은 effort만 올립니다. 쿼터·요청 한도는 상향하지 않고 계정 밸런서가 다른 계정으로 옮깁니다(예전과 같음).
 - **학습**: 작업 종류(역할 · 정의 이름 · 지정한 tier)마다 마지막 성공이 필요했던 단계(등급×effort 단계)를 개인 저장소 `model-escalation-learned.json`에 기억해 다음엔 그 단계부터 시작합니다. 그 단계에서 **5회 연속 성공**하거나 **7일**이 지나면 다음 하나는 **한 단계 낮춰 시험**(디로드)하고, 성공하면 기록이 내려가고 실패하면 다시 올라갑니다.
 - **표시**: `run.retry` 이벤트의 선택 필드 `ladder`("haiku·low → effort high → sonnet·medium")가 채팅 하위 카드·재시도 줄, `list_agents`(`ladder …`), Discord 하위 스레드와 부모의 하위 줄(🪜)에 보입니다. `spawn_agent` 응답에 시작 단계(학습·디로드 여부)와 시도 횟수가 붙습니다.
 - **등급별 시작 effort** `agent.modelTierEfforts`: `"auto"`(light low, 나머지 medium) 또는 `{"light":"medium","heavy":"high"}`(low/medium/high). 설정 › 모델 등급 표의 "시작 effort" 열.
 - **설정** `agent.modelEscalation`: `"progressive"`(기본, 위 규칙) · `"fixed"`(예전: 기본 standard, effort 한 번 → 한 등급 위, heavy·frontier는 한 등급으로 봄, 3회, 학습 없음) · `{"mode":"progressive","maxAttempts":1~12,"learn":true,"deloadDays":7,"deloadAfter":5}`.
-- 모델 오류 대체(`agent.fallbacks`, native-failover)는 상향이 아니라 장애 대응이라 예전 3등급 기준(heavy = heavy+frontier)을 그대로 씁니다.
+- 모델 오류 대체(`agent.fallbacks`, native-failover)는 상향이 아니라 장애 대응이라 예전 3등급 기준(heavy = heavy + 허용한 frontier)을 그대로 씁니다.
 
 `gpt-6.3-astra`는 **이 ChatGPT 연결에서** 확인된 경우에만 그 구독의 자동 선택 후보에 들어갑니다. 계정의 Codex 목록에 있거나 직접 보낸 요청에 성공하면 확인됩니다. 목록에 없으면 미확인일 뿐 구독에서 못 쓴다는 뜻은 아닙니다. 실제 모델 접근 거부만 그 연결에 24시간 저장합니다. 요청 성공 또는 새 로그인은 거부 기록을 지우고, 한도·네트워크·로그인 오류는 접근 상태를 바꾸지 않습니다. 미확인 상태를 자동으로 시험하지 않으며, 구독으로 선택한 Astra는 API 키로 자동 전환하지 않습니다. [사용 가능 여부 확인 방법](model-connections.md#chatgpt에서-gpt-63-astra-확인)
 
@@ -32,12 +39,12 @@
 | 등급 | Claude | OpenAI | Gemini |
 |---|---|---|---|
 | frontier | Fable | Astra | (칸 없음) |
-| heavy | Opus | (칸 없음 — 다른 프로바이더에 heavy가 없을 때만 Astra가 채움) | (칸 없음) |
+| heavy | Opus | Sol (high, heavy 대용) | (칸 없음) |
 | standard | Sonnet | Sol, Terra(Sol이 없을 때) | (칸 없음) |
 | light | Haiku | Luna | (칸 없음) |
 
 - 칸은 **계열 이름**입니다(버전 없음): 같은 계열의 더 새 버전이 카탈로그에 나타나면 그 버전이 자동으로 자리를 잇습니다(Sonnet 5.6, GPT-6.4 Astra). 계열 이름이 정확히 같아야 합니다: `gpt-5.5-pro`(pro), `gpt-6.3-astra-mini`, `…-preview`, `claude-opus-5-5-fast`, `gpt-5.4-nano`는 자동 선택에서 빠지고, Gemini는 칸이 없어 기본으로 빠집니다.
-- 이 목록은 **모든 자동 경로**가 씁니다: 하위 에이전트 자동 선택, 점진적 상향의 다음 등급, 오류 대체 모델(failover), /goal 판정, 제목·요약용 소형 모델(light-model·native-titles). 사용자가 `spawn_agent`의 `model`, `/model`, 정의 파일의 model, `agent.subagentModels`의 등급별 목록에 **직접 적은 모델은 목록 밖이어도 그대로** 씁니다.
+- 이 목록은 **모든 자동 경로**가 씁니다: 하위 에이전트 자동 선택, 점진적 상향의 다음 등급, 오류 대체 모델(failover), /goal 판정, 제목·요약용 소형 모델(light-model·native-titles). `spawn_agent`의 `model`, `/model`, 정의 파일의 model, `agent.subagentModels`의 등급별 목록은 자동 선택 허용 목록과 별개입니다. 다만 `/model`로 직접 고른 대화를 제외하면 고비용 차단은 그대로 적용합니다.
 - **원인(gpt-5.5-pro가 heavy로 골라진 일)**: 표에 OpenAI heavy가 없는데 `gpt-5.5-pro`는 표에도 없어서 이름 규칙(`pro` → heavy)이 heavy로 분류했고, "표에 없는 새 모델은 같은 등급의 표 모델보다 버전이 높으면 먼저"라는 규칙이 이를 OpenAI의 유일한 heavy 후보로 올렸습니다. 이름 규칙에는 표 밖 모델을 거르는 관문이 없었습니다. 이제 자동 경로는 이름 규칙이 아니라 위 칸만 봅니다.
 - **조정**: 설정 › 모델 등급의 표(아래 "설정 화면"), 또는 설정 `agent.modelTiers`(omp의 등급별 모델 설정처럼). `"auto"`(기본) 또는 `{"anthropic":{"light":["haiku"],…},"openai":{…},"google":{"standard":["hydrogen"],"heavy":["carbon"]}}`. 칸에는 계열 이름(자동 승계) 또는 모델 id(그 모델만)를 적고, Gemini를 쓰려면 `google`에 칸을 추가합니다. 프로바이더 키를 빼면 그 프로바이더는 자동 선택에서 빠집니다.
 
@@ -64,7 +71,7 @@
 | simple | light·0 | light·0 | light·1 | standard·0 |
 | moderate | standard·0 | standard·0 | standard·1 | heavy·0 |
 | hard | standard·1 | heavy·0 | heavy·1 | heavy·2 |
-| expert | heavy·0 | heavy·1 | frontier·0 | frontier·1 |
+| expert | standard·1 | standard·2 | heavy·2 | heavy·2 |
 
 - **판정**: (a) 규칙 — 키워드(리팩터·마이그레이션·보안·릴리스·운영·배포·롤백·결제·force-push·오타·목록 …, 한글·영어), 길이, 역할(coding은 한 단계 위에서 시작), 범위(여러 경로·"모든 파일"), 정의 에이전트 이름(review·audit·security). expert는 결정적인 단어나 매우 긴 작업에서만 나옵니다. (b) 규칙이 확신하지 못할 때(신호가 하나도 없는 보통 길이의 작업, 서로 충돌하는 신호)만 가장 싼 모델에 구조화 JSON 한 번(5초 제한, `NativeTitles.sideText` 경로). 오류·시간 초과·잘못된 JSON이면 규칙 결과를 그대로 쓰고, 모델은 중요도를 규칙보다 낮추지 못합니다.
 - **학습과 합침**: 학습 기록은 (역할·정의·난이도) 종류마다 있고, 학습한 단계가 판정한 시작 단계보다 높으면 그것을, 아니면 판정을 씁니다(더 높은 쪽). 디로드(한 단계 낮춰 시험)는 그대로입니다.
@@ -135,7 +142,7 @@ Gemini 4 Neon 모델 카드는 내려받은 페이지가 깨져 읽지 못했습
 |---|---|---|---|
 | 간단한 수정, 파일 검색·정리, 요약, 추출·분류, 대량 반복 (그리고 tier를 정하지 않은 모든 작업의 시작) | light (기본) | Claude Haiku 5.5 · GPT-6 Luna · Gemini 3.5 Flash-Lite | effort low → 실패 시 high → xhigh → standard |
 | 조사, 코드 리뷰, 문서 작성, 범위가 정해진 버그 수정·기능 추가 | standard | Claude Sonnet 5.5 · GPT-6.2 Sol · Gemini 4 Hydrogen | effort medium. 화면·차트 해석은 GPT-6.1 Terra(`openai:terra`) |
-| 어려운 코딩, 설계, 여러 서비스에 걸친 디버깅, 위험한 변경, 긴 자율 작업 | heavy | Claude Opus 5.5 · GPT-6.3 Astra(OpenAI는 heavy 없음) · Gemini 4 Carbon | effort medium부터 |
+| 어려운 코딩, 설계, 여러 서비스에 걸친 디버깅, 위험한 변경, 긴 자율 작업 | heavy | Claude Opus 5.5 · GPT-6.2 Sol(high) · Gemini 4 Carbon | effort medium부터 |
 | heavy로도 막히는 가장 어려운 작업 | frontier | Claude Fable 5.2 · GPT-6.3 Astra | effort medium부터. Gemini는 frontier 없음 |
 
 ## 갱신 방법

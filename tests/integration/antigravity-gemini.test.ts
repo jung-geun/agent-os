@@ -38,7 +38,7 @@ let dir:string,root:string,service:AntigravityModelConnectionService;
 const authority=()=>({signal:new AbortController().signal,assertCurrent:async()=>undefined});
 const request=(text:string)=>({context:{systemPrompt:'sys',messages:[{role:'user',content:text,timestamp:1}],tools:[]},options:{}}) as never;
 const calls=async()=>(await readFile(join(dir,'calls.txt'),'utf8').catch(()=>'')).split('\n').filter(Boolean);
-const drain=async(iterable:AsyncIterable<{type:string}>)=>{const out:{type:string}[]=[];for await(const event of iterable)out.push(event);return out;};
+const drain=async(iterable:AsyncIterable<{type:string}>)=>{const out:{type:string;[key:string]:unknown}[]=[];for await(const event of iterable)out.push(event);return out;};
 
 beforeEach(async()=>{
  dir=await mkdtemp(join(tmpdir(),'agy-fake-'));root=await mkdtemp(join(tmpdir(),'agy-root-'));
@@ -99,7 +99,9 @@ describe('Gemini (Antigravity CLI) connection',()=>{
    expect(mine).toMatchObject({label:'내 Gemini',status:'configured'});
    expect(mine.models.map(model=>model.id)).toEqual(['gemini-antigravity-default','gemini-3.5-flash','gemini-3.5-pro']);
    const events=await drain(service.streamApproved(mine.id,'gemini-3.5-flash',request('안녕'),authority()));
-   expect(events.map(event=>event.type)).toEqual(['start','text_start','text_delta','text_delta','text_end','done']);
+   expect(events.filter(event=>event.type!=='text_delta').map(event=>event.type)).toEqual(['start','text_start','text_end','done']);
+   expect(events.filter(event=>event.type==='text_delta').map(event=>event.delta).join('')).toBe('안녕하세요');
+   expect(events.at(-1)).toMatchObject({message:{content:[{type:'text',text:'안녕하세요'}],usage:{totalTokens:7}}});
    const args=(await readFile(join(dir,'args.txt'),'utf8')).split('\n');
    expect(args).toEqual(expect.arrayContaining(['-p','--output-format','stream-json','--model','gemini-3.5-flash']));
    expect(args).not.toContain('--dangerously-skip-permissions');

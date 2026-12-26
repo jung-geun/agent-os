@@ -14,7 +14,7 @@ export type ChatItem=
  |{kind:'owner';text:string;sender?:string|undefined}
  |{kind:'text';text:string}
  |{kind:'thinking';text:string;live:boolean;hidden:boolean}
- |{kind:'tool';id:string;name:string;input:unknown;state:'running'|'done'|'failed';summary?:string;durationMs?:number|null;exitCode?:number|undefined;external?:ExternalToolReply|undefined}
+ |{kind:'tool';id:string;name:string;input:unknown;source?:'antigravity-cli';state:'running'|'done'|'failed';summary?:string;durationMs?:number|null;exitCode?:number|undefined;external?:ExternalToolReply|undefined}
  |{kind:'notice';text:string;tone:'muted'|'warn'|'error'};
 export interface ChatRun {
  id:string;role:string;parentRunId:string|null;state:NativeRunState;prompt:string;sender:string|null;/** Why AgentOS itself started it (native-wake.ts): its prompt is then not a person's. */wake?:NativeWake|null;
@@ -95,17 +95,17 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
   case 'tool.start':{
    closeThinking(run);
    const id=str(p.toolCallId);
-   const source=externalToolSource(str(p.name));
+   const cli=p.source==='antigravity-cli',source=cli?undefined:externalToolSource(str(p.name));
    const external=source?{source,sourceName:source==='a2a'&&p.input&&typeof p.input==='object'?str((p.input as {peer?:unknown}).peer).slice(0,32):undefined}:undefined;
-   if(!run.items.some(item=>item.kind==='tool'&&item.id===id))run.items.push({kind:'tool',id,name:str(p.name),input:p.input,state:'running',...external?{external}:{}});
+   if(!run.items.some(item=>item.kind==='tool'&&item.id===id))run.items.push({kind:'tool',id,name:str(p.name),input:p.input,state:'running',...cli?{source:'antigravity-cli'}:{},...external?{external}:{}});
    break;
   }
   case 'tool.result':{
    const id=str(p.toolCallId),existing=run.items.find((item):item is Extract<ChatItem,{kind:'tool'}>=>item.kind==='tool'&&item.id===id);
-   const external=externalToolReply(p);
+   const external=p.source==='antigravity-cli'?undefined:externalToolReply(p);
    const result={...external?{external}:{},state:(p.isError===true||p.externalFailed===true?'failed':'done') as 'done'|'failed',summary:str(p.summary),durationMs:typeof p.durationMs==='number'?p.durationMs:null,exitCode:typeof p.exitCode==='number'?p.exitCode:undefined};
    if(existing)Object.assign(existing,result);
-   else run.items.push({kind:'tool',id,name:str(p.name),input:undefined,...result});
+   else run.items.push({kind:'tool',id,name:str(p.name),input:undefined,...p.source==='antigravity-cli'?{source:'antigravity-cli'}:{},...result});
    break;
   }
   case 'run.usage':{
@@ -179,7 +179,7 @@ export function latestTodos(model:ChatModel):{todos:NativeTodo[];stopped:boolean
  for(const run of [...model.runs].reverse()){
   if(run.parentRunId!==null)continue;
   for(const item of [...run.items].reverse()){
-   if(item.kind!=='tool'||item.name!=='todo_write'||item.state!=='done')continue;
+   if(item.kind!=='tool'||item.name!=='todo_write'||item.source==='antigravity-cli'||item.state!=='done')continue;
    const parsed=NativeTodoList.safeParse(item.input);
    if(parsed.success)return {todos:parsed.data.todos,stopped:['failed','cancelled','interrupted'].includes(run.state)};
   }
@@ -206,10 +206,10 @@ export function answerText(question:NativeQuestion,chosen:readonly string[],othe
 /** One tool call on one line, as the web shows it: state, icon, name, key argument, duration and outcome. */
 export function toolLine(item:Extract<ChatItem,{kind:'tool'}>):string{
  if(item.external)return externalToolHeading(item.external,item.state,item.durationMs);
- const brief=toolBrief(item.name,item.input,{max:80});
+ const brief=item.source==='antigravity-cli'?{icon:'🔧',name:item.name+' (Antigravity CLI)',arg:str(item.input).replace(/\s+/g,' ').slice(0,80)}:toolBrief(item.name,item.input,{max:80});
  const mark=item.state==='running'?'…':item.state==='failed'?'✗':'✓';
  const duration=item.durationMs!==null&&item.durationMs!==undefined?shortDuration(item.durationMs):'';
- const outcome=item.state==='running'?'':toolOutcome(item.name,item.summary,item.state==='failed',item.exitCode,60);
+ const outcome=item.state==='running'?'':toolOutcome(item.source==='antigravity-cli'?'agy':item.name,item.summary,item.state==='failed',item.exitCode,60);
  return [mark+' '+brief.icon+' '+brief.name,brief.arg,duration?'('+duration+')':'',outcome?'→ '+outcome:''].filter(Boolean).join(' ');
 }
 const stateWords:Record<NativeRunState,string>={queued:'대기 중',running:'작업 중',succeeded:'완료',failed:'실패',cancelled:'취소됨',interrupted:'중단됨'};

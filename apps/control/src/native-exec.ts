@@ -167,8 +167,8 @@ export class NativeExecService {
       break;
      }
      case 'tool.start':{
-      if(mine&&request.maxTurns&&turns>=request.maxTurns){halt({status:'max_turns',text:'',error:'최대 턴 수('+request.maxTurns+')에 도달해 멈췄습니다.'});break;}
-      const name=str(p.name),brief=toolBrief(name,p.input,{max:160});
+      if(p.source!=='antigravity-cli'&&mine&&request.maxTurns&&turns>=request.maxTurns){halt({status:'max_turns',text:'',error:'최대 턴 수('+request.maxTurns+')에 도달해 멈췄습니다.'});break;}
+      const name=str(p.name),brief=p.source==='antigravity-cli'?{name:name+' (Antigravity CLI)',arg:str(p.input).replace(/\s+/g,' ').slice(0,160)}:toolBrief(name,p.input,{max:160});
       emit({type:'tool.start',runId:event.runId,toolCallId:str(p.toolCallId),name,brief:guard(brief.arg?brief.name+' '+brief.arg:brief.name)});
       break;
      }
@@ -190,11 +190,12 @@ export class NativeExecService {
      }
      case 'run.usage':{
       const {data:reply}=ModelReply.safeParse(caller.kind==='owner'?p.reply:redactReplyAccounts(p).reply);
-      if(reply)attributed.push({reply});
+      if(reply&&p.provisional!==true)attributed.push({reply});
       if(!mine){if(reply)emit({type:'turn',runId:event.runId,turns:num(p.turns),tokens:num(p.totalTokens),reply});break;}
       const now=num(p.turns);
-      if(now>turns){turns=now;tokens=Math.max(tokens,num(p.totalTokens));emit({type:'turn',runId:root,turns,tokens,...reply?{reply}:{},...typeof p.changeReason==='string'?{changeReason:p.changeReason}:{}});}
-      if(request.maxTurns&&turns>request.maxTurns)halt({status:'max_turns',text:'',error:'최대 턴 수('+request.maxTurns+')를 넘어 멈췄습니다.'});
+      const measured=num(p.totalTokens);
+      if(now!==turns||measured!==tokens){turns=now;tokens=measured;emit({type:'turn',runId:root,turns,tokens,...reply?{reply}:{},...typeof p.changeReason==='string'?{changeReason:p.changeReason}:{}});}
+      if(p.provisional!==true&&request.maxTurns&&turns>request.maxTurns)halt({status:'max_turns',text:'',error:'최대 턴 수('+request.maxTurns+')를 넘어 멈췄습니다.'});
       break;
      }
      case 'run.question':{

@@ -17,7 +17,7 @@ const Candidates=z.object({items:z.array(z.object({path:z.string(),source:z.enum
 const Imported=z.object({items:z.array(z.object({path:z.string(),sessionId:z.string().optional(),skipped:z.string().optional(),turns:z.number().optional(),tools:z.number().optional()}))});
 const base=(id:string)=>'/api/native-agent/sessions/'+encodeURIComponent(id);
 
-export function SessionMenu({item,archived,onChanged,onDeleted}:{item:NativeSessionSummary;archived:boolean;onChanged:()=>void;onDeleted:(id:string)=>void}){
+export function SessionMenu({item,archived,onChanged,onDeleted,project}:{project?:{move:(()=>void)|undefined;remove:(()=>Promise<unknown>)|undefined}|undefined;item:NativeSessionSummary;archived:boolean;onChanged:()=>void;onDeleted:(id:string)=>void}){
  const menu=useRef<HTMLDetailsElement>(null),[confirming,setConfirming]=useState(false),[error,setError]=useState(''),[sharing,setSharing]=useState(false);
  const close=()=>{if(menu.current)menu.current.open=false;setConfirming(false);};
  const run=async(action:()=>Promise<unknown>,after:()=>void=onChanged)=>{setError('');try{await action();after();close();}catch(reason){setError(messageOf(reason));}};
@@ -25,6 +25,8 @@ export function SessionMenu({item,archived,onChanged,onDeleted}:{item:NativeSess
   <summary aria-label={item.title+' 메뉴'} title="대화 관리">⋯</summary>
   <ul role="menu" aria-label="대화 관리">
    {!archived&&<li role="none"><button type="button" role="menuitem" onClick={()=>void run(()=>api(base(item.id)+'/pin',{value:!item.pinnedAt},'PUT'))}>{item.pinnedAt?'고정 해제':'맨 위에 고정'}</button></li>}
+   {!archived&&project?.move&&<li role="none"><button type="button" role="menuitem" onClick={()=>{close();menu.current?.querySelector('summary')?.focus();project.move?.();}}>프로젝트로 옮기기</button></li>}
+   {!archived&&project?.remove&&<li role="none"><button type="button" role="menuitem" onClick={()=>{if(project.remove)void run(project.remove);}}>프로젝트에서 빼기</button></li>}
    <li role="none"><button type="button" role="menuitem" onClick={()=>void run(()=>api(base(item.id)+'/archive',{value:!archived},'PUT'))}>{archived?'보관 해제':'보관함으로 옮기기'}</button></li>
    <li role="none"><button type="button" role="menuitem" onClick={()=>{setSharing(true);close();}}>읽기 전용 공유 링크…</button></li>
    <li role="none">{confirming

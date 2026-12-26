@@ -297,6 +297,25 @@ function TierCellEditor({provider,tier,shared}:{provider:TierProvider;tier:Tier;
  </td>;
 }
 
+const frontierChoices=[['anthropic','Claude 전체'],['openai','OpenAI 전체'],['fable','Fable'],['mythos','Mythos'],['astra','Astra']] as const;
+function FrontierSwitch({shared}:{shared:Shared}){
+ const item=shared.items.get(tierSettingKeys.subagents),stored=isRecord(item?.value)?item.value.top:undefined;
+ const scopes=Array.isArray(stored)?stored:[],all=stored==='allow',enabled=all||scopes.length>0;
+ const disabled=!item?.canChange||shared.busy.frontier;
+ const update=(key:string,on:boolean)=>shared.save('frontier',tierSettingKeys.subagents,now=>{
+  const value=now.items.get(tierSettingKeys.subagents)?.value,next=isRecord(value)?{...value}:{};
+  const list=Array.isArray(next.top)?next.top.filter(scope=>scope!==key):[];
+  const top=key==='all'?(on?'allow':'blocked'):(on?[...list,key]:list.length?list:'blocked');
+  return {value:{...next,top}};
+ });
+ const status=all?'켜짐':enabled?'일부 켜짐':'꺼짐 · 승인하면 사용';
+ return <div className="tier-frontier-control">
+  <label className="aos-switch"><input type="checkbox" role="switch" className="mac-switch" aria-label="고비용 모델 전체 허용" checked={all} disabled={disabled} onChange={event=>void update('all',event.target.checked)}/><span>{status}</span></label>
+  <details><summary>제공사·계열별 허용</summary>{frontierChoices.map(([key,name])=><label className="aos-switch" key={key}><input type="checkbox" role="switch" checked={all||scopes.includes(key)} disabled={disabled||all||key==='astra'&&scopes.includes('openai')||(key==='fable'||key==='mythos')&&scopes.includes('anthropic')} onChange={event=>void update(key,event.target.checked)}/><span>{name}</span></label>)}</details>
+  <CellError text={shared.errors.frontier}/>
+ </div>;
+}
+
 function TierRow({tier,shared}:{tier:Tier;shared:Shared}){
  const {detail,items,save,errors,busy}=shared,word=tierWords[tier],efforts=items.get(tierSettingKeys.efforts),tiers=items.get(tierSettingKeys.tiers);
  const managed=detail.providers.filter(provider=>provider.managed);
@@ -309,6 +328,7 @@ function TierRow({tier,shared}:{tier:Tier;shared:Shared}){
  return <tr data-tier={tier}>
   <th scope="row" className="tier-name">
    <strong>{word.title}</strong><small>{word.what}</small>
+   {tier==='frontier'&&<FrontierSwitch shared={shared}/>}
    <label className="tier-start-effort"><span>시작 강도</span>{efforts
     ?<select aria-label={tier+' 시작 강도'} value={detail.startEffort[tier]} disabled={!efforts.canChange} onChange={event=>void setEffort(event.target.value)}>
       {[...new Set([...startLevels,detail.startEffort[tier]])].map(level=><option key={level} value={level}>{level}{level===detail.defaultStartEffort[tier]?' (기본)':''}</option>)}
@@ -340,7 +360,7 @@ function RoleRows({shared}:{shared:Shared}){
  const setSubagents=(change:Record<string,unknown>)=>save('role:subagents',tierSettingKeys.subagents,now=>{
   const next:Record<string,unknown>={...subagentsOf(now.items.get(tierSettingKeys.subagents)),...change};
   for(const key of Object.keys(next))if(next[key]===null)delete next[key];
-  const plain=next.mode==='spread'&&next.api==='fallback'&&!now.detail.tiers.some(tier=>Array.isArray(next[tier])&&(next[tier] as unknown[]).length)&&!(Array.isArray(next.exclude)&&next.exclude.length);
+  const plain=!next.top&&next.mode==='spread'&&next.api==='fallback'&&!now.detail.tiers.some(tier=>Array.isArray(next[tier])&&(next[tier] as unknown[]).length)&&!(Array.isArray(next.exclude)&&next.exclude.length);
   return {value:plain?'auto':next,...'light' in change?{patch:patchDetail(current=>({...current,roles:{...current.roles,subagentLists:{}}}))}:{}};
  });
  const lists=Object.entries(roles.subagentLists).filter((entry):entry is [Tier,string[]]=>Array.isArray(entry[1])&&entry[1].length>0);

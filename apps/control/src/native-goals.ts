@@ -8,7 +8,7 @@ import type {Database} from '@agent-os/db';
 import {jsonOf} from './light-model.ts';
 import {pickLegacyTierModel,type RouterConnection} from './native-model-router.ts';
 import {readRequester,wasManager} from './native-requester.ts';
-import {billingKind,groupsBy,resolveModelName} from './native-subagent-models.ts';
+import {billingKind,frontierFiltered,groupsBy,permitsBinding,readSubagentModels,resolveModelName} from './native-subagent-models.ts';
 
 /*
  * Goals, loops and the advisor of a conversation (docs/goal-loop-advisor.md).
@@ -123,13 +123,14 @@ export function goalSettingRows(store:Store){
 }
 
 /** The models `want` names, best first, ending with the default model: a tier (light, standard, heavy) of the default's family or a model name. */
-export async function auxCandidates(host:Pick<GoalHost,'connections'|'defaultBinding'|'lightCandidates'>,want:string):Promise<AuxCandidate[]>{
+export async function auxCandidates(host:Pick<GoalHost,'connections'|'defaultBinding'|'lightCandidates'>&Partial<Pick<GoalHost,'store'>>,want:string):Promise<AuxCandidate[]>{
+ const [catalog,policy]=await Promise.all([host.connections().catch(()=>[] as RouterConnection[]),readSubagentModels(host.store)]);
+ const list=frontierFiltered(policy,catalog),own=list.find(item=>item.id===host.defaultBinding()?.connectionId);
  const base=host.defaultBinding(),out:AuxCandidate[]=[];
- const add=(item:AuxCandidate|null|undefined)=>{if(item&&!out.some(other=>other.connectionId===item.connectionId&&other.model===item.model))out.push(item);};
+ const add=(item:AuxCandidate|null|undefined)=>{if(item&&permitsBinding(policy,catalog,item)&&!out.some(other=>other.connectionId===item.connectionId&&other.model===item.model))out.push(item);};
  const text=want.trim().toLowerCase();
  if(!text||text==='light'||text==='small')for(const item of await host.lightCandidates().catch(()=>[]))add(item);
  else{
-  const list=await host.connections().catch(()=>[] as RouterConnection[]),own=list.find(item=>item.id===base?.connectionId);
   const tier=({standard:'standard',medium:'standard',heavy:'heavy',large:'heavy',frontier:'frontier'} as Record<string,NativeTier>)[text];
   if(tier){const picked=own?pickLegacyTierModel(list,own,tier):null;if(picked)add({connectionId:picked.connectionId,model:picked.model});}
   else{
@@ -137,6 +138,7 @@ export async function auxCandidates(host:Pick<GoalHost,'connections'|'defaultBin
    for(const item of [...resolveModelName(groups.subscription,want,own),...resolveModelName(groups.api,want,own,'api')])add({connectionId:item.connectionId,model:item.model});
   }
  }
+ if(base&&!permitsBinding(policy,catalog,base)){const picked=own?pickLegacyTierModel(list,own,'heavy'):null;if(picked)add(picked);}
  add(base);
  return out;
 }

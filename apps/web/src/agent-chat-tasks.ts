@@ -162,7 +162,7 @@ const startedId=/\bagent ([\w-]{3,})/i;
  * (a project worker started by an earlier run) are `orphans`: the message shows them after its steps.
  */
 export function spawnPlacement(timeline:RunView['timeline'],children:readonly RunView[]):{bySpawn:Map<string,RunView>;orphans:RunView[]}{
- const bySpawn=new Map<string,RunView>(),claimed=new Set<string>(),spawns=timeline.filter(step=>step.kind==='tool'&&step.name==='spawn_agent');
+ const bySpawn=new Map<string,RunView>(),claimed=new Set<string>(),spawns=timeline.filter(step=>step.kind==='tool'&&!step.source&&step.name==='spawn_agent');
  for(const step of spawns){
   if(step.kind!=='tool')continue;
   const id=startedId.exec(step.summary??'')?.[1]?.toLowerCase(),child=id?children.find(item=>item.run.id.toLowerCase()===id):undefined;
