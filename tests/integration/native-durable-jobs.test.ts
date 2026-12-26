@@ -86,7 +86,7 @@ describe('durable background jobs',()=>{
    const model=scriptedModel((request):Turn=>{
     const results=toolResults(request),short=userTexts(request).some(text=>text.includes('short conversation'));
     if(short)return results.length?{text:'ready'}:{tools:[{name:'exec',args:{command:'echo quick >> short.log'}}]};
-    if(!results.length)return {tools:[{name:'exec',args:{command:'echo once >> queued.log; echo finished-on-relief',background:true,timeoutMs:1000}}]};
+    if(!results.length)return {tools:[{name:'exec',args:{command:'sh -c "echo once >> queued.log; echo finished-on-relief"',background:true,timeoutMs:1000}}]};
     const id=/j-[a-z0-9]+/.exec(results[0]!.text)?.[0];
     if(id&&!results.some(r=>r.name==='jobs')){waiting=true;return {tools:[{name:'jobs',args:{action:'wait',id}}]};}
     read=results.at(-1)?.text??'';return {text:'done'};
@@ -105,7 +105,7 @@ describe('durable background jobs',()=>{
   const unlock=await lockfile.lock(f.config.privateDir,{lockfilePath:join(f.config.privateDir,'.heavy-command-probe.lock')});
   let sessionId:string;
   try{
-   const first=await separate('exec','echo started >> once.log',{timeoutMs:3000});sessionId=first.sessionId;
+   const first=await separate('exec','sh -c "echo started >> once.log"',{timeoutMs:3000});sessionId=first.sessionId;
    await until(async()=>(await rows())[0]?.spec.queued,'the durable admission marker');
    await first.kill();const service=await control();await service.recoverJobs();
    await until(async()=>(await only()).recovered,'the successor to claim the waiting job');

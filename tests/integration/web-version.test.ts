@@ -67,6 +67,8 @@ describe('server says which web build it serves',()=>{
   const page=await control.app.inject({url:'/'});
   expect(page.statusCode).toBe(200);
   expect(String(page.headers['cache-control'])).toContain('no-cache');
+  // No search engine lists the console: neither its pages nor the API's answers.
+  for(const answer of [page,api])expect(answer.headers['x-robots-tag']).toContain('noindex');
   const asset=await control.app.inject({url:'/assets/index-NEW22222.js'});
   expect(asset.headers['x-agentos-web']).toBeUndefined();
  },60_000);

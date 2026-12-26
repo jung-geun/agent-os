@@ -314,7 +314,8 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   const sessions=answer('GET','/api/native-agent/sessions',new URLSearchParams())!.body as {items:{id:string;parentSessionId:string|null}[]};
   const session=sessions.items.find(item=>item.parentSessionId===null)!.id;
   const snapshot=answer('GET','/api/native-agent/sessions/'+session,new URLSearchParams())!.body as {runs:{id:string;parentRunId:string|null}[]};
-  const event={seq:40,sessionId:session,runId:snapshot.runs.find(run=>run.parentRunId===null)!.id,parentRunId:null,role:'main',type:'tool.start',payload:{toolCallId:'b1',name:'browser',input:{action:'open',url:'https://example.com'}},at:'2026-12-09T09:29:00.000Z'};
+  // The server only streams what is newer than the snapshot (its lastSeq is 40).
+  const event={seq:41,sessionId:session,runId:snapshot.runs.find(run=>run.parentRunId===null)!.id,parentRunId:null,role:'main',type:'tool.start',payload:{toolCallId:'b1',name:'browser',input:{action:'open',url:'https://example.com'}},at:'2026-12-09T09:29:00.000Z'};
   const page=await open(1200,{stored:{'agentos.chat.side':'closed'},stream:'event: ready\ndata: {}\n\nevent: native\ndata: '+JSON.stringify(event)+'\n\n'});
   await only(page,'browser');
   expect(await title(page)).toBe('브라우저');

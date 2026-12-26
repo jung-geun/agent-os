@@ -1,10 +1,11 @@
+import type {BranchItem} from './agent-chat-branch-model.ts';
 import {ExternalModelSummary,ModelReply,ModelReplySummary,ReportedReply,ReplyPurpose,externalToolReply,externalToolSource,sumModelReplies} from '@agent-os/contracts/native-reply';
 import {z} from 'zod';
 import {NativeAttachment,NativeEvent,NativeQuestion,NativeRunState,NativeSessionDetail,NativeToolSources,NativeWorktreeInfo,nativeTerminalStates,type NativeRun} from '@agent-os/contracts/native-agent';
 import {NativeCompactionFailure,NativeCompactionRecord} from '@agent-os/contracts/native-compaction';
 import {StudioSavedEvent} from '@agent-os/contracts/studio';
 import {handoffNotice} from '@agent-os/contracts/native-activity';
-import {wakeOf,type NativeWake} from '@agent-os/contracts/native-wake';
+import {isQuietCompletion,isQuietWake,wakeOf,type NativeWake} from '@agent-os/contracts/native-wake';
 
 const count=z.number().int().nonnegative();
 const replyField=z.unknown().optional();
@@ -52,7 +53,7 @@ export const ConsoleEvent=NativeEvent.and(z.discriminatedUnion('type',[
  z.object({type:z.literal('run.queue_changed'),payload:z.object({action:z.string(),text:z.string().optional().catch(undefined)})}),
  z.object({type:z.literal('run.finished'),payload:z.object({
   state:NativeRunState.refine(state=>nativeTerminalStates.includes(state)),
-  errorCode:z.string().optional(),errorMessage:z.string().optional(),totalTokens:count,turns:count,replies:extra,
+  errorCode:z.string().optional(),errorMessage:z.string().optional(),totalTokens:count,turns:count,replies:extra,quiet:z.boolean().optional(),
  })}),
 ]));
 export type ConsoleEvent=z.infer<typeof ConsoleEvent>;
@@ -63,13 +64,11 @@ export const maxConsoleEvents=2000;
  * A session snapshot as the server sent it. An event this web does not know (a type added to the server later, or a malformed
  * one) is dropped before the contract check, so it can never fail the whole snapshot; the stream skips such events the same way.
  */
-export function parseSessionDetail(raw:unknown):z.infer<typeof NativeSessionDetail>{
- if(raw&&typeof raw==='object'&&Array.isArray((raw as {events?:unknown}).events)){
-  const value=raw as {events:unknown[]};
-  raw={...value,events:value.events.filter(event=>NativeEvent.safeParse(event).success)};
- }
- return NativeSessionDetail.parse(raw);
-}
+const SessionPage=NativeSessionDetail.extend({before:z.string().nullable().optional(),events:z.array(z.unknown()).transform(items=>items.flatMap(item=>{
+ const parsed=NativeEvent.safeParse(item);return parsed.success?[parsed.data]:[];
+}))});
+export type SessionDetail=z.infer<typeof SessionPage>;
+export function parseSessionDetail(raw:unknown):SessionDetail{return SessionPage.parse(raw);}
 
 const textOf=(value:unknown,max=200)=>typeof value==='string'&&value.trim()?(value.trim().length>max?value.trim().slice(0,max-1)+'…':value.trim()):undefined;
 const monitorStats=(value:unknown):MonitorStats|undefined=>{
@@ -96,9 +95,13 @@ export interface ConsoleHistory {
  forwarded?:z.infer<typeof NativeSessionDetail>['forwarded'];
  events:readonly ConsoleEvent[];
  runs:ReadonlyMap<string,NativeRun>;
+ /** Independent of the latest SSE sequence: the cursor belongs to the oldest loaded chronological page. */
+ page?:{before:string|null;rows:ReadonlyMap<string,number>;unread:ReadonlySet<string>};
 }
 type HistoryAction=
- |{type:'snapshot';detail:z.infer<typeof NativeSessionDetail>}
+ |{type:'reset'}
+ |{type:'snapshot';detail:SessionDetail}
+ |{type:'older';detail:SessionDetail;requested:string}
  |{type:'event';event:ConsoleEvent};
 
 /**
@@ -122,8 +125,8 @@ function foldRun(current:NativeRun|undefined,event:ConsoleEvent):NativeRun{
   // A waiting message edited (here, in another window or the CLI) shows its new text.
   case 'run.queue_changed':return event.payload.action==='edited'&&event.payload.text!==undefined&&run.state==='queued'?{...run,prompt:event.payload.text}:run;
   case 'run.finished':{
-   const {state,errorCode=null,errorMessage=null,totalTokens,turns}=event.payload;
-   return {...run,state,errorCode,errorMessage,totalTokens,turns,finishedAt:event.at};
+   const {state,errorCode=null,errorMessage=null,totalTokens,turns,quiet}=event.payload;
+   return {...run,state,errorCode,errorMessage,totalTokens,turns,...quiet&&state==='succeeded'?{finalText:''}:{},finishedAt:event.at};
   }
   default:return run;
  }
@@ -133,11 +136,36 @@ function foldRun(current:NativeRun|undefined,event:ConsoleEvent):NativeRun{
 const lateEvent=(event:ConsoleEvent)=>event.type==='run.worktree'||event.type==='session.titled'||event.type==='run.aux_reply'||event.type==='run.question'&&event.payload.state!=='asked';
 /** How far a run has come: waiting, working, ended. A view never moves a run back. */
 const stateRank=(state:NativeRun['state'])=>nativeTerminalStates.includes(state)?2:state==='running'?1:0;
+/** Never replace a loaded page with a recent refetch. Events and rows have distinct identities and watermarks. */
+function mergePage(previous:ConsoleHistory|null,detail:SessionDetail,older=false):ConsoleHistory{
+ const history=previous?.sessionId===detail.session.id&&previous.page?previous:null;
+ const runs=new Map(history?.runs),rows=new Map(history?.page?.rows),unread=new Set(history?.page?.unread);
+ const bySeq=new Map(history?.events.map(event=>[event.seq,event]));
+ for(const event of detail.events)if(!bySeq.has(event.seq)){
+  const parsed=ConsoleEvent.safeParse(event);if(parsed.success)bySeq.set(event.seq,parsed.data);
+ }
+ const events=[...bySeq.values()].sort((a,b)=>a.seq-b.seq);
+ const replaced=new Set<string>();
+ for(const run of detail.runs){
+  if((rows.get(run.id)??-1)>detail.lastSeq)continue;
+  rows.set(run.id,detail.lastSeq);runs.set(run.id,run);unread.delete(run.id);replaced.add(run.id);
+ }
+ // Older HTTP responses may have been read just before newer live events arrived. Restore the portion after that read.
+ if(replaced.size&&history)for(const event of events){
+  if(event.seq>detail.lastSeq&&replaced.has(event.runId))runs.set(event.runId,foldRun(runs.get(event.runId),event));
+ }
+ const before=older||!history?detail.before??null:history.page!.before;
+ return {sessionId:detail.session.id,lastSeq:Math.max(detail.lastSeq,history?.lastSeq??0),truncated:before!==null,
+  ...history?.forwarded?{forwarded:history.forwarded}:{},...detail.forwarded?{forwarded:detail.forwarded}:{},events,runs,page:{before,rows,unread}};
+}
 /**
  * Idempotent by `seq`: duplicates and anything not newer than the last applied event are ignored, so a reconnect that
  * replays old events, or a snapshot that raced a live event, can never move the view backwards.
  */
 export function consoleHistoryReducer(history:ConsoleHistory|null,action:HistoryAction):ConsoleHistory|null{
+ if(action.type==='reset')return null;
+ if(action.type==='older')return history?.sessionId===action.detail.session.id&&history.page?.before===action.requested?mergePage(history,action.detail,true):history;
+ if(action.type==='snapshot'&&(action.detail.before!==undefined||history?.sessionId===action.detail.session.id&&history.page))return mergePage(history,action.detail);
  if(action.type==='snapshot'){
   const {session,runs,events,lastSeq,truncated,forwarded}=action.detail;
   if(history&&history.sessionId===session.id&&lastSeq<history.lastSeq){
@@ -153,7 +181,7 @@ export function consoleHistoryReducer(history:ConsoleHistory|null,action:History
     if(known&&known.prompt!==''&&!ahead&&!folded)continue;
     runs??=new Map(history.runs);
     const base=known??row,progressed=ahead?{state:row.state,startedAt:row.startedAt??base.startedAt,finishedAt:row.finishedAt,finalText:row.finalText??base.finalText,errorCode:row.errorCode,errorMessage:row.errorMessage,totalTokens:Math.max(row.totalTokens,base.totalTokens),turns:Math.max(row.turns,base.turns),model:row.model??base.model}:{};
-    runs.set(row.id,{...base,...progressed,prompt:row.prompt,createdAt:row.createdAt,parentRunId:row.parentRunId,role:row.role,...row.sender?{sender:row.sender}:{},...row.attachments?.length?{attachments:row.attachments}:{},rewoundAt:row.rewoundAt??null,rewindId:row.rewindId??null});
+    runs.set(row.id,{...base,...progressed,prompt:row.prompt,createdAt:row.createdAt,parentRunId:row.parentRunId,role:row.role,...row.sender?{sender:row.sender}:{},...row.wake?{wake:row.wake}:{},...row.attachments?.length?{attachments:row.attachments}:{},rewoundAt:row.rewoundAt??null,rewindId:row.rewindId??null});
    }
    return runs||forwarded?{...history,...runs?{runs}:{},...forwarded?{forwarded}:{}}:history;
   }
@@ -167,6 +195,22 @@ export function consoleHistoryReducer(history:ConsoleHistory|null,action:History
  }
  if(!history)return history;
  const {event}=action;
+ if(history.page){
+  // The paged stream is already scoped by the server, even when the event's parent is on an unloaded page.
+  const events=history.events,last=events.at(-1)?.seq??0;
+  let index=events.length;
+  if(event.seq<=last){
+   let low=0,high=index;
+   while(low<high){const mid=(low+high)>>>1;if(events[mid]!.seq<event.seq)low=mid+1;else high=mid;}
+   index=low;if(events[index]?.seq===event.seq)return history;
+  }
+  const current=history.runs.get(event.runId),unread=!history.page.rows.has(event.runId)&&!history.page.unread.has(event.runId)
+   ?new Set(history.page.unread).add(event.runId):history.page.unread;
+  const run=(!current&&lateEvent(event))||event.seq<=(history.page.rows.get(event.runId)??0)||index<events.length&&events.slice(index).some(later=>later.runId===event.runId)
+   ?current:foldRun(current,event);
+  return {...history,lastSeq:Math.max(history.lastSeq,event.seq),events:[...events.slice(0,index),event,...events.slice(index)],
+   runs:!run||run===current?history.runs:new Map(history.runs).set(event.runId,run),page:unread===history.page.unread?history.page:{...history.page,unread}};
+ }
  // The viewed session's own steps, or a sub-session's: those of a child agent whose parent run this view holds.
  if(event.seq<=history.lastSeq||event.sessionId!==history.sessionId&&!(event.parentRunId!==null&&history.runs.has(event.parentRunId)))return history;
  const current=history.runs.get(event.runId);
@@ -404,7 +448,8 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
   }
  }
  const views=new Map<string,RunView>();
- for(const run of history.runs.values()){
+ const ordered=history.page?[...history.runs.values()].sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||(a.id<b.id?-1:a.id>b.id?1:0)):history.runs.values();
+ for(const run of ordered){
   const {timeline:steps,pending,attempt,worktree,asks,jobs,finishedReplies,externalReplies,aux,reportedReply,answer,replacedNotices}=folds.get(run.id)!;
   const terminal=nativeTerminalStates.includes(run.state);
   const timeline=(replacedNotices?steps.filter(step=>!replacedNotices.has(step.id)):steps).map(step=>terminal&&step.kind==='external'&&step.state==='running'?{...step,state:'failed' as const,body:'응답을 받기 전에 실행이 끝났습니다.'}:step);
@@ -413,7 +458,7 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
   for(const item of finishedReplies??[])if(item.purpose&&!auxiliary.some(entry=>entry.provider===item.provider&&entry.model===item.model&&entry.purpose===item.purpose))auxiliary.push(item);
   // The run row carries the final answer even when its event was trimmed away. A final answer that adds to the agent's last message
   // (the line about questions still waiting, native-async.ts) takes that message's place instead of repeating it.
-  const missingFinal=run.finalText!==null&&!timeline.some(step=>step.kind==='text'&&step.text===run.finalText);
+  const missingFinal=!!run.finalText&&!timeline.some(step=>step.kind==='text'&&step.text===run.finalText);
   const lastText=missingFinal?timeline.findLastIndex(step=>step.kind==='text'):-1,extended=lastText>=0&&nativeTerminalStates.includes(run.state)&&run.finalText!.startsWith((timeline[lastText] as TextStep).text+'\n\n');
   if(extended)timeline[lastText]={...timeline[lastText] as TextStep,text:run.finalText!};
   const finalReply=answer?.reply&&(run.finalText===answer.text||run.finalText?.startsWith(answer.text+'\n\n'))?answer.reply:undefined;
@@ -433,7 +478,7 @@ export function needsSnapshot(history:ConsoleHistory|null){
  return history!==null&&[...history.runs.values()].some(run=>run.prompt==='');
 }
 /** The runs still waiting for their prompt, as one key: it changes whenever another run joins them, so a reload is asked for again. */
-export const unreadRunsKey=(history:ConsoleHistory|null)=>history?[...history.runs.values()].filter(run=>run.prompt==='').map(run=>run.id).sort().join(','):'';
+export const unreadRunsKey=(history:ConsoleHistory|null)=>history?.page?[...history.page.unread].sort().join(','):history?[...history.runs.values()].filter(run=>run.prompt==='').map(run=>run.id).sort().join(','):'';
 /**
  * How full the conversation's context was after its latest model reply: the newest `run.usage` of a run this view shows at its
  * top level (a main session's own runs, or a sub-session's child run), not of the children nested under them.
@@ -454,4 +499,16 @@ export const isBusy=(history:ConsoleHistory|null)=>history!==null&&[...history.r
 export function sessionTitle(prompt:string){
  const line=/\S[^\r\n]*/.exec(prompt)?.[0].trimEnd()??'';
  return line.length>60?line.slice(0,59)+'…':line||'새 대화';
+}
+
+/** Presentation only: retain every view and keep rewinds and ordinary messages as group boundaries. */
+export function foldQuietWakes(items:readonly BranchItem<RunView>[]):(BranchItem<RunView>|{kind:'quiet';views:RunView[]})[]{
+ const out:ReturnType<typeof foldQuietWakes>=[];
+ for(const item of items){
+  if(item.kind!=='turn'||item.view.run.role!=='main'||!isQuietWake(item.view.run.wake)||!isQuietCompletion(item.view.run)){out.push(item);continue;}
+  const previous=out.at(-1);
+  if(previous?.kind==='quiet')previous.views.push(item.view);
+  else out.push({kind:'quiet',views:[item.view]});
+ }
+ return out;
 }

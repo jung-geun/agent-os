@@ -24,62 +24,83 @@ export const liveLabels={off:'세션 없음',connecting:'연결 중',live:'실�
 /** How long a lost stream waits before it connects again by itself: 2 s, then longer, at most 30 s (the reader can still press 다시 연결). */
 export const reconnectDelayMs=(tries:number)=>Math.min(30_000,2_000*2**Math.max(0,tries));
 
-/** One conversation: loads its snapshot, then follows its event stream from the snapshot's last sequence number. */
+export type OlderHistory={before:string|null;loading:boolean;error:string;load:(beforeCommit:()=>void)=>Promise<void>};
+
+/** One conversation: load its recent page once, merge earlier pages, and resume the stream from what this client processed. */
 export function useNativeSession(sessionId:string|null,onEvent:(event:ConsoleEvent)=>void){
  const [history,dispatch]=useReducer(consoleHistoryReducer,null);
  const [live,setLive]=useState<keyof typeof liveLabels>('off'),[error,setError]=useState(''),[attempt,setAttempt]=useState(0),[session,setSession]=useState<NativeSession|null>(null);
- const handler=useRef(onEvent),open=useRef(sessionId),retries=useRef(0);
- handler.current=onEvent;open.current=sessionId;
- const load=useCallback(async(id:string)=>{
-  // An event type this web does not know yet is dropped, not a reason to fail the whole snapshot.
-  const detail=parseSessionDetail(await api('/api/native-agent/sessions/'+encodeURIComponent(id)+'?waitReasons=1'));
-  // A reload that returns after the reader moved to another session must not replace that session's history.
-  if(open.current===id){dispatch({type:'snapshot',detail});setSession(detail.session);}
+ const [olderState,setOlderState]=useState<{id:string;cursor:string;error:string}|null>(null);
+ const handler=useRef(onEvent),retries=useRef(0);
+ const open=useRef({id:sessionId,streamSeq:null as number|null,titleSeq:0,request:0,applied:0,older:null as string|null});
+ if(open.current.id!==sessionId)open.current={id:sessionId,streamSeq:null,titleSeq:0,request:0,applied:0,older:null};
+ handler.current=onEvent;
+ const load=useCallback(async(id:string,include?:string[])=>{
+  const view=open.current,request=++view.request;
+  const detail=parseSessionDetail(await api('/api/native-agent/sessions/'+encodeURIComponent(id)+'?history=1&waitReasons=1'+(include?.length?'&include='+encodeURIComponent(include.join(',')):'')));
+  // Older responses may fill gaps but must not replace current state or reset the stream watermark.
+  if(open.current===view&&view.id===id){
+   dispatch({type:'snapshot',detail});
+   if(request>=view.applied){
+    view.applied=request;
+    setSession(current=>detail.lastSeq<view.titleSeq&&current?.id===id?{...detail.session,title:current.title}:detail.session);
+   }
+  }
   return detail;
  },[]);
+ const shown=history&&history.sessionId===sessionId?history:null,before=shown?.page?.before??null;
+ const loadOlder=useCallback(async(beforeCommit:()=>void)=>{
+  const view=open.current,id=sessionId;
+  if(!id||!before||view.id!==id||view.older)return;
+  view.older=before;setOlderState({id,cursor:before,error:''});
+  try{
+   const detail=parseSessionDetail(await api('/api/native-agent/sessions/'+encodeURIComponent(id)+'?history=1&before='+encodeURIComponent(before)));
+   if(detail.before===undefined)throw new Error('서버가 이전 메시지 페이지를 지원하지 않습니다.');
+   if(open.current===view){beforeCommit();dispatch({type:'older',detail,requested:before});setOlderState(null);}
+  }catch(reason){if(open.current===view)setOlderState({id,cursor:before,error:messageOf(reason)});}
+  finally{view.older=null;}
+ },[sessionId,before]);
+ useEffect(()=>{dispatch({type:'reset'});retries.current=0;setOlderState(null);},[sessionId]);
  useEffect(()=>{
   if(!sessionId){setLive('off');return;}
-  let disposed=false,source:EventSource|undefined,timer:ReturnType<typeof setTimeout>|undefined,dropped=false;
+  const view=open.current;
+  let disposed=false,source:EventSource|undefined,timer:ReturnType<typeof setTimeout>|undefined;
   setLive('connecting');setError('');
-  // A stream that ended for good (Control restarted, an update moved the work to another generation, the network went away) comes
-  // back by itself with a fresh snapshot: a view left on its last state showed runs that had long ended as still waiting or working.
   const again=()=>{if(disposed||timer)return;timer=setTimeout(()=>{if(!disposed)setAttempt(value=>value+1);},reconnectDelayMs(retries.current++));};
   load(sessionId).then(detail=>{
-   if(disposed)return;
-   source=new EventSource('/api/native-agent/sessions/'+encodeURIComponent(sessionId)+'/events?after='+detail.lastSeq);
-   source.addEventListener('ready',()=>{
-    setLive('live');retries.current=0;
-    // Back after the browser connected again on its own: the snapshot is read again, so nothing that changed meanwhile is missed.
-    if(dropped){dropped=false;void load(sessionId).catch(()=>undefined);}
-   });
+   if(disposed||open.current!==view)return;
+   const paged=detail.before!==undefined;
+   const after=paged?view.streamSeq??detail.lastSeq:detail.lastSeq;
+   view.streamSeq=after;
+   source=new EventSource('/api/native-agent/sessions/'+encodeURIComponent(sessionId)+'/events?after='+after+(paged?'&history=1':''));
+   source.addEventListener('ready',()=>{setLive('live');retries.current=0;});
    source.addEventListener('native',message=>{
-    if(!(message instanceof MessageEvent)||typeof message.data!=='string')return;
+    if(disposed||open.current!==view||!(message instanceof MessageEvent)||typeof message.data!=='string')return;
     try{
      const parsed=ConsoleEvent.safeParse(JSON.parse(message.data));
-     if(!parsed.success)return;
+     if(!parsed.success||parsed.data.seq<=(view.streamSeq??0))return;
+     view.streamSeq=parsed.data.seq;
      dispatch({type:'event',event:parsed.data});
-     // The header shows the new title at once; the sidebar follows when its list is read again.
-     setSession(current=>withTitle(current,parsed.data));
+     if(parsed.data.type==='session.titled'&&parsed.data.sessionId===sessionId&&parsed.data.seq>view.titleSeq){
+      view.titleSeq=parsed.data.seq;setSession(current=>withTitle(current,parsed.data));
+     }
      handler.current(parsed.data);
-     // The theme tool (OpenClaw parity): a live result switches this browser's console theme, like 설정 › 외형 › 테마.
      applyThemeResult(parsed.data);
-    }catch{/* An unreadable frame is skipped; the next snapshot restores anything it carried. */}
+    }catch{/* Unreadable events may be from a newer generation. */}
    });
    source.onerror=()=>{
     if(disposed)return;
-    dropped=true;
-    const closed=source?.readyState===EventSource.CLOSED;
-    setLive(closed?'lost':'connecting');
-    if(closed)again();
+    // EventSource's automatic retry would replay from the original URL (these frames have no Last-Event-ID).
+    source?.close();setLive('lost');again();
    };
   }).catch(reason=>{if(!disposed){setError(messageOf(reason));setLive('lost');again();}});
   return ()=>{disposed=true;clearTimeout(timer);source?.close();};
  },[sessionId,attempt,load]);
- const shown=history&&history.sessionId===sessionId?history:null;
- // A run that only the stream has mentioned (a message sent from another window or Discord) has no prompt yet.
- // Keyed on which runs lack it, so a run that joins them while a reload is in flight asks for another one.
  const unread=unreadRunsKey(shown);
- useEffect(()=>{if(unread&&sessionId)void load(sessionId).catch(()=>undefined);},[unread,sessionId,load]);
- // The session as the server last described it: known before the sidebar list catches up, or when it is not listed at all.
- return {history:shown,session:session?.id===sessionId?session:null,live,error,reconnect:()=>{retries.current=0;setAttempt(value=>value+1);},load};
+ useEffect(()=>{
+  if(unread&&sessionId){const ids=unread.split(',');for(let at=0;at<ids.length;at+=64)void load(sessionId,ids.slice(at,at+64)).catch(()=>undefined);}
+ },[unread,sessionId,load]);
+ const older:OlderHistory|null=shown?.page?{before,loading:!!(olderState&&olderState.id===sessionId&&olderState.cursor===before&&!olderState.error),
+  error:olderState&&olderState.id===sessionId&&olderState.cursor===before?olderState.error:'',load:loadOlder}:null;
+ return {history:shown,older,session:session?.id===sessionId?session:null,live,error,reconnect:()=>{retries.current=0;setAttempt(value=>value+1);},load};
 }

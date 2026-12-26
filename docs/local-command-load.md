@@ -8,6 +8,8 @@ Monitors (`exec` with `monitor`) never queue: they watch, often the command that
 
 A busy CPU alone holds a command back for at most 30 seconds when a slot is free: agents' commands run at a low priority, and many only wait (`ssh`, `sleep`). Occupied slots and memory pressure hold it longer.
 
+Commands made only of `ssh`, `sleep` and simple text tools (`lightCommand`) never queue: their work is on another computer.
+
 Longest wait: after 10 minutes the oldest waiting command starts although the slots or the machine are busy, at most one per minute. Without it a command that stays up and keeps over 384 MiB (a dev server) would hold the only slot of an 8 GB machine and block every later background command.
 
 Explicit `--maxWorkers=4` and `-n 4` still win. Results advise once when the requested count exceeds the local budget. Keep nice 10 for now: Linux numbers cannot establish macOS QoS behavior. On an approved *disposable Mac*, compare identical warmed checkouts and worker counts under `nice -n 10` versus `taskpolicy -b` plus nice 10, alternating order at least five times. Record wall time, Control input-to-response p95, host CPU and memory pressure, and E/P cluster residency (`powermetrics` if authorized). Verify priority inheritance and job cancellation/recovery through the sandbox and runner. Only prefer background QoS if interactive latency improves without starvation or lifecycle regressions.

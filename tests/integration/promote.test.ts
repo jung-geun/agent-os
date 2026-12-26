@@ -97,7 +97,7 @@ describe('promote.sh push',slow,()=>{
   expect(message).toContain('Neo-Verified-Source: '+hash);
   expect(message).toContain('Neo-Verified-At: 2026-12-15T01:02:03Z');
   expect(message).toContain('Neo-Tests: passed (tests/integration/a.test.ts)');
-  expect(git(origin,'log','-1','--format=%an','dev')).toBe('AgentOS Agent');
+  expect(git(origin,'log','-1','--format=%an|%cn','dev')).toBe('jung-geun|AgentOS Agent');
 
   const count=git(origin,'rev-list','--count','dev');
   expect(push(file).status).toBe(0);// same tree, same record: nothing new
@@ -163,6 +163,28 @@ describe('promote.sh tag',slow,()=>{
   const tagged=tag('v1.2.0');
   expect(tagged.status).toBe(0);expect(tagged.stderr).toMatch(/검증 기록: [0-9a-f]{12} \(파일 내용이/);
   expect(git(origin,'cat-file','-p','refs/tags/v1.2.0')).toMatch(/^Neo-Verified-Source: [0-9a-f]{64}$/m);
+ });
+ it('a main that took the commit through a pull request stays as it is and only the tag is pushed; other files in the merge refuse it',()=>{
+  expect(push(stagingResult()).status).toBe(0);
+  const merge=(change?:string)=>{
+   const clone=join(root,'clone-'+Math.random().toString(36).slice(2));
+   git(root,'clone','-q','-b','main',origin,clone);git(clone,'merge','-q','--no-ff','--no-commit','origin/dev');
+   if(change)writeFileSync(join(clone,change),'x\n');
+   git(clone,'add','-A');git(clone,'commit','-qm','Merge pull request');git(clone,'push','-q','origin','main');
+  };
+  const first=git(origin,'rev-parse','dev');git(origin,'update-ref','refs/heads/main',first);
+  for(const version of ['1.3.0','1.4.0']){
+   pkg(version);changelog(version,'1.2.0');expect(push(stagingResult()).status).toBe(0);
+   merge();
+   const dev=git(origin,'rev-parse','dev'),main=git(origin,'rev-parse','main');expect(main).not.toBe(dev);
+   const done=tag('v'+version,'--commit',dev);
+   expect(done.status,done.stderr).toBe(0);expect(done.stderr).toContain('already contains');
+   expect(git(origin,'rev-parse','v'+version+'^{commit}')).toBe(dev);expect(git(origin,'rev-parse','main')).toBe(main);
+  }
+  pkg('1.5.0');changelog('1.5.0','1.2.0');expect(push(stagingResult()).status).toBe(0);
+  merge('hotfix.txt');
+  const other=tag('v1.5.0');expect(other.status).toBe(2);expect(other.stderr).toMatch(/no fast-forward/);
+  expect(has('refs/tags/v1.5.0')).toBe(false);
  });
  it('refuses a dev commit without the dev-mac record and a main that cannot fast-forward',()=>{
   expect(push(stagingResult()).status).toBe(0);

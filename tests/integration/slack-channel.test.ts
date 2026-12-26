@@ -129,6 +129,26 @@ describe('Slack channel for the native agent (Socket Mode)',()=>{
   expect(saved).not.toContain(SLACK_APP_TOKEN);
  });
 
+ it('tarsus-quiet: suppresses silent wakes but shows a failed wake',async()=>{
+  await service.start();
+  await until(()=>!!agent.outside,'outside hook');
+  const before=texts(CHANNEL);
+  const wake=()=>agent.outside!({runId:agent.runId=randomUUID(),sessionId:randomUUID(),channel:'discord',externalRef:'slack:'+CHANNEL,mode:'queued',line:'이벤트 안내',follow:true,deferredWake:true,requester:null});
+  agent.hold();
+  agent.results.push({state:'succeeded',finalText:'',errorMessage:null,question:null});
+  wake();
+  await until(()=>!!agent.listener,'quiet watch');
+  await new Promise(resolve=>setTimeout(resolve,100));
+  expect(texts(CHANNEL)).toEqual(before);
+  agent.open?.();
+  await until(()=>!agent.listener,'quiet completion');
+  expect(texts(CHANNEL)).toEqual(before);
+  agent.results.push({state:'failed',finalText:null,errorMessage:'fixture failure',question:null});
+  wake();
+  await until(()=>texts(CHANNEL).some(text=>text.includes('fixture failure')),'failure delivered');
+  expect(texts(CHANNEL).slice(before.length).map(text=>text.includes('이벤트 안내'))).toEqual([true,false]);
+ });
+
  it('a message sent to a Slack conversation from the web is shown there as a line, then its run is followed to the answer',async()=>{
   await service.start();
   await until(()=>agent.outside!==undefined,'outside hook');

@@ -11,11 +11,18 @@
 
 ## 방식과 한계 (CLI 위임)
 `agy` 는 자체 도구를 가진 에이전트로만 실행되고, 도구를 끄거나 도구 정의를 받는 옵션이 없습니다. 그래서 답변마다 `agy -p <프롬프트> --output-format stream-json [--model <id>]` 를 한 번 실행하고 그 글을 돌려받습니다.
-- AgentOS 도구 호출·이미지 입력·온도·최대 토큰 설정은 **지원하지 않습니다**(도구 없는 텍스트 답).
+- 이미지 입력·온도·최대 토큰 설정은 지원하지 않습니다. 메인 에이전트의 AgentOS 도구 호출은 아래와 같이 MCP로만 지원합니다.
 - CLI가 `-low`·`-medium`·`-high`·`-xhigh` 별칭을 광고하는 모델은 하나로 표시되고, 광고된 추론 강도만 선택할 수 있습니다. 요청에는 해당 CLI 별칭을 그대로 전달합니다. 예전에 저장한 별칭은 CLI가 여전히 제공하는 한 작동하며, `자동`은 그 별칭의 강도를 유지합니다.
 - 스트리밍은 CLI가 내보내는 만큼만 부분 표시됩니다.
 - Gemini는 자동 선택에서 기본 제외이므로 직접 고르거나 설정 › 모델 등급에서 켜야 합니다.
 - OAuth 토큰을 AgentOS가 직접 쓰는 방식은 만들지 않았습니다(약관상 금지, 토큰 보관 보안 규칙 위반).
+
+## Gemini를 메인 에이전트로 쓰기
+대화의 메인 모델이 Antigravity CLI면 `spawn_agent`로 Claude·GPT 등 다른 프로바이더의 하위 에이전트에 일을 맡기고, `wait_agent`로 결과를 받을 수 있습니다. `list_agents`, `cancel_agent`, `resume_agent`, `ask_user`, `todo_write`, `memory_search`도 현재 런의 정책에서 허용되는 경우 사용할 수 있습니다. AgentOS의 권한 모드, 확인 카드, 훅, 도구 기록과 결과 보호는 이 MCP 호출에도 그대로 적용됩니다. `wait_agent`는 한 번에 최대 20초만 기다립니다. CLI 답변의 10분 제한까지 약 2분이 남으면 대기를 줄이고, 그 구간에서는 기다리지 않고 상태를 돌려줍니다. 이때 도구 결과는 답변을 바로 마무리하라고 안내합니다. 분리 실행이 허용된 하위 에이전트는 계속 일하고, 끝나면 AgentOS가 대화를 깨워 결과를 확인하게 합니다. 재시도·모델 전환·후속 답변에는 최근 MCP 호출의 짧은 기록(마스킹한 인수와 결과, 하위 실행 ID)을 넘기므로, 이미 맡긴 일을 다시 시작할 필요가 없습니다.
+
+도구는 답변 동안만 켜지는 `127.0.0.1` MCP 서버로 연결합니다. 임시 작업 폴더의 `.agents/mcp_config.json`(0600)에 그 답변에서만 쓸 인증 헤더를 쓰고, 답변이 끝나거나 취소되면 서버를 닫고 폴더를 지웁니다. 계획 모드·Neon 계획, 제목 생성, 하위 에이전트의 답변에는 이 MCP 서버를 붙이지 않습니다. 자동 하위 에이전트 선택에서도 agy는 계속 제외합니다.
+
+**`agy` 자체 도구(명령 실행·파일 수정·브라우저 등)는 AgentOS 권한 모드나 확인 카드를 거치지 않습니다.** CLI 자체의 설정과 권한에 따릅니다. `agy`의 비대화형 모드는 상태를 바꾸는 MCP 도구에 권한을 요구합니다. AgentOS는 서버 `agentos`에서 그 답변에 제공한 도구 이름만 `--settings`로 허용합니다. 이 허용은 그 CLI 실행에만 적용되며, 사용자의 전역 설정이나 AgentOS의 권한·확인 카드는 바꾸지 않습니다. CLI가 호출을 거절하거나 `--settings`를 지원하지 않으면 한국어 오류를 표시합니다.
 
 ## Neon 오케스트레이터
 `agy models`에 `gemini-pro-orchestrator-neon`이 있으면 두 가지로 쓸 수 있습니다. 목록에 없으면 "모델 목록 갱신"을 누르세요.
@@ -25,7 +32,7 @@
 보내는 내용·실패할 때의 동작: [orchestrators.md](orchestrators.md)의 "Neon이 계획하고 AgentOS가 실행".
 
 ## 격리
-답변마다 빈 임시 폴더(`agentos-agy-*`, 끝나면 삭제)에서 셸·표준입력 없이 실행, 10분·4MB 제한, 최소 환경 변수(`GEMINI_API_KEY`·`GOOGLE_API_KEY` 제거 — 키가 있으면 구독 대신 종량제로 바뀝니다), `--dangerously-skip-permissions` 는 쓰지 않아 승인이 필요한 CLI 도구(파일 수정·명령 실행)는 동작하지 않습니다. 저장하는 것은 연결 이름·모델 목록·마지막 한도 줄뿐(0600, `private/antigravity-gemini.json`).
+답변마다 별도의 임시 폴더(`agentos-agy-*`, 끝나면 삭제)에서 셸·표준입력 없이 실행, 10분·4MB 제한, 최소 환경 변수(`GEMINI_API_KEY`·`GOOGLE_API_KEY` 제거 — 키가 있으면 구독 대신 종량제로 바뀝니다), `--dangerously-skip-permissions` 는 쓰지 않습니다. 임시 폴더는 OS 샌드박스를 뜻하지 않습니다. 저장하는 것은 연결 이름·모델 목록·마지막 한도 줄뿐(0600, `private/antigravity-gemini.json`).
 
 ## 관련 코드
-`apps/control/src/antigravity-gemini.ts`(실행·번역), `antigravity-model-connections.ts`(연결·라우트 `/api/model-cli/antigravity`), `packages/contracts/src/antigravity-gemini.ts`, `apps/web/src/antigravity-gemini-connect.tsx`. 별도 기능인 “CLI 실행 에이전트”(spawn_agent engine)는 `docs/settings-everywhere.md` 참고.
+`apps/control/src/antigravity-gemini.ts`(실행·번역), `antigravity-mcp.ts`와 `antigravity-run-tools.ts`(답변별 MCP와 기존 런 도구 연결), `antigravity-model-connections.ts`(연결·라우트 `/api/model-cli/antigravity`), `packages/contracts/src/antigravity-gemini.ts`, `apps/web/src/antigravity-gemini-connect.tsx`. 별도 기능인 “CLI 실행 에이전트”(spawn_agent engine)는 `docs/settings-everywhere.md` 참고.

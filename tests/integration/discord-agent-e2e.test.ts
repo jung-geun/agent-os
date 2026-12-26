@@ -55,6 +55,35 @@ describe('Discord live replies from the real agent',()=>{
   return {text:'최종 보고입니다'};
  };
 
+ it('tarsus-quiet: a monitor wake makes no Discord post; a failed wake is visible',async()=>{
+  const quietGate=Promise.withResolvers<void>();
+  const model=scriptedModel((_request,call)=>call===0?{text:'person answer'}:call===1?{text:' NO_REPLY ',afterText:quietGate.promise}:{fail:{code:'x',message:'provider down'}});
+  await start(model);
+  await service.start(); // subscribe to wakes from outside Discord, as Control does
+  discord.message('person fixture');
+  await until(()=>occurrences('person answer')>=1,'person answer');await agent.whenIdle();
+  const session=await sessionOf();
+  // The answer shows before the run is recorded as finished; a notice sent in between would go into that run.
+  await until(async()=>(await agent.detail(session.id)).runs.every(run=>run.state==='succeeded'),'person run finished');
+  await until(()=>discord.in(CHANNEL).some(message=>message.content.includes('✅ 완료')),'person status finished');
+  const before=discord.in(CHANNEL).length;
+  const wake=(text:string)=>agent.notifyConversation(session.id,'[AgentOS] '+text,{key:crypto.randomUUID(),wake:true,requester:{kind:'discord',manager:true,userId:OWNER},why:{kind:'monitor'}});
+  expect(await wake('quiet fixture')).toBe('queued');
+  try{
+   await until(()=>model.requests.length>=2,'quiet request started');
+   await new Promise(resolve=>setTimeout(resolve,450));
+   expect(discord.in(CHANNEL)).toHaveLength(before);
+  }finally{quietGate.resolve();}
+  await until(async()=> (await agent.detail(session.id)).runs.some(run=>run.wake?.kind==='monitor'&&run.finalText===''),'quiet completion recorded');
+  expect(await wake('failure fixture')).toBe('queued');
+  const failed=(await agent.detail(session.id)).runs.find(run=>run.prompt.includes('failure fixture'))!;
+  expect(await agent.completion(failed.id,AbortSignal.timeout(5_000))).toMatchObject({state:'failed'});
+  await expect.poll(()=>discord.in(CHANNEL).slice(before).map(item=>item.content),{timeout:6_000}).toEqual(expect.arrayContaining([expect.stringContaining('에이전트 실행 실패')]));
+  const posts=discord.in(CHANNEL).slice(before).map(item=>item.content);
+  expect(posts.filter(text=>text.includes('이벤트가 도착해 다시 시작했습니다'))).toHaveLength(1);
+  expect(posts.join(' ')).not.toMatch(/NO_REPLY|답변을 남기지 않았습니다/);
+ },15_000);
+
  it('in a DM: one live message for the agent and one for each child, each finishing with its own result and the web record agrees',async()=>{
   await start(scriptedModel(withChild('task')));
   discord.message('조사해서 보고해줘');

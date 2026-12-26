@@ -6,9 +6,12 @@ import {once} from 'node:events';
 import type {Socket} from 'node:net';
 import type {Server} from 'node:http';
 import {randomUUID} from 'node:crypto';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {hashPassword} from 'better-auth/crypto';
 import {inspectService} from '../../scripts/services.ts';
-import {sendRecovery} from '../../scripts/reset-password.ts';
+import {sendLocalProof,sendRecovery} from '../../scripts/reset-password.ts';
 import {createAuth} from '../../apps/control/src/auth.ts';
 import type {AppConfig} from '../../apps/control/src/config.ts';
 import {integrationFixture} from './fixtures.ts';
@@ -72,4 +75,21 @@ test.skipIf(process.platform!=='darwin')('verified connected Control performs re
   assert.equal((await invoke('/api/auth/sign-in/username',{username:'chosen.console',password:credentials.password})).status,200);
   assert.equal((await f.db.sql`SELECT username FROM auth_user`)[0]!.username,'chosen.console');
  }finally{server?.closeAllConnections();server?.close();inspection.mockReset();await f.close();}
+});
+
+test.skipIf(process.platform!=='darwin')('behind the router of zero-downtime updates the proof goes straight to the active Control, never to the router',async()=>{
+ const privateDir=await mkdtemp(join(tmpdir(),'tarsus-recovery-'));let routed=0,host:string|undefined;
+ const router=tcpServer(socket=>{routed++;socket.destroy();}),control=createServer((req,res)=>{host=req.headers.host;req.resume();res.end('{}');});
+ router.listen(0,'127.0.0.1');control.listen(0,'127.0.0.1');await Promise.all([once(router,'listening'),once(control,'listening')]);
+ try{
+  const publicSide=router.address(),inner=control.address();assert.ok(publicSide&&typeof publicSide!=='string'&&inner&&typeof inner!=='string');
+  const config={controlPort:publicSide.port,privateDir} as AppConfig;inspection.mockResolvedValue(record(process.pid));
+  const generations=(pid:number)=>writeFile(join(privateDir,'generations.json'),JSON.stringify({format:1,active:{id:'g-fixture',version:'1.0.0',root:'/fixture',port:inner.port,pid},draining:[],updatedAt:new Date().toISOString()}));
+  await generations(process.pid);
+  assert.equal((await sendLocalProof(config,'/api/owner/recover-login',{})).status,200);
+  assert.equal(routed,0);assert.equal(host,'127.0.0.1:'+publicSide.port);
+  // A record of another process is not followed.
+  host=undefined;await generations(process.ppid);
+  await assert.rejects(sendLocalProof(config,'/api/owner/recover-login',{}));assert.equal(host,undefined);
+ }finally{router.close();control.closeAllConnections();control.close();inspection.mockReset();await rm(privateDir,{recursive:true,force:true});}
 });

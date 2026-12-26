@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {admissionCandidate,CommandAdmission,cpuSaturated,groupUsage,heavySlots,occupied,sampledGroups} from '../../apps/control/src/exec-admission.ts';
+import {admissionCandidate,CommandAdmission,cpuSaturated,groupUsage,heavySlots,lightCommand,occupied,sampledGroups} from '../../apps/control/src/exec-admission.ts';
 const gb=1024**3;
 it('reserves local slots based on both RAM and cores, subject to bounded owner override',()=>{
  expect(heavySlots(8,8*gb,'')).toBe(1);expect(heavySlots(8,32*gb,'')).toBe(2);expect(heavySlots(8,8*gb,'3')).toBe(3);expect(heavySlots(2,2*gb,'999')).toBe(1);
@@ -70,4 +70,9 @@ it('a busy CPU alone holds a command only briefly; a taken slot or short memory 
 it('starts a command although the lease between generations cannot be taken (its folder is missing)',async()=>{
  const gate=new CommandAdmission(async()=>({at:performance.now(),busy:false,groups:new Map()}),()=>1,5);
  (await gate.wait(AbortSignal.timeout(2000),undefined,'/nonexistent/agentos-private'))();
+});
+
+it('work on another computer and plain waiting take no slot; whatever is not plainly that does',()=>{
+ for(const command of ["ssh neo 'cd x; pnpm test $(cat list)'",'sleep 90; ssh vps "tail -3 status" 2>&1 | grep -c ok','A=1 ssh -o X=y vps uptime && echo done'])expect(lightCommand(command),command).toBe(true);
+ for(const command of ['pnpm test','ssh neo true; pnpm build','echo $(pnpm build)','echo "$(pnpm build)"','echo `make`','for i in 1 2; do ssh a b; done','bash x.sh','cat <<E\nE','ssh a "unclosed',''])expect(lightCommand(command),command).toBe(false);
 });

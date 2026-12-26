@@ -128,6 +128,63 @@ describe.skipIf(chrome===null)('AgentOS 설정 in a real browser',()=>{
   expect(await value('agent.toolsDeny')).toEqual(['web_fetch']);
   expect(await put('agent.toolsDeny',[])).toBe(200);
  },60000);
+ it('uses visual model cards and keeps lists, exclusions, pinned accounts and advanced values on PUT',async()=>{
+  const page=await open(390);
+  const saved=(key:string)=>page.evaluate(async name=>((await (await fetch('/api/agentos-settings')).json()) as {groups:{items:{key:string;value:unknown}[]}[]}).groups.flatMap(group=>group.items).find(item=>item.key===name)?.value,key);
+  const put=(key:string,value:unknown)=>page.evaluate(async([name,body,csrf])=>(await fetch('/api/agentos-settings/'+name,{method:'PUT',headers:{'content-type':'application/json','x-agent-os-csrf':csrf},body})).status,[key,JSON.stringify({value}),CSRF] as const);
+  const sub='agent.subagentModels',escalation='agent.modelEscalation',tiers='agent.modelTiers';
+  const custom={mode:'spread',api:'fallback',ordered:['heavy','light'],light:['openai:luna','claude:haiku'],heavy:[{connectionId,model:'claude-opus-5-5',provider:'anthropic',billing:'subscription'}],exclude:['google','gpt-5.4-nano'],top:'allow'};
+  const limits={mode:'progressive',maxAttempts:8,learn:false,deloadDays:12,deloadAfter:9,respectExplicit:false};
+  const slots={anthropic:{light:['haiku'],standard:['sonnet','claude-sonnet-5-5']}};
+  try{
+   expect(await put(sub,custom)).toBe(200);
+   expect(await put(escalation,limits)).toBe(200);
+   expect(await put(tiers,slots)).toBe(200);
+   await page.reload();
+   const filter=page.getByPlaceholder('키나 설명으로 찾기');
+   const row=page.locator(`[data-key="${sub}"]`),summary=row.locator('.aos-model-summary');
+   await filter.fill(sub);
+   expect(await row.locator('textarea').isVisible()).toBe(false);
+   expect(await summary.innerText()).toMatch(/heavy → light[\s\S]*openai:luna[\s\S]*claude:haiku[\s\S]*claude-opus-5-5[\s\S]*고정 계정[\s\S]*google, gpt-5.4-nano/);
+   const distributed=row.getByRole('radio',{name:/나눠 쓰기/});
+   await distributed.focus();
+   expect(await distributed.evaluate(node=>node.matches(':focus-visible'))).toBe(true);
+   await page.keyboard.press('ArrowRight');
+   await expect.poll(()=>saved(sub)).toEqual({...custom,mode:'ordered'});
+   // The group label disambiguates it from the way providers are selected.
+   const mixed=row.getByRole('group',{name:'API 키'}).getByRole('radio',{name:/^함께/});
+   await mixed.click();
+   await expect.poll(()=>saved(sub)).toEqual({...custom,mode:'ordered',api:'mix'});
+   await expect.poll(()=>mixed.isChecked()).toBe(true);
+   expect(await row.getByRole('radio',{name:/메인과 같은 프로바이더/}).count()).toBe(1);
+   await row.getByText('JSON으로 편집',{exact:true}).click();
+   expect(JSON.parse(await row.getByRole('textbox',{name:/agent.subagentModels/}).inputValue())).toEqual({...custom,mode:'ordered',api:'mix'});
+   expect(await overflow(page)).toBeLessThanOrEqual(0);
+
+   await filter.fill(escalation);
+   const next=page.locator(`[data-key="${escalation}"]`);
+   expect(await next.locator('textarea').isVisible()).toBe(false);
+   expect(await next.locator('.model-ladder [data-step]').count()).toBe(4);
+   expect(await next.locator('.aos-model-summary').innerText()).toMatch(/8회[\s\S]*9회 성공[\s\S]*12일/);
+   await next.getByRole('radio',{name:/한 등급만 올림/}).click();
+   await expect.poll(()=>saved(escalation)).toEqual({...limits,mode:'fixed'});
+   expect(await next.locator('.model-ladder figcaption').innerText()).toContain('frontier에서 바로 시작할 수 있어요.');
+
+   await filter.fill(tiers);
+   const tier=page.locator(`[data-key="${tiers}"]`);
+   expect(await tier.getByRole('link',{name:/모델 등급 열기/}).getAttribute('href')).toBe('/agent-settings/model-tiers');
+   expect(await tier.locator('.aos-model-summary').innerText()).toContain('standard · sonnet, claude-sonnet-5-5');
+   expect(await tier.locator('textarea').isVisible()).toBe(false);
+   await tier.getByText('JSON으로 편집',{exact:true}).click();
+   expect(JSON.parse(await tier.getByRole('textbox').inputValue())).toEqual(slots);
+   await tier.getByRole('textbox').fill('"auto"');
+   await tier.getByRole('button',{name:'저장',exact:true}).click();
+   await expect.poll(()=>saved(tiers)).toBe('auto');
+  }finally{
+   await put(sub,'auto');await put(escalation,'progressive');await put(tiers,'auto');await page.close();
+  }
+ },60000);
+
  it('asks before a risky change, filters by search and shows JSON errors',async()=>{
   const page=await open(1000);
   const messages:string[]=[];

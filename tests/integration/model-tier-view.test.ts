@@ -28,7 +28,7 @@ describe('what the tier slots resolve to (model-tier-view)',()=>{
   expect(openai.cells.standard).toMatchObject({entries:['sol','terra'],resolved:{subscription:'gpt-6.2-sol',api:'gpt-6.2-sol'}});
   expect(openai.cells.heavy).toEqual({entries:[],defaults:[],resolved:{subscription:null,api:null},auto:null});
   // Gemini has no slots: nothing resolves, and the "자동" of its cells names what adding the column would pick.
-  expect(data.tiers.map(tier=>[gemini.cells[tier].resolved.api,gemini.cells[tier].auto,gemini.cells[tier].defaults])).toEqual([[null,'gemini-3.5-flash-lite',['flash-lite']],[null,'gemini-4-hydrogen',['hydrogen']],[null,'gemini-4-carbon',['carbon','neon']],[null,null,[]]]);
+  expect(data.tiers.map(tier=>[gemini.cells[tier].resolved.api,gemini.cells[tier].auto,gemini.cells[tier].defaults])).toEqual([[null,'gemini-3.5-flash-lite',['flash-lite']],[null,'gemini-4-hydrogen',['helium','hydrogen']],[null,'gemini-4-carbon',['carbon','neon']],[null,null,[]]]);
   const sonnet=claude.models.find(model=>model.id==='claude-sonnet-5-5')!,sol=openai.models.find(model=>model.id==='gpt-6.2-sol')!,pro=openai.models.find(model=>model.id==='gpt-5.5-pro')!;
   expect(sonnet).toMatchObject({tier:'standard',listedTier:'standard',price:{input:2,output:10},context:1_000_000,effort:'high',accounts:[{connectionId:tierIds.claude,label:'Claude Max (fake)',billing:'subscription'}]});
   expect(sol.accounts.map(account=>account.billing)).toEqual(['subscription','api']);
@@ -52,6 +52,32 @@ describe('what the tier slots resolve to (model-tier-view)',()=>{
   expect(openai.cells.frontier.resolved).toEqual({subscription:'gpt-6-astra',api:'gpt-6.2-astra'});
   expect(astra.accounts.map(account=>account.billing)).toEqual(['api']);
   expect(astra.unavailable?.map(item=>[item.connectionId,item.billing])).toEqual([[tierIds.codex,'subscription']]);
+ });
+
+ it('exposes unknown and refused gated access without treating it as a served model',()=>{
+  const id='gpt-6.3-astra',at=new Date().toISOString();
+  const data=view(),cell=provider(data,'openai').cells.frontier;
+  expect(cell.accessChecks).toEqual([{connectionId:tierIds.codex,label:'ChatGPT Pro (fake)',modelId:id,modelLabel:'GPT-6.3 Astra',state:'unknown'}]);
+  const refused=tierConnections().map(connection=>connection.id===tierIds.codex?{...connection,modelAccess:{[id]:{state:'refused' as const,at}}}:connection);
+  const refusedCell=provider(view({connections:refused}),'openai').cells.frontier;
+  expect(refusedCell.accessChecks).toMatchObject([{connectionId:tierIds.codex,state:'refused'}]);
+  expect(refusedCell.resolved).toEqual(cell.resolved);
+  const confirmed=refused.map(connection=>connection.id===tierIds.codex?{...connection,models:[...connection.models,{id}],modelAccess:{[id]:{state:'confirmed' as const,at}}}:connection);
+  const verified=view({connections:confirmed,subagents:SubagentModels.parse({top:'allow'})});
+  expect(provider(verified,'openai').cells.frontier.accessChecks).toBeUndefined();
+  expect(data.roles.frontierStartAllowed).toBe(false);
+  expect(verified.roles.frontierStartAllowed).toBe(true);
+ });
+
+ it('names missing and duplicate pins without changing tier resolution',()=>{
+  useAutoSlots({anthropic:{light:['claude-gone-5'],standard:['claude-opus-5-5'],heavy:['opus']},openai:{frontier:['gpt-6.3-astra']}});
+  const result=view({connections:tierConnections().slice(0,1)});
+  const claude=provider(result,'anthropic'),openai=provider(result,'openai');
+  expect(claude.cells.light.pin).toMatchObject({id:'claude-gone-5',missing:true});
+  expect(claude.cells.standard.pin).toEqual({id:'claude-opus-5-5',missing:false,otherTier:'heavy',usedTier:'standard'});
+  expect(claude.cells.heavy.resolved).toEqual({subscription:'claude-opus-4-8',api:null});
+  expect(openai.cells.frontier.pin).toMatchObject({id:'gpt-6.3-astra',missing:true});
+  expect(result.unconnected).toContain('OpenAI');
  });
 
  it('lists the connected models nothing picks with the reason',()=>{
@@ -101,7 +127,7 @@ describe('what the tier slots resolve to (model-tier-view)',()=>{
 
  it('reads the roles: the default model, the small model of its provider, background automation, the sub-agent lists',()=>{
   const data=view({subagents:SubagentModels.parse({light:['claude:haiku']})});
-  expect(data.roles).toEqual({main:{connectionId:tierIds.claude,model:'claude-opus-5-5',provider:'anthropic'},small:'claude-haiku-5-5',background:{mode:'light',model:'claude-haiku-5-5'},subagentLists:{light:['claude:haiku']}});
+  expect(data.roles).toEqual({main:{connectionId:tierIds.claude,model:'claude-opus-5-5',provider:'anthropic'},small:'claude-haiku-5-5',background:{mode:'light',model:'claude-haiku-5-5'},frontierStartAllowed:false,subagentLists:{light:['claude:haiku']}});
   expect(view({background:'default'}).roles.background).toEqual({mode:'default',model:'claude-opus-5-5'});
   expect(view({config:{connectionId:tierIds.codex,model:'gpt-6.2-sol'}}).roles).toMatchObject({main:{provider:'openai'},small:'gpt-6-luna'});
   expect(view({config:{}}).roles).toMatchObject({main:null,small:null,background:{model:null}});

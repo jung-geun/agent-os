@@ -207,7 +207,8 @@ fi
 stat=$(git -C "$worktree" diff --cached --shortstat)
 git -C "$worktree" diff --cached --name-status | head -20 > "$tmp/names"
 git -C "$worktree" -c user.name="AgentOS Agent" -c user.email=agentos@localhost -c commit.gpgsign=false \
-  commit --quiet --no-verify --author="AgentOS Agent <agentos@localhost>" -m "$message" > /dev/null || fail 4 "git commit failed"
+  commit --quiet --no-verify --author="${AGENTOS_COMMIT_AUTHOR:-jung-geun <58395394+jung-geun@users.noreply.github.com>}" \
+  --trailer "Co-authored-by: AgentOS Agent <agentos@localhost>" -m "$message" > /dev/null || fail 4 "git commit failed"
 sha=$(git -C "$worktree" rev-parse --short HEAD)
 push_dev
 echo "sync-dev-branch: pushed $sha to $remote/$branch ($stat)"

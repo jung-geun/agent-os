@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {wakeIcons,wakeLine,wakeOf} from '@agent-os/contracts/native-wake';
+import {isQuietWake,wakeIcons,wakeLine,wakeOf} from '@agent-os/contracts/native-wake';
 import {AppError} from '@agent-os/contracts';
 import type {Database} from '@agent-os/db';
 import {NativeRequester,type NativeEvent} from '@agent-os/contracts/native-agent';
@@ -44,6 +44,8 @@ export interface NativeOutsideMessage {
  mode:'queued'|'steered'|'merged';
  /** What the chat shows first (plain text, one or two lines); null: nothing (switched off, or an internal continuation). */
  line:string|null;
+ /** An AgentOS wake: delay its line and progress until there is something to show. */
+ deferredWake?:boolean;
  /**
   * Whether the chat follows the run (unless it already does): agent.channelMirror runs, for a run the message started (`queued`) only.
   * A message steered or merged into a run goes where that run is followed already (its own chat message or its queued message),
@@ -121,7 +123,19 @@ export class ChannelMirror {
    line=outsideLine({wake:payload.wake,mode,text,attachments:names,sender:typeof payload.sender==='string'?payload.sender:null,requester:who,key});
   }
   // Told also when both are off: a Discord project channel followed such runs before this mirror existed (discord-projects.ts).
-  const item:NativeOutsideMessage={runId:event.runId,sessionId:event.sessionId,channel,externalRef,mode,line,follow:settings.runs&&mode==='queued',requester:who,notifyFinal:who?.kind==='owner'&&payload.sender!=='AgentOS'&&!key.startsWith('steered-after:')};
+  const deferredWake=mode==='queued'&&isQuietWake(wakeOf(payload.wake,null,''));
+  const item:NativeOutsideMessage={runId:event.runId,sessionId:event.sessionId,channel,externalRef,mode,line,...deferredWake?{deferredWake}:{},follow:settings.runs&&mode==='queued',requester:who,notifyFinal:who?.kind==='owner'&&payload.sender!=='AgentOS'&&!key.startsWith('steered-after:')};
   for(const listener of this.#listeners){try{listener(item);}catch(error){this.deps.onError?.(error);}}
+ }
+}
+
+/** Opens once, in order: the wake line before the first visible content. Undefined means no delay. */
+export class DeferredWake {
+ #opening?:Promise<void>;
+ #visible:boolean;
+ constructor(readonly line:string|null|undefined,readonly post:(text:string)=>Promise<unknown>){this.#visible=line===undefined;}
+ get visible(){return this.#visible;}
+ reveal():Promise<void>{
+  return this.#opening??=(async()=>{if(this.line)await this.post(this.line).catch(()=>{});this.#visible=true;})();
  }
 }
