@@ -48,7 +48,8 @@ describe('sync-dev-branch.sh',()=>{
   expect(originFile('staged.txt')).toBe('staged');
   expect(originHas('ignored.log')).toBe(false);
   expect(originHas('node_modules/x/index.js')).toBe(false);
-  expect(git(origin,'log','-1','--format=%an <%ae>%n%s','dev')).toBe('AgentOS Agent <agentos@localhost>\nAgentOS: sync running install');
+  expect(git(origin,'log','-1','--format=%an <%ae>%n%s','dev')).toBe('jung-geun <58395394+jung-geun@users.noreply.github.com>\nAgentOS: sync running install');
+  expect(git(origin,'log','-1','--format=%cn|%(trailers:key=Co-authored-by,valueonly)','dev')).toBe('AgentOS Agent|AgentOS Agent <agentos@localhost>');
   expect(existsSync(join(worktree,'ignored.log'))).toBe(false);
 
   const count=git(origin,'rev-list','--count','dev');

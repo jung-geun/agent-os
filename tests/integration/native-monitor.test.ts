@@ -5,7 +5,7 @@ import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {lineFilter,MonitorFeed,type MonitorBatch,type MonitorDelivery,type MonitorInput,type MonitorTimes,type MonitorView} from '../../apps/control/src/native-monitor.ts';
 import {LifecycleHooks} from '../../apps/control/src/lifecycle-hooks.ts';
-import {wakeLine,wakeOf,wakeReport} from '@agent-os/contracts/native-wake';
+import {isQuietWake,wakeLine,wakeOf,wakeReport} from '@agent-os/contracts/native-wake';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel,toolResults,userTexts,type Turn} from './native-model.ts';
 
@@ -73,9 +73,17 @@ describe('monitor feed',()=>{
 });
 
 describe('wake reasons',()=>{
+ it('classifies only AgentOS event wakes as eligible to finish quietly',()=>{
+  for(const kind of ['monitor','job','agent','hook','notice'] as const)expect(isQuietWake({kind})).toBe(true);
+  for(const kind of ['schedule','restart'] as const)expect(isQuietWake({kind})).toBe(false);
+  expect(isQuietWake(null)).toBe(false);
+  expect(isQuietWake(undefined)).toBe(false);
+ });
  it('say why in one line, tell a person\'s words apart and leave the model\'s instructions out of the report',()=>{
   expect(wakeLine({kind:'job',name:'exec "npm test"'})).toBe('백그라운드 작업이 끝나 다시 시작했습니다 · exec "npm test"');
-  expect(wakeLine({kind:'hook',name:'ci.sh'})).toBe('훅이 깨웠습니다 · ci.sh');
+  expect(wakeLine({kind:'hook',name:'ci.sh'})).toBe('이벤트가 도착해 다시 시작했습니다 · ci.sh');
+  expect(wakeLine({kind:'monitor',name:'m'},true)).toBe('이벤트가 도착했습니다 · m');
+  expect(wakeReport('[AgentOS] 모니터 j-1의 새 출력 1줄입니다\n첫 줄\n\n[AgentOS] 모니터 j-1의 새 출력 1줄입니다\n둘째 줄')).toBe('첫 줄\n\n둘째 줄');
   expect(wakeOf(undefined,null,'[AgentOS] 분리 실행한 백그라운드 작업')).toBeNull();
   expect(wakeOf(undefined,'AgentOS','[AgentOS] 분리 실행한 백그라운드 작업 1개')).toEqual({kind:'job'});
   expect(wakeOf('{"kind":"monitor","name":"m"}',null,'x')).toEqual({kind:'monitor',name:'m'});

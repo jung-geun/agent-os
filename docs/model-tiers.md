@@ -9,7 +9,7 @@
 | 등급 | Claude | OpenAI | Gemini | 시작 effort |
 |---|---|---|---|---|
 | light | Haiku 5.5 | GPT-6 Luna | 3.5 Flash-Lite | low |
-| standard | Sonnet 5.5 | GPT-6.2 Sol · 6.1 Terra | 4 Hydrogen | medium |
+| standard | Sonnet 5.5 | GPT-6.2 Sol · 6.1 Terra | Helium · 4 Hydrogen | medium |
 | heavy | Opus 5.5 | (없음 → 하위 후보는 Astra로 채움) | 4 Carbon · 4 Neon | medium |
 | frontier | Fable 5.2 · Mythos 5.2 | Astra (각 연결이 제공하는 최신 세대) | (없음 — 사다리가 heavy에서 끝남) | medium |
 
@@ -122,7 +122,8 @@
 |---|---|---|---|---|---|---|---|---|
 | gemini-4-carbon | heavy ① | 90 | AA Index v5.0 59; Terminal-Bench 4.0(AA) 65.2%, FrontierSWE 2 61.2%, OSWorld 2.1 81.5% | 4 / 20 | 1M | medium | 2026-12-18 | [choosing](https://aistudio.google.com/docs/choosing-a-model), [모델 카드](https://deepmind.google/models/model-cards/gemini-4-carbon/) |
 | gemini-4-neon | heavy ② | 91 | AA Index v5.0.2 61.5; Terminal-Bench 4.1 61.2% (OpenAI 비교표) | 3 / 15 | 1M | high | 2026-12-18 | [choosing](https://aistudio.google.com/docs/choosing-a-model), [OpenAI 비교표](https://openai.com/index/introducing-gpt-6-3-astra/) |
-| gemini-4-hydrogen | standard ① | 84 | Terminal-Bench 4.1 57.0%, AutomationBench-AA 76.1%, OSWorld 2.1 77.6%, HLE-Diamond 58.8% (Sonnet 5.5·Terra 비교) | 1.5 / 7.5 | 1M | high | 2026-12-18 | [모델 카드](https://deepmind.google/models/model-cards/gemini-4-hydrogen/) |
+| gemini-helium | standard ① | 85 | Google 안내: 기본 사고 수준에서 4 Hydrogen의 최고 지능 점수와 같고 출력 토큰 40% 이상 적음(공식 이름에 세대 번호가 없음) | 1.5 / 7.5 | 1M | high | 2026-12-26 | [Gemini Helium](https://aistudio.google.com/docs/models/gemini-helium) |
+| gemini-4-hydrogen | standard ② | 84 | Terminal-Bench 4.1 57.0%, AutomationBench-AA 76.1%, OSWorld 2.1 77.6%, HLE-Diamond 58.8% (Sonnet 5.5·Terra 비교) | 1.5 / 7.5 | 1M | high | 2026-12-18 | [모델 카드](https://deepmind.google/models/model-cards/gemini-4-hydrogen/) |
 | gemini-3.5-flash-lite | light ① | 55 | 공식 수치 없음(가장 빠르고 싼 범용 모델) | 0.30 / 2.50 | 1M 입력 / 64K 출력 | minimal | 2026-12-18 | [choosing](https://aistudio.google.com/docs/choosing-a-model) |
 | 이전 세대 | | | 3.1 Pro(70) heavy(→4 Neon 권장); 3.8/3.6/3 Flash standard(→4 Hydrogen 권장); 3.1/2.5 Flash-Lite light; 4 Argon·2.5 Pro·2.5 Flash 폐지(등급 없음) | — | | | 2026-12-18 | [models](https://aistudio.google.com/docs/models) |
 

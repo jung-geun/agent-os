@@ -7,8 +7,8 @@ import {z} from 'zod';
  * Terminal: the connection shows in `agentos connect` and `agentos connect --check` like any other. Owner doc: docs/antigravity.md.
  *
  * Mode: CLI 위임 (delegation). `agy` (checked on 1.6.1, `agy --help`) runs only as an agent with its own tools: it has no flag that
- * turns its tools off or takes tool definitions and returns tool calls, so AgentOS's tool loop cannot drive it. A reply of this
- * connection is therefore plain text; AgentOS tools are not called in that turn. The direct OAuth route is deliberately not built:
+ * turns its tools off or takes tool definitions and returns tool calls, so AgentOS's model loop does not drive it. Main replies
+ * can use a restricted set of native tools through a reply-local MCP server. The direct OAuth route is deliberately not built:
  * it would need AgentOS to hold the CLI's sign-in token, which the security rule forbids and the vendor's terms rule out
  * (apps/web/src/provider-account-kinds.ts `blockedSubscriptions.google`).
  *
@@ -124,7 +124,7 @@ export const antigravityCapabilities:readonly {item:string;support:'yes'|'partia
  {item:'텍스트 답변',support:'yes',note:'시스템 지시와 대화 내용을 하나의 프롬프트로 넘기고 CLI의 답을 받습니다.'},
  {item:'스트리밍',support:'partial',note:'CLI가 내보내는 글 조각을 받는 대로 표시합니다. CLI가 한 번에 내면 끝난 뒤 한 번에 나옵니다.'},
  {item:'모델 선택',support:'yes',note:'CLI가 알려 준 Gemini 모델(agy models) 또는 CLI 기본 모델.'},
- {item:'AgentOS 도구 호출',support:'no',note:'CLI에는 도구를 끄거나 도구 정의를 받는 옵션이 없어 AgentOS 도구 실행 루프를 쓰지 못합니다. 이 연결의 답은 도구 없이 끝납니다.'},
+ {item:'AgentOS 도구 호출',support:'partial',note:'메인 답변에서는 MCP로 하위 에이전트 등 제공된 도구만 호출할 수 있습니다. AgentOS의 권한 모드와 확인 카드를 따릅니다.'},
  {item:'CLI 자체 도구',support:'partial',note:'빈 임시 폴더에서 권한 확인을 건너뛰지 않고 실행하므로, 승인이 필요한 CLI 도구(파일 수정·명령 실행)는 쓰이지 않습니다.'},
  {item:'이미지 입력',support:'no',note:'텍스트만 넘깁니다. 이미지는 개수만 적고 뺍니다.'},
  {item:'effort(추론 강도)',support:'partial',note:'CLI가 모델 목록에 표시한 강도만 선택할 수 있습니다.'},

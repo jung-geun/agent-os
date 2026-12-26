@@ -5,6 +5,7 @@ import {createInterface} from 'node:readline/promises';
 import {connect} from 'node:net';
 import {Agent,request} from 'node:http';
 import {inspectService} from './services.ts';
+import {readGenerationsFile} from './control-generations.ts';
 import {command} from './doctor.ts';
 import type {AppConfig} from '../apps/control/src/config.ts';
 
@@ -31,7 +32,9 @@ export async function sendRecovery(config:AppConfig,credentials:({username:strin
 export async function sendLocalProof(config:AppConfig,path:'/api/owner/recover'|'/api/owner/recover-login',payload:unknown,what='recovery proof'):Promise<{status:number;body:string}>{
  const control=await inspectService(config,'control');
  if(!control)throw new Error('No verified running Control for this installation; no '+what+' sent');
- const socket=connect({host:'127.0.0.1',port:config.controlPort});
+ // With zero-downtime updates the supervisor's router owns controlPort, and the active Control listens on a port of its own.
+ const active=(await readGenerationsFile(config.privateDir))?.active,port=active?.pid===control.pid?active.port:config.controlPort;
+ const socket=connect({host:'127.0.0.1',port});
  const agent=new Agent({keepAlive:false}),connected=Promise.withResolvers<void>();
  let socketError:Error|undefined;
  socket.on('error',error=>{socketError=error;connected.reject(error);});
@@ -39,8 +42,8 @@ export async function sendLocalProof(config:AppConfig,path:'/api/owner/recover'|
  const deadline=setTimeout(()=>socket.destroy(new Error('Recovery connection timed out')),15000);
  try{
   await connected.promise;
-  const ownership=await command('/usr/sbin/lsof',['-nP','-a','-p',String(control.pid),'-iTCP:'+config.controlPort,'-sTCP:ESTABLISHED','-Fpn'],{timeout:5000});
-  const peer='n127.0.0.1:'+config.controlPort+'->127.0.0.1:'+socket.localPort;
+  const ownership=await command('/usr/sbin/lsof',['-nP','-a','-p',String(control.pid),'-iTCP:'+port,'-sTCP:ESTABLISHED','-Fpn'],{timeout:5000});
+  const peer='n127.0.0.1:'+port+'->127.0.0.1:'+socket.localPort;
   const lines=ownership.stdout.trim().split('\n');
   const current=await inspectService(config,'control');
   if(ownership.code!==0||lines[0]!=='p'+control.pid||!lines.includes(peer)||!current||current.pid!==control.pid||current.started!==control.started||current.command!==control.command||socket.destroyed||socketError)throw new Error('Recovery connection is not owned by the verified Control; no '+what+' sent');

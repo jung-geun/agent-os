@@ -12,6 +12,18 @@ const execute=promisify(execFile), interval=3000;
  * up (over 384 MiB, so it always holds a slot) or a machine that is never idle must not keep every later command waiting for ever. */
 export const admissionLimits={maxWaitMs:10*60_000,overdueGapMs:60_000,/** With a free slot and only the CPU busy: agents' commands run at a low priority, and many only wait (ssh, sleep). */cpuWaitMs:30_000};
 export function admissionCandidate(background:boolean,timeoutMs?:number){return background||(timeoutMs??0)>120000;}
+/** Programs that work elsewhere or only wait and pass text on. */
+const lightPrograms=new Set(['ssh','sleep','echo','printf','cat','head','tail','grep','cut','tr','wc','date','true','false','cd','test','[','kill','uptime']);
+/**
+ * A command made only of `lightPrograms` (`ssh host '…'`, `sleep 60; ssh host cat status`) takes no slot: its work is on another
+ * computer. Anything this simple reading does not understand (substitutions, loops, here-documents) counts as heavy.
+ */
+export function lightCommand(command:string):boolean{
+ const bare=command.replace(/'[^']*'/g,'_').replace(/"(?:[^"\\`$]|\\.|\$(?!\())*"/g,'_');
+ if(/["'`(){}]|<<|\\/.test(bare))return false;
+ const parts=bare.replace(/\d*>&\d+|&>/g,' ').split(/\|\||&&|[;|&\n]/).map(part=>part.trim()).filter(Boolean);
+ return parts.length>0&&parts.every(part=>lightPrograms.has(part.split(/\s+/).find(word=>!/^[A-Za-z_]\w*=/.test(word))??'true'));
+}
 interface Group {cpu:number;rss:number}
 /** 'cpu': only the processors are busy; true: memory is short. */
 type Busy=boolean|'cpu';

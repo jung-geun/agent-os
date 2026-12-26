@@ -52,7 +52,7 @@ describe.skipIf(chrome===null)('background work: rows, reports and the side pane
    expect(await report.locator('> p').innerText()).toContain('마지막 줄까지 읽을 수 있어야 합니다.');
    const log=page.getByRole('log');
    expect(await log.innerText()).not.toMatch(/\[AgentOS\]|tool-result/);
-   expect(await log.innerText()).toContain('모니터에 새 출력이 있습니다 · monitor "tail -n0 -F build.log"');
+   expect(await log.innerText()).toContain('이벤트가 도착했습니다 · monitor "tail -n0 -F build.log"');
    expect(await page.locator('.chat-wake img').count()).toBe(0);
    expect(await page.locator('.chat-live-meter').innerText()).toMatch(/^\d+(?:시간|분|초).* · 토큰 5\.2만개$/);
    // A row unfolds with the keyboard to what it does now.

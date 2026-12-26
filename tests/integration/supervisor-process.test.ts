@@ -203,6 +203,19 @@ describe.runIf(existsSync(bridge)).each(implementations)('supervisor process (%s
   await end();expect(first.exitCode).toBe(0);
  },240_000);
 
+ it('starts, reports and stops where docker has no compose plugin and Mem0 is not set up',async()=>{
+  const tools=await programs(),asked=join(home,'docker-calls');
+  await writeFile(join(tools,'docker'),'#!/bin/sh\necho "$*" >> "'+asked+'"\n[ "$1" = compose ] && exit 125\n[ "$1" = info ] && echo 27.0.0\n[ "$1" = context ] && echo \'{"name":"default","host":"unix://'+join(home,'docker.sock')+'"}\'\nexit 0\n',{mode:0o755});
+  // The sandbox gateway of macOS needs a real docker; it is not what this test is about.
+  const gateway={AGENT_OS_SANDBOX_GATEWAY:'off'};await start(gateway);await ready();
+  const cli=(action:string)=>new Promise<{code:number|null;out:string}>(resolve=>{
+   const base=join(home,'current'),run=spawn(process.execPath,['--preserve-symlinks-main','--import',join(base,'node_modules/tsx/dist/loader.mjs'),join(base,'scripts/agent-os.ts'),action,'--home',home],{cwd:base,env:{...gateway,PATH:tools,HOME:home,AGENTOS_SUPERVISOR:implementation}});
+   let out='';for(const stream of [run.stdout,run.stderr])stream.on('data',data=>{out+=data;});run.once('exit',code=>resolve({code,out}));});
+  const status=await cli('status');expect(status.out).toContain('"running"');expect(status.code,status.out).toBe(0);
+  const stopped=await cli('down');expect(stopped.code,stopped.out).toBe(0);
+  expect(await readFile(asked,'utf8')).toMatch(/^compose ls/m);
+ },240_000);
+
  // AGENTOS_PREVIOUS_RELEASE: the sources of the release before the Rust supervisor (`git archive <its commit> package.json scripts apps
  // packages`, with node_modules linked to this checkout's).
  const previous=process.env.AGENTOS_PREVIOUS_RELEASE;

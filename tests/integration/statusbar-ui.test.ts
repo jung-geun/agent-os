@@ -303,8 +303,11 @@ describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
    await expect.poll(()=>text(popover.locator('.menubar-sampling'))).toBe('Prometheus · 5초 수집');
    await expect.poll(()=>popover.locator('.metric-stacked-graph path').count()).toBeGreaterThan(0);
    // The same numbers everywhere, from the same answer.
-   const chip=await chipValue(page,'cpu'),hero=(await popover.locator('.menubar-hero-value').innerText()).replace(/\D/g,''),widgetValue=await widget.locator('[data-metric="cpu"] .desktop-resource-value').innerText();
-   expect(chip.replace('%','')).toBe(hero);expect(Math.round(Number(widgetValue.replace(/[^\d.]/g,'')))+'').toBe(hero);
+   // (Read again when a scrape came between two of the readings.)
+   await expect.poll(async()=>{
+    const number=(value:string)=>String(Math.round(Number(value.replace(/[^\d.]/g,''))));
+    return new Set([number(await chipValue(page,'cpu')),number(await popover.locator('.menubar-hero-value').innerText()),number(await widget.locator('[data-metric="cpu"] .desktop-resource-value').innerText())]).size;
+   }).toBe(1);
    const start=Date.now();await page.waitForTimeout(11_000);
    const window=prom().filter(entry=>entry.at>=start);
    // One request per 5 s scrape (two or three in 11 s), all of them the shared status-bar query.

@@ -73,6 +73,23 @@ it.each(['discord','slack','telegram'] as const)('recovers an acknowledged-lost 
 const withoutFollower=(delivery:ChannelDelivery):NativeChannelGateway=>({delivery,
  submitExternal:async()=>{throw new Error('unexpected submit');},completion:async()=>{throw new Error('unexpected completion subscriber');}});
 
+it('tarsus-quiet: the Discord outbox deletes an old live view without drafting a reply',async()=>{
+ const discord=new FakeDiscord();await discord.listen();
+ const runId=await end(CHANNEL,90_000,false,{state:'succeeded',text:''}),liveId='4444444444';
+ const delivery=new ChannelDelivery(f.db);
+ await delivery.view(runId,CHANNEL,liveId,GUILD);
+ discord.messages.set(liveId,{channel:CHANNEL,content:'old live view',history:[],body:{}});
+ const service=new DiscordChannelService(f.store,withoutFollower(delivery),{apiBase:discord.apiBase,editGapMs:0});
+ try{
+  await service.update({enabled:true,token:TOKEN,allowedUserIds:[OWNER]});
+  const row=async()=>(await f.db.sql`SELECT posted_at,closed_at,first_id,draft_id FROM native_channel_deliveries WHERE run_id=${runId}`)[0];
+  await expect.poll(async()=> (await row())?.closed_at,{timeout:4000}).not.toBeNull();
+  expect(await row()).toMatchObject({posted_at:expect.any(Number),first_id:null,draft_id:null});
+  expect(discord.deleted.map(item=>item.message)).toEqual([liveId]);
+  expect(discord.in(CHANNEL)).toEqual([]);
+ }finally{await service.close();await discord.close();}
+});
+
 it('Discord reconciles a lost final edit across a restart and closes its stale view with a link',async()=>{
  const discord=new FakeDiscord();await discord.listen();
  let time=Date.now();const runId=await end(CHANNEL,90_000),liveId='4444444444';

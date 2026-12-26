@@ -11,16 +11,31 @@ export const NativeWake=z.object({
 });
 export type NativeWake=z.infer<typeof NativeWake>;
 
+/** Wakes started by AgentOS itself that may finish quietly, unlike schedules and restarts. */
+export function isQuietWake(wake:NativeWake|null|undefined):boolean{
+ return !!wake&&(wake.kind==='monitor'||wake.kind==='job'||wake.kind==='agent'||wake.kind==='hook'||wake.kind==='notice');
+}
+
+/** The whole reply (whitespace aside), never a chat message. */
+export const quietReply='NO_REPLY';
+export const quietWakeInstruction='필요한 일이 있으면 하세요. 이 이벤트로 시작한 실행에서 소유자가 새로 알아야 하거나 결정해야 할 일이 없으면 NO_REPLY만 답하세요. 그 외에는 새로 알릴 내용만 쓰고 이전 보고는 반복하지 마세요.';
+
+/** Empty text is reserved for a successful silent wake; null is an ordinary missing answer. */
+export function isQuietCompletion(run:{state:string;finalText:string|null;question?:string|null;ask?:unknown}):boolean{
+ return run.state==='succeeded'&&run.finalText===''&&!run.question&&!run.ask;
+}
+
 const said:Record<NativeWake['kind'],[started:string,working:string]>={
  job:['백그라운드 작업이 끝나 다시 시작했습니다','백그라운드 작업이 끝났습니다'],
  agent:['하위 에이전트가 끝나 다시 시작했습니다','하위 에이전트가 끝났습니다'],
- monitor:['모니터에 새 출력이 있어 다시 시작했습니다','모니터에 새 출력이 있습니다'],
- hook:['훅이 깨웠습니다','훅이 알렸습니다'],
+ // One word for both (owner, 2026-12-26): something the owner or the agent watches happened.
+ monitor:['이벤트가 도착해 다시 시작했습니다','이벤트가 도착했습니다'],
+ hook:['이벤트가 도착해 다시 시작했습니다','이벤트가 도착했습니다'],
  schedule:['예약·자동화로 시작했습니다','예약·자동화가 알렸습니다'],
  restart:['AgentOS 재시작 뒤 이어서 시작했습니다','AgentOS 재시작 소식입니다'],
  notice:['AgentOS 알림(작업 결과·보고)으로 시작했습니다','AgentOS 알림입니다'],
 };
-export const wakeIcons:Record<NativeWake['kind'],string>={job:'⚙️',agent:'🤖',monitor:'👁️',hook:'🪝',schedule:'⏰',restart:'🔄',notice:'⚙️'};
+export const wakeIcons:Record<NativeWake['kind'],string>={job:'⚙️',agent:'🤖',monitor:'🔔',hook:'🔔',schedule:'⏰',restart:'🔄',notice:'⚙️'};
 const oneLine=(text:string)=>text.replace(/\s+/g,' ').trim();
 const clip=(text:string,max:number)=>text.length>max?text.slice(0,max-1)+'…':text;
 /** "백그라운드 작업이 끝나 다시 시작했습니다 · exec "npm test"". `working`: it went into a run already at work. */
@@ -44,5 +59,5 @@ const safeJson=(text:string):unknown=>{try{return JSON.parse(text);}catch{return
 export function wakeReport(text:string):string{
  const lines=text.replace(/\r/g,'').split('\n');
  const body=lines[0]?.startsWith('[AgentOS]')?lines.slice(1):lines;
- return body.filter(line=>!/^[\u27ea\u27e6]\/?tool-result\b.*[\u27eb\u27e7]$/.test(line.trim())).join('\n').trim();
+ return body.filter(line=>!line.startsWith('[AgentOS] 모니터 ')&&!/^[\u27ea\u27e6]\/?tool-result\b.*[\u27eb\u27e7]$/.test(line.trim())).join('\n').trim();
 }

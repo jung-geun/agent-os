@@ -1,10 +1,12 @@
-import {useState,type ReactNode} from 'react';
+import {modelAccessAction,modelAccessQuotaNotice} from '@agent-os/contracts/openai-model-access';
+import {useRef,useState,type ReactNode} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {Link} from 'react-router';
 import {api} from './api.ts';
 import {errorText} from './format.ts';
 import {agentosSettingsQuery,type SettingItem,type SettingsView} from './agentos-settings-page.tsx';
 import './agentos-settings-page.css';
+import {ModelSettingsLadder} from './model-settings-ladder.tsx';
 import './model-tier-settings.css';
 
 /*
@@ -31,7 +33,9 @@ export interface TierAccount {connectionId:string;label:string;billing:Billing}
 export interface TierModel {id:string;name?:string;tier:Tier|null;listedTier:Tier|null;price?:{input:number;output:number};context?:number;effort?:string;accounts:TierAccount[];
  /** Accounts that list the model but refused it (an older server sends none). */
  unavailable?:(TierAccount&{code:string;reason:string;until:string})[]}
-export interface TierCell {entries:string[];defaults:string[];resolved:{subscription:string|null;api:string|null};auto:string|null}
+interface TierAccessCheck {connectionId:string;label:string;modelId:string;modelLabel:string;state:'unknown'|'refused'}
+interface TierPin {id:string;missing:boolean;otherTier?:Tier;usedTier?:Tier}
+export interface TierCell {entries:string[];defaults:string[];resolved:{subscription:string|null;api:string|null};auto:string|null;accessChecks?:TierAccessCheck[];pin?:TierPin}
 export interface TierProvider {id:string;name:string;managed:boolean;optional:boolean;models:TierModel[];cells:Record<Tier,TierCell>;ladder:{steps:string[];attempts:number}}
 /** apps/control/src/model-tier-view.ts `ModelTierView`. */
 export interface TierDetail {
@@ -40,7 +44,7 @@ export interface TierDetail {
  startEffort:Record<Tier,string>;defaultStartEffort:Record<Tier,string>;
  escalation:{mode:'progressive'|'fixed';attempts:number;learn:boolean;startTier:Tier};
  difficulties:string[];importances:string[];startTable:Record<string,Record<string,{tier:Tier;stage:number}>>;
- roles:{main:{connectionId:string;model:string;provider:string|null}|null;small:string|null;background:{mode:'light'|'default';model:string|null};subagentLists:Partial<Record<Tier,string[]>>};
+ roles:{main:{connectionId:string;model:string;provider:string|null}|null;small:string|null;background:{mode:'light'|'default';model:string|null};subagentLists:Partial<Record<Tier,string[]>>;frontierStartAllowed?:boolean};
 }
 export const tierSettingKeys={tiers:'agent.modelTiers',efforts:'agent.modelTierEfforts',escalation:'agent.modelEscalation',background:'agent.backgroundModel',main:'agent.defaultModel',effort:'agent.effort',subagents:'agent.subagentModels'} as const;
 export const appliesNote='새로 시작하는 실행부터 적용됩니다.';
@@ -73,7 +77,8 @@ export function cellChoice(cell:TierCell,models:readonly TierModel[]):CellChoice
  if(sameList(cell.entries,cell.defaults))return 'auto';
  if(!cell.entries.length)return 'off';
  const pinned=cell.entries.length===1?models.find(model=>model.id.toLowerCase()===cell.entries[0]!.trim().toLowerCase()):undefined;
- return pinned?`model:${pinned.id}`:'custom';
+ const missing=cell.pin?.missing&&sameList(cell.entries,[cell.pin.id])?cell.pin.id:undefined;
+ return pinned?`model:${pinned.id}`:missing?`model:${missing}`:'custom';
 }
 /** `slots` with one cell changed. */
 export function withCell(slots:Slots,provider:string,tier:Tier,choice:CellChoice,defaults:readonly string[]):Slots{
@@ -188,32 +193,105 @@ const effortChange=(levels:(now:Now)=>Partial<Record<Tier,string>>):Change=>now=
 };
 const cellOf=(now:Now,provider:string,tier:Tier)=>now.detail.providers.find(entry=>entry.id===provider)?.cells[tier];
 
-/** One tier × provider cell: the select, what it resolves to now and the table's facts about that model. */
+function TierAccessChecks({checks}:{checks:readonly TierAccessCheck[]}){
+ const cache=useQueryClient(),pending=useRef(new Set<string>());
+ const [results,setResults]=useState<Record<string,{busy:boolean;message:string;error?:boolean}>>({});
+ const check=async(row:TierAccessCheck,key:string)=>{
+  if(pending.current.has(key))return;
+  pending.current.add(key);setResults(current=>({...current,[key]:{busy:true,message:'확인 중…'}}));
+  try{
+   const result=await api<{state:string;message:string}>('/api/model-connections/'+encodeURIComponent(row.connectionId)+'/model-access',{modelId:row.modelId},'POST');
+   await Promise.all([agentosSettingsQuery.queryKey,['native-agent','connections'],['model-connections']].map(queryKey=>cache.invalidateQueries({queryKey})));
+   setResults(current=>({...current,[key]:{busy:false,message:result.message}}));
+  }catch(caught){setResults(current=>({...current,[key]:{busy:false,message:errorText(caught,'사용 여부를 확인하지 못했습니다.'),error:true}}));}
+  finally{pending.current.delete(key);}
+ };
+ if(!checks.length&&!Object.keys(results).length)return null;
+ return <div className="tier-access">
+  {checks.map(row=>{
+   const key=row.connectionId+':'+row.modelId,quotaId='tier-quota-'+key;
+   return <div key={key} className="tier-access-row" data-access={row.state}>
+    <span className="badge tier-warn">구독: 확인 필요</span> <strong>{row.modelLabel}</strong>
+    <small>{row.label}{row.state==='refused'?' · 이전 요청이 거부됐어요.':''}</small>
+    <small id={quotaId}>{modelAccessQuotaNotice}</small>
+    <button type="button" className="secondary" aria-describedby={quotaId} disabled={results[key]?.busy} onClick={()=>void check(row,key)}>{modelAccessAction}</button>
+   </div>;
+  })}
+  <div aria-live="polite">{Object.entries(results).map(([key,result])=><small key={key} className={result.error?'error':undefined}>{result.message}</small>)}</div>
+ </div>;
+}
+
+function BillingBadge({kind}:{kind:Billing}){
+ return <span className="badge tier-billing" data-billing={kind}>{billingWord[kind]}</span>;
+}
+/** Combine badges only when both billing routes actually resolve to the same model. */
+function picksOf(cell:TierCell):{id:string;kinds:Billing[]}[]{
+ const {subscription,api}=cell.resolved;
+ if(subscription&&subscription===api)return [{id:api,kinds:['subscription','api']}];
+ return [...subscription?[{id:subscription,kinds:['subscription' as const]}]:[],...api?[{id:api,kinds:['api' as const]}]:[]];
+}
+function PickSummary({cell,models,compact=false}:{cell:TierCell;models:readonly TierModel[];compact?:boolean}){
+ return <>{picksOf(cell).map(({id,kinds})=>{
+  const model=models.find(entry=>entry.id===id),rate=model?.price;
+  const facts=[model?.context?'컨텍스트 '+contextText(model.context):null,model?.effort?'기본 추론 '+model.effort:null].filter(Boolean);
+  return <div className={compact?'tier-map-pick':'tier-pick'} key={id}>
+   <div className="tier-pick-line"><code>{compact?short(id):id}</code>{kinds.map(kind=><BillingBadge key={kind} kind={kind}/>)}
+    {!compact&&kinds.includes('api')&&<small className="tier-rate">{rate?`입력 ${money(rate.input)} · 출력 ${money(rate.output)} /백만 토큰`:'가격 미확인'}</small>}
+   </div>
+   {!compact&&facts.length>0&&<details className="tier-pick-details"><summary>모델 정보<span className="mac-sr-only"> · {id}</span></summary><small className="tier-facts">{facts.join(' · ')}</small></details>}
+  </div>;
+ })}</>;
+}
+const mapProviders=[['anthropic','Claude'],['openai','OpenAI'],['google','Gemini']] as const;
+function TierOverview({detail}:{detail:TierDetail}){
+ return <div className="tier-overview">
+  <ModelSettingsLadder mode={detail.escalation.mode} allowFrontier={detail.roles.frontierStartAllowed??false}>{tier=><dl className="tier-map-providers">
+   {mapProviders.map(([id,name])=>{
+    const provider=detail.providers.find(row=>row.id===id),cell=provider?.cells[tier];
+    return <div key={id} data-provider={id}><dt>{name}</dt><dd>
+     {provider&&cell&&picksOf(cell).length?<PickSummary cell={cell} models={provider.models} compact/>:<span className="muted">{!provider?'연결 없음':!provider.managed?'자동 선택 안 함':'—'}</span>}
+    </dd></div>;
+   })}
+  </dl>}</ModelSettingsLadder>
+  <details className="tier-overview-notes"><summary>자동 선택과 비용</summary>
+   <p>자동은 같은 계열의 새 모델로 바뀌고, 고정하면 그 모델만 써요. 대화에서 직접 고른 모델은 바뀌지 않아요.</p>
+   <p>구독을 먼저 써요. 구독은 사용 한도에서 차감되고, API 키는 사용량만큼 결제돼요. API 단가는 {detail.checkedAt} 기준이에요.</p>
+  </details>
+ </div>;
+}
+function pinWarning(pin:TierPin|undefined,tier:Tier,canCheck:boolean){
+ if(!pin)return null;
+ if(pin.missing)return canCheck?'계정 목록에 없는 모델이니 구독에서 확인하거나 다른 모델을 고르세요.':'연결된 계정에 이 모델이 없으니 자동이나 목록에 있는 모델을 고르세요.';
+ if(pin.otherTier)return pin.usedTier===tier
+  ?`${pin.otherTier}에도 같은 모델이 있지만 이 등급에 배정되니 ${pin.otherTier}에서는 다른 모델을 고르세요.`
+  :`${pin.usedTier??pin.otherTier}에서 이미 쓰는 모델이니 여기서는 자동이나 다른 모델을 고르세요.`;
+ return null;
+}
+
+/** One tier × provider cell: the select and the model picked for each billing route. */
 function TierCellEditor({provider,tier,shared}:{provider:TierProvider;tier:Tier;shared:Shared}){
  const {items,save,errors,busy}=shared,cell=provider.cells[tier],slot=provider.id+':'+tier,item=items.get(tierSettingKeys.tiers);
- const choice=cellChoice(cell,provider.models),modelOf=(id:string|null)=>id?provider.models.find(model=>model.id===id):undefined;
- const pinned=choice.startsWith('model:')?modelOf(choice.slice(6)):undefined;
- const {subscription,api:apiModel}=cell.resolved,resolved=modelOf(subscription??apiModel);
+ const choice=cellChoice(cell,provider.models),checks=cell.accessChecks??[];
+ const warning=!busy[slot]?pinWarning(cell.pin,tier,checks.length>0):null;
  const change=(next:CellChoice)=>void save(slot,tierSettingKeys.tiers,slotsChange(now=>withCell(now.detail.slots,provider.id,tier,next,cellOf(now,provider.id,tier)?.defaults??cell.defaults)));
- if(!provider.managed)return <td data-label={provider.name} data-cell={slot}><div className="tier-cell"><span className="muted">{provider.optional?'기본 제외':'제외됨'}{cell.auto?<> · 추가하면 <code>{short(cell.auto)}</code></>:null}</span></div></td>;
- const autoLabel=cell.defaults.length?'자동 — 최신 승계 (현재: '+(cell.auto?short(cell.auto):'연결된 모델 없음')+')':'자동 — 기본은 비움';
- return <td data-label={provider.name} data-cell={slot}>
+ if(!provider.managed)return <td colSpan={provider===shared.detail.providers.at(-1)?2:1} data-label={provider.name} data-cell={slot}><div className="tier-cell"><span className="muted">{provider.optional?'기본 제외':'제외됨'}{cell.auto?<> · 추가하면 <code>{short(cell.auto)}</code></>:null}</span></div></td>;
+ const autoLabel=cell.defaults.length?'자동 · '+(cell.auto?short(cell.auto):'모델 없음'):'자동 · 비움';
+ const refusals=provider.models.filter(model=>model.tier===tier);
+ return <td colSpan={provider===shared.detail.providers.at(-1)?2:1} data-label={provider.name} data-cell={slot}>
   <div className="tier-cell" aria-busy={busy[slot]||undefined}>
    <select aria-label={provider.name+' '+tier+' 모델'} value={choice} disabled={!item?.canChange} onChange={event=>change(event.target.value as CellChoice)}>
     <option value="auto">{autoLabel}</option>
     {cell.defaults.length>0&&<option value="off">사용 안 함</option>}
-    {choice==='custom'&&<option value="custom">직접 편집한 값: {cell.entries.join(', ')}</option>}
-    <optgroup label="모델 고정 (자동 승계 없음)">{provider.models.map(model=><option key={model.id} value={'model:'+model.id}>{model.id}{model.listedTier?'':' — 목록 밖'}</option>)}</optgroup>
+    {choice==='custom'&&<option value="custom">직접 설정: {cell.entries.join(', ')}</option>}
+    {cell.pin?.missing&&choice===`model:${cell.pin.id}`&&<option value={choice}>{cell.pin.id}</option>}
+    <optgroup label="모델 고정">{provider.models.map(model=><option key={model.id} value={'model:'+model.id}>{model.id}</option>)}</optgroup>
    </select>
-   {pinned&&<span className="tier-badges">
-    {pinned.listedTier?<span className="badge">직접 지정</span>:<span className="badge tier-warn">자동 선택 목록 밖(직접 지정)</span>}
-    {pinned.tier&&pinned.tier!==tier&&!busy[slot]&&<span className="badge tier-warn">{pinned.tier} 칸이 먼저 적용됨</span>}
-   </span>}
-   {resolved
-    ?<span className="tier-resolved">→ <code>{resolved.id}</code> <Billings accounts={resolved.accounts}/>{subscription&&apiModel&&(apiModel!==subscription?<small> (API 키는 <code>{apiModel}</code>)</small>:<small> (구독 먼저, API 키는 대체)</small>)}</span>
-    :<span className="muted tier-resolved">{cell.entries.length?'연결된 계정에 이 칸의 모델이 없습니다':cell.defaults.length?'사용 안 함':'비어 있음 — 다른 프로바이더에 모델이 없을 때만 위 등급 모델이 대신합니다'}</span>}
-   <ModelFacts model={resolved}/>
-   <Refusals models={provider.models.filter(model=>model.tier===tier)}/>
+   {warning&&<p className="tier-pin-warning">{warning}</p>}
+   {picksOf(cell).length>0
+    ?<div className="tier-resolved"><PickSummary cell={cell} models={provider.models}/></div>
+    :!warning&&<span className="muted tier-resolved">{cell.entries.length?'지금 쓸 수 있는 모델 없음':cell.defaults.length?'사용 안 함':'비어 있음'}</span>}
+   <TierAccessChecks checks={checks}/>
+   <Refusals models={refusals}/>
    <CellError text={errors[slot]}/>
   </div>
  </td>;
@@ -231,21 +309,15 @@ function TierRow({tier,shared}:{tier:Tier;shared:Shared}){
  return <tr data-tier={tier}>
   <th scope="row" className="tier-name">
    <strong>{word.title}</strong><small>{word.what}</small>
+   <label className="tier-start-effort"><span>시작 강도</span>{efforts
+    ?<select aria-label={tier+' 시작 강도'} value={detail.startEffort[tier]} disabled={!efforts.canChange} onChange={event=>void setEffort(event.target.value)}>
+      {[...new Set([...startLevels,detail.startEffort[tier]])].map(level=><option key={level} value={level}>{level}{level===detail.defaultStartEffort[tier]?' (기본)':''}</option>)}
+     </select>
+    :<span>{detail.startEffort[tier]}</span>}</label>
    <button type="button" className="secondary tier-reset" aria-label={tier+' 기본값으로 되돌리기'} disabled={defaultCells&&defaultEffort||!tiers?.canChange||busy['row:'+tier]} onClick={()=>void reset()}>기본값으로 되돌리기</button>
-   <CellError text={errors['row:'+tier]}/>
+   <CellError text={errors['row:'+tier]||errors['effort:'+tier]}/>
   </th>
   {detail.providers.map(provider=><TierCellEditor key={provider.id} provider={provider} tier={tier} shared={shared}/>)}
-  <td data-label="시작 effort" data-cell={'effort:'+tier}>
-   <div className="tier-cell">
-    {efforts
-     ?<select aria-label={tier+' 시작 effort'} value={detail.startEffort[tier]} disabled={!efforts.canChange} onChange={event=>void setEffort(event.target.value)}>
-       {[...new Set([...startLevels,detail.startEffort[tier]])].map(level=><option key={level} value={level}>{level}{level===detail.defaultStartEffort[tier]?' (기본)':''}</option>)}
-      </select>
-     :<span>{detail.startEffort[tier]}</span>}
-    <small>실패하면 high → 모델 최대 → 다음 등급</small>
-    <CellError text={errors['effort:'+tier]}/>
-   </div>
-  </td>
  </tr>;
 }
 
@@ -382,7 +454,7 @@ function LadderSection({shared}:{shared:Shared}){
   <p className="muted">model·tier 없이 만든 하위 에이전트는 작업 글의 키워드·길이·범위로 난이도와 중요도를 판정해(애매하면 가장 작은 모델에 한 번 묻습니다) 아래 칸에서 시작합니다. 학습이 켜져 있으면 같은 종류의 작업이 지난번에 성공한 단계와 비교해 더 높은 쪽에서 시작합니다. 이 표는 읽기 전용입니다.</p>
   <div className="tier-scroll">
    <table className="tier-start" aria-labelledby="tier-start-heading">
-    <thead><tr><th scope="col">난이도 \ 중요도</th>{detail.importances.map(importance=><th key={importance} scope="col">{importance}<small>{importanceWords[importance]??''}</small></th>)}</tr></thead>
+    <thead><tr><th scope="col" className="tier-start-corner">난이도 ↓<small>중요도 →</small></th>{detail.importances.map(importance=><th key={importance} scope="col">{importance}<small>{importanceWords[importance]??''}</small></th>)}</tr></thead>
     <tbody>{detail.difficulties.map(difficulty=><tr key={difficulty}>
      <th scope="row">{difficulty}<small>{difficultyWords[difficulty]??''}</small></th>
      {detail.importances.map(importance=>{const cell=detail.startTable[difficulty]?.[importance];if(!cell)return <td key={importance}>—</td>;const [tier,effort]=rung(cell);return <td key={importance} data-tier={tier}><strong>{tier}</strong><small>{effort}</small></td>;})}
@@ -438,7 +510,7 @@ export function ModelTierSettings(){
  return <div className="model-tier-settings">
   <section className="tier-main" aria-labelledby="tier-main-heading">
    <h3 id="tier-main-heading">등급별 모델</h3>
-   <p className="muted">자동 선택(하위 에이전트, 점진 상향, 대체 모델, /goal 판정, 제목·요약)이 등급마다 쓰는 모델입니다. “자동”은 계열 이름으로 저장되어 같은 계열의 새 버전이 나오면 그 자리를 잇고, 모델을 고르면 그 모델만 씁니다. 대화에서 직접 고른 모델은 이 표와 상관없이 그대로 쓰입니다. <span className="badge tier-billing" data-billing="subscription">구독</span>·<span className="badge tier-billing" data-billing="api">API</span> 배지는 그 모델을 내주는 계정의 종류입니다: 같은 모델을 둘 다 내주면 구독을 먼저 쓰고, 구독은 사용량 한도에서 차감되며 API 키만 달러로 과금됩니다. 가격·컨텍스트는 등급표({detail.checkedAt} 확인)의 API 기준 값입니다.</p>
+   <TierOverview detail={detail}/>
    <div aria-live="polite" className="aos-toast-slot">{notice&&<p className="aos-toast" role="status">{notice} <button type="button" className="secondary" onClick={clearNotice} aria-label="알림 닫기">닫기</button></p>}</div>
    {detail.providers.length===0
     ?<p role="status">자동 선택에 쓸 모델을 내주는 연결이 없습니다. <Link to="/model-connections">AI 프로바이더</Link>에서 Claude나 OpenAI 계정을 연결하세요.</p>
@@ -455,7 +527,7 @@ export function ModelTierSettings(){
       })}
      </ul>
      <table className="tier-table" aria-labelledby="tier-main-heading" data-wide={detail.providers.length>2||undefined}>
-      <thead><tr><th scope="col">등급 · 역할</th>{detail.providers.map(provider=><th key={provider.id} scope="col">{provider.name}{provider.managed?null:<small>{provider.optional?' 기본 제외':' 제외됨'}</small>}</th>)}<th scope="col">시작 effort · 설정</th></tr></thead>
+      <thead><tr><th scope="col">등급 · 역할</th>{detail.providers.map(provider=><th key={provider.id} scope="col">{provider.name}{provider.managed?null:<small>{provider.optional?' 기본 제외':' 제외됨'}</small>}</th>)}<th scope="col">역할 설정</th></tr></thead>
       <tbody>{detail.tiers.map(tier=><TierRow key={tier} tier={tier} shared={shared}/>)}</tbody>
       <RoleRows shared={shared}/>
      </table>

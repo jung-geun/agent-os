@@ -156,7 +156,11 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.get('/api/native-agent/sessions/:id/task-graphs',async request=>{await owner(request);return agent.taskGraphs(Id.parse(request.params).id);});
  app.get('/api/native-agent/sessions/:id/task-boards',async request=>{await owner(request);return agent.taskBoards(Id.parse(request.params).id);});
  app.post('/api/native-agent/sessions',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.createSession(request.body));});
- app.get('/api/native-agent/sessions/:id',async request=>{await owner(request);return agent.detail(Id.parse(request.params).id,z.object({waitReasons:z.string().optional()}).parse(request.query??{}).waitReasons==='1');});
+ app.get('/api/native-agent/sessions/:id',async request=>{
+  await owner(request);
+  const {id}=Id.parse(request.params),{waitReasons,history,before,include}=z.object({waitReasons:z.string().optional(),history:z.string().optional(),before:z.string().min(1).max(24_000).optional(),include:z.string().max(2400).optional()}).parse(request.query??{});
+  return history==='1'?agent.historyPage(id,{...before?{before}:{},waitReasons:waitReasons==='1',include:include?z.array(z.uuid()).max(64).parse(include.split(',')):[]}):agent.detail(id,waitReasons==='1');
+ });
  // The chat's side panel: what the next request carries part by part (estimated), the compaction setting, tools and workspace.
  app.get('/api/native-agent/context',async request=>{await owner(request);return agent.context();});
  app.get('/api/native-agent/sessions/:id/context',async request=>{await owner(request);return agent.context(Id.parse(request.params).id);});
@@ -275,7 +279,7 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.post('/api/native-agent/sessions/:id/edit',async(request,reply)=>{await owner(request,true);return reply.code(202).send(await agent.editMessage(Id.parse(request.params).id,request.body));});
  app.get('/api/native-agent/sessions/:id/events',async(request,reply)=>{
   await owner(request);
-  const {id}=Id.parse(request.params),{after}=After.parse(request.query);
+  const {id}=Id.parse(request.params),{after,history}=After.extend({history:z.string().optional()}).parse(request.query);
   // Existence and ownership are checked before the stream is hijacked, so a bad id is a normal 404.
   await agent.getSession(id);
   const stream=reply.raw;
@@ -298,17 +302,17 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
    return promise;
   };
   // Subscribing before the replay read means no event can fall between the two.
-  const unsubscribe=agent.subscribe(id,event=>{if(replaying)dirty=true;else write(event);});
+  const unsubscribe=agent.subscribe(id,event=>{if(replaying)dirty=true;else write(event);},history==='1');
   const heartbeat=setInterval(()=>{if(!closed&&!stream.writableNeedDrain)stream.write(': keepalive\n\n');},10_000);
   heartbeat.unref();
   stream.once('close',()=>{closed=true;clearInterval(heartbeat);unsubscribe();});
   try{
-   stream.write('event: ready\ndata: '+JSON.stringify({lastSeq:await agent.lastSeq(id)})+'\n\n');
+   stream.write('event: ready\ndata: '+JSON.stringify({lastSeq:await agent.lastSeq(id,history==='1')})+'\n\n');
    // The journal *is* the backlog. A blocked socket keeps one bounded page and a dirty bit,
    // not every live payload since it connected. Move past unknown newer-generation types too.
    while(!closed&&!stream.destroyed){
     dirty=false;
-    const page=await agent.replayPage(id,cursor,32);
+    const page=await agent.replayPage(id,cursor,32,history==='1');
     for(const event of page.events){if(closed)break;write(event);if(stream.writableNeedDrain)await drain();}
     cursor=page.cursor;
     if(!page.full&&!dirty)break;

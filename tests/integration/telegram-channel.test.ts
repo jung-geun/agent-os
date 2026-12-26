@@ -100,6 +100,26 @@ describe('Telegram channel for the native agent',()=>{
   expect(telegram.of('sendChatAction').length).toBe(count);
  });
 
+ it('tarsus-quiet: suppresses silent wakes but shows a failed wake',async()=>{
+  await service.start();
+  await until(()=>!!agent.outside,'outside hook');
+  const before=texts(OWNER);
+  const wake=()=>agent.outside!({runId:agent.runId=randomUUID(),sessionId:randomUUID(),channel:'discord',externalRef:'telegram:'+OWNER,mode:'queued',line:'이벤트 안내',follow:true,deferredWake:true,requester:null});
+  agent.hold();
+  agent.results.push({state:'succeeded',finalText:'',errorMessage:null,question:null});
+  wake();
+  await until(()=>!!agent.listener,'quiet watch');
+  await new Promise(resolve=>setTimeout(resolve,100));
+  expect(texts(OWNER)).toEqual(before);
+  agent.open?.();
+  await until(()=>!agent.listener,'quiet completion');
+  expect(texts(OWNER)).toEqual(before);
+  agent.results.push({state:'failed',finalText:null,errorMessage:'fixture failure',question:null});
+  wake();
+  await until(()=>texts(OWNER).some(text=>text.includes('fixture failure')),'failure delivered');
+  expect(texts(OWNER).slice(before.length).map(text=>text.includes('이벤트 안내'))).toEqual([true,false]);
+ });
+
  it('a message sent to a Telegram conversation from the web is shown there as a line, then its run is followed to the answer',async()=>{
   await service.start();
   await until(()=>agent.outside!==undefined,'outside hook');

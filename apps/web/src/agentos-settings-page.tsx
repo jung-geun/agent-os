@@ -1,6 +1,7 @@
 import {useEffect,useMemo,useRef,useState,type FormEvent,type ReactNode} from 'react';
 import {queryOptions,useQuery,useQueryClient,type QueryKey} from '@tanstack/react-query';
 import {api,ApiError} from './api.ts';
+import {AdvancedModelSettings,isVisualModelSetting,visualModelSettings} from './advanced-model-settings.tsx';
 import {RestartCard} from './agentos-restart-card.tsx';
 import {MacGroup} from './mac-app/group.tsx';
 import {MacButton,MacSearchField} from './mac-app/controls.tsx';
@@ -58,7 +59,7 @@ export function useSettingsSave(onNotice:(message:string)=>void,also:readonly Qu
     if(!window.confirm(caught.message+'\n\n그래도 바꿀까요?'))return false;
     result=await api<SaveResult>('/api/agentos-settings/'+encodeURIComponent(key),{value,confirm:true},'PUT');
    }
-   onNotice(result.changed?key+': '+showValue(result.old)+' → '+showValue(result.new):key+'는 이미 '+showValue(result.new)+'입니다.');
+   onNotice(isVisualModelSetting(key)?(result.changed?'저장했습니다. 새로 시작하는 실행부터 적용됩니다.':'이미 저장된 설정입니다.'):result.changed?key+': '+showValue(result.old)+' → '+showValue(result.new):key+'는 이미 '+showValue(result.new)+'입니다.');
    await Promise.all([cache.invalidateQueries({queryKey:['agentos-settings']}),...also.map(queryKey=>cache.invalidateQueries({queryKey}))]);
    setSaved(key);
    return true;
@@ -92,8 +93,8 @@ function NumberEditor({item,busy,save,min,max,disabled,hint,id,label}:{item:Sett
  </form>;
 }
 
-function Editor({item,busy,save,name,optionLabel}:{item:SettingItem;busy:boolean;save:Save;name:string;optionLabel?:(option:string)=>string}){
- const kind=kindOf(item),[draft,setDraft]=useState<string|null>(null),[parseError,setParseError]=useState('');
+function Editor({item,busy,save,name,optionLabel,forceJson}:{item:SettingItem;busy:boolean;save:Save;name:string;optionLabel?:(option:string)=>string;forceJson?:boolean}){
+ const kind:Kind=forceJson?{kind:'json'}:kindOf(item),[draft,setDraft]=useState<string|null>(null),[parseError,setParseError]=useState('');
  if(!item.canChange&&item.reason)return <p className="muted aos-readonly">{item.reason} 현재 값: <code>{showValue(item.value)}</code></p>;
  if(item.key==='agent.limits'&&item.value&&typeof item.value==='object'){
   const limits=item.value as Record<string,unknown>;
@@ -145,7 +146,7 @@ function Description({text}:{text:ReactNode}){
  * `control` for a key that needs more than a value (a model picker), on the right — below the text when `wide` (text, JSON, a form).
  * `label`: the name in words (default: settings-tabs.ts settingLabels; null shows the key).
  */
-export function SettingRow({item,state,label,description,control,wide,note,optionLabel}:{item:SettingItem;state:SaveState;label?:string|null;/** Instead of the catalogue's description (a row whose control explains itself). */description?:ReactNode;control?:ReactNode;wide?:boolean;note?:ReactNode;optionLabel?:(option:string)=>string}){
+export function SettingRow({item,state,label,description,control,wide,note,optionLabel,compact}:{item:SettingItem;state:SaveState;label?:string|null;/** Instead of the catalogue's description (a row whose control explains itself). */description?:ReactNode;control?:ReactNode;wide?:boolean;note?:ReactNode;compact?:boolean;optionLabel?:(option:string)=>string}){
  const kind=kindOf(item),words=label===undefined?settingLabel(item.key):label,readOnly=!item.canChange&&!!item.reason;
  const stacked=wide??(control===undefined&&(kind.kind==='text'||kind.kind==='json'||readOnly));
  // Allowed values in words help where the editor is free text; a switch or a pop-up already shows them.
@@ -154,7 +155,7 @@ export function SettingRow({item,state,label,description,control,wide,note,optio
   <div className="mac-row-text">
    <div className="mac-row-label aos-item-head">{words?<span>{words}</span>:<code>{item.key}</code>}<ChangedDot item={item}/>{item.needsConfirm&&<span className="badge" title="값에 따라 저장 전에 확인을 받습니다">확인 필요</span>}</div>
    <Description text={description??item.description}/>
-   {(words||allowed||item.appliesAt||defaulted)&&<div className="mac-row-description aos-values">
+   {!compact&&(words||allowed||item.appliesAt||defaulted)&&<div className="mac-row-description aos-values">
     {words&&<code>{item.key}</code>}
     {allowed&&<span>허용 값: {item.values}</span>}
     {defaulted&&!allowed&&<span>기본값 {showValue(item.default)}</span>}
@@ -255,7 +256,13 @@ export function AgentOSSettingsPage(){
    {entry.tab.id==='agent'&&!needle&&<TurnsCard turns={all.find(item=>item.key===turnKeys[0])} unlimited={all.find(item=>item.key===turnKeys[1])} state={state}/>}
    {/* The turn limit is the card above; a search still lists its two keys as rows. */}
    {entry.shown.filter(group=>needle||!turnGroup(group.group)).map(group=><MacGroup key={group.group} title={group.group}>
-    {group.items.map(item=><SettingRow key={item.key} item={item} state={state}/>)}
+    {group.items.map(item=>{
+     if(!isVisualModelSetting(item.key))return <SettingRow key={item.key} item={item} state={state}/>;
+     const {label,description}=visualModelSettings[item.key];
+     return <SettingRow key={item.key} item={item} state={state} label={label} description={description} compact wide control={
+      <AdvancedModelSettings item={item} state={state} subagents={all.find(entry=>entry.key==='agent.subagentModels')?.value} tierDetail={all.find(entry=>entry.key==='agent.modelTiers')?.detail}
+       jsonEditor={<Editor key={item.key+':'+JSON.stringify(item.value)} item={item} busy={state.busy!==null} save={state.save} name={nameOf(item,label)} forceJson/>}/>}/>;
+    })}
    </MacGroup>)}
    {entry.secrets.length>0&&<MacGroup title="비밀 값">
     {entry.secrets.map(secret=><div key={secret.key} className="mac-row aos-item" data-key={secret.key}><span className="mac-row-text"><span className="mac-row-label"><code>{secret.key}</code></span></span><span className="mac-row-control"><span className={'badge '+(secret.state.startsWith('설정됨')?'on':'off')}>{secret.state}</span></span></div>)}

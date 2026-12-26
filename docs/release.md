@@ -98,6 +98,9 @@ W="$HOME/Library/Application Support/AgentOS/native-workspace/agentos-next"
 | `promote.sh tag` | 안정 태그 형식(`vX.Y.Z`), 원격에 없는 태그이고 가장 새 안정 태그보다 큼, 그 커밋의 `package.json` `"version"` = X.Y.Z, `CHANGELOG.md`에 내용 있는 X.Y.Z 섹션, 커밋에 `Neo-Verified-Source` 기록, `main`이 그 커밋의 조상(fast-forward) | 코드 2, 아무것도 안 올림. `--allow-unverified`만 기록 검사를 건너뜀 |
 | 〃 | push는 `--atomic`(main과 태그를 함께 또는 둘 다 아님), 강제 없음, 끝나고 원격 태그가 그 커밋을 가리키는지 확인 | 코드 4 |
 
+`main` push가 막혀 있으면(보호 브랜치) `dev` → `main` PR을 **merge commit**으로 병합한 뒤 같은 `tag` 명령을 다시 실행합니다. `main`이 그 커밋을 포함하고
+파일 내용이 똑같을 때만 `main`은 두고 태그만 올립니다. squash·rebase 병합은 커밋이 달라져 거부됩니다.
+
 `main`이 dev의 조상이 아니면(누가 main에 따로 커밋) **여기서 merge 하지 않습니다** — merge 결과는 dev-mac가 돌려 본 적 없는 트리이기 때문입니다.
 main의 변경을 작업 사본에 반영 → dev-mac 배포 → push → tag 순서로 다시 합니다. 두 스크립트 모두 git 작업을 임시 폴더에서 해서 운영 체크아웃의
 브랜치·인덱스·파일을 건드리지 않습니다(`--repo`는 원격 이름 `origin`을 URL로 바꾸는 데만 씀).

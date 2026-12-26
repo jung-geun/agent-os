@@ -129,7 +129,9 @@ export function QuestionsPanel({sessionId,nowMs,onOpenSession,dashboard=false,ap
  });
  const reviewed=(review?(review.action==='once'?onceItems:scheduleItems):[]).filter(item=>review?.items.some(saved=>saved.id===item.id&&saved.summary===item.summary&&saved.version===item.version));
  useEffect(()=>{setPicked(before=>{const live=new Set(rows.map(row=>row.id)),next=new Set([...before].filter(id=>live.has(id)));return next.size===before.size?before:next;});},[rows]);
- useEffect(()=>{setPicked(new Set());setReview(null);setBatchReason('');setNotice('');setError('');},[scope,kind,conversation]);
+ // Another filter starts without a selection, in the same paint: cleared in an effect, a row picked right after the change was unpicked again.
+ const filter=JSON.stringify([scope,kind,conversation]),[shownFilter,setShownFilter]=useState(filter);
+ if(filter!==shownFilter){setShownFilter(filter);setPicked(new Set());setReview(null);setBatchReason('');setNotice('');setError('');}
  const toggle=(id:string,on:boolean)=>setPicked(before=>{const next=new Set(before);if(on)next.add(id);else next.delete(id);return next;});
  async function send(path:'answer'|'dismiss'|'close-all',entries:Entry[],verb:string,options:{skipped?:number;singleCard?:true;external?:InboxApproval[];action?:Action}={}){
   // The selection ends when it is sent, not when the answer comes: a row picked meanwhile stays picked.

@@ -60,6 +60,7 @@ export const tierSources={
  'gemini-models':'https://aistudio.google.com/docs/models',
  'gemini-choosing':'https://aistudio.google.com/docs/choosing-a-model',
  'gemini-carbon-card':'https://deepmind.google/models/model-cards/gemini-4-carbon/',
+ 'gemini-helium':'https://aistudio.google.com/docs/models/gemini-helium',
  'gemini-hydrogen-card':'https://deepmind.google/models/model-cards/gemini-4-hydrogen/',
 } as const;
 export const tiersCheckedAt='2026-12-18';
@@ -114,6 +115,8 @@ export const modelTiers:readonly ModelTierEntry[]=[
  row('gemini-4-carbon','google','carbon','heavy',90,4,20,1_048_576,'medium','gemini-carbon-card','AA Index v5.0 59; Terminal-Bench 4.0(AA) 65.2%, FrontierSWE 2 61.2%, OSWorld 2.1 81.5%','가장 깊은 추론. 무료 등급 없음, Google AI Ultra'),
  row('gemini-4-neon','google','neon','heavy',91,3,15,1_048_576,'high','openai-astra','AA Index v5.0.2 61.5; Terminal-Bench 4.1 61.2% (OpenAI 발표 비교표)','Carbon보다 빠르고 싸며 깊이는 조금 덜함. 예전 규칙의 standard에서 heavy로. Google AI Pro 이상'),
  row('gemini-3.1-pro-preview','google','pro','heavy',70,_,_,_,undefined,'gemini-choosing','이전 세대(수치 미확인); Google 권장 업그레이드 → 4 Neon','이전 세대'),
+ // Google names it without a generation: `gemini-helium` in the API and in the Antigravity CLI.
+ row('gemini-helium','google','helium','standard',85,1.5,7.5,1_048_576,'high','gemini-helium','Google 안내: 기본 사고 수준에서 4 Hydrogen의 최고 지능 점수와 같고 출력 토큰은 40% 이상 적음','코딩·문서·병렬 하위 에이전트용. 2026-12-26 확인'),
  row('gemini-4-hydrogen','google','hydrogen','standard',84,1.5,7.5,1_048_576,'high','gemini-hydrogen-card','Sonnet 5.5·GPT-6.1 Terra 비교: Terminal-Bench 4.1 57.0%, AutomationBench-AA 76.1%, OSWorld 2.1 77.6%, HLE-Diamond 58.8%','일상 코딩·병렬 하위 에이전트용. 예전 규칙의 light에서 standard로'),
  row('gemini-3.8-flash','google','flash','standard',66,_,_,_,undefined,'gemini-choosing','이전 세대(수치 미확인); 권장 업그레이드 → 4 Hydrogen','이전 세대'),
  row('gemini-3.6-flash','google','flash','standard',60,_,_,_,undefined,'gemini-choosing','이전 세대(수치 미확인)','이전 세대'),
