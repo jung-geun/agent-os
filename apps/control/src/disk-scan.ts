@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {lstatSync} from 'node:fs';
 import {availableParallelism} from 'node:os';
 import {basename} from 'node:path';
-import {diskScanBinary,startDiskScanChild} from './disk-scan-native.ts';
+import {diskScanBinary,diskScanUnavailable,startDiskScanChild,type DiskScanFailure} from './disk-scan-native.ts';
 import {Worker} from 'node:worker_threads';
 import {AppError} from '@agent-os/contracts';
 import {fsCategoryOf,fsLimits,type FsEntryKind,type FsScanItem,type FsScanResponse,type FsScanState} from '@agent-os/contracts/disk-explorer';
@@ -41,12 +41,11 @@ export interface DiskScanOptions{
  workerUrl?:URL;
  impl?:'ts'|'rust';
  /** Trusted host/test wiring; never taken from a request or a setting. */
- binary?:string;onFallback?:(message:string)=>void;
+ binary?:string;nativeIdleMs?:number;onFallback?:(reason:DiskScanFailure)=>void;onNativeSuccess?:()=>void;
 }
 
 const inside=(base:string,path:string)=>path===base||path.startsWith(base.endsWith('/')?base:base+'/');
 
-let fallbackLogged=false;
 export class DiskScan{
  readonly id=randomUUID();
  readonly startedAt=Date.now();
@@ -79,33 +78,44 @@ export class DiskScan{
   this.node(null,basename(rootPath)||rootPath,rootPath,st.mtimeMs);
   this.add(this.root,st.blocks*512,0);
   const threads=Math.max(1,Math.min(options.threads??Math.min(6,Math.max(2,availableParallelism()-2)),8));
-  this.timer=setTimeout(()=>this.stop('limited','시간 상한('+Math.round((options.timeMs??fsLimits.scanTimeMs)/60000)+'분)에 닿아 멈췄습니다.'),options.timeMs??fsLimits.scanTimeMs);
-  this.timer.unref();
+  const timeMs=options.timeMs??fsLimits.scanTimeMs,deadline=this.startedAt+timeMs;
+  const limit=()=>this.stop('limited','시간 상한에 닿아 멈췄습니다.');
+  let nativeTimedOut:(()=>void)|undefined;
+  this.timer=setTimeout(()=>{nativeTimedOut?.();limit();},Math.max(0,deadline-Date.now())).unref();
   const startTs=()=>this.startTs(rootPath,st.dev,threads);
-  if(options.impl!=='rust'){startTs();return;}
-  const fallback=()=>{
-   if(this.state!=='running')return;
-   this.closeChild=undefined;
-   if(!fallbackLogged){fallbackLogged=true;(options.onFallback??console.warn)('Rust 디스크 스캐너를 사용할 수 없어 TS 워커로 전환합니다.');}
+  if(options.impl==='ts'){startTs();return;}
+  let fellBack=false;
+  const fallback=(reason:DiskScanFailure)=>{
+   if(this.state!=='running'||fellBack)return;
+   fellBack=true;nativeTimedOut=undefined;
+   this.closeChild?.();this.closeChild=undefined;
+   options.onFallback?.(reason);
    // Discard even a well-formed prefix of a bad stream. Keep the id, original deadline and finished promise.
    this.nodes.clear();this.byId.length=0;this.seen.clear();this.big=[];this.bigFloor=0;this.deniedPaths.length=0;
    this.totals={bytes:0,files:0,dirs:0,denied:0,mounts:0,entries:0};
    this.node(null,basename(rootPath)||rootPath,rootPath,st.mtimeMs);
-   this.add(this.root,st.blocks*512,0);startTs();
+   this.add(this.root,st.blocks*512,0);
+   if(Date.now()<deadline)startTs();else limit();
   };
+  const binary=options.binary??diskScanBinary,unavailable=diskScanUnavailable(binary);
+  if(unavailable){fallback(unavailable);return;}
+  nativeTimedOut=()=>fallback('timeout');
+  // The child gets a small grace for its cooperative time-limit record and close before the hard deadline.
+  const nativeMs=Math.max(0,deadline-Date.now()-Math.min(250,timeMs*0.01));
   this.root.mode=this.listDepth>0&&!this.root.protected?'list':'walk';
-  try{this.closeChild=startDiskScanChild(options.binary??diskScanBinary,['--root',rootPath,'--threads',String(threads),'--max-items',String(this.maxEntries),
-   '--max-seconds',String((options.timeMs??fsLimits.scanTimeMs)/1000),'--depth',String(this.listDepth),'--max-nodes',String(this.maxNodes),
+  try{this.closeChild=startDiskScanChild(binary,['--root',rootPath,'--threads',String(threads),'--max-items',String(this.maxEntries),
+   '--max-seconds',String(nativeMs/1000),'--depth',String(this.listDepth),'--max-nodes',String(this.maxNodes),
    '--big-min',String(options.bigMin??1024*1024),'--big-keep',String(fsLimits.bigFiles),'--folder-files',String(fsLimits.folderFiles),...options.protectedRoots.flatMap(p=>['--quiet',p])],msg=>{
     const node=this.nodes.get(msg.node);
-    if(!node||node.done||node.listed||msg.big.some(([path])=>!inside(msg.node,path))||
+    if(this.totals.entries+msg.entries>this.maxEntries||!node||node.done||node.listed||msg.big.some(([path])=>!inside(msg.node,path))||
      (msg.type==='listed'?(node.protected||node.depth>=this.listDepth||new Set(msg.dirs.map(d=>d.name)).size!==msg.dirs.length):msg.denied.some(p=>!inside(msg.node,p))))throw Error();
     node.mode=msg.type==='listed'?'list':'walk';this.receive(null,{...msg,node:node.id});
    },state=>{
     if(state==='done'&&!this.root.done)throw Error();
-    this.closeChild=undefined;
+    this.closeChild=undefined;nativeTimedOut=undefined;
+    if(state!=='cancelled')options.onNativeSuccess?.();
     if(state==='done'||state==='cancelled')this.stop(state);else this.stop('limited',state==='items'?'항목 상한에 닿아 멈췄습니다.':'시간 상한에 닿아 멈췄습니다.');
-   },fallback);}catch{fallback();}
+   },fallback,options.nativeIdleMs??Math.min(10_000,Math.max(250,timeMs/2)));}catch{fallback('launch');}
  }
  private startTs(rootPath:string,dev:number,threads:number){
   const options=this.options;

@@ -158,9 +158,9 @@ describe('설정 → AgentOS 설정 routes',()=>{
   expect((await settings.history())[1]).toMatchObject({key:'turns.turns',reason:'웹 콘솔 소유자가 설정 화면에서 변경'});
   expect((await view()).groups.flatMap(group=>group.items).find(item=>item.key==='turns.turns')?.value).toBe(150);
  });
- it('sends the read-only detail of agent.modelTiers (the 모델 등급 table) only on that row, and saves its start efforts',async()=>{
+ it('sends the read-only detail of agent.modelTiers (the 모델 등급 table), and saves its start efforts',async()=>{
   const items=(await view()).groups.flatMap(group=>group.items);
-  expect(items.filter(item=>item.detail!==undefined).map(item=>item.key)).toEqual(['agent.modelTiers']);
+  expect(items.filter(item=>item.detail!==undefined).map(item=>item.key)).toEqual(['agent.modelTiers','impl.diskScan']);
   const tiers=items.find(item=>item.key==='agent.modelTiers')!;
   expect(tiers).toMatchObject({value:'auto',canChange:true,detail:{version:1,tiers:['light','standard','heavy','frontier'],escalation:{mode:'progressive',attempts:6,learn:true},startEffort:{light:'low',heavy:'medium'},
    roles:{main:{connectionId,model:nativeSpec.id},background:{mode:'light'}}}});
@@ -175,11 +175,13 @@ describe('설정 → AgentOS 설정 routes',()=>{
   // The local CLI's catalogue (entries without detail) is as before.
   expect((await settings.entries()).items.some(item=>'detail' in item)).toBe(false);
  });
- it('lists the optional disk scanner and applies only ts or rust',async()=>{
-  expect((await view()).groups.flatMap(g=>g.items).find(i=>i.key==='impl.diskScan')).toMatchObject({value:'ts',canChange:true});
-  expect((await put('impl.diskScan',{value:'rust'})).json()).toMatchObject({old:'ts',new:'rust'});
+ it('defaults to Rust, shows its status and keeps an explicitly saved TS',async()=>{
+  const row=async()=>(await view()).groups.flatMap(g=>g.items).find(i=>i.key==='impl.diskScan');
+  expect(await row()).toMatchObject({value:'rust',default:'rust',detail:expect.stringMatching(/^Rust/),canChange:true});
   expect((await put('impl.diskScan',{value:'/tmp/fake-scanner'})).statusCode).toBe(422);
   expect((await put('impl.diskScan',{value:'ts'})).json()).toMatchObject({old:'rust',new:'ts'});
+  expect(await row()).toMatchObject({value:'ts',detail:'TS 사용 (저장한 설정)'});
+  expect((await put('impl.diskScan',{value:'rust'})).json()).toMatchObject({old:'ts',new:'rust'});
  });
  it('refuses values out of range or of the wrong type, unknown keys and secrets',async()=>{
   for(const value of [9,281,'abc',1.5,null]){const refused=await put('turns.turns',{value});expect(refused.statusCode,String(value)).toBe(422);}

@@ -221,8 +221,12 @@ export const secretSendText=(tool:string)=>'외부로 데이터를 보내는 명
 export const secretSendRefused='This command sends data out and contains hidden secret values (⟦secret:…⟧); only the owner or a manager can approve that on a confirmation card, so it was not run. Do not send the secret another way.';
 
 /** The arguments as the model wrote them (placeholders) while a tool runs with the real ones: what an approval card shows (mcp-tools.ts). */
-const shown=new AsyncLocalStorage<Json>();
-export function shownArgs<T>(args:T):T{const value=shown.getStore();return value===undefined?args:value as T;}
+const shown=new AsyncLocalStorage<{id:string;args:Json}>();
+/** Only for the call it was set for: work that a call starts (a job's end, a monitor's wake) can go on into other runs with this context. */
+export function shownArgs<T>(toolCallId:string,args:T):T{
+ const value=shown.getStore();
+ return value&&(toolCallId===value.id||toolCallId.startsWith(value.id+':'))?value.args as T:args;
+}
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Service
@@ -345,7 +349,7 @@ export class LlmRedaction {
      let count=0;
      const restored=deepStrings(params,text=>{const result=vault.restore(text);count+=result.count;return result.text;}) as typeof params;
      if(!count)return tool.execute(toolCallId,params,signal,onUpdate);
-     const result=await shown.run(params,()=>tool.execute(toolCallId,restored,signal,onUpdate?partial=>onUpdate(mask(partial)):onUpdate));
+     const result=await shown.run({id:toolCallId,args:params as Json},()=>tool.execute(toolCallId,restored,signal,onUpdate?partial=>onUpdate(mask(partial)):onUpdate));
      return mask(result);
     }};
    },

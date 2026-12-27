@@ -79,23 +79,37 @@ async fs는 libuv 스레드 풀(기본 4)을 서버의 다른 파일 작업과 �
 
 `scripts/disk-scan-bench.ts <폴더> [스레드…]`(du·DiskScan·async 비교), `scripts/disk-explorer-live.ts [폴더]`(실제 라우트로 스캔하고 `du -sk`와 폴더별 비교).
 
-### 선택적 Rust 스캐너 (1단계 PR 2)
+### 기본 Rust 스캐너 (1단계 PR 2)
 
-기본값은 `impl.diskScan=ts`. 설정 → AgentOS 설정 → 디스크 탐색기에서 **소유자만** `rust`로 바꿀 수 있다(기존 `/api/agentos-settings` 카탈로그). 다음 **새** 스캔부터 적용된다. 캐시된 결과를 쓰지 않으려면 다시 계산을 누른다. `ts`로 바꾸는 데 재시작은 필요 없다.
+v0.1.60부터 저장한 값이 없으면 `impl.diskScan=rust`다. 설정 → AgentOS 설정 → 디스크 탐색기에서 **소유자만** `ts` 또는 `rust`를 저장할 수 있다. 저장한 `ts`는 업데이트 뒤에도 그대로다. 다음 **새** 스캔부터 재시작 없이 적용된다. 캐시된 결과를 쓰지 않으려면 다시 계산을 누른다. 무중단 업데이트 중 두 세대가 같은 `impl-disk-scan` 파일과 `ts`/`rust` 문자열을 읽는다. 값이 없으면 이전 세대만 종전 기본값인 TS를 쓰며, 새 세대가 기본값을 저장하지 않는다.
 
 - `infra/disk-scan`은 외부 crate 없는 일회성 프로세스다. `--root`, `--threads`(1~8), `--max-items`, `--max-seconds`, `--depth`를 받고, stdin EOF 또는 SIGTERM으로 멈춘다. 새 서비스·소켓·공개 이벤트는 없다.
 - stdout의 NDJSON은 `listed`(폴더 한 층), `progress`(걸은 하위 트리의 증분), `walked`(그 작업 완료), `end`(종료 상태) 순의 작업 메시지다. 여러 폴더의 증분은 서로 섞일 수 있다. 루트 자체의 할당량은 Control에서 더한다. 두 구현은 같은 집계·정렬·캐시·`FsScanResponse`를 쓴다. 별도의 Rust용 공개 트리 스키마는 없다.
 - macOS는 `getattrlistbulk`로 메타데이터를 묶어 읽고, 지원하지 않는 속성은 `symlink_metadata`로 확인한다. Linux는 열린 디렉터리를 기준으로 탐색한다. `du`처럼 할당량을 세고, 마운트는 표시만 한다(macOS `/`의 데이터 볼륨 예외는 TS와 같다). 하드링크 파일의 할당량은 장치·inode당 한 번이고 파일 이름은 각각 표시된다. 여러 폴더에 걸친 링크의 할당량은 먼저 집계한 폴더에 귀속된다.
 - 루트 검증·권한·휴지통은 계속 서버 책임이다. 보호 폴더는 용량만 세며 자식 이름·큰 파일·권한 오류의 경로를 노출하지 않는다. 서버는 시간·동시 실행 수·취소를 계속 강제하고, Rust도 항목·시간 상한을 검사한다.
-- 바이너리 경로는 설치 루트의 `.build/disk-scan/agentos-diskscan`으로 고정한다. 누락·실행 실패·잘린/잘못된 JSON·비정상 종료 때 자식을 닫고 **부분 결과를 폐기한 뒤** 원래 ID·마감 시간으로 TS 워커를 시작한다. 경고는 Control 프로세스당 한 번이며 경로·파일명은 로그에 넣지 않는다.
+- 바이너리는 실행 중인 코드와 같은 설치 루트의 `.build/disk-scan/agentos-diskscan`을 쓴다. 누락·실행 권한/시작 실패·잘린/잘못된 JSON·비정상 종료·무응답(통상 10초) 때 자식을 닫고 **부분 결과를 폐기한 뒤** 같은 ID·상한·전체 마감 시간 안에서 TS 워커를 한 번 시작한다. 마감이 이미 지났다면 시간을 늘리지 않고 `limited`로 끝낸다. 스캐너가 정상으로 반환한 시간/항목 상한과 사용자 취소는 실패가 아니다.
+- 설정의 상태와 `agentos doctor`가 마지막 Rust 실패 사유를 표시한다(해당 Control 세대에서 다음 Rust 성공까지). Control 로그에는 세대당 첫 실패만 남기며 이유에 스캔 경로·파일명을 넣지 않는다.
 
 **로컬 빌드**: 저장소에서 `scripts/build-disk-scan.sh` (`cargo build --release --offline --locked`), 단위 시험은 `cd infra/disk-scan && cargo test --offline --locked`. macOS arm64 배포 하한은 host-bridge와 같은 14.0. 바이너리를 빌드한 뒤 `tests/integration/disk-scan-rust.test.ts`를 실행해야 네이티브 차등 시험이 활성화된다. 바이너리 없는 설치도 폴백 시험은 돈다.
 
 **Linux 크로스 빌드**: Rust 표준 라이브러리 타깃과 링커를 준비하고 `scripts/build-disk-scan.sh aarch64-unknown-linux-musl` 또는 `scripts/build-disk-scan.sh x86_64-unknown-linux-musl`. `.build/disk-scan/<target>/agentos-diskscan`에 써서 현재 머신 바이너리를 덮지 않는다. 개발 서버(macOS arm64)에서는 두 musl 타깃과 툴체인 내 `rust-lld`를 각각 `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER`·`CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER`로 지정해 링크했다. Linux 컨테이너에서 하드링크·심링크 스모크까지 확인했다(arm64 네이티브, x64 에뮬레이션). x64 실기기 성능은 측정하지 않았다.
 
-**릴리스 제안(이번에는 적용하지 않음)**: `infra/github/workflows/release-binaries.yml`(배포 저장소의 `.github/workflows/release-binaries.yml`)의 기존 플랫폼별 빌드를 재사용한다. 후속 PR에서 `scripts/build-npm-package.ts`의 플랫폼 헬퍼 빌드에 추가 → `packages/contracts/src/npm-package.ts`의 `nativeBinaries`에 `required:false`와 위 설치 경로를 등록 → 플랫폼 패키지 `bin/`에 넣어 매니페스트 해시와 `package verify`로 확인하는 순서다. 포함/누락 번들을 모두 시험한 뒤 기본값 전환을 검토한다. 이번 PR은 워크플로·번들 필수 목록을 바꾸지 않는다.
+**릴리스**: darwin-arm64, linux-arm64, linux-x64의 번들 및 플랫폼 npm 패키지에 `bin/agentos-diskscan`을 필수로 넣는다. 해시 검증을 거쳐 `setup`이 `.build/disk-scan/`으로 복사하고, 릴리스 CI는 임시 홈에 설치해 실제 바이너리를 실행한다. Docker 이미지는 같은 Linux 플랫폼 패키지를 쓰며, bootc OS 이미지는 빌드 때 이 경로에 넣고 서비스 사용자로 실행 권한을 검사한다. Linux 소스 설치와 스테이징 빌드도 소스 헬퍼를 빌드한다. 바이너리가 없는 기존 설치에서는 TS로 스캔할 수 있다. 종전 릴리스 빌드는 스캐너를 컴파일하거나 플랫폼 패키지에 넣지 않았으므로, 별도로 빌드하지 않은 설치에서 `rust`를 골라도 TS로 대체됐다.
 
-#### 개발 서버 실측 (macOS arm64, Node 24.22.1, 같은 홈)
+#### v0.1.60 배포 검증: neo 실측 (macOS arm64, Node 24.22.1)
+
+고정된 임시 트리 두 개(파일당 4 KiB)를 각각 `scripts/disk-scan-bench.ts <폴더> 6 --no-du --no-async --details [--rust]`로 스캔했다. 매번 새 Node 프로세스, 구현당 3회, TS→Rust / Rust→TS / TS→Rust 순서. 시간은 `DiskScan` 생성부터 완료까지, Node RSS는 벤치 내 50 ms 표본 및 종료 시점 중 시험별 최댓값이다. 표의 Node RSS는 세 번 중 최대(십진 MB), Rust 자식 RSS는 같은 트리·스레드·깊이의 별도 실행에서 `/usr/bin/time -l`로 측정했다. 부모와 자식의 기록 시점이 다르므로 두 피크를 동시 피크로 합산하지 않았다.
+
+| 트리 | 방법 | 시간 중앙값 (3회 범위) | Node 피크 RSS | Rust 자식 피크 RSS | 할당 바이트 / 파일 / 폴더 / 항목 |
+|---|---|---:|---:|---:|---|
+| 작은 트리 | TS | 73 ms (69–139) | 284.84 MB | — | 65,536 / 16 / 14 / 30 |
+| 작은 트리 | Rust | 10 ms (9–215) | 84.30 MB | 2.03 MB | 65,536 / 16 / 14 / 30 |
+| 큰 트리 | TS | 117 ms (115–122) | 204.72 MB | — | 196,608,000 / 48,000 / 592 / 48,592 |
+| 큰 트리 | Rust | 31 ms (28–35) | 88.77 MB | 2.31 MB | 196,608,000 / 48,000 / 592 / 48,592 |
+
+두 구현과 `du -sk`의 할당량은 일치했다(64 KiB, 192,000 KiB). 두 트리 모두 권한 거부·마운트 수는 0. 큰 트리의 Rust 중앙값은 3.8배 빨랐고, Rust 사용 시 Node의 RSS 증가는 최대 7.08 MB였다. 작은 트리 첫 실행에서는 **Rust 215 ms / TS 139 ms**로 오히려 느렸다(원인 미분리). 짧은 실행의 RSS 표본은 순간 피크를 놓칠 수 있고, 홈 규모의 Control RSS 목표는 아래 과거 측정에서 달성하지 못했으므로 이 고정 트리 숫자를 일반화하지 않는다.
+
+#### 이전 개발 서버 실측 (macOS arm64, Node 24.22.1, 같은 홈)
 
 `du -sk "$HOME"` → `scripts/disk-scan-bench.ts "$HOME" 6 --no-du --no-async --details` → `… 6,1,2,3,4,5,7,8 --rust --no-du --no-async --details` 순서. 홈은 과거 측정과 달리 이때 약 136 GiB·200만 항목이었다. 스캔 시간은 Control의 `DiskScan` 생성부터 `finished`까지다.
 

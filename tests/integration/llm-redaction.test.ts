@@ -9,7 +9,7 @@ import type {NativeQuestion} from '@agent-os/contracts/native-agent';
 import {permissionChoice} from '@agent-os/contracts/tool-permissions';
 import {appendEvent} from '@agent-os/db';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
-import {cacheBudget,LlmRedaction,llmRedactionSettingRows,redactionPromptLine,SecretVault} from '../../apps/control/src/llm-redaction.ts';
+import {cacheBudget,shownArgs,LlmRedaction,llmRedactionSettingRows,redactionPromptLine,SecretVault} from '../../apps/control/src/llm-redaction.ts';
 import {lightText} from '../../apps/control/src/light-model.ts';
 import {safety} from '../../apps/control/src/safety-runtime.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
@@ -274,6 +274,19 @@ describe('the vault',()=>{
   expect(b.vault.cacheBytes).toBe(0);expect(a.vault.cacheBytes+b.vault.cacheBytes+c.vault.cacheBytes).toBeLessThanOrEqual(cacheBudget);
   expect((await ask('a','a')).message).toBe(a.message);
   const again=await ask('b','b');expect(again.message).not.toBe(b.message);expect(again.message).toEqual(b.message);
+ });
+
+ it('tarsus-shown shows on a card the arguments of that very call, not of a call whose context it inherited',async()=>{
+  const vault=new SecretVault(),redactor=new LlmRedaction({get:async()=>undefined,set:async()=>undefined}).redactor(null,vault);
+  vault.request({context:{messages:[{role:'user',content:KEY,timestamp:1}]},options:{}},[]);
+  const cards:unknown[]=[];
+  const tool=(name:string,execute:(id:string,args:never)=>Promise<unknown>)=>redactor.tool({name,label:name,description:name,parameters:{} as never,execute:execute as never});
+  const card=tool('mcp__tarsus__send',async(id,args)=>{cards.push((shownArgs as (...values:unknown[])=>unknown)(...shownArgs.length>1?[id,args]:[args]));return {content:[],details:null};});
+  // The first call starts work that goes on into a call of another run.
+  const first=tool('exec',async(_id,args)=>{expect(args).toEqual({command:'echo '+KEY});await card.execute('call-b',{text:'other'} as never);return {content:[],details:null};});
+  await first.execute('call-a',{command:'echo ⟪secret:api-key:1⟫'} as never);
+  await card.execute('call-c',{text:'⟪secret:api-key:1⟫'} as never);
+  expect(cards).toEqual([{text:'other'},{text:'⟪secret:api-key:1⟫'}]);
  });
 
  it('persists per conversation, encrypted',async()=>{

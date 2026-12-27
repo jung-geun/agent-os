@@ -31,14 +31,16 @@ const hostBridge:NativeBinary={file:'host-bridge',target:'.build/host-bridge/hos
 const supervisor:NativeBinary={file:'supervisor',target:'.build/supervisor/supervisor',required:false,purpose:'supervisor and Control router (without it the TypeScript supervisor runs)'};
 const hostPty:NativeBinary={file:'host-pty',target:'.build/host-pty/host-pty',required:false,purpose:'terminal (PTY) helper for host agent terminals'};
 export const jobRunner:NativeBinary={file:'job-runner',target:'.build/job-runner/job-runner',required:false,purpose:'durable command runner (Node fallback)'};
+// Required in new builds, but optional at runtime (also allows old bundles to be staged/rolled back).
+export const diskScanner:NativeBinary={file:'agentos-diskscan',target:'.build/disk-scan/agentos-diskscan',required:false,purpose:'disk explorer scanner (TypeScript fallback)'};
 export const nativeBinaries:Record<PackagePlatform,readonly NativeBinary[]>={
- 'darwin-arm64':[hostBridge,supervisor,hostPty,jobRunner,
+ 'darwin-arm64':[hostBridge,supervisor,hostPty,jobRunner,diskScanner,
   {file:'host-sensors',target:'.build/metrics/host-sensors',required:false,purpose:'host sensors (temperature, power)'},
   {file:'cache-cleanup',target:'.build/metrics/cache-cleanup',required:false,purpose:'npm cache cleanup helper'},
   {file:'vz-sandbox-runner',target:'.build/vz/vz-sandbox-runner',required:false,purpose:'macOS VZ computers (signed, virtualization entitlement)'},
   {file:'vz-linux-runner',target:'.build/vz/vz-linux-runner',required:false,purpose:'agentos vm (Linux VM on this Mac, signed)'}],
- 'linux-arm64':[hostBridge,supervisor,hostPty,jobRunner,{file:'native-exec-sandbox',target:'.build/native-exec-sandbox/native-exec-sandbox',required:false,purpose:'Landlock + seccomp exec sandbox'}],
- 'linux-x64':[hostBridge,supervisor,hostPty,jobRunner,{file:'native-exec-sandbox',target:'.build/native-exec-sandbox/native-exec-sandbox',required:false,purpose:'Landlock + seccomp exec sandbox'}],
+ 'linux-arm64':[hostBridge,supervisor,hostPty,jobRunner,diskScanner,{file:'native-exec-sandbox',target:'.build/native-exec-sandbox/native-exec-sandbox',required:false,purpose:'Landlock + seccomp exec sandbox'}],
+ 'linux-x64':[hostBridge,supervisor,hostPty,jobRunner,diskScanner,{file:'native-exec-sandbox',target:'.build/native-exec-sandbox/native-exec-sandbox',required:false,purpose:'Landlock + seccomp exec sandbox'}],
 };
 
 /** Update channels and the npm dist-tag each follows. */

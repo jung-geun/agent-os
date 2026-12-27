@@ -55,7 +55,7 @@ async function scan(threads:number){
  const start=Date.now(),run=new DiskScan(folder,{protectedRoots:[],threads,impl,...impl==='rust'?{workerUrl:new URL('./missing-bench-worker.ts',import.meta.url)}:{}});
  await run.finished;clearInterval(sample);
  if(run.state!=='done')throw Error(`Scan did not complete (${run.state})`);
- if(flags.includes('--details'))console.log(JSON.stringify({impl,threads,ms:Date.now()-start,bytes:run.totals.bytes,entries:run.totals.entries,
+ if(flags.includes('--details'))console.log(JSON.stringify({impl,threads,ms:Date.now()-start,...run.totals,
   parentPeakRss:Math.max(peak,process.memoryUsage.rss()),baseline,top:run.snapshot().items.filter(i=>i.kind==='dir').slice(0,8).map(i=>[i.name,i.bytes])}));
  results.push({method:'DiskScan '+impl+' threads='+threads+' ('+run.state+')',ms:Date.now()-start,bytes:run.totals.bytes,entries:run.totals.entries});
 }

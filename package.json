@@ -1,6 +1,6 @@
 {
   "name": "agent-os",
-  "version": "0.1.59",
+  "version": "0.1.60",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.16.1",
@@ -20,6 +20,7 @@
     "metrics:build": "tsx scripts/build-metrics.ts",
     "job-runner:build": "tsx scripts/build-job-runner.ts",
     "host-pty:build": "tsx scripts/build-host-pty.ts",
+    "disk-scan:build": "bash scripts/build-disk-scan.sh",
     "host-bridge:build": "tsx scripts/build-host-bridge.ts",
     "supervisor:build": "tsx scripts/build-supervisor.ts",
     "vz:build": "tsx scripts/build-vz.ts",

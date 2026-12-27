@@ -1,4 +1,3 @@
-import {AsyncLocalStorage} from 'node:async_hooks';
 import {StringDecoder} from 'node:string_decoder';
 import {createContext,Script} from 'node:vm';
 import {z} from 'zod';
@@ -29,9 +28,10 @@ export const MonitorInput=z.object({
 export type MonitorInput=z.infer<typeof MonitorInput>;
 export const monitorDescription='Background; new stdout lines reach you (batched) and wake you when idle, until the end or `minutes`. Filter narrowly: at most '+monitorLimits.batches+' deliveries. {} = defaults.';
 
-/** What exec gives a monitor while its command runs (set by BackgroundJobs around the call). */
+/** The stdout sink and deadline for one exec invocation. A monitor wake can schedule other calls, so do not use ambient async context. */
 export interface ExecWatch {timeoutMs:number;stdout(text:string):void}
-export const execWatch=new AsyncLocalStorage<ExecWatch>();
+/** Internal tool argument added by BackgroundJobs after parsing the model-facing monitor options, never part of the tool schema. */
+export const execWatch=Symbol('execWatch');
 
 export interface MonitorView {/** Lines that passed the filter, and those delivered. */lines:number;delivered:number;batches:number;throttled:boolean;until:number;filter?:string;tail:string}
 export interface MonitorBatch {text:string;lines:number;/** The one summary that says nothing more is delivered. */throttled?:true}

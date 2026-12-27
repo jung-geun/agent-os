@@ -6,7 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterAll,beforeAll,describe,expect,it,vi} from 'vitest';
 import {DiskScan,type DiskScanOptions} from '../../apps/control/src/disk-scan.ts';
-import {diskScanBinary} from '../../apps/control/src/disk-scan-native.ts';
+import {DiskScanDiagnostics,diskScanSetting,readDiskScanImpl} from '../../apps/control/src/disk-scan-setting.ts';
+import {diskScanBinary,type DiskScanFailure} from '../../apps/control/src/disk-scan-native.ts';
 
 let temp:string,root:string;
 beforeAll(async()=>{
@@ -22,7 +23,7 @@ beforeAll(async()=>{
 });
 afterAll(async()=>{await chmod(join(root,'locked'),0o700);await rm(temp,{recursive:true,force:true});});
 function scan(options:Partial<DiskScanOptions>={}){
- return new DiskScan(root,{protectedRoots:[join(root,'private'),join(root,'nested/more/deep/private')],listDepth:2,threads:2,...options});
+ return new DiskScan(root,{protectedRoots:[join(root,'private'),join(root,'nested/more/deep/private')],listDepth:2,threads:2,impl:'ts',...options});
 }
 const stable=(s:DiskScan,path:string)=>{const {id,startedAt,elapsedMs,...tree}=s.snapshot(path);return tree;};
 // A missing TS worker makes accidental fallback a test failure rather than a false differential pass.
@@ -53,12 +54,39 @@ describe.skipIf(!existsSync(diskScanBinary))('native disk scanner (build with sc
   }
  });
 });
-it('restarts in TS with a clean tree on ENOENT, invalid records, truncation or nonzero exit; logs only once',async()=>{
- const expected=scan();await expected.finished;const warn=vi.fn();
+it('defaults to Rust without writing the store; a saved TS remains TS across generations',async()=>{
+ const values=new Map<string,string>();const store={get:async(key:string)=>values.get(key),set:vi.fn(async(key:string,value:string)=>{values.set(key,value);})};
+ const setting=diskScanSetting(store);
+ const readOld=async()=>(await store.get('impl-disk-scan'))==='rust'?'rust':'ts';
+ expect(await setting.read()).toBe('rust');expect(await readOld()).toBe('ts');expect(store.set).not.toHaveBeenCalled();
+ await setting.write('ts');expect(await readDiskScanImpl(store)).toBe('ts');expect(await readOld()).toBe('ts');
+ const warn=vi.fn(),rs=scan({impl:await readDiskScanImpl(store),binary:join(temp,'missing'),onFallback:warn});
+ await rs.finished;expect(rs.state).toBe('done');expect(warn).not.toHaveBeenCalled();
+ await setting.write('rust');expect(await setting.read()).toBe('rust');expect(await readOld()).toBe('rust');
+});
+
+const failures:[string,DiskScanFailure,string|null,number?][]=[
+ ['missing','missing',null],['not executable','not-executable','',0o600],
+ ['bad schema','malformed',`echo '{"type":"listed"}'`],['bad JSON after valid prefix','malformed',`PREFIX; echo 'bad'`],
+ ['no terminal record','malformed','PREFIX'],['nonzero exit after valid prefix','crashed',`PREFIX; echo '{"type":"end","status":"done"}'; exit 2`],
+ ['inactivity after valid prefix','timeout','PREFIX; exec /bin/sleep 5'],
+];
+it.each(failures)('restarts once in TS with a clean tree: %s',async(name,reason,code,mode)=>{
+ const expected=scan();await expected.finished;
  const record=JSON.stringify({type:'listed',node:root,denied:false,entries:3,bytes:99,fileCount:1,dirs:[],files:[],others:[],mounts:[],hard:[],big:[],otherFiles:{count:0,bytes:0}});
- for(const [i,code] of [null,`echo '{"type":"listed"}'`, `echo '${record}'; echo 'bad'`, `echo '${record}'`, `echo '${record}'; echo '{"type":"end","status":"done"}'; exit 2`].entries()){
-  const binary=join(temp,'fake-helper-'+i);if(code!==null){await writeFile(binary,'#!/bin/sh\n'+code+'\n',{mode:0o700});}
-  const rs=scan({impl:'rust',binary,onFallback:warn});await rs.finished;expect(rs.state).toBe('done');expect(stable(rs,root)).toEqual(stable(expected,root));
- }
+ const binary=join(temp,'fake-'+name);if(code!==null)await writeFile(binary,'#!/bin/sh\n'+code.replace('PREFIX',`echo '${record}'`)+'\n',{mode:mode??0o700});
+ const onFallback=vi.fn();
+ const rs=scan({impl:undefined,binary,onFallback,nativeIdleMs:250,timeMs:10_000});const id=rs.id;
+ await rs.finished;expect(rs.id).toBe(id);expect(rs.state).toBe('done');expect(stable(rs,root)).toEqual(stable(expected,root));
+ expect(onFallback).toHaveBeenCalledExactlyOnceWith(reason);
+},15_000);
+
+it('reports each runtime reason but logs at most once per generation',async()=>{
+ const warn=vi.fn(),diagnostics=new DiskScanDiagnostics(warn),store={get:async()=>undefined,set:async()=>{}};
+ const executable=join(temp,'executable');await writeFile(executable,'#!/bin/sh\n',{mode:0o700});
+ diagnostics.fallback('timeout');expect(await diagnostics.status(store,executable)).toMatchObject({warning:true,summary:expect.stringContaining('시간 초과')});
+ diagnostics.fallback('crashed');expect(await diagnostics.status(store,executable)).toMatchObject({warning:true,summary:expect.stringContaining('비정상 종료')});
+ expect(await diskScanSetting(store,diagnostics).detail()).toContain('Rust → TS:');
  expect(warn).toHaveBeenCalledTimes(1);
-},60_000);
+ diagnostics.success();expect(await diagnostics.status(store,executable)).toMatchObject({warning:false,summary:'Rust 사용 가능'});
+});

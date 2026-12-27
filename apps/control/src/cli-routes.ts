@@ -71,6 +71,7 @@ const After=z.object({after:z.coerce.number().int().nonnegative().default(0)});
 const Message=z.object({message:z.string().trim().max(32000),idempotencyKey:z.string().min(1).max(200),queueMode:z.enum(['steer','followUp']).optional()}).strict();
 
 export interface CliRouteDeps {
+ diskScanStatus?:()=>Promise<NonNullable<CliOverview['diskScan']>>;
  /** `agentos kube` (kubernetes-routes.ts); the owner CLI token only. */
  kubernetes?:KubernetesService|undefined;
  fast?:FastViews;
@@ -174,6 +175,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
    agent:{enabled:status.config.enabled,connectionId:status.config.connectionId,model:status.config.model,blocker:summary?null:status.blocker,memory:summary?{state:status.memory.state,detail:''}:status.memory},
    discord:discord?{enabled:discord.enabled,tokenSet:discord.tokenSet,state:discord.state,botName:summary?null:discord.botName,error:summary?null:discord.error,warning:summary?null:discord.warning}:null,
    models:connections.map(item=>({id:item.id,label:item.label,providerId:item.providerId,status:item.status,models:item.models.length})),
+   ...!summary&&deps.diskScanStatus?{diskScan:await deps.diskScanStatus().catch(()=>undefined)}:{},
    execSandbox:sandbox?{mode:sandbox.mode,active:sandbox.active,summary:sandbox.summary,hint:sandboxHint(sandbox)}:null,
    edition:{...currentEditionInfo(),label:describeEdition()},
    upgrade:{busy:items.some(item=>item.state==='approved'||item.state==='running'),
