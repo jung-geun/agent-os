@@ -1,3 +1,4 @@
+import type {MessengerProjects} from './messenger-projects.ts';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
@@ -33,7 +34,7 @@ const SessionId=z.object({sessionId:z.uuid()});
 const Filter=z.object({filter:ProjectTodoFilter.optional()});
 const owner={requester:{kind:'owner' as const},role:'owner' as const};
 
-export function registerProjectRoutes(app:FastifyInstance,{projects,auth,discord,sidebar,workspaces}:{workspaces?:WorkspaceProjectService;sidebar?:ProjectSidebarGroups;projects:ProjectService;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;discord?:ProjectDiscordLinks}){
+export function registerProjectRoutes(app:FastifyInstance,{projects,auth,discord,sidebar,workspaces,messenger}:{messenger?:MessengerProjects;workspaces?:WorkspaceProjectService;sidebar?:ProjectSidebarGroups;projects:ProjectService;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;discord?:ProjectDiscordLinks}){
  const only=async(request:FastifyRequest,mutation=false)=>{
   const denied=()=>new AppError('forbidden','소유자만 프로젝트를 관리할 수 있습니다.',403);
   if(currentAgentAuthority())throw denied();
@@ -52,6 +53,19 @@ export function registerProjectRoutes(app:FastifyInstance,{projects,auth,discord
    return reply.code(opened.created?201:200).send(opened);
   });
  }
+ if(messenger){
+  app.get('/api/projects/messenger',async request=>{await only(request);return messenger.list();});
+  app.post('/api/projects/messenger/approve',async request=>{await only(request,true);return messenger.approve(z.object({version:z.string().regex(/^[0-9a-f]{64}$/)}).strict().parse(request.body).version);});
+  app.post('/api/projects/messenger/undo',async request=>{await only(request,true);return messenger.undo();});
+  app.post('/api/projects/messenger/link',async request=>{
+   await only(request,true);const {key,projectId}=z.object({key:z.string().max(170),projectId:z.uuid()}).strict().parse(request.body);
+   return messenger.resolveConflict(key,projectId);
+  });
+  app.put('/api/projects/messenger/channel',async request=>{
+   await only(request,true);const {key,optedOut}=z.object({key:z.string().max(170),optedOut:z.boolean()}).strict().parse(request.body);
+   return messenger.optOut(key,optedOut);
+  });
+ }
  app.get('/api/projects',async request=>{await only(request);return projects.list();});
  app.post('/api/projects',async(request,reply)=>{
   await only(request,true);
@@ -63,6 +77,8 @@ export function registerProjectRoutes(app:FastifyInstance,{projects,auth,discord
    return reply.code(201).send((await discord.link(project.id,channel,owner)).project);
   }catch(error){return reply.code(201).send({...project,discordError:error instanceof Error?error.message:String(error)});}
  });
+ app.get('/api/projects/:id/run-settings',async request=>{await only(request);return projects.runSettings(Id.parse(request.params).id);});
+ app.put('/api/projects/:id/run-settings',async request=>{await only(request,true);return projects.setRunSettings(Id.parse(request.params).id,request.body);});
  app.get('/api/projects/:id',async request=>{await only(request);return projects.detail(Id.parse(request.params).id);});
  app.post('/api/projects/:id/state',async request=>{await only(request,true);return projects.setState(Id.parse(request.params).id,request.body,owner);});
  app.post('/api/projects/:id/check',async request=>{await only(request,true);const project=await projects.setCheck(Id.parse(request.params).id,request.body,owner);return {project,check:await projects.checkOf(project.id)};});

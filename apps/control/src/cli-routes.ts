@@ -1,3 +1,5 @@
+import {registerMeetCliRoutes} from './meet-cli-routes.ts';
+import type {MeetCalendar} from './meet-calendar.ts';
 import {CloudLedger} from './cloud-resources.ts';
 import {resourceView} from './cloud-resource-monitor.ts';
 import type {McpServerService} from './mcp-servers.ts';
@@ -89,9 +91,10 @@ export interface CliRouteDeps {
  store:{set(name:string,value:string):Promise<void>;get?(name:string):Promise<string|undefined>};
  controlPort:number;
  mcpServers?:McpServerService;
+ meetCalendar?:MeetCalendar;
  mcpCallbackOrigin?:string|undefined;
  /** `agentos project` (scripts/agentos-cli/project.ts): the projects and their TODO boards, as the owner. */
- projects?:Pick<ProjectService,'list'|'todos'>|undefined;
+ projects?:Pick<ProjectService,'list'|'todos'>&Partial<Pick<ProjectService,'runSettings'|'setRunSettings'>>|undefined;
  /** The workspace project spine (workspace-projects.ts): which project a folder is, a project's conversations and channels. */
  workspaces?:Pick<CliWorkspaceDeps,'workspaces'|'hostId'>|undefined;
  /** `agentos exec` (native-exec.ts): one non-interactive run as the owner. */
@@ -130,6 +133,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
  const read=deps.store.get?.bind(deps.store);
  if(deps.sharedToken&&read){const timer=setInterval(()=>{void read(cliTokenFile).then(value=>{const next=value?.trim();if(next&&next.startsWith(cliTokenPrefix))latest=next;},()=>undefined);},2_000);timer.unref();app.addHook('onClose',async()=>{clearInterval(timer);});}
  const local=(request:FastifyRequest)=>authorizeCli(request,latest===token?token:[token,latest],deps.controlPort);
+ if(deps.meetCalendar)registerMeetCliRoutes(app,local,deps.meetCalendar);
  const mcp=deps.mcpServers,connectors=mcp?.connectors;
  if(mcp&&connectors){
   const base='/api/cli/mcp/connectors';
@@ -277,6 +281,8 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
   return deps.models.check(Id.parse(request.params).id,{assertCurrent:async()=>{}},request.body??{});
  });
  app.get('/api/cli/projects',async request=>{local(request);return projectsOf().list();});
+ app.get('/api/cli/projects/:id/run-settings',async request=>{local(request);const projects=projectsOf();if(!projects.runSettings)throw new AppError('not_found','프로젝트 설정이 없습니다.',404);return projects.runSettings(ProjectRef.parse(request.params).id);});
+ app.put('/api/cli/projects/:id/run-settings',async request=>{local(request);const projects=projectsOf();if(!projects.setRunSettings)throw new AppError('not_found','프로젝트 설정이 없습니다.',404);return projects.setRunSettings(ProjectRef.parse(request.params).id,request.body);});
  app.get('/api/cli/projects/:id/todos',async request=>{local(request);return projectsOf().todos.list(ProjectRef.parse(request.params).id,z.object({filter:ProjectTodoFilter.optional()}).parse(request.query??{}).filter??'open');});
  app.post('/api/cli/projects/:id/todos',async(request,reply)=>{local(request);return reply.code(201).send(await projectsOf().todos.ownerAdd(ProjectRef.parse(request.params).id,request.body,'소유자 (CLI)'));});
  app.get('/api/cli/projects/:id/todos/:todo',async request=>{local(request);const {id,todo}=TodoRef.parse(request.params);return projectsOf().todos.detail(id,todo);});

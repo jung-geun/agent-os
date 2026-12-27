@@ -19,6 +19,7 @@ export interface SlackCall {method:string;params:Record<string,unknown>&{thread_
  * recorded in `acks`. Nothing leaves the machine.
  */
 export class FakeSlack {
+ readonly channels=new Map<string,{name:string;is_channel?:boolean;is_group?:boolean;is_mpim?:boolean;is_archived?:boolean}>();
  readonly calls:SlackCall[]=[];
  readonly acks:{envelope_id:string;payload?:unknown}[]=[];
  readonly files=new Map<string,Buffer>();
@@ -102,6 +103,7 @@ export class FakeSlack {
   switch(method){
    case 'auth.test':ok({url:'https://fake.slack.com/',team:'테스트 워크스페이스',user:'agentos',team_id:SLACK_TEAM,user_id:SLACK_BOT_USER,bot_id:'B0FAKEBOT'},{'x-oauth-scopes':this.scopes});return;
    case 'apps.connections.open':ok({url:'ws://127.0.0.1:'+this.port+'/link?ticket='+randomUUID()});return;
+   case 'conversations.info':{const channel=this.channels.get(String(params.channel));if(channel)ok({channel:{id:params.channel,is_channel:true,...channel}});else this.reply(response,200,{ok:false,error:'channel_not_found'});return;}
    case 'chat.postMessage':call.ts=this.ts();ok({channel:params.channel,ts:call.ts,message:{text:params.text,ts:call.ts}});return;
    case 'chat.update':ok({channel:params.channel,ts:params.ts,text:params.text});return;
    case 'chat.postEphemeral':ok({message_ts:this.ts()});return;

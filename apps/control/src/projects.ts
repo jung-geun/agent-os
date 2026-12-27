@@ -1,10 +1,12 @@
+import {projectCategories} from './project-sidebar.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import {resolve} from 'node:path';
+import {realpath,stat} from 'node:fs/promises';
 import {AppError} from '@agent-os/contracts';
 import type {NativeAccepted,NativeDirectRequester,NativeRequester,NativeTier} from '@agent-os/contracts/native-agent';
 import type {RunRole} from '@agent-os/contracts/run-policy';
-import {Project,ProjectAssignment,ProjectCheckChange,ProjectReportRouteChange,ProjectCreate,ProjectDetail,ProjectList,ProjectStateChange,ProjectSummary,projectLimits,slugFrom,type ProjectAccess,type ProjectCheck,type ProjectCost,type ProjectReportInput,type ProjectState} from '@agent-os/contracts/projects';
-import type {Database} from '@agent-os/db';
+import {Project,ProjectAssignment,ProjectCheckChange,ProjectReportRouteChange,ProjectCreate,ProjectDetail,ProjectList,ProjectStateChange,ProjectRunDefaults,ProjectRunSettings,ProjectSummary,projectLimits,slugFrom,type ProjectAccess,type ProjectCheck,type ProjectCost,type ProjectReportInput,type ProjectState} from '@agent-os/contracts/projects';
+import type {Database,Sql} from '@agent-os/db';
 import {cachedProjectSettings,readProjectSettings,type ProjectSettings} from './project-setting-rows.ts';
 import {readRequester,requesterLabel} from './native-requester.ts';
 import {ProjectUsageService,type ProjectUsageSource} from './project-usage.ts';
@@ -213,13 +215,66 @@ export class ProjectService {
  }
  async list():Promise<ProjectList>{
   const rows=await this.db.sql`SELECT p.*,s.connection_id,s.model FROM projects p JOIN native_sessions s ON s.id=p.session_id ORDER BY CASE p.state WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END,p.updated_at DESC LIMIT ${projectLimits.listMax}`;
-  const settings=await readProjectSettings(this.options.store);
-  return ProjectList.parse({items:await Promise.all(rows.map(row=>this.summary(row))),settings:{enabled:settings.enabled,maxWorkers:settings.maxWorkers,tier:settings.tier,mainTier:settings.mainTier,checkMinutes:settings.checkMinutes,costAlertUsd:settings.costAlertUsd,todoWake:settings.todoWake}});
+  const [settings,categories]=await Promise.all([readProjectSettings(this.options.store),projectCategories(this.db)]);
+  return ProjectList.parse({items:await Promise.all(rows.map(async row=>({...await this.summary(row),...categories.get(String(row.id))}))),settings:{enabled:settings.enabled,maxWorkers:settings.maxWorkers,tier:settings.tier,mainTier:settings.mainTier,checkMinutes:settings.checkMinutes,costAlertUsd:settings.costAlertUsd,todoWake:settings.todoWake}});
  }
  async detail(ref:string):Promise<ProjectDetail>{
   const row=await this.row(ref);
   const assignments=await this.db.sql`SELECT a.*,r.state AS run_state FROM project_assignments a LEFT JOIN native_runs r ON r.id=a.run_id WHERE a.project_id=${String(row.id)} ORDER BY a.created_at DESC,a.rowid DESC LIMIT 50`;
   return ProjectDetail.parse({project:await this.summary(row),assignments:assignments.map(item=>this.assignment(item)),usage:await this.usage.usage(String(row.id),String(row.session_id))});
+ }
+
+ /** Resolve membership, not web sidebar placement. Remote project defaults are never an authorisation grant. */
+ async runDefaultsFor(sessionId:string){
+  for(let depth=0;depth<12;depth++){
+   const [row]=await this.db.sql`SELECT s.parent_session_id,r.settings,p.work_dir,ps.messenger_managed FROM native_sessions s LEFT JOIN project_sessions ps ON ps.session_id=s.id
+    LEFT JOIN projects p ON p.id=coalesce(s.project_id,ps.project_id) AND p.state<>'archived'
+    LEFT JOIN project_run_defaults r ON r.project_id=p.id WHERE s.id=${sessionId}
+     AND (coalesce(ps.messenger_managed,0)=0 OR EXISTS(SELECT 1 FROM project_channel_discovery d
+       LEFT JOIN project_origins o ON o.id=d.origin_id AND o.revoked_at IS NULL
+       JOIN project_channel_rollout m ON m.id=1 AND m.state='active'
+       WHERE d.stable_key=ps.messenger_key AND coalesce(o.project_id,d.telegram_project_id)=ps.project_id AND d.present=1 AND d.opted_out=0))`;
+   if(row?.settings||row?.messenger_managed&&typeof row.work_dir==='string'){
+    const defaults=this.decodeRunDefaults(row.settings);
+    return !defaults.workDir&&(!defaults.environment||defaults.environment.kind==='local')&&row.messenger_managed&&typeof row.work_dir==='string'
+     ?{...defaults,workDir:row.work_dir}:defaults;
+   }
+   if(!row?.parent_session_id)break;
+   sessionId=String(row.parent_session_id);
+  }
+  return {};
+ }
+ private decodeRunDefaults(value:unknown):ProjectRunDefaults{
+  try{const decoded=ProjectRunDefaults.safeParse(typeof value==='string'?JSON.parse(value):value);return decoded.success?decoded.data:{};}catch{return {};}
+ }
+ async runSettings(ref:string){
+  const project=await this.get(ref);
+  const [row]=await this.db.sql`SELECT settings FROM project_run_defaults WHERE project_id=${project.id}`;
+  const [recent]=await this.db.sql`SELECT coalesce(ps.worktree_path,w.root) AS folder FROM project_sessions ps
+   LEFT JOIN project_workspaces w ON w.id=ps.workspace_id WHERE ps.project_id=${project.id} AND (ps.worktree_path IS NOT NULL OR w.root IS NOT NULL)
+   ORDER BY ps.last_used_at DESC LIMIT 1`;
+  const fromRuns=await this.db.sql`SELECT json_extract(e.payload,'$.input.cwd') AS folder FROM native_events e JOIN project_sessions ps ON e.session_id=ps.session_id
+   WHERE ps.project_id=${project.id} AND e.type='tool.start' AND json_extract(e.payload,'$.name') IN ('exec','spawn_agent')
+   AND json_type(e.payload,'$.input.cwd')='text' AND json_extract(e.payload,'$.input.cwd') LIKE '/%' ORDER BY e.seq DESC LIMIT 10`;
+  let folder=typeof recent?.folder==='string'?recent.folder:undefined;
+  if(!folder)for(const row of fromRuns){
+   const path=await realpath(String(row.folder)).catch(()=>null);
+   if(path&&await this.checkWorkDir(path).catch(()=>null)&&await stat(path).then(value=>value.isDirectory(),()=>false)){folder=path;break;}
+  }
+  return {name:project.name,defaults:this.decodeRunDefaults(row?.settings),suggestions:{workDir:folder??project.workDir,...project.repo?{repository:project.repo}:{}}};
+ }
+ async setRunSettings(ref:string,input:unknown){
+  const project=await this.get(ref),{name,defaults}=ProjectRunSettings.parse(input);
+  if(defaults.workDir&&(!defaults.environment||defaults.environment.kind==='local'))defaults.workDir=await this.checkWorkDir(defaults.workDir);
+  await this.db.tx(async sql=>{
+   await sql`INSERT INTO project_run_defaults(project_id,settings) VALUES(${project.id},${JSON.stringify(defaults)}) ON CONFLICT(project_id) DO UPDATE SET settings=excluded.settings`;
+   if(name!==project.name){
+    await sql`UPDATE projects SET name=${name},updated_at=${new Date().toISOString()} WHERE id=${project.id}`;
+    await sql`UPDATE project_channel_discovery SET last_auto_name=NULL WHERE origin_id IN (SELECT id FROM project_origins WHERE project_id=${project.id}) OR telegram_project_id=${project.id}`;
+   }
+  });
+  await this.options.audit('project.settings_changed',{projectId:project.id});
+  return this.runSettings(project.id);
  }
 
  // ---- changing ----
@@ -241,26 +296,32 @@ export class ProjectService {
   await this.enabled();
   const value=ProjectCreate.parse(input);
   const workDir=await this.checkWorkDir(value.workDir);
+  const {id,slug}=await this.db.tx(sql=>this.insertProject(sql,value,workDir,actor));
+  const project=await this.finishCreation(id,actor);
+  if(actor.requester?.kind!=='owner'||actor.tool)await this.options.notifyOwner?.('📁 새 프로젝트 "'+project.name+'"('+slug+')가 만들어졌습니다 — '+requesterLabel(actor.requester)+(actor.tool?'의 요청으로 메인 에이전트가':'이(가)')+' 만들었습니다. 작업 폴더 '+workDir+'. 웹의 프로젝트 앱에서 볼 수 있습니다.').catch(error=>this.options.onError?.(error));
+  return project;
+ }
+ /** Preparation is outside the write transaction; channel creation and origin binding commit together. */
+ async messengerProjectFolder(){await this.enabled();return this.checkWorkDir((await this.options.workspace()).root);}
+ async insertProject(sql:Sql,value:ProjectCreate,workDir:string,actor:ProjectActor){
   let slug=value.slug??slugFrom(value.name);
   if(!value.slug){
-   // A slug made from the name gets a number when it is taken; one the requester named must be free.
-   const taken=new Set((await this.db.sql`SELECT slug FROM projects`).map(row=>String(row.slug)));
-   for(let n=2;taken.has(slug)&&n<1000;n++)slug=(slugFrom(value.name).slice(0,36)+'-'+n);
+   const taken=new Set((await sql`SELECT slug FROM projects`).map(row=>String(row.slug)));
+   for(let n=2;taken.has(slug)&&n<1000;n++)slug=slugFrom(value.name).slice(0,36)+'-'+n;
   }
-  const id=randomUUID(),sessionId=randomUUID(),now=new Date().toISOString();
-  const createdBy=actor.requester?JSON.stringify(actor.requester):null;
-  await this.db.tx(async sql=>{
-   const [clash]=await sql`SELECT id FROM projects WHERE slug=${slug}`;
-   if(clash)throw new AppError('conflict','이미 있는 프로젝트 slug입니다: '+slug,409);
-   await sql`INSERT INTO native_sessions(id,title,channel,updated_at) VALUES(${sessionId},${clip('프로젝트 · '+value.name,200)},'console',${now})`;
-   await sql`INSERT INTO projects(id,slug,name,charter,work_dir,repo,vault_project,session_id,worker_tier,max_workers,access,state,created_by,created_at,updated_at)
-    VALUES(${id},${slug},${value.name},${value.charter??''},${workDir},${value.repo??null},${'proj-'+slug},${sessionId},${value.workerTier??'standard'},${value.maxWorkers??projectLimits.maxWorkers},${value.access??'managers'},'active',${createdBy},${now},${now})`;
-   await sql`UPDATE native_sessions SET project_id=${id} WHERE id=${sessionId}`;
-  });
+  const [clash]=await sql`SELECT id FROM projects WHERE slug=${slug}`;
+  if(clash)throw new AppError('conflict','이미 있는 프로젝트 slug입니다: '+slug,409);
+  const id=randomUUID(),sessionId=randomUUID(),now=new Date().toISOString(),createdBy=actor.requester?JSON.stringify(actor.requester):null;
+  await sql`INSERT INTO native_sessions(id,title,channel,updated_at) VALUES(${sessionId},${clip('프로젝트 · '+value.name,200)},'console',${now})`;
+  await sql`INSERT INTO projects(id,slug,name,charter,work_dir,repo,vault_project,session_id,worker_tier,max_workers,access,state,created_by,created_at,updated_at)
+   VALUES(${id},${slug},${value.name},${value.charter??''},${workDir},${value.repo??null},${'proj-'+slug},${sessionId},${value.workerTier??'standard'},${value.maxWorkers??projectLimits.maxWorkers},${value.access??'managers'},'active',${createdBy},${now},${now})`;
+  await sql`UPDATE native_sessions SET project_id=${id} WHERE id=${sessionId}`;
+  return {id,slug};
+ }
+ async finishCreation(id:string,actor:ProjectActor){
   const project=await this.get(id);
-  this.remember({id,slug,name:project.name,state:'active',max_workers:project.maxWorkers,session_id:sessionId,report_route:null});
-  await this.options.audit('project.created',{projectId:id,slug,name:project.name,workDir,by:actor.requester,viaTool:actor.tool??null});
-  if(actor.requester?.kind!=='owner'||actor.tool)await this.options.notifyOwner?.('📁 새 프로젝트 "'+project.name+'"('+slug+')가 만들어졌습니다 — '+requesterLabel(actor.requester)+(actor.tool?'의 요청으로 메인 에이전트가':'이(가)')+' 만들었습니다. 작업 폴더 '+workDir+'. 웹의 프로젝트 앱에서 볼 수 있습니다.').catch(error=>this.options.onError?.(error));
+  this.remember({id,slug:project.slug,name:project.name,state:project.state,max_workers:project.maxWorkers,session_id:project.sessionId,report_route:null});
+  await this.options.audit('project.created',{projectId:id,slug:project.slug,name:project.name,workDir:project.workDir,by:actor.requester,viaTool:actor.tool??null});
   return project;
  }
  /**
@@ -414,7 +475,7 @@ export class ProjectService {
   return words+'를 메인 대화에 '+(how==='steered'?'진행 중인 실행으로 전달했습니다.':how==='queued'?'보내 메인 대화를 깨웠습니다.':'남겼습니다(다음 실행이 읽습니다).')+(input.status!==undefined?' 상태 요약도 저장했습니다.':'');
  }
  /** Lines for the main agent's system prompt: a project's own block, or one line listing the projects (none: nothing). */
- async promptFor(sessionId:string):Promise<string>{
+ async promptFor(sessionId:string,privateOwner=false):Promise<string>{
   const entry=this.sessions.get(sessionId);
   if(entry){
    const [row]=await this.db.sql`SELECT name,slug,charter,work_dir,state,status_md,worker_tier FROM projects WHERE id=${entry.id}`;
@@ -426,7 +487,7 @@ export class ProjectService {
     +'Your workers keep working after your run ends: when they finish you are started again with their results (wait_agent gets a full answer), so once the work is handed out, end the run instead of waiting. '
     +'If there is nothing to do, end at once with a one-line status. '
     +'project_todo (tool_search) is the TODO board this project\'s agents share: they propose, claim and finish items there; you are told of proposals, completions and blocks.'
-    +(charter?'\nCharter:\n'+clip(charter,projectLimits.charterMax):'')+(status?'\nLast status:\n'+clip(status,1500):'');
+    +(privateOwner&&charter?'\nCharter:\n'+clip(charter,projectLimits.charterMax):'')+(privateOwner&&status?'\nLast status:\n'+clip(status,1500):'');
   }
   const rows=await this.db.sql`SELECT slug,state FROM projects WHERE state<>'archived' ORDER BY updated_at DESC LIMIT ${projectLimits.promptProjects}`;
   if(!rows.length)return '';

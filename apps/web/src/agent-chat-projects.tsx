@@ -1,3 +1,4 @@
+import {groupProjects} from './project-groups.ts';
 import {useEffect,useId,useRef,useState,type FormEvent,type ReactNode} from 'react';
 import {WorkspaceResolution,type ProjectSidebar} from '@agent-os/contracts/workspace-projects';
 import type {NativeSessionSummary} from '@agent-os/contracts/native-agent';
@@ -30,9 +31,11 @@ export function ProjectSection({projects,members,active,renderRow,onNew,onStart,
  return <li className="chat-projects"><section aria-labelledby={heading}>
   <header><h3 id={heading}>프로젝트</h3><button type="button" className="chat-project-new" onClick={onNew}>＋ 새 프로젝트</button></header>
   <ul className="chat-project-list">
-   {projects.map(project=>{
+   {groupProjects(projects).map(group=><li className="chat-project-category" key={group.key}>
+    {group.label&&<h4 title={group.label}>{group.label}</h4>}
+    <ul className="chat-project-list" aria-label={group.label??undefined}>{group.projects.map(project=>{
     const list=members.get(project.id)??[],open=!folded.has(project.id),limit=limits[project.id]??step,listId=heading+'-'+project.id;
-    return <li key={project.id} className="chat-project">
+    return <li className="chat-project" key={project.id}>
      <div className="chat-project-head">
       <button className="chat-project-fold" type="button" aria-expanded={open} aria-controls={listId} onClick={()=>fold(project.id,!open)}
        onKeyDown={event=>{if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();fold(project.id,event.key==='ArrowRight');}}}>
@@ -51,7 +54,7 @@ export function ProjectSection({projects,members,active,renderRow,onNew,onStart,
       {open&&list.length>limit&&<li><button className="chat-project-more" type="button" aria-label={`${project.name} 더 보기`} onClick={()=>setLimits(before=>({...before,[project.id]:limit+step}))}>더 보기</button></li>}
      </ul>
     </li>;
-   })}
+   })}</ul></li>)}
   </ul>
   {uploadTo&&<UploadToProjectDialog project={uploadTo} onClose={()=>setUploadTo(null)}/>}
  </section></li>;

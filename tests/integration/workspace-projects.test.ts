@@ -51,9 +51,13 @@ describe('migration 0064_workspace_projects.sql',()=>{
    await db.sql`INSERT INTO native_sessions(id,title,channel,external_ref) VALUES(${session},'p','discord','4444455555')`;
    await db.sql`INSERT INTO native_sessions(id,title,channel) VALUES(${plain},'plain','console')`;
    await db.sql`INSERT INTO projects(id,slug,name,work_dir,vault_project,session_id,discord_guild_id,discord_channel_id) VALUES(${project},'old-one','Old','/tmp','proj-old-one',${session},'1111122222','4444455555')`;
-   const before=JSON.stringify(await db.sql`SELECT * FROM projects`)+JSON.stringify(await db.sql`SELECT * FROM native_sessions ORDER BY id`);
+   const read=async()=>JSON.parse(JSON.stringify({projects:await db.sql`SELECT * FROM projects`,sessions:await db.sql`SELECT * FROM native_sessions ORDER BY id`})) as {projects:unknown[];sessions:unknown[]};
+   const before=await read();
    await db.migrate();await db.migrate();
-   expect(JSON.stringify(await db.sql`SELECT * FROM projects`)+JSON.stringify(await db.sql`SELECT * FROM native_sessions ORDER BY id`)).toBe(before);
+   // Later expand migrations may add columns; every column the old version knows keeps its value.
+   const after=await read();
+   expect([after.projects.length,after.sessions.length]).toEqual([1,2]);
+   expect(after).toMatchObject(before);
    for(const table of ['project_workspaces','project_channel_groups','project_origins','project_sessions'])expect(await db.sql.unsafe('SELECT count(*) AS n FROM '+table)).toEqual([{n:0}]);
    // An older Control deletes a conversation without knowing project_sessions: its row goes with it.
    await db.sql`INSERT INTO project_sessions(session_id,project_id,checkout) VALUES(${plain},${project},'none')`;

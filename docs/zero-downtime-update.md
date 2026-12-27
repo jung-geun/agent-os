@@ -174,6 +174,7 @@
 - **플러그인**: 세대마다 PluginHost 가 따로 뜬다. 리더 전용 플러그인 서비스(릴리스 감시 등)는 LeaderGate 로. 플러그인 데이터 폴더
   (`<홈>/plugin-data`) 동시 쓰기는 플러그인 책임 — 1단계는 "공존 중 플러그인 설치/제거 금지".
 - **작업 폴더·worktree**: 실행이 쓰는 폴더는 실행 소유 세대만 쓴다(실행 단위). git worktree 잠금은 git 자체 잠금.
+  워크트리 기록(`native-agent/worktrees.json`)은 두 세대가 함께 쓴다: 바뀔 때마다 다시 읽고, 이전 버전이 덮어쓴 것은 `rev`로 되살린다.
 - **파일 잠금**: `supervisor.lock`(proper-lockfile)은 supervisor 하나. Control 은 lock 을 잡지 않음. PrivateStore 는 원자 rename.
 - **메모리 상한**: 두 Control 동시 상주. 시작 전 여유 메모리 검사: `os.freemem()+reclaimable` 이 현재 Control RSS × 1.2 + 256MB 이상이어야
   세대 모드(아니면 기존 경로, 이유 표시). 개발 서버(8GB)도 같은 규칙.

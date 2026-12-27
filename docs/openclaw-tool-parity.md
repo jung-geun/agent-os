@@ -24,6 +24,7 @@ OpenClaw(v2026.12.15)의 기본 도구 70개(`docs/gateway/config-tools/tool-pol
 2. `agent.toolsDeny`에 걸리면 꺼짐(항상 이김).
 3. `agent.toolProfile`이 포함하거나 `agent.toolsAllow`에 걸리면 켜짐, 아니면 꺼짐.
 4. 공급자가 필요한 도구(tts, image_generate)는 그 공급자가 없으면 꺼짐(도구·스킬 앱에 이유 표시).
+5. 예외 하나: 소유자의 고정된 **메인** 대화에서 소유자가 직접 시작한 실행은 기본 프로필(`agentos`)에서도 `sessions_list`·`sessions_history`·`sessions_send`를 받는다(`catalog.ts` `ownerMainTools`, [voice-calls.md](voice-calls.md)). 다른 대화·채널·자동화·관리자·외부 클라이언트·하위 에이전트는 그대로 꺼져 있다. `agent.toolsDeny`, 도구·스킬 앱의 끄기, 소유자가 고른 더 좁은 프로필(`minimal`)은 메인에서도 이긴다. 보내기 전 확인 카드(`agent.messageConfirm`)도 그대로다.
 
 켜진 도구가 선택 도구(`native-prompt.ts` `optionalTools`)면 처음엔 빠져 있고 `tool_search`로 찾아 불러온다(`agent.eagerTools`에 넣으면 처음부터).
 꺼진 도구는 모델에 보이지 않고 `tool_search`로도 찾거나 불러올 수 없다. 그다음 역할 정책(run-policy)·권한 모드·서브 에이전트 정의의 제한이 지금처럼 더 좁힌다.
@@ -46,7 +47,7 @@ OpenClaw(v2026.12.15)의 기본 도구 70개(`docs/gateway/config-tools/tool-pol
 
 | 프로필 | 포함 |
 |---|---|
-| `agentos` (기본) | 지금까지의 AgentOS 도구 전부. 새로 만든 12개는 꺼짐 |
+| `agentos` (기본) | 지금까지의 AgentOS 도구 전부. 새로 만든 12개는 꺼짐(메인 대화의 `sessions_*`만 예외) |
 | `minimal` | `session_status`·`gateway` → `agentos_status`·`agentos_settings`·`agentos_update` + 실행에 필요한 도구 |
 | `coding` | group:fs, group:runtime, group:web, group:sessions, group:github, group:memory, cron, gateway, 목표, progress_card, ask_user, 스킬, view_image, image_generate, theme, MCP(`bundle-mcp`) |
 | `messaging` | message, 대화 도구(sessions_*), spawn/하위 에이전트, session_status, gateway, ask_user, theme, MCP |
