@@ -57,7 +57,7 @@ export class DiscordPlaceNames {
   const {id,type}=value.data,before=this.#channels.get(id);
   const next:Entry={
    name:value.data.name!=null?value.data.name.slice(0,100):before?.name??null,
-   parent:value.data.parent_id!=null?value.data.parent_id:before?.parent??null,
+   parent:value.data.parent_id===undefined?before?.parent??null:value.data.parent_id,
    guild:value.data.guild_id??guildId??before?.guild??null,type,
   };
   if(before&&before.name===next.name&&before.parent===next.parent&&before.guild===next.guild&&before.type===next.type)return false;
@@ -79,6 +79,8 @@ export class DiscordPlaceNames {
   this.#dirty(typeof before==='string'?id:null);
   return typeof before==='string';
  }
+ parentId(id:string):string|undefined{return this.#channels.get(id)?.parent??undefined;}
+ channelType(id:string):number|undefined{return this.#channels.get(id)?.type;}
  channelName(id:string):string|undefined{return this.#channels.get(id)?.name??undefined;}
  guildName(id:string|undefined):string|undefined{return id?this.#guilds.get(id):undefined;}
  /** The name of the category a channel sits in: its own parent, or for a thread or forum post its parent channel's. */

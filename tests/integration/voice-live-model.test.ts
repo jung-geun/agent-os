@@ -1,5 +1,6 @@
 import {describe,expect,it} from 'vitest';
-import {concatFloat,deviceOptions,downsample,encodeWav,floatTo16,geminiActions,geminiToolResponse,insecureNote,LineReader,LiveToolBridge,microphoneConstraints,openAiActions,openAiFunctionOutput,openAiInject,pcm16Base64ToFloat,pickDevice,pipelinePlan,readDeviceChoice,speechLanguage,speechRecognitionError,rms,SampleRing,sinkSupported,toBase64,vadConfig,vadInit,vadStep,writeDeviceChoice,type AgentTurnResult,type DeviceInfo,type VadState} from '../../apps/web/src/voice-live-model.ts';
+import type {VoiceCallTurn} from '@agent-os/contracts/voice-live';
+import {callMedian,concatFloat,deviceOptions,downsample,encodeWav,floatTo16,geminiActions,geminiToolResponse,insecureNote,LineReader,LiveToolBridge,microphoneConstraints,openAiActions,openAiFunctionOutput,openAiInject,pcm16Base64ToFloat,pickDevice,pipelinePlan,readDeviceChoice,speechLanguage,speechRecognitionError,rms,TurnLog,turnChanges,SampleRing,sinkSupported,toBase64,vadConfig,vadInit,vadStep,writeDeviceChoice,type AgentTurnResult,type DeviceInfo,type VadState} from '../../apps/web/src/voice-live-model.ts';
 
 /*
  * The pure parts of the web live voice mode: device lists and choices, the voice activity detector (onset, end of speech, barge-in
@@ -193,11 +194,15 @@ describe('browser speech for the general engine',()=>{
   expect(pipelinePlan({ok:true,stt:['gemini'],tts:'gemini'},{stt:true,tts:true})).toMatchObject({ok:true,stt:'server',tts:'server'});
   const browser=pipelinePlan(none,{stt:true,tts:true},true);
   expect(browser).toMatchObject({ok:true,stt:'browser',tts:'browser'});
-  expect(browser.note).toContain('Chrome은 음성이 Google 서버로 전송');
-  expect(browser.note).toContain('출력 장치 선택 불가');
+  expect(browser.instead).toBe('음성 인식(API 키나 Whisper)이 없어 브라우저가 대신 받아씁니다. Chrome은 말소리를 Google 서버로 보냅니다. 음성 읽기(API 키나 시스템 음성)가 없어 브라우저 목소리로 읽습니다.');
+  expect(browser.note).toContain(browser.instead!);
+  expect(pipelinePlan({ok:true,stt:['local'],tts:'macos'},{stt:true,tts:true})).toMatchObject({stt:'server',tts:'server',instead:null});
   expect(pipelinePlan({ok:false,stt:[],tts:'macos'},{stt:true,tts:false})).toMatchObject({ok:true,stt:'browser',tts:'server'});
   const nothing=pipelinePlan(none,{stt:false,tts:false});
-  expect(nothing.ok).toBe(false);expect(nothing.reason).toContain('Web Speech API');
+  expect(nothing.ok).toBe(false);
+  expect(nothing.reason).toBe('통화할 수 없습니다. 음성 인식·음성 읽기 기능이 AgentOS에도 이 브라우저에도 없습니다. 서버 음성 없음. API 키를 연결하거나 이 컴퓨터에 Whisper를 설치하거나 Chrome·Edge·Safari로 여세요. 메인에 글로 보내는 것은 됩니다.');
+  // Only the voice is missing: another browser is no help, a system voice is.
+  expect(pipelinePlan({ok:false,stt:['local'],tts:null},{stt:true,tts:false}).reason).toMatch(/^통화할 수 없습니다\. 음성 읽기 기능이 .*시스템 음성을 설치하세요/);
  });
  it('picks the language and explains recognition errors',()=>{
   expect(speechLanguage('','ko',undefined)).toBe('ko-KR');
@@ -207,5 +212,33 @@ describe('browser speech for the general engine',()=>{
   expect(speechRecognitionError('no-speech')).toBeNull();
   expect(speechRecognitionError('not-allowed')).toContain('허용');
   expect(speechRecognitionError('network')).toContain('인터넷');
+ });
+});
+
+describe('diagnosis of a call',()=>{
+ it('measures each turn from the end of the words, and keeps a pause in one turn',()=>{
+  const turns=new Map<number,VoiceCallTurn>(),log=new TurnLog('realtime-gemini',(n,turn)=>turns.set(n,turn));
+  Object.assign(log.facts,{model:'m1',voice:'Kore',deviceRate:48000});
+  log.sound(500);// nothing was said yet
+  log.started();log.ended(1000);
+  // A pause: the same turn, measured from its last word.
+  log.started();log.sound(1200);log.ended(1900);
+  const mark=log.take(2400);
+  log.facts.sampleRate=24000;log.sound(2700);log.sound(2900);
+  log.handed(mark,2500);
+  expect([...turns]).toEqual([[0,{engine:'realtime-gemini',model:'m1',voice:'Kore',sampleRate:24000,deviceRate:48000,reconnects:0,firstAudioMs:800,handoverMs:600}]]);
+  // The next turn begins at once although it is soon; an answer that arrives late still belongs to the turn it was for.
+  log.started();log.ended(3000);const second=log.take(3000);
+  log.facts.reconnects++;Object.assign(log.facts,{voice:'Puck'});
+  log.ended(9000);log.handed(second,9100);log.sound(9500);
+  expect(turns.get(1)).toMatchObject({firstAudioMs:null,handoverMs:6100,reconnects:0,voice:'Kore'});
+  expect(turns.get(2)).toMatchObject({firstAudioMs:500,handoverMs:null,reconnects:1,voice:'Puck'});
+  expect(turns.size).toBe(3);
+  expect(callMedian([...turns.values()].map(turn=>turn.firstAudioMs))).toBe(650);
+  expect(callMedian([null])).toBeNull();
+  expect(turnChanges(turns.get(1),turns.get(2)!)).toEqual(['목소리']);
+  expect(turnChanges(undefined,turns.get(0)!)).toEqual([]);
+  // Not known is not a change.
+  expect(turnChanges({...turns.get(0)!,sampleRate:null},turns.get(0)!)).toEqual([]);
  });
 });

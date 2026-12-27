@@ -397,4 +397,26 @@ describe('projects routes',()=>{
   signedIn=false;
   expect((await call('GET','/api/projects')).status).toBe(401);
  },60000);
+ it('round-trips owner run settings, refuses invalid replacements, and clears to existing defaults',async()=>{
+  const root=join(f.config.home,'native-workspace'),workDir=join(root,'new checkout');await mkdir(workDir);
+  const created=await call('POST','/api/projects',{name:'Settings fixture',workDir:root});
+  expect(created.status).toBe(201);
+  const path='/api/projects/'+created.json.id+'/run-settings';
+  const local={name:'Renamed fixture',defaults:{environment:{kind:'local'},workDir,repository:'https://example.invalid/team/source.git',branch:'release/test',allowedHarnesses:['native','antigravity'],preferredHarness:'antigravity'}};
+  expect(await call('PUT',path,local)).toMatchObject({status:200,cache:'no-store',json:local});
+  expect(await call('GET',path)).toMatchObject({status:200,json:local});
+  expect(await projects.runDefaultsFor(String(created.json.sessionId))).toEqual(local.defaults);
+  const remote={name:local.name,defaults:{...local.defaults,environment:{kind:'dev-host',host:'fake-dev'},workDir:'/remote/project',allowedHarnesses:['native'],preferredHarness:'native'}};
+  expect(await call('PUT',path,{...local,defaults:{...local.defaults,workDir:'/etc'}})).toMatchObject({status:422});
+  expect(await call('PUT',path,{...remote,defaults:{...remote.defaults,allowedHarnesses:['native','antigravity']}})).toMatchObject({status:422});
+  expect(await call('PUT',path,remote)).toMatchObject({status:200,json:remote});
+  signedIn=false;
+  expect(await call('GET',path)).toMatchObject({status:401});
+  expect(await call('PUT',path,local)).toMatchObject({status:401});
+  signedIn=true;
+  expect(await call('GET',path)).toMatchObject({status:200,json:remote});
+  expect(await call('PUT',path,{name:local.name,defaults:{}})).toMatchObject({status:200,json:{name:local.name,defaults:{}}});
+  expect(await projects.runDefaultsFor(String(created.json.sessionId))).toEqual({});
+ });
+
 });

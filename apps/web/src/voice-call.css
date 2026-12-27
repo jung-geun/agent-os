@@ -44,3 +44,10 @@
  .chat-call-wave i:nth-child(-n+6){display:none}
  .chat-call-bar button{width:30px;height:30px;min-width:30px;min-height:30px}
 }
+
+.desktop-main-call{position:fixed;z-index:20;inset-inline-end:var(--space-3,12px);inset-block-start:calc(var(--desktop-topbar-height,40px) + 8px);max-width:min(34rem,calc(100vw - 16px));box-sizing:border-box;padding:var(--space-2,8px);background:var(--surface-2);color:var(--text);border:1px solid var(--border);border-radius:var(--card-r);overflow-wrap:anywhere}
+.desktop-main-call p{margin:4px 0}.chat-call-details{font-size:.82rem;margin-block-start:4px}.chat-call-details summary{cursor:pointer}.chat-call-details p{margin:4px 0}.chat-call-details h3{margin:8px 0 0;font-size:inherit}
+.chat-call-details ol{display:grid;gap:4px;max-height:14rem;margin:4px 0;padding-inline-start:1.6em;overflow-y:auto;font-variant-numeric:tabular-nums}
+.chat-call-details li span,.chat-call-details li strong{display:block;overflow-wrap:anywhere}.chat-call-details li b{font-weight:600}
+.chat-call-details li strong{color:#8a4b00;color:light-dark(#8a4b00,#f0b45a)}
+.desktop-main-call .chat-call-bar{min-width:0;flex-wrap:wrap}.desktop-main-call .chat-call-caption{min-width:0}

@@ -3,6 +3,7 @@ import type {DesktopIconName} from './web-desktop-apps.ts';
 
 const computerIcon=<><rect x="3" y="4" width="26" height="20" rx="2"/><path d="M11 29h10m-5-5v5M8 9h4m-4 5h4"/></>;
 const icons:Record<DesktopIconName,ReactNode>={
+ meet:<><rect x="3" y="8" width="18" height="16" rx="3"/><path d="m21 13 8-4v14l-8-4"/></>,
  agents:<><rect x="8" y="7" width="16" height="14" rx="4" fill="currentColor" fillOpacity=".12"/><path d="M16 3v4M5 12H3v6h2m22-6h2v6h-2M12 25v4m8-4v4M12 16h.01M20 16h.01M13 20h6"/><circle cx="12" cy="13" r=".75" fill="currentColor"/><circle cx="20" cy="13" r=".75" fill="currentColor"/></>,
  'external-agents':<><circle cx="16" cy="8" r="4"/><circle cx="7" cy="25" r="4"/><circle cx="25" cy="25" r="4"/><path d="m14 12-5 9m9-9 5 9M11 25h10"/></>,
  'agent-screen':computerIcon,

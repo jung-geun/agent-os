@@ -75,11 +75,15 @@ export class ProjectDiscordLinks implements DiscordProjectHost {
   }
   if(project.state==='archived')throw new AppError('conflict','보관된 프로젝트는 Discord 채널에 연결하지 않습니다.',409);
   if(!this.#discord)throw new AppError('service_unavailable','Discord가 연결되어 있지 않아 채널을 확인할 수 없습니다. 설정에서 Discord 연결을 켠 뒤 다시 하세요.',503);
+  const [privateContext]=await this.db.sql`SELECT session_id FROM project_private_contexts WHERE session_id=${project.sessionId}`;
+  if(privateContext)throw new AppError('conflict','This conversation has read private project context and cannot be linked to a channel.',409);
   const place=await this.#discord.resolve(spec,{slug:project.slug,name:project.name,access:project.access});
   const [other]=await this.db.sql`SELECT slug FROM projects WHERE discord_channel_id=${place.channelId} AND id<>${project.id}`;
   if(other)throw new AppError('conflict','이 채널은 이미 프로젝트 '+String(other.slug)+'에 연결되어 있습니다.',409);
   const changed=project.discord?.channelId!==place.channelId,now=Date.now();
   await this.db.tx(async sql=>{
+   const [privateContext]=await sql`SELECT session_id FROM project_private_contexts WHERE session_id=${project.sessionId}`;
+   if(privateContext)throw new AppError('conflict','비공개 프로젝트 기록을 읽은 대화는 채널에 연결할 수 없습니다.',409);
    // The conversation that talked in this channel so far leaves it (as `/new` detaches one); the project's conversation takes its place.
    await sql`UPDATE native_sessions SET external_ref=${place.channelId+archivedMark+now} WHERE channel='discord' AND external_ref=${place.channelId} AND id<>${project.sessionId}`;
    await sql`UPDATE native_sessions SET channel='discord',external_ref=${place.channelId} WHERE id=${project.sessionId}`;

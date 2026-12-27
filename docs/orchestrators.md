@@ -1,5 +1,8 @@
 # 오케스트레이터와 에이전트 나누기 (메인 · 서브 · 태스크(프로젝트) 오케스트레이터)
 
+> 허용한 Discord·Slack 텍스트 채널은 [작업 폴더 프로젝트 §9](workspace-projects.md#9-메신저-채널을-프로젝트로-쓰기)의 자동 연결을 사용합니다. 자동 연결은 오케스트레이터 대화로 기존 채널을 바꾸거나 작업 포럼을 만들지 않습니다. 아래의 수동 Discord 연결은 기존 접근 범위와 작업 포럼을 그대로 관리합니다.
+
+
 > 상태: **설계 문서** (2026-12-15). **O1(최소 상주)·O2(깨우기·분리)·O5(Discord)·O3(비용 표시)·O4(정기 점검)는 구현됨** — §12, §13, §14, §15. O6 이후는 아직 설계입니다. 현재 구조 설명에는 작업 사본(agentos-next)의 `파일:행` 근거를 달았습니다.
 > `native-agent.ts`는 조사 중에도 다른 작업으로 바뀌고 있어 행 번호가 ±몇 줄 밀릴 수 있습니다. 그래서 함수 이름도 함께 적었습니다.
 > 함께 읽을 문서: [guest-safety.md](guest-safety.md)(실행 역할), [native-prompt.md](native-prompt.md)(프롬프트 예산),
@@ -25,7 +28,7 @@
 - 역할은 세 가지: `NativeRole=z.enum(['main','coding','task'])` (`packages/contracts/src/native-agent.ts:21`).
   DB도 같은 제약: `role IN ('main','coding','task')`, `CHECK((role='main') = (parent_run_id IS NULL))`, `idempotency_key`는 main만
   (`packages/db/migrations/0034_native_agent.sql:18,32-33`). 하위 세션은 `native_sessions.parent_session_id`(`0035_native_subsessions.sql:4`).
-- 위임 도구(`spawn_agent`/`wait_agent`/`list_agents`/`cancel_agent`/`resume_agent`/`worktree`)는 **main에게만** 줍니다:
+- 위임 도구(`spawn_agent`/`wait_agent`/`list_agents`/`cancel_agent`/`resume_agent`/`worktree`)는 **main에게만** 줍니다(0.1.60부터 `worktree`의 `create`·`list`·`release`는 하위에도 줍니다):
   `toolDefinitions`(`native-agent.ts:591-600`의 `role==='main'?[...this.childTools(...)…]`)와 런 도구 조립(`runAgent`, `native-agent.ts:≈2250`).
   자식 프롬프트에는 "You cannot start other agents"(`native-prompt.ts:38`). 즉 **지금 트리 깊이는 1**(메인 → 작업자)입니다.
 - `spawn_agent` 입력: `role coding|task, task, cwd, tier, model, effort, engine, isolation`(`native-agent.ts:149` `SpawnInput`).

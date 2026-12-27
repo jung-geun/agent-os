@@ -1,3 +1,4 @@
+import {observedNow,type MessengerDiscovery} from './messenger-projects.ts';
 import {DeliveryMessageMissing} from './channel-delivery.ts';
 import {safety} from './safety-runtime.ts';
 import {readInterimSettings} from './interim-messages.ts';
@@ -130,6 +131,51 @@ export class SlackChannelService implements ChatTransport {
  #closed=false;
  #recent=new Set<string>();
  #events=new Set<string>();
+ #messengerProjects?:MessengerDiscovery;
+ #projectReads=new Map<string,number>();
+ connectMessengerProjects(service:MessengerDiscovery){this.#messengerProjects=service;if(this.#connection)this.#discoverAllowed(this.#connection);}
+ #projectAddress(connection:Connection,channelId:string){
+  if(!this.#messengerProjects||!connection.teamId||!connection.botUserId||!/^([CG])[A-Z0-9]+$/.test(channelId)||!this.#config.allowedChannels.some(rule=>rule.channelId===channelId))return null;
+  return {platform:'slack' as const,connectorId:connection.botId??connection.botUserId,teamId:connection.teamId,channelId};
+ }
+ #discoverAllowed(connection:Connection){
+  if(!this.#messengerProjects)return;
+  for(const rule of this.#config.allowedChannels)void this.#discoverChannel(connection,rule.channelId).catch(error=>this.options.onError?.(error));
+ }
+ async #discoverChannel(connection:Connection,channelId:string,eventName?:string){
+  const service=this.#messengerProjects,address=this.#projectAddress(connection,channelId);
+  if(!service||!address||connection.controller.signal.aborted)return;
+  const observedAt=observedNow(),generation=(this.#projectReads.get(channelId)??0)+1;this.#projectReads.set(channelId,generation);
+  let name=eventName;
+  if(!name){
+   const info=await this.#api(connection,'conversations.info',{channel:channelId}).catch(async error=>{
+    if(error instanceof SlackError&&error.code==='channel_not_found'&&this.#projectReads.get(channelId)===generation)await service.gone(address,observedAt);
+    return null;
+   });
+   const parsed=z.object({channel:z.object({name:z.string(),is_channel:z.boolean().optional(),is_group:z.boolean().optional(),is_im:z.boolean().optional(),is_mpim:z.boolean().optional(),is_archived:z.boolean().optional()})}).safeParse(info);
+   if(!parsed.success)return;
+   const channel=parsed.data.channel;
+   if(channel.is_im||channel.is_mpim||(!channel.is_channel&&!channel.is_group))return;
+   if(channel.is_archived){if(this.#projectReads.get(channelId)===generation)await service.gone(address,observedAt);return;}
+   name=channel.name;
+  }
+  if(this.#projectReads.get(channelId)===generation&&!connection.controller.signal.aborted&&this.#projectAddress(connection,channelId))await service.seen({...address,name,category:connection.teamName??'Slack',observedAt});
+ }
+ #projectEvent(connection:Connection,raw:unknown){
+  if(!this.#messengerProjects)return;
+  const parsed=z.object({type:z.string(),channel:z.union([z.string(),z.object({id:z.string(),name:z.string().optional()})])}).safeParse(raw);
+  if(!parsed.success)return;
+  const {type,channel}=parsed.data,channelId=typeof channel==='string'?channel:channel.id;
+  const address=this.#projectAddress(connection,channelId);
+  if(!address)return;
+  if(/^(channel|group)_(deleted|archive)$/.test(type)){
+   this.#projectReads.set(channelId,(this.#projectReads.get(channelId)??0)+1);
+   void this.#messengerProjects.gone(address).catch(error=>this.options.onError?.(error));
+  }else if(/^(channel|group)_(created|rename|unarchive)$/.test(type)){
+   void this.#discoverChannel(connection,channelId,channelId.startsWith('C')&&typeof channel!=='string'?channel.name:undefined).catch(error=>this.options.onError?.(error));
+  }
+ }
+
  /** Channel threads the bot answers (refs): it keeps answering them without a mention. */
  #threads=new Set<string>();
  #people=new Map<string,Person>();
@@ -231,7 +277,14 @@ export class SlackChannelService implements ChatTransport {
     await this.store.set(configFile,JSON.stringify(config));
    }catch{this.#loaded=false;throw new AppError('service_unavailable','Slack 연결 설정을 저장하지 못했습니다.',503);}
    const reconnect=enabled!==this.#config.enabled||botToken!==this.#botToken||appToken!==this.#appToken||!this.#connection&&enabled;
-   this.#config=config;this.#managers=managers;this.#botToken=botToken;this.#appToken=appToken;
+   const connection=this.#connection,service=this.#messengerProjects;
+   if(connection&&service)for(const channel of this.#config.allowedChannels)if(!enabled||!channels.some(rule=>rule.channelId===channel.channelId)){
+    const address=this.#projectAddress(connection,channel.channelId);
+    if(address){this.#projectReads.set(channel.channelId,(this.#projectReads.get(channel.channelId)??0)+1);void service.gone(address).catch(error=>this.options.onError?.(error));}
+   }
+   this.#config=config;
+   if(enabled&&!reconnect&&connection&&this.#state==='ready')this.#discoverAllowed(connection);
+   this.#managers=managers;this.#botToken=botToken;this.#appToken=appToken;
    // Lists alone change without dropping the connection (and the answers on their way).
    if(reconnect)this.#restart();
    return this.status();
@@ -384,6 +437,7 @@ export class SlackChannelService implements ChatTransport {
     if(!this.#socketAllowed(opened.url))throw new Error('Slack이 알려 준 연결 주소가 Slack 주소가 아닙니다.');
     outcome=await this.#run(connection,opened.url,()=>{
      attempts=0;
+     this.#discoverAllowed(connection);
      // A first connection, or one after the socket was lost: what allowed users wrote meanwhile is read back (slack.catchUp).
      if(connection.catchUp){connection.catchUp=false;void this.#catchUp(connection).catch(()=>{if(!signal.aborted)this.#report('Slack에서 놓친 메시지를 읽지 못했습니다.');});}
     });
@@ -463,6 +517,7 @@ export class SlackChannelService implements ChatTransport {
    this.#events.add(callback.data.event_id);
    if(this.#events.size>2000)this.#events.delete(this.#events.values().next().value!);
   }
+  this.#projectEvent(connection,callback.data.event);
   const parsed=SlackEvent.safeParse(callback.data.event);
   if(!parsed.success||(parsed.data.type!=='message'&&parsed.data.type!=='app_mention'))return;
   this.#receive(connection,parsed.data,callback.data.team_id);

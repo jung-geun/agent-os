@@ -114,6 +114,12 @@ export const openClawTools:readonly OpenClawTool[]=[
 
 /** The AgentOS tools added for OpenClaw parity. They start switched off: the tool profile `full`, agent.toolsAllow or the 도구·스킬 app turns them on. */
 export const openClawNewTools:readonly string[]=[...new Set(openClawTools.filter(tool=>tool.status==='new').flatMap(tool=>tool.agentos))];
+/**
+ * Of those, what the owner's one fixed "메인" conversation gets with the default profile (native-voice-main.ts): it hands work to the
+ * owner's other conversations. No other conversation, requester or sub-agent does, and agent.toolsDeny, a chosen narrower profile and the
+ * 도구·스킬 app's switch still take them away.
+ */
+export const ownerMainTools:ReadonlySet<string>=new Set(['sessions_list','sessions_history','sessions_send']);
 const byName=new Map(openClawTools.map(tool=>[tool.name,tool]));
 export const openClawTool=(name:string)=>byName.get(name.toLowerCase());
 

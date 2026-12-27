@@ -4,6 +4,8 @@
  * voice-live-audio.ts and voice-live-engines.ts use them in the browser; tests use them directly.
  */
 
+import type {VoiceCallTurn} from '@agent-os/contracts/voice-live';
+
 // ---- Devices ----
 
 export interface DeviceInfo {deviceId:string;kind:string;label:string;groupId?:string}
@@ -181,10 +183,11 @@ export class LineReader {
 
 export type RealtimeAction=
  |{kind:'ready'}
- |{kind:'user_transcript';text:string;final:boolean}
+ |{kind:'user_transcript';text:string;final:boolean;id?:string;append?:boolean}
  |{kind:'assistant_transcript';text:string;final:boolean}
  |{kind:'function_call';callId:string;name:string;args:Record<string,unknown>}
  |{kind:'user_speaking'}
+ |{kind:'user_end'}
  |{kind:'assistant_speaking';on:boolean}
  |{kind:'interrupted'}
  |{kind:'turn_complete'}
@@ -205,9 +208,10 @@ export function openAiActions(event:{type?:unknown;[key:string]:unknown}):Realti
  switch(type){
   case 'session.created':return [{kind:'ready'}];
   case 'conversation.item.input_audio_transcription.delta':return typeof event.delta==='string'?[{kind:'user_transcript',text:event.delta,final:false}]:[];
-  case 'conversation.item.input_audio_transcription.completed':return typeof event.transcript==='string'?[{kind:'user_transcript',text:event.transcript,final:true}]:[];
+  case 'conversation.item.input_audio_transcription.completed':return typeof event.transcript==='string'?[{kind:'user_transcript',text:event.transcript,final:true,...typeof event.item_id==='string'?{id:event.item_id}:{}}]:[];
   case 'response.output_audio_transcript.delta':case 'response.audio_transcript.delta':return typeof event.delta==='string'?[{kind:'assistant_transcript',text:event.delta,final:false}]:[];
   case 'response.output_audio_transcript.done':case 'response.audio_transcript.done':return typeof event.transcript==='string'?[{kind:'assistant_transcript',text:event.transcript,final:true}]:[];
+  case 'input_audio_buffer.speech_stopped':return [{kind:'user_end'}];
   case 'input_audio_buffer.speech_started':return [{kind:'user_speaking'}];
   case 'output_audio_buffer.started':return [{kind:'assistant_speaking',on:true}];
   case 'output_audio_buffer.stopped':case 'output_audio_buffer.cleared':return [{kind:'assistant_speaking',on:false}];
@@ -237,9 +241,9 @@ export const openAiInject=(text:string)=>[
 export function geminiActions(message:Record<string,unknown>):RealtimeAction[]{
  const out:RealtimeAction[]=[];
  if(message.setupComplete)out.push({kind:'ready'});
- const content=message.serverContent as {modelTurn?:{parts?:{inlineData?:{data?:string;mimeType?:string};text?:string}[]};inputTranscription?:{text?:string};outputTranscription?:{text?:string};interrupted?:boolean;turnComplete?:boolean}|undefined;
+ const content=message.serverContent as {modelTurn?:{parts?:{inlineData?:{data?:string;mimeType?:string};text?:string}[]};inputTranscription?:{text?:string;finished?:boolean};outputTranscription?:{text?:string};interrupted?:boolean;turnComplete?:boolean}|undefined;
  if(content){
-  if(content.inputTranscription?.text)out.push({kind:'user_transcript',text:content.inputTranscription.text,final:false});
+  if(content.inputTranscription?.text||content.inputTranscription?.finished)out.push({kind:'user_transcript',text:content.inputTranscription.text??'',final:content.inputTranscription.finished===true,...content.inputTranscription.finished?{append:true}:{}});
   if(content.outputTranscription?.text)out.push({kind:'assistant_transcript',text:content.outputTranscription.text,final:false});
   for(const part of content.modelTurn?.parts??[])if(part.inlineData?.data)out.push({kind:'audio',data:part.inlineData.data,rate:Number(/rate=(\d+)/.exec(part.inlineData.mimeType??'')?.[1]??24000)});
   if(content.interrupted)out.push({kind:'interrupted'});
@@ -252,7 +256,7 @@ export function geminiActions(message:Record<string,unknown>):RealtimeAction[]{
  return out;
 }
 export const geminiToolResponse=(callId:string,name:string,output:unknown)=>({toolResponse:{functionResponses:[{id:callId,name,response:{output}}]}});
-export const geminiInject=(text:string)=>({clientContent:{turns:[{role:'user',parts:[{text}]}],turnComplete:true}});
+export const geminiInject=(text:string,turnComplete=true)=>({clientContent:{turns:[{role:'user',parts:[{text}]}],turnComplete}});
 export const geminiAudio=(base64:string)=>({realtimeInput:{audio:{data:base64,mimeType:'audio/pcm;rate=16000'}}});
 
 // ---- GPT-Live (full duplex, client delegation) ----
@@ -383,6 +387,46 @@ export class LiveToolBridge {
 }
 const clip=(text:string)=>text.length>3000?text.slice(0,3000)+'…':text;
 
+// ---- Diagnosis of a call: numbers and names per turn, never words or sound ----
+
+export type VoiceFacts=Pick<VoiceCallTurn,'model'|'voice'|'sampleRate'|'deviceRate'|'reconnects'>;
+export interface TurnMark {n:number;turn:VoiceCallTurn;endedAt:number;/** Its words are complete: the next end of speech is another turn. */taken:boolean}
+/** Speech that goes on within this time is the same turn (the engines' detectors end it at shorter pauses). */
+const turnGapMs=1500;
+const callMs=(value:number)=>value>=0&&value<=300_000?Math.round(value):null;
+/** The turns of a call as an engine sees them. All times are of one clock (`at`, ms). `facts` hold what the voice is made with now. */
+export class TurnLog {
+ private n=-1;private current:TurnMark|null=null;private waiting=false;
+ readonly facts:VoiceFacts={model:null,voice:null,sampleRate:null,deviceRate:null,reconnects:0};
+ constructor(private readonly engine:VoiceCallTurn['engine'],private readonly emit?:(n:number,turn:VoiceCallTurn)=>void){}
+ private tell(mark:TurnMark){this.emit?.(mark.n,{...mark.turn});}
+ /** The owner speaks again: a sound from now on does not answer what was said before. */
+ started(){this.waiting=false;}
+ /** The owner's words ended at `at`. */
+ ended(at:number){
+  if(!this.current||this.current.taken||at-this.current.endedAt>=turnGapMs)this.current={n:++this.n,turn:{engine:this.engine,...this.facts,firstAudioMs:null,handoverMs:null},endedAt:at,taken:false};
+  this.current.endedAt=at;this.waiting=this.current.turn.firstAudioMs===null;
+  this.tell(this.current);
+ }
+ /** The voice became audible; what it was made with is known by now. */
+ sound(at:number){
+  if(!this.waiting||!this.current)return;
+  this.waiting=false;Object.assign(this.current.turn,this.facts,{firstAudioMs:callMs(at-this.current.endedAt)});this.tell(this.current);
+ }
+ /** The words of the turn are complete; `handed` belongs to it whatever is said meanwhile. */
+ take(at:number):TurnMark{if(!this.current||this.current.taken)this.ended(at);this.current!.taken=true;return this.current!;}
+ handed(mark:TurnMark,at:number){if(mark.turn.handoverMs===null){mark.turn.handoverMs=callMs(at-mark.endedAt);this.tell(mark);}}
+}
+export const callMedian=(values:readonly (number|null)[]):number|null=>{
+ const sorted=values.filter((value):value is number=>value!==null).sort((a,b)=>a-b),mid=Math.floor(sorted.length/2);
+ return sorted.length?Math.round(sorted.length%2?sorted[mid]!:(sorted[mid-1]!+sorted[mid]!)/2):null;
+};
+/** What is different from the turn before, in words; unknown values are never called a change. */
+export function turnChanges(before:VoiceCallTurn|undefined,now:VoiceCallTurn):string[]{
+ const names={engine:'엔진',model:'모델',voice:'목소리',sampleRate:'소리 형식',deviceRate:'소리 장치'} as const;
+ return !before?[]:(Object.keys(names) as (keyof typeof names)[]).filter(key=>before[key]!==null&&now[key]!==null&&before[key]!==now[key]).map(key=>names[key]);
+}
+
 // ---- Pipeline without server speech: the browser's own recognition and voice ----
 
 export interface BrowserSpeechSupport {stt:boolean;tts:boolean}
@@ -392,7 +436,9 @@ export interface PipelinePlan {
  stt:'server'|'browser'|null;tts:'server'|'browser'|null;
  /** The engine line shown under "일반 (모든 모델)": what is used and what it means for privacy and devices. */
  note:string;
- /** Why it cannot start (when `ok` is false). */
+ /** What is missing here and what does it instead, said in the call itself; null when the server does both. */
+ instead:string|null;
+ /** What is missing, how to get it and what works without it (when `ok` is false). */
  reason?:string;
 }
 /**
@@ -406,13 +452,15 @@ export function pipelinePlan(server:{ok:boolean;reason?:string|undefined;stt:rea
  const base='말 → 받아쓰기 → 이 대화의 에이전트 → 문장마다 음성. 구독 모델(Claude 등)로도 동작합니다.';
  if(!stt||!tts){
   const missing=[!stt?'음성 인식':'',!tts?'음성 읽기':''].filter(Boolean).join('·');
-  return {ok:false,stt,tts,note:base,reason:(server.reason??missing+' 백엔드가 없습니다.')+' 이 브라우저에는 '+missing+'(Web Speech API)도 없습니다.'+(stt||tts?'':' Chrome·Edge·Safari에서 열거나 API 키 연결을 추가하세요.')};
+  const ways=['API 키를 연결하거나',...!stt?['이 컴퓨터에 Whisper를 설치하거나','Chrome·Edge·Safari로 여세요']:['이 컴퓨터에 시스템 음성을 설치하세요']];
+  return {ok:false,stt,tts,note:base,instead:null,
+   reason:'통화할 수 없습니다. '+missing+' 기능이 AgentOS에도 이 브라우저에도 없습니다. '+(server.reason?server.reason+' ':'')+ways.join(' ')+'. 메인에 글로 보내는 것은 됩니다.'};
  }
- const notes=[
-  stt==='browser'?'브라우저 음성 인식 사용'+(chrome?'(Chrome은 음성이 Google 서버로 전송됩니다)':'(브라우저 제공자에게 음성이 전송될 수 있습니다)')+', 마이크는 브라우저 기본 마이크':'',
-  tts==='browser'?'브라우저 음성으로 읽기(출력 장치 선택 불가, 시스템 출력 사용)':'',
- ].filter(Boolean);
- return {ok:true,stt,tts,note:notes.length?base+' '+notes.join(' · ')+'.':base};
+ const instead=[
+  stt==='browser'?'음성 인식(API 키나 Whisper)이 없어 브라우저가 대신 받아씁니다. '+(chrome?'Chrome은 말소리를 Google 서버로 보냅니다.':'말소리가 브라우저 회사로 갈 수 있습니다.'):'',
+  tts==='browser'?'음성 읽기(API 키나 시스템 음성)가 없어 브라우저 목소리로 읽습니다.':'',
+ ].filter(Boolean).join(' ');
+ return {ok:true,stt,tts,note:instead?base+' '+instead:base,instead:instead||null};
 }
 export type CallEngine='pipeline'|'realtime-openai'|'realtime-gemini'|'gpt-live';
 export const callEngineNames:Record<CallEngine,string>={pipeline:'일반',"realtime-openai":'OpenAI Realtime','realtime-gemini':'Gemini Live','gpt-live':'GPT-Live'};
@@ -421,7 +469,7 @@ export interface CallChoice {
  engine:CallEngine|null;
  /** Where the pipeline recognises and speaks (only for the pipeline). */
  plan:{stt:'server'|'browser'|null;tts:'server'|'browser'|null};
- /** Said once when the call uses another engine than the saved one, or why it cannot start. */
+ /** Said once: the call uses another engine than the saved one, or the browser's speech for what is missing here; or why it cannot start. */
  note:string|null;
 }
 /**
@@ -432,7 +480,10 @@ export function callEngine(status:{settings:{engine:CallEngine};engines:{pipelin
  const saved=status.settings.engine,plan=pipelinePlan({ok:status.engines.pipeline.ok,reason:status.engines.pipeline.reason,stt:status.pipeline.stt,tts:status.pipeline.tts},browser,chrome);
  const pipeline={stt:plan.stt,tts:plan.tts};
  if(saved!=='pipeline'&&status.engines[saved]?.ok)return {engine:saved,plan:pipeline,note:null};
- if(plan.ok)return {engine:'pipeline',plan:pipeline,note:saved!=='pipeline'?callEngineNames[saved]+'을(를) 쓸 수 없어 일반 엔진으로 연결합니다'+(status.engines[saved]?.reason?': '+status.engines[saved]!.reason:'.'):null};
+ if(plan.ok){
+  const other=saved!=='pipeline'?callEngineNames[saved]+'을(를) 쓸 수 없어 일반 엔진으로 연결합니다'+(status.engines[saved]?.reason?': '+status.engines[saved]!.reason:'.'):'';
+  return {engine:'pipeline',plan:pipeline,note:[other,plan.instead??''].filter(Boolean).join(' ')||null};
+ }
  return {engine:null,plan:pipeline,note:plan.reason??'음성 대화를 시작할 수 없습니다.'};
 }
 /** Language of the browser recognition and voice: the live setting (ko → ko-KR), else the page's, else Korean. */

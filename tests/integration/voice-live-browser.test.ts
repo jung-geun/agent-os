@@ -34,20 +34,21 @@ describe.skipIf(chrome===null)('live voice overlay in a real browser',()=>{
  },60000);
  afterAll(async()=>{for(const context of contexts)await context.close();await server?.close();await browser?.close();});
 
- const state={puts:[] as unknown[],turns:[] as Record<string,unknown>[],tokens:0,connects:[] as Record<string,unknown>[],usage:[] as Record<string,unknown>[],transcripts:[] as Record<string,unknown>[],early:[] as Record<string,unknown>[]};
+ const state={puts:[] as unknown[],turns:[] as Record<string,unknown>[],tokens:0,reconnects:[] as Record<string,unknown>[],connects:[] as Record<string,unknown>[],usage:[] as Record<string,unknown>[],transcripts:[] as Record<string,unknown>[],early:[] as Record<string,unknown>[]};
  const status=(engine='pipeline')=>({
   settings:{engine,openaiModel:'gpt-realtime-2.1',openaiVoice:'marin',geminiModel:'gemini-2.5-flash-native-audio-latest',geminiVoice:'Kore',pipelineTts:'auto',pipelineVoice:'',vadSensitivity:'medium',pushToTalk:false,language:''},
   engines:{pipeline:{ok:true},'realtime-openai':{ok:false,reason:'OpenAI 구독 로그인 연결만 있습니다. 실시간 음성(Realtime/Live)은 구독 로그인으로는 쓸 수 없고 OpenAI API 키 연결이 필요합니다.'},'realtime-gemini':{ok:true},'gpt-live':{ok:true}},
   pipeline:{stt:['openai'],tts:'openai'},voices:{openai:['marin','cedar'],gemini:['Kore','Puck'],gptLive:['marin','noeul'],pipeline:['alloy','nova']},mintsLeft:6,
  });
- async function open(width:number,options:{sink?:boolean;burst?:boolean;server?:{stt:string[];tts:string|null};speech?:'fake'|'none'}={}){
+ async function open(width:number,options:{sink?:boolean;burst?:boolean;legacyEarlyStart?:boolean;delayPipeline?:boolean;server?:{stt:string[];tts:string|null};speech?:'fake'|'none';gemini?:'unmarked'|'silent'|'diagnostics'}={}){
   const context=await browser.newContext({viewport:{width,height:900}});
   contexts.push(context);
   const page=await context.newPage();
-  Object.assign(state,{puts:[],turns:[],tokens:0,connects:[],usage:[],transcripts:[],early:[]});
+  Object.assign(state,{puts:[],turns:[],tokens:0,reconnects:[],connects:[],usage:[],transcripts:[],early:[]});
   let current=status();
-  if(options.server)current={...current,engines:{...current.engines,pipeline:options.server.stt.length&&options.server.tts?{ok:true}:{ok:false,reason:'음성 인식(받아쓰기) 백엔드가 없습니다: OpenAI·Gemini API 키 연결 또는 로컬 whisper가 필요하고, voice.stt가 꺼져 있지 않아야 합니다.'} as {ok:boolean}},pipeline:options.server} as typeof current;
-  await page.addInitScript(({sink,burst,speech})=>{
+  if(options.legacyEarlyStart)current={...current,settings:{...current.settings,earlyStart:true} as typeof current.settings};
+  if(options.server)current={...current,engines:{...current.engines,pipeline:options.server.stt.length&&options.server.tts?{ok:true}:{ok:false,reason:'OpenAI·Gemini API 키가 없고 이 컴퓨터의 Whisper도 없습니다.'} as {ok:boolean}},pipeline:options.server} as typeof current;
+  await page.addInitScript(({sink,burst,speech,gemini})=>{
    const w=window as unknown as Record<string,unknown>;
    let allowed=false;const listeners=new Set<()=>void>();const stopped:string[]=[];
    const devices=()=>[
@@ -76,23 +77,29 @@ describe.skipIf(chrome===null)('live voice overlay in a real browser',()=>{
    }});
    if(!sink)delete (HTMLMediaElement.prototype as unknown as {setSinkId?:unknown}).setSinkId;
    // A fake Gemini Live endpoint: setup → setupComplete; after some microphone audio the "model" hears a request and calls ask_agent.
-   const log:{url:string;sent:Record<string,unknown>[]}={url:'',sent:[]};w.__gemini=log;
+   const log:{url:string;sent:Record<string,unknown>[];reconnect?:()=>void;interrupt?:()=>void;stops?:number}={url:'',sent:[]};w.__gemini=log;
+   const halt=AudioBufferSourceNode.prototype.stop;
+   AudioBufferSourceNode.prototype.stop=function(...args){log.stops=(log.stops??0)+1;return halt.apply(this,args);};
    class FakeSocket{
     static OPEN=1;readyState=0;onopen:(()=>void)|null=null;onmessage:((event:{data:string})=>void)|null=null;onclose:((event:{code:number;reason:string})=>void)|null=null;onerror:(()=>void)|null=null;
     private called=false;
-    constructor(url:string){log.url=url;setTimeout(()=>{this.readyState=1;this.onopen?.();},20);}
+    constructor(url:string){log.url=url;log.interrupt=()=>this.reply({serverContent:{interrupted:true}});log.reconnect=()=>this.reply({sessionResumptionUpdate:{resumable:true,newHandle:'resume-test'},goAway:{timeLeft:'5s'}});setTimeout(()=>{this.readyState=1;this.onopen?.();},20);}
     private reply(value:unknown){setTimeout(()=>this.onmessage?.({data:JSON.stringify(value)}),5);}
     send(text:string){
      const message=JSON.parse(text) as Record<string,unknown>;log.sent.push(message);
-     if(message.setup)this.reply({setupComplete:{}});
-     if(message.realtimeInput&&!this.called&&log.sent.filter(item=>item.realtimeInput).length>=3){
+     if(message.setup){this.called=Boolean((message.setup as {sessionResumption?:{handle?:string}}).sessionResumption?.handle);this.reply({setupComplete:{}});}
+     const audio=(message.realtimeInput as {audio?:{data:string}}|undefined)?.audio;
+     // Unlike the transcript-only cases, diagnostics needs the actual fake utterance to start before the server transcribes it.
+     if(audio&&!this.called&&log.sent.filter(item=>item.realtimeInput).length>=3&&(gemini!=='diagnostics'||/[^A=]/.test(audio.data))){
       this.called=true;
-      this.reply({serverContent:{inputTranscription:{text:'디스크 확인해 줘'}}});
-      this.reply({serverContent:{outputTranscription:{text:'에이전트에게 맡길게요.'},turnComplete:true}});
+      this.reply({serverContent:{inputTranscription:{text:'디스크 '}}});
+      // `unmarked`: no message ever says that the words are finished; `silent`: the model does not answer either.
+      if(gemini!=='silent')this.reply({serverContent:{outputTranscription:{text:'에이전트에게 맡길게요.'},turnComplete:true}});
+      setTimeout(()=>this.reply({serverContent:{inputTranscription:{text:'확인해 줘',...gemini?{}:{finished:true}}}}),220);
       setTimeout(()=>this.reply({toolCall:{functionCalls:[{id:'fc-1',name:'ask_agent',args:{request:'디스크 사용량 확인'}}]}}),30);
      }
-     if(message.toolResponse){
-      this.reply({serverContent:{outputTranscription:{text:'디스크는 40% 사용 중이에요.'},modelTurn:{parts:[{inlineData:{mimeType:'audio/pcm;rate=24000',data:btoa(String.fromCharCode(...new Uint8Array(4800)))}}]}}});
+     if((message.realtimeInput as {text?:string}|undefined)?.text?.includes('40%')){
+      this.reply({serverContent:{outputTranscription:{text:'디스크는 40% 사용 중이에요.'},modelTurn:{parts:[{inlineData:{mimeType:'audio/pcm;rate=24000',data:btoa(String.fromCharCode(...new Uint8Array(48_000)))}}]}}});
       this.reply({serverContent:{turnComplete:true}});
      }
     }
@@ -150,17 +157,23 @@ describe.skipIf(chrome===null)('live voice overlay in a real browser',()=>{
     w.SpeechSynthesisUtterance=class{text:string;lang='';onend:(()=>void)|null=null;onerror:(()=>void)|null=null;constructor(text:string){this.text=text;}};
     Object.defineProperty(window,'speechSynthesis',{configurable:true,value:{speak(utterance:{text:string;lang:string;onend:(()=>void)|null}){spoken.push({text:utterance.text,lang:utterance.lang});setTimeout(()=>utterance.onend?.(),30);},cancel(){}}});
    }
-  },{sink:options.sink!==false,burst:options.burst===true,speech:options.speech});
+  },{sink:options.sink!==false,burst:options.burst===true,speech:options.speech,gemini:options.gemini});
   const json=(route:{fulfill:(init:object)=>Promise<void>},body:unknown,code=200)=>route.fulfill({status:code,contentType:'application/json',body:JSON.stringify(body)});
   await page.route('**/api/owner/session',route=>json(route,{csrfToken:'t'}));
   await page.route('**/api/native-agent/voice/live',async route=>{
    if(route.request().method()==='PUT'){const patch=route.request().postDataJSON() as Record<string,unknown>;state.puts.push(patch);current={...current,settings:{...current.settings,...patch} as typeof current.settings};}
    return json(route,current);
   });
+  await page.route('**/api/native-agent/voice/live/main',route=>json(route,{id:session}));
+  await page.route('**/api/native-agent/voice/live/updates?*',async route=>{
+   const after=Number(new URL(route.request().url()).searchParams.get('after'));
+   const ready=after===0&&state.turns.some(turn=>turn.acceptedOnly);
+   return json(route,{after:ready?1:Math.max(0,after),items:ready?[{kind:'answer',id:'7a1b2c3d-1111-4222-8333-000000000001',key:'result',text:'디스크는 40% 사용 중입니다.'}]:[]});
+  });
   await page.route('**/api/native-agent/voice/live/token',async route=>{
-   state.tokens++;
+   state.tokens++;const request=route.request().postDataJSON() as {resume?:string};if(request.resume)state.reconnects.push(request);
    expect(route.request().headers()['x-agent-os-csrf']).toBe('t');
-   return json(route,{engine:'realtime-gemini',token:'auth_tokens/fake',expiresAt:new Date(Date.now()+1800_000).toISOString(),newSessionExpiresAt:new Date(Date.now()+60_000).toISOString(),model:'gemini-2.5-flash-native-audio-latest',voice:'Kore',wsUrl:'wss://fake-gemini.invalid/ws/Constrained',setup:{model:'models/gemini-2.5-flash-native-audio-latest',tools:[]}});
+   return json(route,{engine:'realtime-gemini',token:'auth_tokens/fake',expiresAt:new Date(Date.now()+1800_000).toISOString(),newSessionExpiresAt:new Date(Date.now()+60_000).toISOString(),model:'gemini-2.5-flash-native-audio-latest',voice:'Kore',callId:session,wsUrl:'wss://fake-gemini.invalid/ws/Constrained',setup:{model:'models/gemini-2.5-flash-native-audio-latest',tools:[],systemInstruction:{parts:[{text:'이름 후보는 솔과 별'}]},...request.resume?{sessionResumption:{handle:request.resume}}:{}}});
   });
   await page.route('**/api/native-agent/voice/live/connect',async route=>{
    state.connects.push(route.request().postDataJSON() as Record<string,unknown>);
@@ -183,6 +196,7 @@ describe.skipIf(chrome===null)('live voice overlay in a real browser',()=>{
     return route.fulfill({status:200,contentType:'application/x-ndjson',body:lines.map(line=>JSON.stringify(line)).join('\n')+'\n'});
    }
    if(body.source==='pipeline'&&body.text){
+    if(options.delayPipeline&&state.turns.length===1)await new Promise(resolve=>setTimeout(resolve,600));
     const lines=[{type:'session',sessionId:session,created:true},{type:'run',runId:'7a1b2c3d-1111-4222-8333-000000000003',steered:false},{type:'sentence',index:0,text:'오늘은 회의가 두 개 있습니다.'},{type:'sentence',index:1,text:'오후 세 시에 시작합니다.'},{type:'final',state:'succeeded',text:'오늘은 회의가 두 개 있습니다. 오후 세 시에 시작합니다.'}];
     return route.fulfill({status:200,contentType:'application/x-ndjson',body:lines.map(line=>JSON.stringify(line)).join('\n')+'\n'});
    }
@@ -205,8 +219,9 @@ describe.skipIf(chrome===null)('live voice overlay in a real browser',()=>{
   });
  }
 
- for(const width of [420,1200])it('fits a '+width+' px window with every control visible',async()=>{
+ for(const width of [320,420,1200,1600])it('fits a '+width+' px window with every control visible',async()=>{
   const page=await open(width);
+  await page.emulateMedia({colorScheme:width===320||width===1600?'dark':'light'});
   await page.locator('details.voice-live-settings summary').click();
   const result=await fits(page);
   expect(result.inside,JSON.stringify(result)).toBe(true);
@@ -270,27 +285,35 @@ describe.skipIf(chrome===null)('live voice overlay in a real browser',()=>{
   expect(await page.getByRole('button',{name:'시작'}).isDisabled()).toBe(true);
  },45000);
 
- it('talks with a fake Gemini Live model: audio goes up, ask_agent runs the agent and its answer goes back',async()=>{
-  const page=await open(900);
+ it('uses the transcript once and delivers one main answer, with typed context and Gemini session resumption',async()=>{
+  const page=await open(900,{burst:true});
   await page.getByLabel(/Gemini Live/).check();
   await page.getByRole('button',{name:'시작'}).click();
   await page.locator('.voice-live-captions li[data-who="user"]').filter({hasText:'디스크 확인해 줘'}).waitFor({timeout:10000});
   await page.locator('.voice-live-captions li[data-who="ai"]').filter({hasText:'디스크는 40% 사용 중이에요.'}).waitFor({timeout:10000});
   const gemini=await page.evaluate(()=>(window as unknown as {__gemini:{url:string;sent:Record<string,unknown>[]}}).__gemini);
   expect(gemini.url).toBe('wss://fake-gemini.invalid/ws/Constrained?access_token=auth_tokens%2Ffake');
-  expect(gemini.sent[0]).toEqual({setup:{model:'models/gemini-2.5-flash-native-audio-latest',tools:[]}});
+  expect(gemini.sent[0]).toMatchObject({setup:{model:'models/gemini-2.5-flash-native-audio-latest',systemInstruction:{parts:[{text:'이름 후보는 솔과 별'}]}}});
   const audio=gemini.sent.filter(item=>item.realtimeInput) as {realtimeInput:{audio:{mimeType:string;data:string}}}[];
   expect(audio.length).toBeGreaterThanOrEqual(3);
   expect(audio[0]!.realtimeInput.audio.mimeType).toBe('audio/pcm;rate=16000');
   expect(state.turns).toHaveLength(1);
-  // The talk before the request is recorded in the chat first (it created the conversation), then the request goes to that conversation.
-  expect(state.transcripts[0]).toMatchObject({sessionId:null,engine:'realtime-gemini',lines:[{who:'user',text:'디스크 확인해 줘'},{who:'ai',text:'에이전트에게 맡길게요.'}]});
-  expect(state.turns[0]).toMatchObject({sessionId:session,text:'디스크 사용량 확인',speak:false,source:'ask_agent',context:'사용자: 디스크 확인해 줘\nAI: 에이전트에게 맡길게요.'});
-  const response=gemini.sent.find(item=>item.toolResponse) as {toolResponse:{functionResponses:{id:string;name:string;response:{output:{status:string;answer:string}}}[]}};
-  expect(response.toolResponse.functionResponses[0]).toEqual({id:'fc-1',name:'ask_agent',response:{output:{status:'succeeded',answer:'디스크는 40% 사용 중입니다.'}}});
-  // The conversation the agent started is the chat's session now.
+  expect(state.transcripts).toEqual([]);
+  expect(state.turns[0]).toMatchObject({sessionId:session,text:'디스크 확인해 줘',speak:false,source:'ask_agent',acceptedOnly:true});
+  expect(gemini.sent.find(item=>item.toolResponse)).toBeTruthy();
   expect(await page.locator('#session').innerText()).toBe(session);
-  expect(state.tokens).toBe(1);
+  await page.evaluate(id=>window.dispatchEvent(new CustomEvent('agentos:main-typed',{detail:{id,key:'typed-test',text:'오후로 바꿔 주세요'}})),session);
+  const sent=()=>page.evaluate(()=>(window as unknown as {__gemini:{sent:Record<string,unknown>[]}}).__gemini.sent);
+  await expect.poll(async()=>(await sent()).filter(item=>item.clientContent)).toEqual([{clientContent:{turns:[{role:'user',parts:[{text:'Typed context only: "오후로 바꿔 주세요"'}]}],turnComplete:false}}]);
+  expect((await sent()).some(item=>(item.realtimeInput as {text?:string}|undefined)?.text?.includes('오후로 바꿔 주세요'))).toBe(false);
+  expect((await sent()).filter(item=>(item.realtimeInput as {text?:string}|undefined)?.text?.includes('verified main-agent answer'))).toHaveLength(1);
+  const stops=()=>page.evaluate(()=>(window as unknown as {__gemini:{stops?:number}}).__gemini.stops??0);
+  const before=await stops();
+  await page.evaluate(()=>(window as unknown as {__gemini:{interrupt:()=>void}}).__gemini.interrupt());
+  await expect.poll(stops).toBeGreaterThan(before);
+  await page.evaluate(()=>(window as unknown as {__gemini:{reconnect:()=>void}}).__gemini.reconnect());
+  await expect.poll(()=>state.reconnects).toEqual([{engine:'realtime-gemini',callId:session,resume:'resume-test'}]);
+  expect(state.turns).toHaveLength(1);
   await page.screenshot({path:shots+'/gemini-conversation.png'});
   // Mute, then end: the microphone is released.
   await page.getByRole('button',{name:'음소거',exact:true}).click();
@@ -301,6 +324,62 @@ describe.skipIf(chrome===null)('live voice overlay in a real browser',()=>{
   // Escape closes the overlay.
   await page.keyboard.press('Escape');
   await page.getByRole('dialog').waitFor({state:'detached'});
+ },45000);
+
+ it('hands a request over once when Gemini never marks the words as finished',async()=>{
+  const page=await open(900,{burst:true,gemini:'unmarked'});
+  await page.getByLabel(/Gemini Live/).check();
+  await page.getByRole('button',{name:'시작'}).click();
+  await expect.poll(()=>state.turns.length,{timeout:10000}).toBe(1);
+  expect(state.turns[0]).toMatchObject({sessionId:session,text:'디스크 확인해 줘',source:'ask_agent',acceptedOnly:true});
+  // The main agent's answer is still read, and nothing is sent again.
+  await page.locator('.voice-live-captions li[data-who="ai"]').filter({hasText:'디스크는 40% 사용 중이에요.'}).waitFor({timeout:10000});
+  await page.waitForTimeout(1800);
+  expect(state.turns).toHaveLength(1);
+  // The server says the owner interrupts although the microphone hears nothing: the call does not stay deaf to later answers.
+  await page.evaluate(()=>(window as unknown as {__gemini:{interrupt:()=>void}}).__gemini.interrupt());
+  await page.locator('.voice-live-state[data-state="listening"]').waitFor({timeout:5000});
+  await page.getByRole('button',{name:'종료'}).click();
+ },45000);
+
+ it('tells per turn the model, voice, sample rate, reconnects and times of a Gemini call',async()=>{
+  const page=await open(900,{burst:true,gemini:'diagnostics'});
+  // The engine itself with its hooks, on the page of the overlay (its fake microphone, socket and routes).
+  await page.addScriptTag({type:'module',content:`
+   import {createEngine} from '/apps/web/src/voice-live-engines.ts';
+   import {Speaker} from '/apps/web/src/voice-live-audio.ts';
+   const none=()=>undefined;window.__turns={};
+   window.__engine=createEngine('realtime-gemini',{deviceId:'default',speaker:new Speaker(),settings:{vadSensitivity:'medium',pushToTalk:false},
+    hooks:{state:none,caption:none,agent:none,error:none,session:none,sessionId:()=>'${session}',turn:(n,turn)=>{window.__turns[n]=turn;}}});
+   const start=document.createElement('button');start.textContent='진단 통화 시작';
+   start.style.cssText='position:fixed;top:0;left:0;z-index:2147483647';
+   start.onclick=()=>{start.remove();window.__engine.start().then(()=>{window.__started=true;},()=>{window.__started=false;});};
+   document.body.append(start);`});
+  const start=page.getByRole('button',{name:'진단 통화 시작'});
+  await start.click();
+  const turns=()=>page.evaluate(()=>Object.values((window as unknown as {__turns?:Record<number,Record<string,unknown>>}).__turns??{}));
+  await expect.poll(()=>page.evaluate(()=>Reflect.get(window,'__started'))).toBe(true);
+  await expect.poll(()=>state.turns.length).toBe(1);
+  await expect.poll(turns,{timeout:6000}).toEqual(expect.arrayContaining([expect.objectContaining({engine:'realtime-gemini',model:'gemini-2.5-flash-native-audio-latest',voice:'Kore',sampleRate:24000,deviceRate:expect.any(Number),reconnects:0,firstAudioMs:expect.any(Number),handoverMs:expect.any(Number)})]));
+  await page.evaluate(()=>(window as unknown as {__gemini:{reconnect:()=>void}}).__gemini.reconnect());
+  await expect.poll(()=>state.reconnects.length).toBe(1);
+  await page.evaluate(()=>(window as unknown as {__gemini:{interrupt:()=>void}}).__gemini.interrupt());
+  await expect.poll(async()=>(await turns()).at(-1)).toMatchObject({voice:'Kore',reconnects:1});
+  // Names and numbers only.
+  expect(JSON.stringify(await turns())).not.toMatch(/디스크|확인/);
+  await page.evaluate(()=>(window as unknown as {__engine:{stop():void}}).__engine.stop());
+ },45000);
+
+ it('sends the last words when the call ends before anything marked them as finished',async()=>{
+  const page=await open(900,{burst:true,gemini:'silent'});
+  await page.getByLabel(/Gemini Live/).check();
+  await page.getByRole('button',{name:'시작'}).click();
+  await page.locator('.voice-live-captions li[data-who="user"]').filter({hasText:'디스크 확인해 줘'}).waitFor({timeout:10000});
+  await page.locator('.voice-live-state[data-state="listening"]').waitFor({timeout:5000});
+  await page.getByRole('button',{name:'종료'}).click();
+  await expect.poll(()=>state.turns.map(turn=>turn.text)).toEqual(['디스크 확인해 줘']);
+  await page.waitForTimeout(1800);
+  expect(state.turns).toHaveLength(1);
  },45000);
 
  it('talks with a fake GPT-Live session: the offer goes through the server, a delegation runs the agent and its result is said',async()=>{
@@ -314,13 +393,12 @@ describe.skipIf(chrome===null)('live voice overlay in a real browser',()=>{
   expect(state.connects).toEqual([{engine:'gpt-live',sdp:'v=0\r\no=- fake offer\r\n'}]);
   const gpt=()=>page.evaluate(()=>(window as unknown as {__gpt:{sent:Record<string,unknown>[];answer:string;closed:boolean}}).__gpt);
   expect((await gpt()).answer).toBe('v=0\r\no=- fake answer\r\n');
-  // The delegation carries no text: the request comes from the transcript; the talk is recorded in the chat first.
   await expect.poll(()=>state.turns.length,{timeout:10000}).toBe(1);
-  expect(state.transcripts[0]).toMatchObject({sessionId:null,engine:'gpt-live',lines:[{who:'user',text:'디스크 확인해 줘'},{who:'ai',text:'확인해 볼게요.'}]});
-  expect(state.turns[0]).toMatchObject({sessionId:session,text:'디스크 확인해 줘',speak:false,source:'ask_agent',context:'사용자: 디스크 확인해 줘\nAI: 확인해 볼게요.'});
+  expect(state.transcripts).toEqual([]);
+  expect(state.turns[0]).toMatchObject({sessionId:session,text:'디스크 확인해 줘',speak:false,source:'ask_agent',acceptedOnly:true});
   await expect.poll(async()=>(await gpt()).sent.filter(event=>event.type==='session.commentary.append').length,{timeout:10000}).toBe(1);
   const commentary=(await gpt()).sent.find(event=>event.type==='session.commentary.append')!;
-  expect(commentary).toMatchObject({delegation_id:'del_1'});
+  expect(commentary).toMatchObject({delegation_id:null});
   expect(String(commentary.content)).toContain('디스크는 40% 사용 중입니다.');
   await page.locator('.voice-live-captions li[data-who="ai"]').filter({hasText:'디스크는 사십 퍼센트 사용 중이에요.'}).waitFor({timeout:10000});
   expect(await page.locator('#session').innerText()).toBe(session);
@@ -343,8 +421,8 @@ describe.skipIf(chrome===null)('live voice overlay in a real browser',()=>{
   await page.locator('.voice-live-captions li[data-who="user"]').filter({hasText:'오늘 일정 알려줘'}).waitFor({timeout:15000});
   await page.locator('.voice-live-captions li[data-who="ai"]').filter({hasText:'오늘은 회의가 두 개 있습니다. 오후 세 시에 시작합니다.'}).waitFor({timeout:10000});
   expect(state.turns).toHaveLength(1);
-  const turn=state.turns[0] as {sessionId:null;speak:boolean;source:string;audio:{mimeType:string;data:string}};
-  expect(turn).toMatchObject({sessionId:null,speak:true,source:'pipeline'});
+  const turn=state.turns[0] as {sessionId:string;speak:boolean;source:string;audio:{mimeType:string;data:string}};
+  expect(turn).toMatchObject({sessionId:session,speak:true,source:'pipeline'});
   expect(turn.audio.mimeType).toBe('audio/wav');
   const wav=Buffer.from(turn.audio.data,'base64');
   expect(wav.toString('latin1',0,4)).toBe('RIFF');
@@ -361,7 +439,7 @@ describe.skipIf(chrome===null)('live voice overlay in a real browser',()=>{
  it('without server speech the general engine uses the browser: recognition in, browser voice out, with an honest note',async()=>{
   const page=await open(900,{server:{stt:[],tts:null},speech:'fake'});
   const note=page.locator('.voice-live-engine',{hasText:'일반 (모든 모델)'});
-  expect(await note.innerText()).toContain('브라우저 음성 인식 사용');
+  expect(await note.innerText()).toContain('브라우저가 대신 받아씁니다');
   expect(await note.innerText()).toContain('Google');
   expect(await page.locator('[data-browser-stt]').count()).toBe(1);
   expect(await page.locator('[data-sink-note]').innerText()).toContain('시스템 출력');
@@ -380,39 +458,46 @@ describe.skipIf(chrome===null)('live voice overlay in a real browser',()=>{
   await page.getByRole('button',{name:'종료'}).click();
  },45000);
 
- it('말하는 도중 시작: enough words of the browser recognition start the agent early, and the final words continue it',async()=>{
-  const page=await open(900,{server:{stt:[],tts:null},speech:'fake'});
-  await page.getByText('음성 · 감지 설정').click();
-  await page.getByLabel(/말하는 도중 시작/).check();
-  await expect.poll(()=>state.puts).toEqual([{earlyStart:true}]);
+ it('waits for the final words before running in the main conversation, even with the old early-start setting',async()=>{
+  const page=await open(900,{server:{stt:[],tts:null},speech:'fake',legacyEarlyStart:true});
   await page.getByRole('button',{name:'시작',exact:true}).click();
   await page.waitForFunction(()=>(window as unknown as {__recognitions:{started:boolean}[]}).__recognitions.some(item=>item.started));
   const say=(text:string,isFinal:boolean)=>page.evaluate(([value,final])=>(window as unknown as {__recognitions:{say(text:string,isFinal:boolean):void}[]}).__recognitions[0]!.say(value as string,final as boolean),[text,isFinal] as const);
-  // Too few words: nothing yet. Then enough (16 letters by default): one early start, never a second one for the same utterance.
-  await say('오늘 일정',false);
-  await say('오늘 일정하고 회의 시간 알려',false);
   await say('오늘 일정하고 회의 시간 알려주고 장소도',false);
-  await expect.poll(()=>state.early.length).toBe(1);
-  // 12 letters, then 17: the start comes with the third result.
-  expect(state.early[0]).toMatchObject({action:'start',sessionId:null,text:'오늘 일정하고 회의 시간 알려주고 장소도'});
+  await page.waitForTimeout(200);
+  expect(state.early).toEqual([]);
+  expect(state.turns).toEqual([]);
   await say('오늘 일정하고 회의 시간 알려주고 장소도 알려줘',true);
+  await expect.poll(()=>state.turns).toEqual([expect.objectContaining({sessionId:session,text:'오늘 일정하고 회의 시간 알려주고 장소도 알려줘',source:'pipeline'})]);
+  expect(state.turns[0]!.early).toBeUndefined();
+  expect(state.early).toEqual([]);
+  await page.getByRole('button',{name:'종료'}).click();
+ },45000);
+
+ it('keeps two finished pipeline requests in order even when the first has not been accepted',async()=>{
+  const page=await open(900,{server:{stt:[],tts:null},speech:'fake',delayPipeline:true});
+  await page.getByRole('button',{name:'시작',exact:true}).click();
+  await page.waitForFunction(()=>(window as unknown as {__recognitions:{started:boolean}[]}).__recognitions.some(item=>item.started));
+  const say=(text:string)=>page.evaluate(value=>(window as unknown as {__recognitions:{say(text:string):void}[]}).__recognitions[0]!.say(value),text);
+  await say('첫 번째 일정 알려줘');
   await expect.poll(()=>state.turns.length).toBe(1);
-  // The final turn names the early run and its words, in the conversation the early start created.
-  expect(state.turns[0]).toMatchObject({sessionId:session,text:'오늘 일정하고 회의 시간 알려주고 장소도 알려줘',source:'pipeline',early:{runId:'7a1b2c3d-1111-4222-8333-0000000000ee',text:'오늘 일정하고 회의 시간 알려주고 장소도'}});
-  expect(state.early).toHaveLength(1);
+  await say('두 번째 일정 알려줘');
+  expect(state.turns.map(turn=>turn.text)).toEqual(['첫 번째 일정 알려줘']);
+  await expect.poll(()=>state.turns.map(turn=>turn.text),{timeout:4000}).toEqual(['첫 번째 일정 알려줘','두 번째 일정 알려줘']);
   await page.getByRole('button',{name:'종료'}).click();
  },45000);
 
  it('says so when neither the server nor the browser can recognise or speak',async()=>{
   const page=await open(900,{server:{stt:[],tts:null},speech:'none'});
   const row=page.locator('.voice-live-engine',{hasText:'일반 (모든 모델)'});
-  expect(await row.innerText()).toContain('이 브라우저에는 음성 인식·음성 읽기(Web Speech API)도 없습니다');
+  expect(await row.innerText()).toContain('음성 인식·음성 읽기 기능이 AgentOS에도 이 브라우저에도 없습니다');
+  expect(await row.innerText()).toContain('메인에 글로 보내는 것은 됩니다');
   expect(await page.getByRole('button',{name:'시작',exact:true}).isDisabled()).toBe(true);
  },45000);
 
  it('keeps the server speech when it exists (no browser note)',async()=>{
   const page=await open(900,{speech:'fake'});
-  expect(await page.locator('.voice-live-engine',{hasText:'일반 (모든 모델)'}).innerText()).not.toContain('브라우저 음성');
+  expect(await page.locator('.voice-live-engine',{hasText:'일반 (모든 모델)'}).innerText()).not.toContain('브라우저');
   expect(await page.locator('[data-browser-stt],[data-sink-note]').count()).toBe(0);
  },45000);
 });

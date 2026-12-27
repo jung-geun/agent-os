@@ -200,7 +200,7 @@ describe('early start and transcripts with the real agent',()=>{
   });
   const started=await early({action:'start',sessionId:null,idempotencyKey:'early-0001',text:'로그 파일 정리해서 리포트'});
   if(started.state!=='started')throw new Error('not started: '+JSON.stringify(started));
-  expect(started.created).toBe(true);
+  expect(started.created).toBe(false);
   expect(agent.isHeld(started.runId)).toBe(true);
   await atSecond;
   // The held run's first write was refused as held, with a reason that says to wait.

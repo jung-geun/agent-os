@@ -1,0 +1,23 @@
+.meet-page {display:grid;align-content:start;gap:12px;max-width:800px;padding:18px;margin-inline:auto;min-width:0;overflow-wrap:anywhere;}
+.meet-page h2,.meet-page h3 {font-size:16px;margin:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;}
+.meet-page p {margin:0;}
+.meet-card {min-width:0;display:grid;gap:8px;padding:12px;border:1px solid var(--border);border-radius:var(--card-r);background:var(--surface-2);}
+.meet-card summary {cursor:pointer;padding-block:10px;}
+.meet-card details,.meet-help {color:var(--muted);font-size:13px;}
+.meet-list {display:grid;gap:8px;list-style:none;margin:0;padding:0;}
+.meet-actions {display:flex;flex-wrap:wrap;align-items:center;gap:8px;}
+.meet-form {display:grid;gap:8px;min-width:0;}
+.meet-form label {display:grid;gap:4px;min-width:0;}
+.meet-form input,.meet-form textarea {min-width:0;width:100%;box-sizing:border-box;}
+@container app-window (max-width:359px) {
+ .meet-actions > button,.meet-actions > .button {width:100%;}
+}
+.meet-listen-status {position:sticky;top:0;z-index:1;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-block:4px;background:var(--surface-2);}
+.meet-listen-status p {font-weight:600;}
+.meet-chat-notice {display:grid;justify-items:start;gap:8px;padding:8px;border:1px solid var(--border);border-radius:var(--card-r);}
+.meet-consent {display:flex;gap:8px;align-items:center;min-height:var(--control-h);cursor:pointer;}
+.meet-consent input {min-height:0;width:18px;height:18px;flex:none;}
+.meet-transcript {max-height:260px;overflow:auto;padding-inline:24px;margin:0;}
+.meet-transcript li {padding-block:3px;}
+.meet-ask {display:grid;gap:8px;}
+.meet-answer {white-space:pre-wrap;}
