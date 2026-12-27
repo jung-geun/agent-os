@@ -6,6 +6,8 @@ import type {ApiRouteConnection,ApiRouterSettings,ApiRouterStatus} from '@agent-
 import {AccountBalancer,accountWeights,manualRange,smoothPick,type AccountWeight} from './native-account-balancer.ts';
 import type {RouterConnection} from './native-model-router.ts';
 import type {ConnectionHealth} from './provider-health.ts';
+import {RateLimitFacts} from '@agent-os/contracts/rate-limit';
+import {restText} from './rate-limits.ts';
 import {RouteError,upstreamFailure} from './llm-wire.ts';
 import {streamTimer} from './native-stats.ts';
 import {starGlob} from '@agent-os/contracts/glob';
@@ -36,7 +38,7 @@ import {starGlob} from '@agent-os/contracts/glob';
  * candidate is blocked, the one that recovers soonest is tried.
  *
  * Failover: when the first event after `start` is an error (or the stream cannot open) and the failure is the provider's — rate
- * limit / quota (429: the connection cools for its Retry-After, else 60 s), overload, 5xx, timeout, network, refused key — the
+ * limit / quota (429: what it is about rests, see rate-limits.ts), overload, 5xx, timeout, network, refused key — the
  * next candidate is tried, at most `maxFailovers` (3) times. A bad request (400, context too long, content policy) is returned at
  * once. After the first output event the request stays where it is: a later failure ends the response with an error.
  */
@@ -65,6 +67,8 @@ export const builtInAliases:Readonly<Record<string,string>>={
  gpt:'openai/gpt-*',gemini:'google/gemini-*',
 };
 export const maxFailovers=3;
+/** Stands for every model of a connection when its state is weighed for the owner's page. */
+const anyModel='\0any';
 const uuidPrefixed=/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(.+)$/i;
 const errorWindowMs=10*60_000,rateLimitCoolingMs=60_000;
 const glob=(pattern:string)=>starGlob(pattern,true);
@@ -181,12 +185,17 @@ export class LlmRouter{
  }
  /** Each candidate's weight now (accountWeights over API-key connections: no tiers, no quota windows). */
  async weigh(candidates:readonly RawModel[],connections?:Map<string,Connection>):Promise<(AccountWeight&{raw:RawModel})[]>{
-  const known=connections??(await this.inventory()).connections,manual=await this.manual();
+  const known=connections??(await this.inventory()).connections,manual=await this.manual(),balancer=this.balancer(),model=candidates[0]?.spec.id;
+  // The owner's page asks about the connection, not about one model: then any rest on it counts.
+  const of=model===anyModel?undefined:model,cooling=new Map(candidates.map(raw=>[raw.connectionId,balancer.restingUntil(raw.connectionId,of)]));
   const rows=accountWeights(candidates.map((raw):RouterConnection=>{
    const connection=known.get(raw.connectionId);
    return {id:raw.connectionId,label:raw.connectionLabel,providerId:raw.providerId,status:'configured',models:[{id:raw.spec.id}],methodId:connection?.methodId??'api-key',...connection?.health?{health:connection.health}:{}};
-  }),{now:this.deps.now(),cooling:this.balancer().cooling,inflight:this.inflight,manual:manual.weights,health:this.health(),model:candidates[0]?.spec.id,options:manual.options});
-  return rows.map((row,index)=>({...row,raw:candidates[index]!}));
+  }),{now:this.deps.now(),cooling,inflight:this.inflight,manual:manual.weights,health:this.health(),model:candidates[0]?.spec.id,options:manual.options});
+  return rows.map((row,index)=>{
+   const [rest]=row.blocked==='cooling'?balancer.limits.live(row.connectionId,of):[];
+   return {...row,...rest?{why:restText(rest,this.deps.now())}:{},raw:candidates[index]!};
+  });
  }
  /** The candidate for the next attempt (none of `tried`), or null. */
  async pick(resolved:Resolved,tried:ReadonlySet<string>):Promise<RawModel|null>{
@@ -209,15 +218,18 @@ export class LlmRouter{
  // ---- what requests report ----
  private failed(connectionId:string){const at=this.deps.now();this.errors.set(connectionId,[...(this.errors.get(connectionId)??[]).filter(time=>at-time<errorWindowMs),at].slice(-20));}
  /** A finished request: its first-token time (EWMA), shared with the agent's balancer. */
- observe(connectionId:string,timer:ReturnType<typeof streamTimer>,failure?:{category?:string|undefined}){
+ observe(connectionId:string,timer:ReturnType<typeof streamTimer>,failure?:{category?:string|undefined},model?:string){
   const ttft=timer.firstAt!==undefined?timer.firstAt-timer.startedAt:undefined;
   if(ttft!==undefined&&ttft>0){const before=this.latency.get(connectionId);this.latency.set(connectionId,before===undefined?ttft:before*0.7+ttft*0.3);}
   const quota=failure&&/rate_limit|quota|billing/.test(failure.category??'');
   if(failure&&!quota)this.failed(connectionId);
-  try{this.balancer().observe({connectionId,...ttft!==undefined?{ttftMs:ttft}:{},...failure?{stopReason:'error',errorCode:failure.category}:{}});}catch{/* advisory */}
+  try{this.balancer().observe({connectionId,...model?{model}:{},durationMs:Math.max(0,Date.now()-timer.startedAt),...ttft!==undefined?{ttftMs:ttft}:{},...failure?{stopReason:'error',errorCode:failure.category}:{stopReason:'stop'}});}catch{/* advisory */}
  }
- /** A 429 / quota error: the connection rests (Retry-After, else 60 s) for the router and the agent alike. */
- cool(connectionId:string,message:string){return this.balancer().cool(connectionId,message,rateLimitCoolingMs);}
+ /** A refused request: what it is about rests for the router and the agent alike (rate-limits.ts); `error` may carry the provider's facts. */
+ cool(raw:Pick<RawModel,'connectionId'|'providerId'|'spec'>,message:string,error?:unknown){
+  const facts=RateLimitFacts.safeParse((error as {rateLimit?:unknown}|undefined)?.rateLimit);
+  return this.balancer().limited(raw.connectionId,{...facts.success?{facts:facts.data}:{},message,model:raw.spec.id,provider:raw.providerId,login:false,fallbackMs:rateLimitCoolingMs});
+ }
 
  /**
   * Opens a stream on the best candidate, failing over before the first output event (see the header). `build` makes the request
@@ -256,7 +268,7 @@ export class LlmRouter{
    onFailure(raw,timer,{...failure.event?.error&&typeof failure.event.error==='object'?failure.event.error:{},stopReason:'error',errorMessage:failure.message,provider:raw.spec.provider,api:raw.spec.api});
    const category=failure.category??'',status=failure.status;
    const rateLimited=/rate_limited|quota_exceeded/.test(category)||status===429;
-   if(rateLimited)this.cool(raw.connectionId,failure.message);
+   if(rateLimited)this.cool(raw,failure.message,failure.event?.error);
    this.observe(raw.connectionId,timer,{category:rateLimited?'rate_limited':category||'provider_error'});
    const retryable=rateLimited||/overloaded|provider_unavailable|timeout|network_error|auth_failed|model_unavailable/.test(category)||(status!==undefined&&status>=500);
    last=this.mapFailure(resolved,failure.message,category,status,rateLimited);
@@ -270,8 +282,8 @@ export class LlmRouter{
   const text='모델 공급자 오류: '+message.slice(0,600);
   if(rateLimited){
    // Retry-After: when the first candidate stops resting.
-   const now=this.deps.now(),cooling=this.balancer().cooling;
-   const until=resolved.candidates.map(item=>cooling.get(item.connectionId)??0).filter(value=>value>now);
+   const now=this.deps.now();
+   const until=resolved.candidates.map(item=>this.balancer().restingUntil(item.connectionId,item.spec.id)).filter(value=>value>now);
    const soon=Math.max(1,Math.ceil(((until.length?Math.min(...until):now+rateLimitCoolingMs)-now)/1000));
    return new RouteError(429,text,'rate_limit_error','upstream_rate_limited',null,{'retry-after':String(soon)});
   }
@@ -290,7 +302,7 @@ export class LlmRouter{
   const connections:ApiRouteConnection[]=[];
   const health=this.health();
   for(const [id,list] of byConnection){
-   const [row]=await this.weigh([{...list[0]!,spec:{...list[0]!.spec,id:'\0any'}}],inventory.connections);
+   const [row]=await this.weigh([{...list[0]!,spec:{...list[0]!.spec,id:anyModel}}],inventory.connections);
    connections.push({route:routeId(id),connectionId:id,label:list[0]!.connectionLabel,provider:list[0]!.providerId,models:list.length,
     manual:manual.weights[id]??manualRange.default,manualFrom:manual.from(id),blocked:row?.blocked??null,recoverAt:row?.recoverAt??null,
     inflight:this.inflight.get(id)??0,errors:health.get(id)?.errors??0,why:row?.why??''});

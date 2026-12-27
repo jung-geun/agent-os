@@ -77,13 +77,16 @@ export async function collectUsagePage(db:Database,batch=usagePageSize):Promise<
 export class NativeDashboardUsage {
  constructor(private readonly db:Database,private readonly now:()=>number=Date.now){}
  async read(input:unknown):Promise<DashboardUsage>{
-  const {period,tzOffset,provider,model,tool}=DashboardUsageQuery.parse(input??{}),now=this.now(),midnight=localDayStart(now,tzOffset);
-  const since=midnight-(period==='today'?0:period==='7d'?6:29)*day;
+  const {period,tzOffset,provider,model,tool}=DashboardUsageQuery.parse(input??{}),now=this.now(),hourly=period==='24h';
+  // Whole minutes: the rollups are per minute, and the filtered view must start at the same moment.
+  const since=hourly?Math.floor((now-day)/60_000)*60_000:localDayStart(now,tzOffset)-(period==='7d'?6:29)*day;
   await collectUsagePage(this.db);
-  const bucketMs=period==='today'?hour:day;
+  const bucketMs=hourly?hour:day;
+  // Bars are clock hours of the viewer, so the first one of the 24 hours is partial.
+  const shift=-tzOffset*60_000,first=hourly?Math.floor((since+shift)/hour)*hour-shift:since;
   const {measurements,backfilling}=await this.db.readSnapshot(async sql=>{
    const end=new Date(now).toISOString(),minute=end.slice(0,16),start=new Date(since).toISOString(),zone=String(-tzOffset)+' minutes';
-   const format=period==='today'?'%Y-%m-%dT%H:00':'%Y-%m-%d';
+   const format=hourly?'%Y-%m-%dT%H:00':'%Y-%m-%d';
    // Unfiltered polling stays on minute rollups. Drill-down uses the compact measurements, not the event journal.
    const matchesModel=(provider!==undefined||model!==undefined)?sql`AND EXISTS (
      SELECT 1 FROM native_dashboard_measurements m WHERE m.run_id=d.run_id AND m.kind='model'
@@ -125,8 +128,8 @@ export class NativeDashboardUsage {
    if(model===undefined||key===model)addGroup(groups.providers,p,p||unknown,raw);
   }
   const rows=(map:Map<string,Aggregate>)=>[...map.values()].map(finish).sort((a,b)=>b.requests-a.requests||a.label.localeCompare(b.label));
-  const trend=Array.from({length:Math.floor((now-since)/bucketMs)+1},(_,i)=>{
-   const date=new Date(since+i*bucketMs-tzOffset*60_000).toISOString().slice(0,period==='today'?16:10);return {date,requests:requestTrend.get(date)??0,toolCalls:toolTrend.get(date)??0};
+  const trend=Array.from({length:Math.floor((now-first)/bucketMs)+1},(_,i)=>{
+   const date=new Date(first+i*bucketMs+shift).toISOString().slice(0,hourly?16:10);return {date,requests:requestTrend.get(date)??0,toolCalls:toolTrend.get(date)??0};
   });
   return {period,since:new Date(since).toISOString(),backfilling,providers:rows(groups.providers),models:rows(groups.models),tools:rows(groups.tools),total:finish(total),toolTotal:finish(toolTotal),trend};
  }

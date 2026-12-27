@@ -17,7 +17,7 @@ beforeEach(async()=>{
 afterEach(async()=>{await db.close();await rm(dir,{recursive:true,force:true});});
 const event=(type:string,payload:unknown,when=at())=>db.sql`INSERT INTO native_events(session_id,run_id,type,payload,created_at) VALUES('session','run',${type},${db.sql.json(payload as never)},${when})`;
 const model=(provider:string,turn:number,durationMs:number,stopReason='stop')=>({provider,model:provider+'-m',name:provider+' 모델',effort:'high',connectionLabel:'owner account',turn,durationMs,stopReason,tokens:{input:10,cacheRead:5,output:2,total:17}});
-const read=async(period='today',filters:Record<string,string>={})=>DashboardUsage.parse(await new NativeDashboardUsage(db,()=>now).read({period,...filters}));
+const read=async(period='24h',filters:Record<string,string>={})=>DashboardUsage.parse(await new NativeDashboardUsage(db,()=>now).read({period,...filters}));
 
 it('counts a retry and failover exactly once, not final-message copies, tools or unrelated delta events',async()=>{
  const bad={turns:1,totalTokens:17,reply:model('first',1,20,'error'),errorCode:'provider_overloaded'};
@@ -33,24 +33,41 @@ it('counts a retry and failover exactly once, not final-message copies, tools or
  expect(data.total).toMatchObject({requests:3,success:2,failure:1,input:30,cached:15,output:6,tokens:51,averageMs:50,p95Ms:120,cost:0.001,reasons:[{reason:'provider_overloaded',count:1}]});
  expect(data.providers.map(({key,requests})=>[key,requests])).toEqual([['second',2],['first',1]]);
  expect(data.tools).toMatchObject([{key:'exec',requests:2,failure:2,refused:1,averageMs:12}]);
- expect((await read('today',{provider:'first'})).total).toMatchObject({requests:1,success:0,cost:null});
- expect((await read('today',{tool:'exec'})).total.requests).toBe(3);
- expect((await read('today',{tool:'missing'})).total.requests).toBe(0);
- expect((await read('today',{provider:'missing'})).toolTotal.requests).toBe(0);
+ expect((await read('24h',{provider:'first'})).total).toMatchObject({requests:1,success:0,cost:null});
+ expect((await read('24h',{tool:'exec'})).total.requests).toBe(3);
+ expect((await read('24h',{tool:'missing'})).total.requests).toBe(0);
+ expect((await read('24h',{provider:'missing'})).toolTotal.requests).toBe(0);
  const active=(await new NativeDashboardService({db,now:()=>now}).read({page:0})).running.sessions[0];
  expect(active?.activity).toMatchObject({model:'second 모델',effort:'high',account:'owner account',turns:2,tokens:34,otherModels:1});
 });
 
-it('uses owner-local hours for today and days for longer trends, including tool calls',async()=>{
+it('uses owner-local hours for the last 24 hours and days for longer trends, including tool calls',async()=>{
  await event('run.usage',{turns:1,totalTokens:17,reply:model('first',1,20)},at(-35*60_000));
  await event('run.usage',{turns:2,totalTokens:34,reply:model('first',2,10)},at(-25*60_000));
  await event('tool.result',{name:'exec',toolCallId:'tool-1'},at(-35*60_000));
  await event('tool.result',{name:'read_file',toolCallId:'tool-2'},at(-25*60_000));
  const opts={tzOffset:'-330',tool:'exec'};
- expect((await read('today',opts)).trend.slice(-2)).toEqual([
+ expect((await read('24h',opts)).trend.slice(-2)).toEqual([
   {date:'2026-12-20T13:00',requests:1,toolCalls:1},{date:'2026-12-20T14:00',requests:1,toolCalls:0},
  ]);
  expect((await read('7d',opts)).trend.at(-1)).toEqual({date:'2026-12-20',requests:2,toolCalls:1});
+});
+
+it('counts the 24 hours up to now across midnight, not the calendar day, and reads the old name as the same',async()=>{
+ const day=86_400_000;
+ await event('run.usage',{turns:1,totalTokens:17,reply:model('first',1,20)},at(-day-61_000));
+ await event('run.usage',{turns:2,totalTokens:34,reply:model('first',2,20)},at(-day+1000));
+ await event('run.usage',{turns:3,totalTokens:51,reply:model('first',3,20)},at(-12*3_600_000));
+ await event('run.usage',{turns:4,totalTokens:68,reply:model('first',4,20)});
+ // 09:00 UTC is 18:00 in Seoul: a calendar day would have lost the first counted request.
+ for(const period of ['24h','today'])for(const filter of [{},{provider:'first'}]){
+  const data=await read(period,{tzOffset:'-540',...filter} as Record<string,string>);
+  expect(data).toMatchObject({period:'24h',since:at(-day),total:{requests:3}});
+  expect(data.trend).toHaveLength(25);
+  expect(data.trend[0]).toEqual({date:'2026-12-19T18:00',requests:1,toolCalls:0});
+  expect(data.trend.at(-1)?.date).toBe('2026-12-20T18:00');
+  expect(data.trend.reduce((sum,point)=>sum+point.requests,0)).toBe(3);
+ }
 });
 
 it('shows effective effort during a switch and keeps tokens across attempt resets',async()=>{
@@ -71,9 +88,10 @@ it('resumes collection after a restart between pages, including writes from an o
  // One read collects one bounded page, not the entire backlog.
  db.raw.exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<400)
   INSERT INTO native_events(session_id,run_id,type,payload) SELECT 'session','run','message.delta','{}' FROM n`);
- await event('run.usage',{turns:1,totalTokens:100},at(-86_400_000));
- await event('run.usage',{turns:2,totalTokens:150},at(-86_000_000));
- await event('run.usage',{turns:2,totalTokens:150},at(-86_000_000));
+ // Older than 24 hours, within 7 days.
+ await event('run.usage',{turns:1,totalTokens:100},at(-100_400_000));
+ await event('run.usage',{turns:2,totalTokens:150},at(-100_000_000));
+ await event('run.usage',{turns:2,totalTokens:150},at(-100_000_000));
  await event('run.usage',{turns:0,totalTokens:0});
  expect((await read('7d')).backfilling).toBe(true);
  expect(await collectUsagePage(db,1)).toBe(true);

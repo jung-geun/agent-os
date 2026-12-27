@@ -287,12 +287,13 @@ describe('LLM router through the real provider worker',()=>{
   // A connection cut after the provider started answering: through the real worker no partial event reaches the host before
   // the error (the in-process suite below covers a failure after output started). Only connection A offers the model, so the
   // caller gets one 502-class error in Anthropic shape, from one upstream request, and no message_stop.
-  const count=anthropicSeen.length;
+  // (The limited key's rest is for claude-pool-1 only, so it may be asked for Opus first: only the good key's requests count here.)
+  const good=()=>anthropicSeen.filter(item=>item.key===keyA).length,count=good();
   const broken=await claude(token,{model:'claude-opus-5-5',max_tokens:16,stream:true,messages:[{role:'user',content:'break midway'}]});
   expect(broken.status).toBe(502);
   expect(AnthropicError.parse(broken.json).error.type).toBe('api_error');
   expect(broken.text).not.toContain('message_stop');
-  expect(anthropicSeen.length).toBe(count+1);
+  expect(good()).toBe(count+1);
  },120_000);
 });
 

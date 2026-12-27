@@ -72,11 +72,13 @@ const accepted:{window?:string;kind:string;text?:RegExp;element?:RegExp;reason:s
   {window,kind:'inconsistent-heading',text:/^14px\/600$/,reason:'The side panel beside this chat titles its view in the same compact 14px header as task-console.'},
   {window,kind:'inconsistent-padding',text:/^0px 0px$/,reason:'The agent chat fills the window edge to edge, like task-console.'},
  ]),
- ...['projects','project-menu','project-new','project-move','project-composer'].map(view=>'tarsus-task-console-'+view).flatMap(window=>[
+ ...['projects','project-menu','project-new','project-move','project-remote','project-request','project-composer'].map(view=>'tarsus-task-console-'+view).flatMap(window=>[
   {window,kind:'inconsistent-title',text:/^1[56]px\/700$/,reason:'The agent chat with its project list: the same compact chat header as task-console.'},
   {window,kind:'inconsistent-heading',text:/^14px\/600$/,reason:'The side panel beside this chat titles its view in the same compact 14px header as task-console.'},
   {window,kind:'inconsistent-padding',text:/^0px 0px$/,reason:'The agent chat fills the window edge to edge, like task-console.'},
  ]),
+ {window:'tarsus-task-console-project-composer',kind:'inconsistent-heading',text:/^2[26]px\/650$/,reason:'"무엇을 도와드릴까요?" is the greeting of the empty chat start screen (22px in a narrow window), not a section heading.'},
+ ...['model-connections-kind','model-connections-guide-api','model-connections-guide-local'].map(window=>({window,kind:'inconsistent-secondary',text:/^30px 13px r5px$/,reason:'"켜기" is the compact action of one account row in 5시간 창 미리 열기, not a page-level secondary button; these views show no other secondary button.'})),
  {window:'tarsus-task-console-project-composer',kind:'inconsistent-text',text:/^12px$/,reason:'A new conversation has no message yet, so the first text measured is the muted note of a repository card in the side panel, not body text.'},
  // The dashboard opens inside the agent chat, in place of the conversation; its heading follows the common 16px.
  ...['task-console-dashboard','task-console-dashboard-review'].flatMap(window=>[

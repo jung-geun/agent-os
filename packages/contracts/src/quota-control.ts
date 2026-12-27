@@ -11,7 +11,7 @@ import {z} from 'zod';
 export const firstDurations=['fiveHour','sevenDay','until','manual'] as const;
 export const FirstDuration=z.enum(firstDurations);
 export type FirstDuration=z.infer<typeof FirstDuration>;
-export const firstDurationLabels:Record<FirstDuration,string>={fiveHour:'이번 5시간 창 초기화까지',sevenDay:'이번 주간 초기화까지',until:'날짜·시각까지',manual:'끌 때까지'};
+export const firstDurationLabels:Record<FirstDuration,string>={fiveHour:'이번 5시간 창까지',sevenDay:'이번 주간 한도까지',until:'날짜·시각까지',manual:'끌 때까지'};
 export const FirstChange=z.object({connectionId:z.uuid(),duration:FirstDuration,until:z.iso.datetime({offset:true}).optional()}).strict()
  .refine(value=>(value.duration==='until')===(value.until!==undefined),{message:'날짜·시각을 고를 때만 until을 함께 보냅니다.',path:['until']});
 export type FirstChange=z.infer<typeof FirstChange>;

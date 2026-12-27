@@ -4,6 +4,7 @@ import {CliAgentStatus,cliAgentDefinitions} from '@agent-os/contracts/cli-agents
 import {autoModeDefaults,effectiveAutoMode} from '@agent-os/contracts/auto-mode';
 import {updatePlan,updateStageLabels,type UpdateMode,type UpdateStageName} from '@agent-os/contracts/update-progress';
 import {exampleStorageView} from './storage-clean-fixtures.ts';
+import {exampleSecurityDetail,exampleSecurityDiff,exampleSecurityList,exampleSecurityReview} from './security-ui-fixtures.ts';
 import {exampleHousekeeping} from './housekeeping-fixtures.ts';
 // Realistic API answers for ui-window-audit.test.ts: full-size lists, long names, long paths and every state a row can be in,
 // so the audit measures windows the way an owner with a busy install sees them.
@@ -19,6 +20,7 @@ import {studioAnswer,studioId,studioWindows} from './studio-ui-fixtures.ts';
 import {activityStatus,activitySummary} from './activity-ui-fixtures.ts';
 import {fakeFsAnswer} from './disk-explorer-ui-fixtures.ts';
 import {projectDetail,projectList,projectTodoClosed,projectTodoDetail,projectTodoList,sessionTodoBoard} from './projects-ui-fixtures.ts';
+import {remoteGitAnswer} from './remote-git-ui-fixtures.ts';
 import {automationDeferredList,automationList,historyOf as automationHistoryOf} from './automation-ui-fixtures.ts';
 import {fakeVanishingVaultFolder,fakeVaultFolder,vaultGraph,vaultGraphUploadAnswer} from './agent-vault-ui-fixtures.ts';
 import {remoteAccessStatus,remoteSessions} from './remote-access-ui-fixtures.ts';
@@ -212,6 +214,10 @@ const ollamaConnections=[
 ];
 const ollamaModel=(id:string,tools:boolean|null,cloud:boolean)=>({id,name:id,contextWindow:tools===false?4096:40960,tools,vision:false,thinking:tools===true,embeddingOnly:false,cloud,parameterSize:'8B',quantization:'Q4_K_M',sizeBytes:5_200_000_000,billing:cloud?'subscription':'local',warnings:tools===false?['이 모델은 도구 호출을 지원하지 않습니다 — 에이전트로 쓰면 파일·명령·검색 도구 없이 대화만 할 수 있습니다.']:[]});
 const ollamaStatus=(connectionId:string,providerId:string,kind:string,url:string,models:ReturnType<typeof ollamaModel>[])=>({connectionId,providerId,kind,url,checkedAt:iso(2),ok:true,reachable:true,version:'0.12.3',models,modelCount:models.length,loaded:kind==='local'?[models[0]!.id]:undefined,ms:84,cached:false,missing:kind==='local'?[{id:'llama3.1:8b',since:iso(600)}]:[],unlisted:[],assigned:{},backgroundModel:null});
+// 먼저 쓰기 and 5시간 창 미리 열기 (account-first.tsx, window-open.tsx): one sign-in per provider here, so nothing to choose; both switches off.
+const quotaControlAccount=(id:string,label:string,family:string,provider:string,extra:Record<string,unknown>={})=>({connectionId:id,label,family,provider,canFirst:false,fiveHour:{usedPercent:37,resetsAt:iso(-120)},sevenDay:{usedPercent:64,resetsAt:iso(-4000)},
+ open:{support:'documented',note:'Claude: 첫 메시지를 보낼 때 5시간 창이 시작됩니다(공식 도움말).',enabled:false,paused:null,nextAt:null,waiting:null,last:null},...extra});
+const quotaControlOverview={first:[],accounts:[quotaControlAccount(uuid(700),'owner@example.invalid','anthropic','Anthropic'),quotaControlAccount(uuid(701),'ChatGPT Pro','openai-codex','OpenAI (ChatGPT)',{fiveHour:null,sevenDay:null})],activeHours:null,timeZone:'Asia/Seoul',history:[]};
 // 초기화권 (reset-passes.tsx): the Claude account holds a 5-hour pass that needs a limit and a full one; ChatGPT's could not be read.
 // Expiry is counted from the real clock (the audit installs none), so the passes are still live whenever the audit runs.
 const passExpiry=(days:number)=>new Date(Date.now()+days*86400_000).toISOString();
@@ -249,6 +255,18 @@ const antigravityAgent=CliAgentStatus.parse({
  autoUpdate:{enabled:false,lastCheckAt:null,lastResult:null,lastUpdateAt:null},settings:{},
  defaults:{runArgs:agy.runArgs,modelArgs:agy.modelArgs,statusArgs:agy.statusArgs},
 });
+// The chat's start screen (agent-chat-start.tsx): a CLI agent that is not installed beside the one above, and every source of a recommendation.
+const muse=cliAgentDefinitions['muse-code'];
+export const tarsusMissingCli=CliAgentStatus.parse({...antigravityAgent,id:muse.id,label:muse.label,binary:muse.binary,installed:false,binaryPath:null,version:null,login:'not-installed',statusConfirmed:muse.statusConfirmed,
+ install:muse.install,loginGuide:muse.login,docsUrl:muse.docsUrl,headlessDocsUrl:muse.headlessDocsUrl,versions:{installed:null,latest:null,updateAvailable:null,latestCheckedAt:null,latestDetail:null},
+ official:{installerUrl:muse.installer.url,updateMethod:'installer',updateCommand:'공식 설치 스크립트 다시 실행'},defaults:{runArgs:muse.runArgs,modelArgs:muse.modelArgs,statusArgs:muse.statusArgs}});
+const tarsusDraft=(title:string)=>'지난 대화 "'+title+'"에서 끝내지 못한 일을 이어서 해 줘. 먼저 어디까지 됐는지 확인해 줘.';
+const tarsusRecommend=(index:number,source:string,title:string,why:string,minutes:number,draft:string|null)=>({id:String(index).padStart(24,'0'),source,title,why,at:iso(minutes),sessionId:uuid(800),draft});
+export const tarsusRecommendations={items:[
+ tarsusRecommend(1,'question','tarsus-결제 화면 개편','답을 기다립니다: 카드 등록을 첫 단계로 옮길까요, 아니면 마지막에 둘까요?',12,null),
+ tarsusRecommend(2,'run','tarsus-배포 스크립트','작업이 실패했습니다 · 할 일 1/2 · timeout',50,tarsusDraft('tarsus-배포 스크립트')),
+ tarsusRecommend(3,'run','tarsus-apps/control/src/very-long-directory-name-without-any-spaces/native-agent.ts 를 나누고 순환 참조를 없애는 작업','작업이 중간에 끊겼습니다 · 할 일 3/7',190,tarsusDraft('tarsus-긴 이름')),
+ tarsusRecommend(4,'todo','tarsus-릴리스 노트 초안','남은 할 일 2개: 스크린샷 다시 찍기',3000,'지난 대화 "tarsus-릴리스 노트 초안"에서 남은 할 일 "스크린샷 다시 찍기" 항목을 이어서 해 줘.')]};
 // Sub-sessions of the first conversation: 3 finished (one with an old raw-prompt title), 4 still running, 5 failed.
 const nativeSessions=[0,1,2,3,4,5].map(index=>({id:uuid(800+index),title:['2026.12 릴리스 준비와 마이그레이션 롤백 경로 검토','#release-planning','라이브러리 창 디자인 점검','Working directory: /Users/owner/Library/Application Supp…','통합 테스트 결과 분석','마이그레이션 롤백 경로 조사'][index]!,channel:index===1?'discord':'console',externalRef:index===1?'1234567890':null,parentSessionId:index>=3?uuid(800):null,
  origin:index===1?{kind:'guild',channelId:'1234567890',channelName:'release-planning',guildId:'31313131',guildName:'AgentOS 팀',userId:'123456789',userName:'owner'}:null,connectionId:index===2?uuid(701):null,model:index===2?'gpt-5.1-codex':null,createdAt:iso(600-index*100),updatedAt:iso(index*10),
@@ -275,6 +293,7 @@ export const tarsusProjectBinding={state:'bound',created:true,project:tarsusProj
  hostId:`h-${'1'.repeat(32)}`,hostLabel:null,root:'/work/tarsus-repo',rootKind:'dir',onControl:true,createdAt:iso(5),lastUsedAt:iso(5)}};
 export const tarsusProjectNewDetail={session:tarsusNewChat,runs:[],events:[],lastSeq:0,truncated:false};
 export function tarsusProjectAnswer(method:string,pathname:string,query:URLSearchParams):Answer|null{
+ const remote=remoteGitAnswer(method,pathname,query);if(remote)return remote;
  if(method==='GET'&&pathname==='/api/native-agent/sessions'&&query.get('projects')==='1')return {body:tarsusProjectList};
  if(method==='GET'&&pathname==='/api/native-agent/sessions/'+tarsusNewChat.id)return {body:tarsusProjectNewDetail};
  if(method==='POST'&&pathname==='/api/projects/'+tarsusProjects[0]!.id+'/sidebar/sessions')return {status:201,body:tarsusProjectOpened};
@@ -690,9 +709,12 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/provider-billing\/gemini\/settings$/,()=>({config:null,maximumBytesBilled:1024**3})],
  [/^\/api\/provider-billing\/(?:anthropic|openai|ollama)\/settings$/,()=>({configured:false,secretRefKind:null})],
  [/^\/api\/native-agent\/cli-agents$/,()=>({items:[antigravityAgent]})],
+ [/^\/api\/chat-start\/sessions\/[^/]+\/harness$/,()=>({harness:'native',model:null})],
+ [/^\/api\/chat-start\/recommendations$/,()=>tarsusRecommendations],
  [/^\/api\/native-agent\/cli-agents\/antigravity\/job$/,()=>({job:null})],
  [/^\/api\/model-cli\/antigravity$/,()=>({probe:{installed:true,binaryPath:'/Users/owner/.local/bin/agy',version:'1.6.1',login:'ok',detail:null,checkedAt:iso(1)},connection:{id:uuid(731),label:'Gemini (Antigravity CLI)',createdAt:iso(60),models:[{id:'gemini-antigravity-default',name:'Gemini (Antigravity CLI 기본 모델)'},{id:'gemini-3.5-flash',name:'Gemini 3.5 Flash'}],modelSource:'cli',usage:{available:true,lines:['quota › remaining_percent: 71'],checkedAt:iso(5)}},mode:'cli-delegation',canConnect:true,blocked:null,login:{command:'agy login',hint:'터미널에서 agy login 을 실행하세요.'},install:{command:'curl -fsSL https://antigravity.google/cli/install.sh | bash'}})],
  [/^\/api\/reset-passes$/,()=>resetPassOverview],
+ [/^\/api\/quota-control$/,()=>quotaControlOverview],
  [/^\/api\/models$/,()=>({items:[]})],
  [/^\/api\/native-agent\/sessions$/,()=>({items:nativeSessions})],
  // 질문함: questions waiting in the first conversation (a choice, a text question with a very long line, a confirmation card of a sub-agent, a survey) and one in another.
@@ -824,6 +846,10 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/git-logins$/,()=>({apps:[{kind:'github',host:'https://github.com',clientId:'fakeclient0001',updatedAt:'2026-12-20T10:00:00.000Z'}],sshKeys:[
   {name:'id_ed25519.pub',keyPath:'/Users/owner/.ssh/id_ed25519',type:'ssh-ed25519',comment:'owner@a-rather-long-host-name.example.com',fingerprint:'SHA256:'+'fake'.repeat(10)+'abc',usable:true},
   {name:'a_very_long_key_file_name_for_the_company_gitlab_ed25519.pub',keyPath:'/Users/owner/.ssh/a_very_long_key_file_name_for_the_company_gitlab_ed25519',type:'ssh-ed25519',comment:'',fingerprint:'SHA256:'+'fake'.repeat(10)+'abc',usable:false}]})],
+ [/^\/api\/security-check$/,()=>exampleSecurityList()],
+ [/^\/api\/security-check\/targets\/[^/]+$/,()=>exampleSecurityDetail()],
+ [/^\/api\/security-check\/targets\/[^/]+\/review$/,()=>exampleSecurityReview()],
+ [/^\/api\/security-check\/fixes\/[^/]+\/diff$/,()=>exampleSecurityDiff()],
  [/^\/api\/git-sources$/,()=>({items:[
   {id:'github',name:'GitHub',kind:'github',kindLabel:'GitHub',host:'https://github.com',insecureHttp:false,apiUrl:'https://api.github.com',method:'token',username:null,hasToken:true,tokenRef:null,ssh:null,scopes:['example-org'],protectedBranches:['main','master','release/*'],allowDevHosts:true,caBundle:null,memo:'',usable:true,problem:null,status:{ok:true,checkedAt:'2026-12-20T10:00:00.000Z',via:'api',login:'fake-bot',tokenScopes:['repo'],expiresAt:'2027-03-01',error:null,code:null},lastUsedAt:'2026-12-20T11:00:00.000Z',addedAt:'2026-12-19T10:00:00.000Z',updatedAt:'2026-12-19T10:00:00.000Z'},
   {id:'gitlab-self',name:'사내 GitLab (아주 긴 이름으로 줄바꿈 확인용 자체 호스팅 인스턴스)',kind:'gitlab-self',kindLabel:'자체 호스팅 GitLab',host:'https://gitlab.internal.example.com:8443',insecureHttp:false,apiUrl:null,method:'ssh',username:null,hasToken:false,tokenRef:null,ssh:{keySource:'generated',keyPath:null,publicKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE agentos-git-gitlab-self',keyFingerprint:'SHA256:FAKEfakeFAKEfakeFAKEfakeFAKEfakeFAKEfake123',user:'git',port:2222,hostname:'gitlab.internal.example.com',hostKeyFingerprint:null,hostKeyType:null},scopes:[],protectedBranches:[],allowDevHosts:false,caBundle:null,memo:'',usable:false,problem:'호스트 키를 확인·고정하지 않았습니다',status:null,lastUsedAt:null,addedAt:'2026-12-19T10:00:00.000Z',updatedAt:'2026-12-19T10:00:00.000Z'}],
@@ -840,7 +866,7 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/native-agent\/dashboard\/usage$/,query=>{
   const row={key:'anthropic',label:'Anthropic',requests:13,success:12,failure:1,refused:0,input:43000,cached:18000,output:2300,tokens:63300,averageMs:830,p95Ms:1830,cost:.17,reasons:[{reason:'provider_overloaded',count:1}]};
   const tool={...row,key:'exec',label:'exec',requests:8,success:6,failure:2,refused:1,input:0,cached:0,output:0,tokens:0,cost:null};
-  const period=query.get('period')??'today';
+  const period=query.get('period')??'24h';
   return {period,since:new Date(now-6*3600_000).toISOString(),backfilling:false,providers:[row],models:[{...row,key:JSON.stringify(['anthropic','sonnet']),label:'Claude Sonnet'}],tools:[tool],total:{...row,key:'',label:'합계'},toolTotal:{...tool,key:'',label:'합계'},trend:period==='today'?[{date:'2026-12-09T17:00',requests:4,toolCalls:1},{date:'2026-12-09T18:00',requests:9,toolCalls:2}]:[{date:'2026-12-08',requests:4,toolCalls:1},{date:'2026-12-09',requests:9,toolCalls:2}]};
  }],
  [/^\/api\/native-agent\/dashboard$/,()=>({generatedAt:new Date(now).toISOString(),since:new Date(now-6*3600_000).toISOString(),running:{sessions:[{sessionId:uuid(800),runId:uuid(900),parentSessionId:null,role:'main',title:'릴리스 검증',channel:'web',state:'running',startedAt:iso(3),createdAt:iso(3),doing:'파일 읽기',activity:{model:'Claude Sonnet',effort:'high',account:'개발 계정',otherModels:1,turns:3,tokens:769,tools:['exec','read_file'],waitingFor:null}}],subagents:[],hasMore:false},today:{finished:0,failed:0},questions:[],errors:[],recent:[],channels:{web:{active:0,finished:0,failed:0,lastAt:null},discord:{active:0,finished:0,failed:0,lastAt:null},telegram:{active:0,finished:0,failed:0,lastAt:null},slack:{active:0,finished:0,failed:0,lastAt:null}}})],
@@ -999,7 +1025,7 @@ const gitLoginAnswer=(state:'waiting'|'done')=>(method:string,pathname:string):A
   source:waiting?null:source,hostKeys:waiting?null:hostKeys,error:null,code:null}};
 };
 const startGitLogin=async(page:Page)=>{await clickTab('Git 소스 추가','button')(page);await clickTab('로그인 시작','button')(page);};
-const controlPanelPages=['agent','messengers','plugins','update','model-connections','execution','environment','vault','mcp','account','host-tools','remote-access','web-search','metrics','api-tokens','webhooks','feeds','remote-vm','cloud-resources','dev-hosts','git-sources','login-security','agentos-settings','tool-permissions','auto-mode','hooks','housekeeping','cli-accounts'];
+const controlPanelPages=['agent','messengers','plugins','update','model-connections','execution','environment','vault','mcp','account','host-tools','remote-access','web-search','metrics','api-tokens','webhooks','feeds','remote-vm','cloud-resources','dev-hosts','git-sources','login-security','security-check','agentos-settings','tool-permissions','auto-mode','hooks','housekeeping','cli-accounts'];
 /** A view of an old store inside Agent Vault's 이전 저장소: its own tabs, never the vault browser's tabs of the same name. */
 const legacyTab=(name:string)=>async(page:Page)=>{await page.locator('.vault-legacy[open]').getByRole('tab',{name,exact:true}).first().click({timeout:5000});await page.waitForTimeout(700);};
 const openFirstCard=async(page:Page)=>{await page.locator('.vault-card').first().click({timeout:5000});await page.waitForTimeout(700);};
@@ -1096,6 +1122,15 @@ const tableConnections=[modelConnections[0]!,
  {...modelConnections[2]!},
 ];
 const tableAnswer=(method:string,pathname:string):Answer|null=>pathname==='/api/model-connections'?{body:{items:tableConnections}}:guideAnswer(method,pathname);
+/** Several Claude sign-ins: the chosen one is spent and another stands in; windows opened early on one, stopped on another, not possible on the last. */
+const windowOpened={at:iso(70),connectionId:uuid(700),label:'owner@example.invalid',outcome:'opened',model:'claude-haiku-5-5',input:21,output:4,resetsAt:iso(-230),detail:null};
+const quotaControlInUse={first:[{family:'anthropic',connectionId:uuid(732),label:'second.owner.with.a.long.address@example.invalid',duration:'sevenDay',until:iso(-7000),setAt:iso(90),state:'waiting',reason:'한도 소진 → 쉼',recoverAt:iso(-60),standIn:{connectionId:uuid(700),label:'owner@example.invalid'}}],
+ accounts:[quotaControlAccount(uuid(700),'owner@example.invalid','anthropic','Anthropic',{canFirst:true,open:{support:'documented',note:'',enabled:true,paused:null,nextAt:iso(-230),waiting:null,last:windowOpened}}),
+  quotaControlAccount(uuid(732),'second.owner.with.a.long.address@example.invalid','anthropic','Anthropic',{canFirst:true,open:{support:'documented',note:'',enabled:true,paused:{at:iso(30),code:'provider_reauthentication_required',reason:'로그인이 거절되어 멈췄습니다. 다시 로그인한 뒤 켜세요.'},nextAt:null,waiting:null,last:{...windowOpened,outcome:'paused'}}}),
+  quotaControlAccount(uuid(733),'Claude 구독 (아직 읽지 않음)','anthropic','Anthropic',{canFirst:true,fiveHour:null,sevenDay:null,open:{support:'unsupported',note:'토큰(setup-token) 로그인은 한도를 읽는 데도 모델 요청이 필요해, 이미 열린 창인지 확인하고 보낼 수 없습니다. Claude 계정으로 다시 로그인하면 쓸 수 있습니다.',enabled:false,paused:null,nextAt:null,waiting:null,last:null}}),
+  quotaControlAccount(uuid(701),'ChatGPT Pro','openai-codex','OpenAI (ChatGPT)',{open:{support:'observed',note:'ChatGPT: 창이 언제 시작하는지 공식 문서에 없습니다.',enabled:false,paused:null,nextAt:null,waiting:null,last:null}})],
+ activeHours:{from:'22:00',to:'06:00'},timeZone:'Asia/Seoul',history:[windowOpened,{...windowOpened,at:iso(400),outcome:'weekly',model:null,input:0,output:0,resetsAt:null,detail:'주간 초기화까지 기다립니다'}]};
+const quotaInUseAnswer=(method:string,pathname:string):Answer|null=>pathname==='/api/quota-control'?{body:quotaControlInUse}:tableAnswer(method,pathname);
 const openDetail=async(page:Page,id:string)=>{await page.locator(`[data-connection="${id}"]`).getByRole('button',{name:/상세$/}).click({timeout:5000});await page.locator('.account-detail').waitFor({timeout:5000});};
 /** 음성 통화 in 설정 › 에이전트 › 기본: off, on without the Realtime connection, in a call (and reconnecting), and with past calls. */
 export function voiceCallsStatus(state:'off'|'setup'|'call'|'reconnecting'){
@@ -1160,7 +1195,18 @@ const connectWizard=(stage:'kind'|'api'|'local'|'test'|'next')=>async(page:Page)
  * shows the state in that window for the run. Neon plans (neon-plan.tsx): the card above the composer in each state, a step opened, its
  * editor, and the choice in the model picker. To see one beside other windows, measure each with UI_AUDIT_COLLECT=1 and UI_AUDIT_MERGE them.
  */
+// The start screen of a new conversation (agent-chat-start.tsx): as it opens, with the choice of who works open, and set to a CLI agent.
+const tarsusCliList=(_method:string,pathname:string):Answer|null=>pathname==='/api/native-agent/cli-agents'?{body:{items:[antigravityAgent,tarsusMissingCli]}}:null;
+const tarsusStart=(then?:(page:Page)=>Promise<void>)=>async(page:Page)=>{
+ await page.locator('.chat-new').dispatchEvent('click');await page.locator('.chat-stage[data-start] .chat-recommend').waitFor({timeout:8000});
+ if(then)await then(page);
+ await page.waitForTimeout(300);
+};
+const tarsusOpenHarness=async(page:Page)=>{await page.locator('.chat-harness-button').click({timeout:5000});await page.locator('.chat-harness-menu:popover-open').waitFor({timeout:5000});};
 const chatStates:Record<string,Pick<AuditWindow,'answer'|'prepare'>>={
+ 'tarsus-start':{answer:tarsusCliList,prepare:tarsusStart()},
+ 'tarsus-start-harness':{answer:tarsusCliList,prepare:tarsusStart(tarsusOpenHarness)},
+ 'tarsus-start-cli':{answer:tarsusCliList,prepare:tarsusStart(async page=>{await tarsusOpenHarness(page);await page.getByRole('menuitemradio',{name:/Antigravity/}).click({timeout:5000});})},
  'neon-plan':{answer:neonAnswer('ready'),prepare:async page=>{await page.locator('.neon-node summary').first().click({timeout:8000});await page.waitForTimeout(300);}},
  'neon-edit':{answer:neonAnswer('ready'),prepare:async page=>{await page.locator('.neon-card').getByRole('button',{name:'수정',exact:true}).click({timeout:8000});await page.locator('.neon-editor').waitFor({timeout:5000});await page.waitForTimeout(300);}},
  ...Object.fromEntries((['planning','draft','failed'] as const).map(state=>['neon-'+state,{answer:neonAnswer(state),prepare:async(page:import('playwright').Page)=>{await page.locator('.neon-card[data-state="'+state+'"]').waitFor({timeout:8000});await page.waitForTimeout(300);}}])),
@@ -1197,6 +1243,13 @@ export const auditWindows:AuditWindow[]=[
  }},
  {id:'tarsus-task-console-project-new',path:'/task-console',answer:tarsusProjectAnswer,prepare:async page=>{
   await tarsusShowList(page);await page.getByRole('button',{name:'＋ 새 프로젝트',exact:true}).click({timeout:5000});await page.locator('.chat-project-dialog[open]').waitFor({timeout:5000});
+ }},
+ {id:'tarsus-task-console-project-remote',path:'/task-console',answer:tarsusProjectAnswer,prepare:async page=>{
+  await tarsusShowList(page);await page.getByRole('button',{name:'＋ 새 프로젝트',exact:true}).click({timeout:5000});
+  await page.getByRole('button',{name:'GitHub·GitLab에서 열기'}).click({timeout:5000});await page.getByRole('list',{name:'저장소'}).getByRole('button').first().waitFor({timeout:5000});
+ }},
+ {id:'tarsus-task-console-project-request',path:'/task-console',answer:tarsusProjectAnswer,prepare:async page=>{
+  await tarsusShowList(page);await page.locator('.project-git-send').first().click({timeout:5000});await page.getByLabel('제목').waitFor({timeout:5000});
  }},
  {id:'tarsus-task-console-project-move',path:'/task-console',answer:tarsusProjectAnswer,prepare:async page=>{
   await tarsusShowList(page);await page.getByLabel('#release-planning 메뉴').click({timeout:5000});
@@ -1294,6 +1347,14 @@ export const auditWindows:AuditWindow[]=[
  }},
  // The table with several accounts, one row opened; the Antigravity windows; the search in 프로바이더 추가; a provider that needs the advanced form.
  {id:'model-connections-accounts',path:'/model-connections',answer:tableAnswer,prepare:async page=>{await selectConnectionFamily(/^Claude \(Anthropic\),/)(page);await openDetail(page,uuid(700));}},
+ // 먼저 쓰기 with an account chosen but spent, and the form of another one; below, 5시간 창 미리 열기 asking before it is switched on.
+ {id:'model-connections-first',path:'/model-connections',answer:quotaInUseAnswer,prepare:async page=>{
+  await selectConnectionFamily(/^Claude \(Anthropic\),/)(page);
+  await page.getByRole('button',{name:/^이 계정 먼저 쓰기: Claude 구독 \(아직/}).click({timeout:5000});
+  await page.getByRole('radio',{name:'날짜·시각까지'}).check({timeout:5000});
+  await page.locator('.window-open details summary').click({timeout:5000});
+  await page.locator(`[data-window-open="${uuid(701)}"]`).getByRole('button',{name:/^켜기/}).click({timeout:5000});
+ }},
  {id:'model-connections-antigravity',path:'/model-connections',answer:tableAnswer,prepare:async page=>{const family=await selectConnectionFamily(/^Gemini,/)(page);await family.getByRole('meter').first().waitFor({timeout:5000});}},
  {id:'model-connections-search',path:'/model-connections',answer:guideAnswer,prepare:async page=>{await page.getByRole('searchbox',{name:'프로바이더 검색'}).fill('open',{timeout:5000});await page.waitForTimeout(200);}},
  {id:'model-connections-advanced',path:'/model-connections',answer:guideAnswer,prepare:async page=>{await page.getByRole('button',{name:'Anthropic Vertex 추가',exact:true}).click({timeout:5000});await page.getByRole('region',{name:'Anthropic Vertex 계정 추가'}).waitFor({timeout:5000});await page.waitForTimeout(400);}},
@@ -1337,6 +1398,9 @@ export const auditWindows:AuditWindow[]=[
  {id:'control-panel-git-hostkey',path:'/agent-settings/git-sources',answer:gitLoginAnswer('done'),prepare:async(page:Page)=>{await clickTab('호스트 키 확인·고정','button')(page);await page.getByRole('radio').first().waitFor({timeout:5000});}},
  {id:'control-panel-git-sources-ssh',path:'/agent-settings/git-sources',prepare:async(page:Page)=>{await clickTab('Git 소스 추가','button')(page);await clickTab('Gitea·Bitbucket·기타 직접 입력','button')(page);await page.getByRole('radio',{name:'SSH 키'}).first().check({timeout:5000});await page.waitForTimeout(500);}},
  {id:'control-panel-git-sources-edit',path:'/agent-settings/git-sources',prepare:clickTab('설정','button')},
+ // 설정 › 보안 점검: a result with long names, its first finding and the list of what was not checked opened; the add form.
+ {id:'control-panel-security-add',path:'/agent-settings/security-check',prepare:clickTab('대상 추가','button')},
+ {id:'control-panel-security-result',path:'/agent-settings/security-check',prepare:async(page:Page)=>{await page.getByRole('button',{name:/결과 보기/}).first().click({timeout:5000});await page.locator('.sec-item').first().waitFor();for(const item of await page.locator('.sec-note>summary,.sec-item>summary').all())await item.click();await page.getByRole('button',{name:'위험 수용…'}).first().click();await page.getByRole('button',{name:'고치기…'}).first().click();await page.getByRole('button',{name:'변경 보기'}).first().click();await page.getByRole('button',{name:'예상 사용량 보기'}).click();await page.waitForTimeout(300);}},
  // 설정 › 모델 등급: the default table (Gemini connected but left out), and one with pinned, off-list and added cells, a start effort and the sub-agent lists note.
  {id:'control-panel-model-tiers',path:'/agent-settings/model-tiers',answer:(_method:string,pathname:string)=>pathname==='/api/agentos-settings'?{body:tierSettingsDefault}:null},
  {id:'control-panel-model-tiers-custom',path:'/agent-settings/model-tiers',answer:(_method:string,pathname:string)=>pathname==='/api/agentos-settings'?{body:tierSettingsCustom}:null},

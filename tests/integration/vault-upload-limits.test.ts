@@ -29,6 +29,7 @@ describe('request limits of the vault folder upload',()=>{
   app.get('/api/agent-vault/uploads/:id/job',async()=>({ok:true}));app.get('/api/agent-vault/uploads/jobs',async()=>({ok:true}));
   app.post('/api/agent-vault/uploads',async()=>({ok:true}));app.post('/api/agent-vault/uploads/archive',async()=>({ok:true}));
   app.post('/api/agent-vault/notes',async()=>({ok:true}));
+  app.post('/api/project-imports',async()=>({ok:true}));app.post('/api/project-imports/:id/files',async()=>({ok:true}));
   await app.ready();return app;
  }
 
@@ -61,6 +62,11 @@ describe('request limits of the vault folder upload',()=>{
   // 12,243 files of ~3 KB pack into about 25 batch requests (agent-vault-upload-batch.test.ts); a minute of them is far below 600.
   const server=await fixture();
   for(let n=0;n<100;n++)expect((await server.inject({method:'POST',url:uploads[0]!,headers:{cookie:'session=s3'}})).statusCode).toBe(200);
+ });
+ it('counts the parts of a project folder upload (docs/project-import.md) in the upload bucket, not its other requests',async()=>{
+  const server=await fixture();
+  const limit=async(url:string)=>(await server.inject({method:'POST',url,headers:{cookie:'session=s4'}})).headers['x-ratelimit-limit'];
+  expect(await limit('/api/project-imports/0123/files')).toBe('600');expect(await limit('/api/project-imports')).toBe('120');
  });
  it('puts archive pieces in the upload bucket and the apply progress polls in the polling budget',async()=>{
   // A 40 MB vault packs into a ~8 MB tar.gz: 13 pieces of 640 KiB (agent-vault-archive.test.ts), each one upload request.

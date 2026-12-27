@@ -2,13 +2,27 @@ import {sameAstraRoute} from '@agent-os/contracts/openai-model-access';
 import {findCatalogModel} from '@agent-os/contracts/model-catalog';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
-import {billingFailureCode,confirmedSpentWindows,family,isFable,liveWindow as live,modelRefusalOf,needsPayment,payPerUse,quotaWindows as windows,rankAccounts,spentWindows,type Choice,type RouterConnection} from './native-model-router.ts';
+import {confirmedSpentWindows,family,liveWindow as live,modelRefusalOf,needsPayment,payPerUse,quotaWindows as windows,rankAccounts,spentWindows,type Choice,type RouterConnection} from './native-model-router.ts';
 import {quarantined,reauthenticationRequired} from './provider-health.ts';
 import {accountFirstOf,firstLive,readAccountFirsts,writeAccountFirst,type AccountFirst,type AccountFirsts} from './account-first.ts';
+import {rankDrain,type DrainWindow} from './account-drain-rank.ts';
 import type {FirstChange} from '@agent-os/contracts/quota-control';
+import type {RateLimitFacts} from '@agent-os/contracts/rate-limit';
+import {classifyLimitText,classifyRateLimit,RateLimitBook,restKeys,restText,type LimitVerdict} from './rate-limits.ts';
+
+export {retryAfterSeconds} from './rate-limits.ts';
+/** What is known about a refused request; `facts` (packages/contracts/src/rate-limit.ts) wins over the text. */
+export interface LimitReport {
+ facts?:RateLimitFacts|undefined;message?:string|null|undefined;code?:string|null|undefined;model?:string|undefined;provider?:string|undefined;
+ /** A sign-in, not a pay-per-use key. */login?:boolean|undefined;fallbackMs:number;
+}
+export interface LimitOutcome extends LimitVerdict {/** Until when it rests (now, when nothing rests), and how long that is. */restUntil:number;waitMs:number;/** One Korean line on the rest. */text:string}
 
 /*
- * Weighted load balancing of runs over the accounts (subscriptions) of one provider.
+ * Account selection for runs over the accounts (subscriptions) of one provider.
+ *
+ * Default `drain`: use the allowance that needs to be spent fastest before reset (account-drain-rank.ts), without load
+ * or rotation. The following factors apply only to the legacy `weighted` mode.
  *
  * Before: every run went to the account whose quota period ended soonest (rankAccounts), so the main run and all its sub-agents
  * piled onto one subscription until it hit its rate limit (429), while the other subscription idled. Now each account that can
@@ -59,8 +73,8 @@ import type {FirstChange} from '@agent-os/contracts/quota-control';
  * rules above apply unchanged, so nothing reaches a pay-per-use key that would not reach it without the choice.
  */
 
-export type BalancerMode='weighted'|'priority';
-export const balancerModes:readonly BalancerMode[]=['weighted','priority'];
+export const balancerModes=['drain','weighted','priority'] as const;
+export type BalancerMode=typeof balancerModes[number];
 export const manualRange={min:0,max:10,default:1} as const;
 export const AccountOptions=z.object({
  /** Relative size of the subscription (Max 20x = 20, Pro = 1 …), replacing what the plan name says. */
@@ -72,7 +86,7 @@ export const AccountOptions=z.object({
 });
 export type AccountOptions=z.infer<typeof AccountOptions>;
 export const BalancerSettings=z.object({
- mode:z.enum(['weighted','priority']).default('weighted'),
+ mode:z.enum(balancerModes).default('drain'),
  weights:z.record(z.string().min(1).max(100),z.number().min(manualRange.min).max(manualRange.max)).default({}),
  accounts:z.record(z.string().min(1).max(100),AccountOptions).default({}),
 });
@@ -80,10 +94,15 @@ export type BalancerSettings=z.infer<typeof BalancerSettings>;
 /** The settings with the sign-ins used first now (a file of their own, account-first.ts); absent when there is none. */
 export type LiveBalancerSettings=BalancerSettings&{first?:AccountFirsts};
 export const balancerFile='native-account-balancer.json';
-/** The longest an account rests after a rate-limit error, whatever Retry-After says, and the shortest. */
-export const maxCoolingMs=6*3600_000,minCoolingMs=30_000;
+// Old Control parses that entire file with a closed enum; never set its mode to drain.
+export const drainModeFile='native-account-drain-mode.json';
+const legacyMode=z.enum(['weighted','priority']);
+const drainMarker=JSON.stringify('drain');
 /** A conversation stays on its last account while that account's weight is at least this share of the best one's. */
 export const affinityRatio=0.5;
+// Main uses cacheRetention:'long' (native-agent.ts); Pi's Anthropic getCacheControl requests ttl:'1h'.
+// For a short request or a provider without a configured TTL, use a conservative five minutes.
+export const promptCacheWarmMs=(provider:string|undefined,short=false)=>provider==='anthropic'&&!short?3_600_000:300_000;
 
 export type BlockReason='exhausted'|'cooling'|'manual'|'quarantined'|'expired'|'reserve'|'billing';
 export type AccountTier='subscription'|'api';
@@ -98,12 +117,14 @@ export interface AccountWeight {
  tier:AccountTier;
  /** One line on why it weighs what it weighs (Korean, for /usages and the status bar). */
  why:string;
+ /** What kind of rate limit holds it back, for which model and until when (rate-limits.ts restText). */limit?:string|undefined;
+ /** Held back for seconds by a burst limit: a new sub-agent may still be given this model (its request waits for its turn). */brief?:true;
  /** The owner's 먼저 쓰기 account: it takes every new run while it is not blocked. */
  first?:true;
 }
 export interface AccountPick {
  connection:RouterConnection;accounts:AccountWeight[];mode:BalancerMode;
- reason:'sticky'|'first'|'affinity'|'weighted'|'priority'|'fallback'|'only';
+ reason:'sticky'|'first'|'affinity'|BalancerMode|'fallback'|'only';
  /** Set when every account was blocked: the soonest to recover was used. */
  allBlocked?:{recoverAt:number|null}|undefined;
 }
@@ -177,18 +198,6 @@ function block(connection:RouterConnection,now:number,cooling:ReadonlyMap<string
  return reason?{reason,recoverAt:recoverAt===0?null:recoverAt}:null;
 }
 
-/** Seconds a rate-limit error asks to wait ("retry after 4021s", "Retry-After: 30", "4021초 뒤"), or null. */
-export function retryAfterSeconds(message:string|null|undefined):number|null{
- const text=message??'';
- const found=/retry[ _-]?after:?\s*(\d{1,7})\s*s?\b/i.exec(text)?.[1]??/(\d{1,7})\s*초\s*뒤/.exec(text)?.[1];
- return found===undefined?null:Number(found);
-}
-/** Until when an account rests after a quota error: the Retry-After it got (30 s … 6 h), else `fallbackMs`. */
-export function coolingUntil(message:string|null|undefined,now:number,fallbackMs:number):number{
- const seconds=retryAfterSeconds(message);
- return now+(seconds===null?fallbackMs:clamp(seconds*1000,minCoolingMs,maxCoolingMs));
-}
-
 export interface WeighOptions {
  now?:number;cooling?:ReadonlyMap<string,number>;
  /** Runs working on each account right now. */inflight?:ReadonlyMap<string,number>;
@@ -253,7 +262,7 @@ export function whyOf(row:Omit<AccountWeight,'why'>,now:number):string{
   case 'reserve':return row.tier==='api'?'API 키: 구독을 다 쓴 뒤에 사용':'다른 구독 계정 우선';
   case 'expired':return '구독 기간 끝남';
   case 'exhausted':return '한도 소진 → 쉼'+until;
-  case 'cooling':return '요청 한도 초과 → 잠시 쉼'+until;
+  case 'cooling':return row.limit??'요청 한도 초과 → 잠시 쉼'+until;
   case 'quarantined':return '연결 문제 → 잠시 제외'+until;
   case 'manual':return '수동 가중치 0 → 사용 안 함';
   case 'billing':return '결제 필요 → 크레딧 충전 후 연결 시험 전까지 제외';
@@ -308,24 +317,27 @@ export class AccountBalancer {
  private readonly now:()=>number;
  private cached:BalancerSettings|undefined;
  private loading:Promise<BalancerSettings>|undefined;
+ private legacyMode: 'weighted'|'priority'|undefined;
  private firstCache:AccountFirsts={};
  private readonly rotation=new Map<string,Map<string,number>>();
  /** Run id → the account it works on. */
  private readonly assigned=new Map<string,string>();
  /** Conversation (session id) → the account its last run used (soft affinity), newest last, bounded. */
- private readonly affinity=new Map<string,string>();
+ private readonly affinity=new Map<string,{id:string;at:number;ttl:number}>();
  private readonly errors=new Map<string,number[]>();
  private readonly confirmed=new Map<string,number>();
  private readonly billingFailed=new Map<string,number>();
  private readonly latency=new Map<string,number>();
- constructor({store,cooling=new Map(),now=Date.now,settings}:{store?:Store|undefined;cooling?:Map<string,number>;now?:()=>number;settings?:Partial<BalancerSettings>}={}){
-  this.store=store;this.cooling=cooling;this.now=now;
+ /** What rests after a refused request, and the spacing after a burst. */
+ readonly limits:RateLimitBook;
+ constructor({store,cooling=new Map(),now=Date.now,settings,random}:{store?:Store|undefined;cooling?:Map<string,number>;now?:()=>number;settings?:Partial<BalancerSettings>;random?:()=>number}={}){
+  this.store=store;this.cooling=cooling;this.now=now;this.limits=new RateLimitBook({store,cooling,now,random});
   if(settings)this.cached=BalancerSettings.parse(settings);
  }
 
  // ---- settings (agentos_settings: models.balancer, models.accountWeights) ----
  async settings():Promise<LiveBalancerSettings>{
-  const [base,first]=await Promise.all([this.base(),this.firsts()]);
+  const [base,first]=await Promise.all([this.base(),this.firsts(),this.limits.sync()]);
   return Object.keys(first).length?{...base,first}:base;
  }
  /** 먼저 쓰기 per provider, read at every use (a change by another generation counts); the last known choices when the file cannot be read. */
@@ -349,9 +361,14 @@ export class AccountBalancer {
  private async base():Promise<BalancerSettings>{
   if(this.cached)return this.cached;
   this.loading??=(async()=>{
-   const text=await this.store?.get(balancerFile).catch(()=>undefined);
+   const [text,marker]=await Promise.all([this.store?.get(balancerFile).catch(()=>undefined),this.store?.get(drainModeFile).catch(()=>undefined)]);
    let value:BalancerSettings;
-   try{value=BalancerSettings.parse(text?JSON.parse(text):{});}catch{value=BalancerSettings.parse({});}
+   try{
+    value=BalancerSettings.parse(text?JSON.parse(text):{});
+    const previous=legacyMode.safeParse(value.mode);
+    if(previous.success)this.legacyMode=previous.data;
+   }catch{value=BalancerSettings.parse({});}
+   if(marker===drainMarker)value={...value,mode:'drain'};
    this.cached??=value;
    return this.cached;
   })();
@@ -363,34 +380,68 @@ export class AccountBalancer {
   for(const [id,value] of Object.entries(change.weights??{})){if(value===null||value===manualRange.default)delete weights[id];else weights[id]=value;}
   for(const [id,value] of Object.entries(change.accounts??{})){if(value===null||!Object.keys(value).length)delete accounts[id];else accounts[id]=AccountOptions.parse(value);}
   const next=BalancerSettings.parse({mode:change.mode??current.mode,weights,accounts});
-  if(this.store)await this.store.set(balancerFile,JSON.stringify(next));
+  if(this.store){
+   const mode=next.mode==='drain'?this.legacyMode:next.mode;
+   await this.store.set(balancerFile,JSON.stringify({mode,weights:next.weights,accounts:next.accounts}));
+   if(change.mode!==undefined||next.mode==='drain')await this.store.set(drainModeFile,next.mode==='drain'?drainMarker:JSON.stringify(null));
+   this.legacyMode=mode;
+  }
   this.cached=next;
   return next;
  }
 
  // ---- what runs report ----
  /** A finished model request (the `model.usage` record): its first-token time, and an error that was not about quota. */
- observe(usage:{connectionId:string;ttftMs?:number|undefined;stopReason?:string|undefined;errorCode?:string|undefined}){
+ observe(usage:{connectionId:string;model?:string|undefined;ttftMs?:number|undefined;durationMs?:number|undefined;stopReason?:string|undefined;errorCode?:string|undefined}){
   if(typeof usage.ttftMs==='number'&&usage.ttftMs>0){const before=this.latency.get(usage.connectionId);this.latency.set(usage.connectionId,before===undefined?usage.ttftMs:before*0.7+usage.ttftMs*0.3);}
   if(usage.stopReason==='error'&&!/rate_limit|quota|billing/.test(usage.errorCode??''))this.failed(usage.connectionId);
+  if(usage.stopReason&&!['error','aborted','unknown'].includes(usage.stopReason))this.limits.served(usage.connectionId,usage.model,this.now()-(usage.durationMs??0));
  }
  failed(connectionId:string){const at=this.now();this.errors.set(connectionId,[...(this.errors.get(connectionId)??[]).filter(time=>at-time<errorWindowMs),at].slice(-20));}
- /** Rests an account after a quota error, for as long as its Retry-After asks (30 s … 6 h), else `fallbackMs`; never shortens a rest. */
+ /**
+  * A refused request (429 and the like): classifies it and rests what it is about (rate-limits.ts): this model on this account after a
+  * burst, one model family, or the whole account. `facts` is what the provider sent; without it the failure's text decides.
+  * `fallbackMs` is how long a used-up allowance rests when nobody said when it resets.
+  */
+ limited(connectionId:string,{facts,message,code,model,provider,login,fallbackMs}:LimitReport):LimitOutcome{
+  const now=this.now(),context={model,provider,login},verdict=facts?classifyRateLimit(facts,context):classifyLimitText(message,code,context,now);
+  if(verdict.kind==='spend'&&login!==true)this.billingFailed.set(connectionId,now);
+  const rest=this.limits.note(connectionId,verdict,{model,login:login===true,fallbackMs,ramp:facts?.errorCode==='ramp_limit_exceeded'});
+  if(verdict.confirmed&&rest)this.confirmed.set(rest.key,Math.max(this.confirmed.get(rest.key)??0,verdict.until??now+fallbackMs));
+  const until=rest?.until??now;
+  return {...verdict,restUntil:until,waitMs:Math.max(0,until-now),text:rest?restText(rest,now):''};
+ }
+ /** `limited` for a failure without facts; returns until when it rests. */
  cool(connectionId:string,message:string|null|undefined,fallbackMs:number,model?:string,code?:string|null):number{
-  const text=message??'';
-  const billing=billingFailureCode(code)||/\[provider_billing ·|\b402\b|credit balance|insufficient[_ ](?:quota|credit)/i.test(text);
-  if(billing)this.billingFailed.set(connectionId,this.now());
-  // A generic Fable rate limit is not evidence that the shared Claude quota is spent.
-  const scoped=model&&isFable(model)&&!/all models|shared (?:quota|limit)|(?:five.hour|5.hour) (?:quota|limit)/i.test(text);
-  const key=scoped?connectionId+'/fable':connectionId;
-  const reportedUntil=coolingUntil(message,this.now(),fallbackMs);
-  const until=Math.max(this.cooling.get(key)??0,reportedUntil);
-  this.cooling.set(key,until);
-  if(!billing&&(code==='usage_limit_reached'||/\busage_limit_reached\b|\b(?:weekly|session|subscription|fable) (?:quota|usage limit) (?:exceeded|reached|exhausted)\b|you(?:'ve| have) (?:hit|reached) your (?:usage )?limit/i.test(text)))this.confirmed.set(key,Math.max(this.confirmed.get(key)??0,reportedUntil));
-  return until;
+  return this.limited(connectionId,{message,code,model,fallbackMs}).restUntil;
  }
  clearCooling(connectionId:string){
-  for(const key of [connectionId,connectionId+'/fable']){this.cooling.delete(key);this.confirmed.delete(key);}
+  this.limits.clear(connectionId);
+  for(const key of [...this.confirmed.keys()])if(key===connectionId||key.startsWith(connectionId+'/')||key.startsWith(connectionId+'#'))this.confirmed.delete(key);
+ }
+ /** Waits for this request's turn when requests to the model are being spaced after a burst (request-pacer.ts); call the result when it ended. */
+ enter(connectionId:string,model:string,signal?:AbortSignal):Promise<()=>void>{return this.limits.pacer.enter(connectionId,model,signal);}
+ /** Until when `model` on this account rests (0: it does not). Without a model: the longest rest of any of its models. */
+ restingUntil(connectionId:string,model?:string):number{
+  const now=this.now(),keys=model?restKeys(connectionId,model):[...this.cooling.keys()].filter(key=>key===connectionId||key.startsWith(connectionId+'/')||key.startsWith(connectionId+'#'));
+  return Math.max(0,...keys.map(key=>this.cooling.get(key)??0).filter(until=>until>now));
+ }
+ /** Only a burst holds this model back here: a request may still be sent, it waits for its turn (`enter`). */
+ burstOnly(connectionId:string,model:string):boolean{
+  const rests=this.limits.live(connectionId,model);
+  return rests.length>0&&rests.every(rest=>rest.kind==='burst')&&restKeys(connectionId,model).every(key=>(this.cooling.get(key)??0)<=this.now()||rests.some(rest=>rest.key===key));
+ }
+ /** `cooling` as one model sees it: per account, the longest of its account, family and model rests. */
+ coolingFor(connections:readonly RouterConnection[],model:string|undefined):Map<string,number>{
+  const out=new Map<string,number>();
+  for(const item of connections){
+   // A reading taken after the refusal that shows room (a bigger plan, a reset by the provider) is newer than what the refusal said.
+   const own=this.limits.rests.get(item.id),usage=item.account?.usage,checked=Date.parse(usage?.checkedAt??'');
+   const lifted=own?.kind==='window'&&checked>own.at+60_000&&windows(item,model).length>0&&usage?.status!=='rejected'&&!confirmedSpentWindows(item,model,this.now()).length;
+   const until=lifted?Math.max(0,...(model?restKeys(item.id,model).slice(1):[]).map(key=>this.cooling.get(key)??0)):this.restingUntil(item.id,model);
+   if(until>0)out.set(item.id,until);
+  }
+  return out;
  }
  billingBlocked(connection:RouterConnection):boolean{
   const lastOk=connection.activity?.lastOkAt;
@@ -398,7 +449,7 @@ export class AccountBalancer {
  }
  quotaConfirmed(connection:RouterConnection,model:string):boolean{
   const now=this.now();
-  return confirmedSpentWindows(connection,model,now).length>0||[connection.id,...isFable(model)?[connection.id+'/fable']:[]].some(key=>(this.confirmed.get(key)??0)>now);
+  return confirmedSpentWindows(connection,model,now).length>0||restKeys(connection.id,model).some(key=>(this.confirmed.get(key)??0)>now);
  }
  private health():Map<string,{errors:number;ttftMs?:number}>{
   const at=this.now(),out=new Map<string,{errors:number;ttftMs?:number}>();
@@ -431,25 +482,28 @@ export class AccountBalancer {
   let candidates=candidatesOf(connections,requested);
   const kind=(item:RouterConnection)=>accountTier(item,settings.accounts[item.id]);
   const route=requested.billingRoute??(own&&(own.methodId||kind(own)==='subscription')&&/^(anthropic|openai(?:-codex)?|google)$/.test(own.providerId??'')?(payPerUse(own)?'api':'subscription'):undefined);
-  if(route)candidates=candidates.filter(item=>kind(item)===route);
-  const cooling=new Map(this.cooling);
+  if(route)candidates=candidates.filter(item=>(settings.mode==='drain'?accountTier(item):kind(item))===route);
+  const cooling=this.coolingFor(candidates,requested.model);
   const now=this.now(),chosen=own?.providerId?settings.first?.[own.providerId]:undefined;
   const first=chosen&&firstLive(chosen,now)&&candidates.some(item=>item.id===chosen.connectionId&&!payPerUse(item))?chosen.connectionId:undefined;
-  for(const item of candidates){
-   if(isFable(requested.model))cooling.set(item.id,Math.max(cooling.get(item.id)??0,cooling.get(item.id+'/fable')??0));
-  }
   // Its "last" option would hold the chosen account back behind the others.
   let options:Readonly<Record<string,AccountOptions>>=settings.accounts;
   if(first&&options[first]?.tier){const {tier:_tier,...rest}=options[first];options={...options,[first]:rest};}
-  const accounts=accountWeights(candidates,{now,cooling,inflight:this.inflight(alive,except),manual:settings.weights,health:this.health(),model:requested.model,options,first});
+  const inflight=this.inflight(alive,except); // also prunes assignments for runs that ended
+  const accounts=settings.mode==='drain'?this.drainRows(candidates,settings,requested.model,cooling,now,first):
+   accountWeights(candidates,{now,cooling,inflight,manual:settings.weights,health:this.health(),model:requested.model,options,first});
   for(const row of accounts){
    const item=candidates.find(item=>item.id===row.connectionId)!;
+   const [resting]=this.limits.live(item.id,requested.model);
+   if(row.blocked==='cooling'&&resting){row.limit=restText(resting,now);row.why=whyOf(row,now);if(resting.until-now<=60_000&&this.burstOnly(item.id,requested.model))row.brief=true;}
+   // Another model of this account rests: said, but it holds nothing back here.
+   else{const [aside]=this.limits.live(item.id).filter(rest=>rest.key!==item.id&&!restKeys(item.id,requested.model).includes(rest.key));if(aside)row.why+=' · '+restText(aside,now);}
    // Real connection activity supersedes the local fallback marker once a test/request succeeds.
-   if(row.tier==='api'&&this.billingBlocked(item)){row.blocked='billing';row.weight=0;row.share=0;row.why=whyOf(row,now);}
+   if(settings.mode!=='drain'&&row.tier==='api'&&this.billingBlocked(item)){row.blocked='billing';row.weight=0;row.share=0;row.why=whyOf(row,now);}
   }
   if(settings.mode==='priority'){
    // The order of the old router: the first usable account takes every new run.
-   const soonestReset=rankAccounts(connections,requested,{now:this.now(),cooling:this.cooling}).find(item=>accounts.find(row=>row.connectionId===item.id)?.blocked===null);
+   const soonestReset=rankAccounts(connections,requested,{now:this.now(),cooling:this.coolingFor(connections,requested.model)}).find(item=>accounts.find(row=>row.connectionId===item.id)?.blocked===null);
    for(const row of accounts)row.share=row.connectionId===soonestReset?.id?100:0;
   }
   const lead=accounts.find(row=>row.connectionId===first);
@@ -465,36 +519,83 @@ export class AccountBalancer {
   }
   return {mode:settings.mode,accounts};
  }
+ /** Adapt only quota and the existing availability rules, never load, plan size or latency. */
+ private drainRows(candidates:readonly RouterConnection[],settings:LiveBalancerSettings,model:string,cooling:ReadonlyMap<string,number>,now:number,first:string|undefined):AccountWeight[]{
+  const rows=candidates.map(item=>{
+   const option=settings.accounts[item.id],endsAt=option?.endsAt?Date.parse(option.endsAt):undefined;
+   const tier=accountTier(item),paid=tier==='api';
+   const priority=settings.weights[item.id]??manualRange.default;
+   const refusal=modelRefusalOf(item,model,now);
+   const unavailable=endsAt!==undefined&&endsAt<=now?{reason:'expired' as const,recoverAt:null}:
+    this.billingBlocked(item)?{reason:'billing' as const,recoverAt:null}:
+    reauthenticationRequired(item)?{reason:'quarantined' as const,recoverAt:null}:
+    block(item,now,cooling,model)??(refusal?{reason:'quarantined' as const,recoverAt:Date.parse(refusal.until)}:null);
+   const blocked=unavailable?.reason??(reauthenticationRequired(item)?'quarantined':null);
+   const recoverAt=unavailable?.recoverAt??null;
+   const row:AccountWeight={connectionId:item.id,...item.label?{label:item.label}:{},weight:blocked?0:1,share:0,blocked,recoverAt,
+    factors:{manual:priority,plan:1,headroom:1,urgency:1,health:1,load:1},tier,why:''};
+   const usage=item.account?.usage;
+   const reported=!usage?.status||usage.status==='ok'?windows(item,model).filter(window=>live(window,now)):[];
+   const asWindow=(seconds:number):DrainWindow|undefined=>{
+    const matching=reported.filter(window=>Math.abs(window.seconds-seconds)<=seconds*0.05);
+    // Where both a shared and a model-family limit apply, rank on the tighter allowance.
+    const window=matching.sort((a,b)=>b.usedPercent-a.usedPercent)[0];
+    if(!window)return undefined;
+    return {usedPercent:window.usedPercent,durationMs:window.seconds*1000,...window.resetsAt!==undefined?{resetAt:window.resetsAt*1000}:{}};
+   };
+   const primary=asWindow(18000),weekly=asWindow(604800);
+   return {row,item,blocked:blocked!==null,recoverAt:endsAt!==undefined&&recoverAt!==null&&endsAt<=recoverAt?null:recoverAt,paid,
+    priority:item.id===first&&priority===0?manualRange.default:priority,reserve:option?.tier==='last'&&item.id!==first,
+    ...primary?{primary}:{},...weekly?{weekly}:{},...endsAt!==undefined?{endsAt}:{}};
+  });
+  // Retain the existing paid-fallback guard wherever the provider mixes billing kinds.
+  const holdPaid=rows.some(({paid,blocked,item})=>!paid&&(!blocked||
+   /^(anthropic|openai(?:-codex)?|google)$/.test(item.providerId??'')&&!confirmedSpentWindows(item,model,now).length));
+  if(holdPaid)for(const candidate of rows)if(candidate.paid&&!candidate.blocked){
+   candidate.blocked=true;candidate.row.blocked='reserve';candidate.row.weight=0;
+  }
+  return rankDrain(rows,now).map(({account:{row,recoverAt},why},index)=>{
+   row.recoverAt=recoverAt;
+   row.why=row.blocked?whyOf(row,now):why;
+   // Internal preferred-account signal for existing callers; drain shares are not exposed in /usages.
+   row.share=index===0&&!row.blocked?100:0;
+   return row;
+  });
+ }
  /**
   * The account for a run of `requested` (null when no account offers the model). `sticky` (the account the run already uses) is
-  * kept while it can serve; `runId` records the choice so concurrent runs spread (`alive` tells which runs still work).
+  * kept while it can serve; `runId` records the choice (`alive` tells which runs still work).
   */
- async pick(connections:readonly RouterConnection[],requested:Choice,{sticky,runId,alive,session}:{sticky?:string|undefined;runId?:string|undefined;alive?:(runId:string)=>boolean;/** The conversation, for soft affinity. */session?:string|undefined}={}):Promise<AccountPick|null>{
+ async pick(connections:readonly RouterConnection[],requested:Choice,{sticky,runId,alive,session,shortCache}:{sticky?:string|undefined;runId?:string|undefined;alive?:(runId:string)=>boolean;/** The conversation, for soft affinity. */session?:string|undefined;shortCache?:boolean}={}):Promise<AccountPick|null>{
   const {mode,accounts}=await this.weigh(connections,requested,{...alive?{alive}:{},...runId?{except:runId}:{}});
   const byId=(id:string|undefined)=>id===undefined?undefined:connections.find(item=>item.id===id);
   const done=(id:string,reason:AccountPick['reason'],allBlocked?:AccountPick['allBlocked']):AccountPick|null=>{
    const connection=byId(id);
    if(!connection)return null;
    if(runId)this.assigned.set(runId,id);
-   if(session){this.affinity.delete(session);this.affinity.set(session,id);if(this.affinity.size>1000)this.affinity.delete(this.affinity.keys().next().value!);}
+   if(session&&!allBlocked){this.affinity.delete(session);this.affinity.set(session,{id,at:this.now(),ttl:promptCacheWarmMs(connection.providerId,shortCache)});if(this.affinity.size>1000)this.affinity.delete(this.affinity.keys().next().value!);}
    return {connection,accounts,mode,reason,...allBlocked?{allBlocked}:{}};
   };
   if(!accounts.length)return null;
-  const pool=accounts.filter(row=>row.blocked!=='billing'&&row.blocked!=='reserve'&&!reauthenticationRequired(byId(row.connectionId)));
+  const pool=accounts.filter(row=>row.blocked!=='billing'&&row.blocked!=='reserve'&&(mode!=='drain'||row.blocked!=='expired')&&!reauthenticationRequired(byId(row.connectionId)));
   if(!pool.length)return null;
   const open=pool.filter(row=>row.blocked===null&&row.weight>0);
+  sticky??=mode==='drain'&&runId?this.assigned.get(runId):undefined;
   if(sticky&&open.some(row=>row.connectionId===sticky))return done(sticky,'sticky');
   const lead=open.find(row=>row.first);
   if(lead)return done(lead.connectionId,'first');
-  const last=session?this.affinity.get(session):undefined,kept=open.find(row=>row.connectionId===last);
+  const last=session?this.affinity.get(session):undefined,kept=open.find(row=>row.connectionId===last?.id);
+  if(kept&&last&&mode==='drain'&&this.now()-last.at<last.ttl&&
+   (kept.factors.manual>0||!open.some(row=>row.tier===kept.tier&&row.factors.manual>0)))return done(kept.connectionId,'affinity');
   if(kept&&mode==='weighted'&&kept.weight>=affinityRatio*Math.max(...open.map(row=>row.weight)))return done(kept.connectionId,'affinity');
   if(!open.length){
-   const fallback=soonest(pool)!;
+   const fallback=mode==='drain'?pool[0]!:soonest(pool)!;
    return done(fallback.connectionId,pool.length===1?'only':'fallback',{recoverAt:fallback.recoverAt});
   }
   if(pool.length===1)return done(open[0]!.connectionId,'only');
+  if(mode==='drain')return done(open[0]!.connectionId,'drain');
   if(mode==='priority'){
-   const first=rankAccounts(connections,requested,{now:this.now(),cooling:this.cooling}).find(item=>open.some(row=>row.connectionId===item.id));
+   const first=rankAccounts(connections,requested,{now:this.now(),cooling:this.coolingFor(connections,requested.model)}).find(item=>open.some(row=>row.connectionId===item.id));
    return done((first?.id??open[0]!.connectionId),'priority');
   }
   const key=pool.map(row=>row.connectionId).sort().join(',');
@@ -503,13 +604,20 @@ export class AccountBalancer {
   const chosen=smoothPick(state,pool.map(row=>({id:row.connectionId,weight:row.weight})))??open[0]!.connectionId;
   return done(chosen,'weighted');
  }
+ /** Refresh the warm timestamp at a real model response, including a long run's later tool turns. */
+ used(runId:string,session:string,connectionId:string){
+  const last=this.affinity.get(session);
+  if(last?.id===connectionId&&this.assigned.get(runId)===connectionId){
+   this.affinity.delete(session);this.affinity.set(session,{...last,at:this.now()});
+  }
+ }
  /** Another account of `requested`'s provider that can serve it now (best weight first), other than `except`; null when none. */
  async other(connections:readonly RouterConnection[],requested:Choice,except:string|undefined):Promise<RouterConnection|null>{
   const {mode,accounts}=await this.weigh(connections,requested);
   const open=accounts.filter(row=>row.blocked===null&&row.weight>0&&row.connectionId!==except),lead=open.find(row=>row.first);
   if(lead)return connections.find(item=>item.id===lead.connectionId)??null;
-  if(mode==='priority')return rankAccounts(connections,requested,{now:this.now(),cooling:this.cooling}).find(item=>open.some(row=>row.connectionId===item.id))??null;
-  const best=open.sort((a,b)=>b.weight-a.weight)[0];
+  if(mode==='priority')return rankAccounts(connections,requested,{now:this.now(),cooling:this.coolingFor(connections,requested.model)}).find(item=>open.some(row=>row.connectionId===item.id))??null;
+  const best=mode==='drain'?open[0]:open.sort((a,b)=>b.weight-a.weight)[0];
   return best?connections.find(item=>item.id===best.connectionId)??null:null;
  }
  /**
@@ -545,15 +653,15 @@ export function allBlockedNotice(pick:AccountPick):string|null{
 // ---- agentos_settings rows (agentos-settings.ts) ----
 type ConnectionsDep={connections():Promise<{items:{id:string;label?:string;status:string}[]}>};
 const invalid=(message:string)=>new AppError('invalid_input',message,422);
-/** `models.balancer` (weighted | priority) and `models.accountWeights` (0–10 per account; null = default 1). */
+/** `models.balancer` (drain | weighted | priority) and `models.accountWeights` (0–10 per account; null = default 1). */
 export function balancerSettingRows(balancer:BalancerSettingsHost,models:ConnectionsDep){
  const configured=async()=>(await models.connections()).items.filter(item=>item.status==='configured');
  return [
-  {key:'models.balancer',group:'모델 계정 분산',description:'같은 프로바이더 계정(구독) 여러 개에 실행을 나누는 방식. weighted는 남은 한도·리셋 시각·플랜 크기·수동 가중치·최근 오류·진행 중 실행 수로 가중치를 매겨 분산(기본), priority는 예전처럼 한도 기간이 먼저 끝나는 계정 하나에 몰아 씁니다. 한 실행 안에서는 계정을 유지하고 한도 오류(429) 때만 다른 계정으로 넘어갑니다.',
+  {key:'models.balancer',group:'모델 계정 분산',description:'같은 프로바이더의 계정을 고르는 방식. drain(기본)은 초기화 전에 더 빨리 써야 하는 구독 계정부터 씁니다. weighted는 플랜·남은 한도·오류·진행 중 실행 수를 반영해 나눕니다. priority는 한도가 먼저 초기화되는 계정부터 씁니다.',
    values:balancerModes.join(' | '),who:'manager' as const,
    defaultValue:()=>BalancerSettings.shape.mode.parse(undefined),
    read:async()=>(await balancer.settings()).mode,
-   parse:(input:unknown)=>{const value=typeof input==='string'?input.trim().toLowerCase():input;if(value!=='weighted'&&value!=='priority')throw invalid('weighted 또는 priority여야 합니다.');return value;},
+   parse:(input:unknown)=>{const result=BalancerSettings.shape.mode.safeParse(typeof input==='string'?input.trim().toLowerCase():null);if(!result.success)throw invalid('drain, weighted 또는 priority여야 합니다.');return result.data;},
    write:async(value:unknown)=>{await balancer.update({mode:value as BalancerMode});}},
   {key:'models.accountWeights',group:'모델 계정 분산',description:'계정별 수동 가중치(0~10, 기본 1). 0이면 다른 계정이 있는 한 쓰지 않습니다. 키는 연결 id나 계정 라벨·이메일 일부, null은 기본값으로 되돌립니다. 지정하지 않은 계정은 그대로 둡니다.',
    values:'{"<연결 id 또는 라벨·이메일>": 0~10 | null, …}',who:'manager' as const,

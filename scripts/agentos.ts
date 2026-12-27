@@ -133,6 +133,14 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
   try{return await gitCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
   catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
  }
+ // `agentos security scan|findings|list|rm`: 보안 점검 (scripts/agentos-cli/security.ts, docs/security-check.md).
+ if(argv[lead]==='security'){
+  const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
+  const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
+  const {securityCommand}=await import('./agentos-cli/security.ts');
+  try{return await securityCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
+  catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
+ }
  // `agentos quota [first|open|hours|log]`: 먼저 쓰기 and 5시간 창 미리 열기 (scripts/agentos-cli/quota.ts, docs/quota-control.md).
  if(argv[lead]==='quota'){
   const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];

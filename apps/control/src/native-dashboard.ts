@@ -2,7 +2,6 @@ import type {Database} from '@agent-os/db';
 import {NativeDashboard,NativeDashboardQuery,dashboardRecentMs,type NativeDashboardChannel,type NativeDashboardEnded,type NativeDashboardError,type NativeDashboardQuestion,type NativeDashboardWork} from '@agent-os/contracts/native-dashboard';
 import {statusbarChannel,type NativeStatusbarChannel} from '@agent-os/contracts/native-statusbar';
 import {ModelReply} from '@agent-os/contracts/native-reply';
-import {localDayStart} from './native-statusbar.ts';
 import {collectUsagePage} from './native-dashboard-usage.ts';
 
 /** The agent chat's 대시보드 (GET /api/native-agent/dashboard): small indexed reads of the runs and events tables, nothing cached. */
@@ -43,22 +42,22 @@ export function shapeDashboard(input:{now:number;since:number;active:(Row&{doing
  const channels:Record<NativeStatusbarChannel,NativeDashboardChannel>={web:empty(),discord:empty(),telegram:empty(),slack:empty()};
  const touch=(channel:NativeStatusbarChannel,at:number)=>{if(Number.isFinite(at)&&(!channels[channel].lastAt||at>Date.parse(channels[channel].lastAt!)))channels[channel].lastAt=iso(at);};
  for(const item of bySession.values()){channels[item.channel].active++;touch(item.channel,Date.parse(item.startedAt??item.createdAt));}
- const todayEnded=input.ended.filter(row=>row.role==='main'&&row.finished>=input.since&&row.state!=='queued'&&row.state!=='running');
- for(const row of todayEnded){channels[row.channel].finished++;if(row.state==='failed')channels[row.channel].failed++;touch(row.channel,row.finished);}
+ const endedInDay=input.ended.filter(row=>row.role==='main'&&row.finished>=input.since&&row.state!=='queued'&&row.state!=='running');
+ for(const row of endedInDay){channels[row.channel].finished++;if(row.state==='failed')channels[row.channel].failed++;touch(row.channel,row.finished);}
  const errors:NativeDashboardError[]=input.ended.filter(row=>row.state==='failed'||row.state==='interrupted').sort((a,b)=>b.finished-a.finished).slice(0,5)
   .map(row=>({sessionId:row.sessionId,runId:row.id,role:row.role,title:row.title,channel:row.channel,state:row.state==='failed'?'failed':'interrupted',message:clip(row.error??'오류 내용이 없습니다.',300),at:iso(row.finished)}));
  const recent:NativeDashboardEnded[]=input.ended.filter(row=>row.role==='main'&&row.finished>=input.now-dashboardRecentMs&&['succeeded','failed','cancelled','interrupted'].includes(row.state)).sort((a,b)=>b.finished-a.finished).slice(0,30)
   .map(row=>({runId:row.id,sessionId:row.sessionId,title:row.title,channel:row.channel,state:row.state as NativeDashboardEnded['state'],at:iso(row.finished)}));
  return NativeDashboard.parse({generatedAt:iso(input.now),since:iso(input.since),
   running:{sessions:[...bySession.values()].sort(order).slice(0,listLimit),subagents:children.map(work).sort(order).slice(0,listLimit),...input.hasMore!==undefined?{hasMore:input.hasMore}:{}},
-  today:{finished:todayEnded.length,failed:todayEnded.filter(row=>row.state==='failed').length},
+  today:{finished:endedInDay.length,failed:endedInDay.filter(row=>row.state==='failed').length},
   questions:input.questions.slice(0,listLimit),errors,recent,channels});
 }
 
 export class NativeDashboardService {
  constructor(private readonly options:{db:Database;now?:()=>number}){}
  async read(query:unknown){
-  const {tzOffset,page}=NativeDashboardQuery.parse(query??{}),now=this.options.now?.()??Date.now(),since=localDayStart(now,tzOffset),db=this.options.db;
+  const {page}=NativeDashboardQuery.parse(query??{}),now=this.options.now?.()??Date.now(),since=now-24*60*60_000,db=this.options.db;
   const columns=db.sql`r.id,r.session_id,r.role,r.state,substr(r.prompt,1,200) AS prompt,r.error_message,r.created_at,r.started_at,r.finished_at,s.title,s.channel,s.external_ref,s.parent_session_id`;
   const [activeRows,endedRows,questionRows,counts]=await Promise.all([
    page===undefined?db.sql`SELECT ${columns} FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.state IN ('queued','running') ORDER BY r.created_at LIMIT 200`:

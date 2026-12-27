@@ -194,6 +194,25 @@ describe('provider error classification (worker → host)',()=>{
   noLeak(result,type);
  },60_000);
 
+ it.each([
+  [429,'ramp_limit_exceeded',{'retry-after':'7','anthropic-ratelimit-tokens-remaining':'0','anthropic-organization-id':'org-LEAKCHECK'},{retryAfterMs:7000,errorCode:'ramp_limit_exceeded',errorType:'rate_limit_error',headers:{'retry-after':'7','x-should-retry':'false','anthropic-ratelimit-tokens-remaining':'0'}}],
+  [429,'enforced_spend_limit_reached',{},{errorCode:'enforced_spend_limit_reached',headers:{'x-should-retry':'false'}}],
+  [529,undefined,{'retry-after':'3'},{retryAfterMs:3000,errorType:'overloaded_error'}],
+ ] as const)('HTTP %i %s: its facts reach the host as data, without the body, the key or other headers',async(status,code,headers,expected)=>{
+  const origin=await fakeAnthropic(async(_request,response)=>{
+   for(const [name,value] of Object.entries(headers))response.setHeader(name,value);
+   response.statusCode=status;response.setHeader('content-type','application/json');response.setHeader('x-should-retry','false');
+   const body=JSON.parse(leaky(status===529?'overloaded_error':'rate_limit_error','refused')) as {error:Record<string,unknown>};
+   if(code)body.error.details={error_code:code};
+   response.end(JSON.stringify(body));
+  });
+  const {runtime,id}=await connection(origin),result=await collect(runtime,id);
+  expect(result.error?.rateLimit).toMatchObject({status,headersSeen:true,shouldRetry:false,...expected});
+  expect(Math.abs(Number((result.error?.rateLimit as {at:number}).at)-Date.now())).toBeLessThan(30_000);
+  // A reached spend cap is for the owner to fix, so the provider's sentence comes along, masked like that of a refused request.
+  noLeak(result,code==='enforced_spend_limit_reached'?'invalid_request_error':undefined);
+ },60_000);
+
  it('classifies Anthropic HTTP 400 with depleted API credits as billing, not an invalid request',async()=>{
   const origin=await fakeAnthropic(failWith(400,'invalid_request_error','Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.'));
   const {runtime,id}=await connection(origin);

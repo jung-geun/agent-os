@@ -68,7 +68,7 @@ export class StatusScreen implements Screen {
  }
  render(width:number,height:number):Rendered{
   if(this.dashboard){
-   const header=[this.ctx.paint('bold','대시보드 사용량'),clip(ui(['오늘','7일','30일'].map((name,i)=>i===this.dashboardRange?'['+name+']':name).join(' · ')+' | '+sections[this.section]),width)];
+   const header=[this.ctx.paint('bold','대시보드 사용량'),clip(ui(['24시간','7일','30일'].map((name,i)=>i===this.dashboardRange?'['+name+']':name).join(' · ')+' | '+sections[this.section]),width)];
    const group:UsageGroup=(['models','providers','tools'] as const)[this.section]??'models';
    const body=this.dashboardUsage.value?usageLines(this.dashboardUsage.value,group):[this.dashboardUsage.state==='loading'?'사용량 읽는 중…':'사용량 읽기 실패'];
    this.page=Math.max(1,height-header.length);this.limit=Math.max(0,body.length-this.page);this.offset=Math.min(this.offset,this.limit);

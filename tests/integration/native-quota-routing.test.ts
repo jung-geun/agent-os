@@ -17,7 +17,7 @@ function router(list:RouterConnection[],target:{connectionId:string;model:string
 const run=(connectionId:string,model:string):FailoverRun=>({id:'run',sessionId:'session',parentId:null,role:'main',requested:{connectionId,model},controller:new AbortController(),cancelled:false,shuttingDown:false,closing:false});
 
 describe('native quota routing (offline mixed providers)',()=>{
- it.each(['weighted','priority'] as const)('%s requires permission and live evidence, not a cooldown, weight or failed reading',async mode=>{
+ it.each(['drain','weighted','priority'] as const)('%s requires permission and live evidence, not a cooldown, weight or failed reading',async mode=>{
   for(const [provider,model] of [['openai','gpt-6.2-sol'],['google','gemini-3.8-flash'],['anthropic','claude-sonnet-5-5']] as const){
    const a=account('a',provider,'oauth',[model],reading({fiveHour:window(100)}));
    const b=account('b',provider,'oauth',[model]);

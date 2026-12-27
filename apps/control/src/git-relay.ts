@@ -246,7 +246,9 @@ export class GitRelay{
    response.writeHead(status,out);reply.pipe(response);
   });
   upstream.on('timeout',()=>upstream.destroy(new Error('timeout')));
-  upstream.on('error',error=>{this.note(grant,source,repo,operation,'failed','연결 실패: '+error.message.slice(0,120));text(response,502,'AgentOS: could not reach '+source.origin+': '+error.message.slice(0,200));});
+  // git went away (a cancelled clone): the host's answer has no reader, so the transfer ends too.
+  response.once('close',()=>{if(!response.writableFinished)upstream.destroy();});
+  upstream.on('error',error=>{if(response.destroyed)return;this.note(grant,source,repo,operation,'failed','연결 실패: '+error.message.slice(0,120));text(response,502,'AgentOS: could not reach '+source.origin+': '+error.message.slice(0,200));});
   if(first)upstream.write(first);
   if(requestEnded)upstream.end();else request.pipe(upstream);
  }

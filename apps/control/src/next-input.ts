@@ -114,7 +114,7 @@ export class NextInputService {
 /** The agent.suggestions row of the agentos_settings catalogue (owner only). */
 export function nextInputSettingRows(store:NextInputStore){
  const service=new NextInputService({agent:{} as NextInputHost,store});
- return [{key:'agent.suggestions',group:'에이전트',description:'답이 끝난 뒤 소형 모델이 대화 기록을 토대로 다음에 보낼 만한 짧은 요청 3개를 입력창 위에 추천합니다(소유자 웹 대화만, 도구 출력은 보내지 않고 비밀은 가립니다). 기본 켜짐.',values:'true | false',who:'owner' as const,
+ return [{key:'agent.suggestions',group:'에이전트',description:'답이 끝난 뒤 소형 모델이 대화 기록을 토대로 다음에 보낼 만한 짧은 요청 3개를 입력창 위에 추천합니다(소유자 웹 대화만, 도구 출력은 보내지 않고 비밀은 가립니다). 새 대화의 시작 화면에는 끝내지 못한 내 웹 대화를 추천합니다(모델을 부르지 않음). 기본 켜짐.',values:'true | false',who:'owner' as const,
   read:()=>service.enabled(),parse:rowBool,write:(value:unknown)=>service.setEnabled(value as boolean)}];
 }
 

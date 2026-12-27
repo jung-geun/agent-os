@@ -14,7 +14,7 @@ export function usageLines(data:DashboardUsage,group?:UsageGroup):string[]{
   ...row.reasons.length?['  사유: '+row.reasons.map(entry=>line(entry.reason)+' '+n(entry.count)).join(' · ')]:[],
  ];
  const groups:UsageGroup[]=group?[group]:['providers','models','tools'];
- return ['대시보드 사용량 · '+({today:'오늘','7d':'7일','30d':'30일'} as const)[data.period],
+ return ['대시보드 사용량 · '+({'24h':'24시간','7d':'7일','30d':'30일'} as const)[data.period],
   ...data.backfilling?['이전 사용량 집계 중 · 일부 기록이 빠져 있습니다.']:[],
   ...groups.flatMap(key=>['',labels[key],...rows(key==='tools'?data.toolTotal:data.total,key==='tools'),...data[key].flatMap(row=>rows(row,key==='tools'))]),
   '비용은 가격이 있는 요청의 추정치이며, 구독 플랜의 청구액이 아닙니다.'];

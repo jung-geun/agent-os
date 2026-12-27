@@ -5,6 +5,8 @@ import { fetchWithSsrFGuard } from 'openclaw/plugin-sdk/ssrf-runtime';
 import type { AnthropicStop } from './provider-errors.ts';
 import { ProviderServiceError } from './contracts.ts';
 import type { ResponseProgress } from './stream-diagnostics.ts';
+import { rateLimitBodyLimit, rateLimitStatuses, readRateLimitFacts } from './rate-limit-facts.ts';
+import type { RateLimitFacts } from '@agent-os/contracts/rate-limit';
 
 // The guard pins DNS with a dispatcher from OpenClaw's own undici. Node's built-in fetch bundles an older undici whose handler
 // API that dispatcher rejects (`invalid onRequestStart method`), so dispatcher requests must go through the same undici's fetch.
@@ -75,6 +77,8 @@ function observeAnthropicStops(onStop: (stop?: AnthropicStop) => void) {
 export function installProviderFetchGuard(options: {
   signal: AbortSignal; authorize: () => Promise<void>; privateOrigins: readonly string[]; ollamaKind?: OllamaKind | null; onAnthropicStop?: (stop?: AnthropicStop) => void;
   observeResponse?: (request: Request) => ((progress: ResponseProgress) => void) | undefined;
+  /** Called for each answered POST: the facts of a 429 or 529 (again once its body was read), undefined for any other answer. */
+  onRateLimit?: (facts?: RateLimitFacts) => void;
 }): () => Promise<void> {
   const nativeFetch = globalThis.fetch;
   const releases = new Set<() => Promise<void>>();
@@ -117,6 +121,8 @@ export function installProviderFetchGuard(options: {
     refresh();
     const response = result.response;
     progress?.({ phase: 'response_headers', requestBytes, status: response.status });
+    const refused = options.onRateLimit && request.method === 'POST' && rateLimitStatuses.has(response.status) ? { at: Date.now(), decoder: new TextDecoder(), body: '' } : undefined;
+    if (request.method === 'POST') options.onRateLimit?.(refused && readRateLimitFacts(response.status, response.headers, undefined, refused.at));
     releases.add(result.release);
     if (!response.body) { releases.delete(result.release); await result.release(); return response; }
     const observe = options.onAnthropicStop && request.method === 'POST' && /\/messages\/?$/.test(original.pathname) && response.ok &&
@@ -129,11 +135,16 @@ export function installProviderFetchGuard(options: {
       async pull(controller) {
         try {
           const chunk = await reader.read();
-          if (chunk.done) { controller.close(); await release(); }
+          if (chunk.done) {
+            // Read before the SDK sees the end of the body, so the facts are complete when it raises its error.
+            if (refused) options.onRateLimit?.(readRateLimitFacts(response.status, response.headers, refused.body, refused.at));
+            controller.close(); await release();
+          }
           else {
             if (!firstByte && response.ok && chunk.value.byteLength > 0 && progress) {
               firstByte = true; progress({ phase: 'streaming', requestBytes, status: response.status });
             }
+            if (refused && refused.body.length < rateLimitBodyLimit) refused.body = (refused.body + refused.decoder.decode(chunk.value, { stream: true })).slice(0, rateLimitBodyLimit);
             refresh(); observe?.(chunk.value); controller.enqueue(chunk.value);
           }
         }

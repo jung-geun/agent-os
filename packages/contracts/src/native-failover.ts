@@ -45,7 +45,7 @@ export function towards(word:string):string{
  * connection (or its model) is broken — a refused key, settings that do not parse, a model it does not offer — so another answers:
  * "⚠️ Opus 5.5 연결에 문제가 있어 Gemini 4 Neon으로 대신 답합니다".
  */
-export function failoverLine(from:string,to:string,kind:'transient'|'quota'|'circuit'|'connection'):string{
+export function failoverLine(from:string,to:string,kind:'transient'|'quota'|'burst'|'circuit'|'connection'):string{
  const a=shortModelName(from),b=towards(shortModelName(to));
- return kind==='quota'?'⚠️ '+a+' 사용량 한도로 '+b+' 전환':kind==='circuit'?'⚠️ '+a+' 최근 오류가 잦아 '+b+' 전환':kind==='connection'?'⚠️ '+a+' 연결에 문제가 있어 '+b+' 대신 답합니다':'⚠️ '+a+' 오류로 '+b+' 전환';
+ return kind==='burst'?'⚠️ '+a+' 순간 요청 제한이 이어져 '+b+' 전환':kind==='quota'?'⚠️ '+a+' 사용량 한도로 '+b+' 전환':kind==='circuit'?'⚠️ '+a+' 최근 오류가 잦아 '+b+' 전환':kind==='connection'?'⚠️ '+a+' 연결에 문제가 있어 '+b+' 대신 답합니다':'⚠️ '+a+' 오류로 '+b+' 전환';
 }

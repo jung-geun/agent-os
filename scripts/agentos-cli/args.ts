@@ -95,6 +95,8 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos project todo PROJECT done|cancel N [결과] · reopen N · assign N none|orchestrator|owner|<대화 ID> · comment N 내용
   agentos git [list] [--json]     Git 소스(GitHub·GitLab·Gitea…) 인증 목록 · add 종류 [--host 주소] [--token-stdin|--token-ref 참조|--ssh]
                                   test ID [--repo 주소] · token ID · key ID · host-keys 호스트 · pin ID 지문 · set ID · rm ID --yes
+  agentos security scan [폴더] [--no-osv] [--json]
+                                  보안 점검: 알려진 패키지 취약점과 워크플로 위험 (읽기만 함) · findings [폴더] [--all] · list · rm 폴더
   agentos quota [--json]          구독 계정별 한도 창 · 먼저 쓰기 · 5시간 창 미리 열기 상태
   agentos quota first 계정 [5h|7d|on|"2026-12-31 18:00"|off]
                                   그 계정을 초기화 시각과 관계없이 먼저 씀 (다 쓰면 다른 구독으로, 다시 쓸 수 있으면 돌아옴)
@@ -110,7 +112,7 @@ export const usage=`agentos — AgentOS 터미널 도구
                                   터미널에서 대상 이름을 입력해야 적용됩니다
   agentos kube proposals · confirm ID    에이전트가 올린 변경 제안 확인 (터미널에서만)
   agentos resources [--json]
-  agentos usage [today|7d|30d] [--json]
+  agentos usage [24h|7d|30d] [--json]
                                   프로바이더·모델·도구별 대시보드 사용량
   agentos status [--json]         서비스·에이전트·Discord·업그레이드 상태
   agentos edition [--json]        에디션(macOS 네이티브 / Linux 네이티브 / AgentOS OS)과 그 에디션의 능력
@@ -231,8 +233,8 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
   case 'edition':only(['json'],'edition');if(rest.length)throw new UsageError('edition은 인수를 받지 않습니다.');return {command:{kind:'edition',json},home};
   case 'resources':only(['json'],'resources');if(rest.length)throw new UsageError('agentos resources [--json]');return {command:{kind:'resources',json},home};
   case 'usage':{
-   only(['json'],'usage');const period=DashboardUsagePeriod.safeParse(rest[0]??'today');
-   if(rest.length>1||!period.success)throw new UsageError('사용법: agentos usage [today|7d|30d] [--json]');
+   only(['json'],'usage');const period=DashboardUsagePeriod.safeParse(!rest[0]||rest[0]==='today'?'24h':rest[0]);
+   if(rest.length>1||!period.success)throw new UsageError('사용법: agentos usage [24h|7d|30d] [--json]');
    return {command:{kind:'usage',period:period.data,json},home};
   }
   case 'status':only(['json'],'status');if(rest.length)throw new UsageError('status는 인수를 받지 않습니다.');return {command:{kind:'status',json},home};

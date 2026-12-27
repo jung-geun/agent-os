@@ -1,3 +1,4 @@
+import type {ReactNode} from 'react';
 import {paceText,quotaPace} from '@agent-os/contracts/quota-pace';
 import './quota-pace.css';
 import {quotaReading,windowView} from '@agent-os/contracts/stored-quota';
@@ -19,12 +20,13 @@ function Mark({state}:{state:NativeUsageState}){
  * when it resets, and how new runs are spread over the accounts: each account's share (weighted balancing, native-account-balancer.ts
  * on the server) or, in the older priority mode or from an older server, which account takes the next run.
  */
-export function UsagesView({usages,nowMs=Date.now()}:{usages:NativeUsages;nowMs?:number}){
+export function UsagesView({usages,nowMs=Date.now(),controls}:{usages:NativeUsages;nowMs?:number;/** What the owner can choose for a provider, under its name (agent-chat-first.tsx). */controls?:(connectionIds:readonly string[])=>ReactNode}){
  if(!usages.providers.length)return <p className="chat-side-note">로그인된 AI 프로바이더가 없습니다. AI 프로바이더 앱에서 연결하세요.</p>;
  const oldest=usages.providers.flatMap(provider=>provider.accounts.map(account=>account.checkedAt)).filter((value):value is string=>!!value).sort()[0];
  return <div className="chat-usages">
   {usages.providers.map(provider=><section key={provider.key} className="chat-usages-provider" aria-label={provider.name}>
    <header><strong>{provider.name}</strong><Mark state={provider.state}/></header>
+   {controls?.(provider.accounts.map(account=>account.connectionId))}
    <ul>{provider.accounts.map(account=><li key={account.connectionId}>
     <div className="chat-usages-account">
      <span className="chat-usages-name" title={account.label}>{account.label}</span>
