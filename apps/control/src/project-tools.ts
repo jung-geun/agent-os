@@ -195,7 +195,7 @@ export function projectTodoTool(service:ProjectTodoService,run:NativeRunContext,
 export function installProjects(agent:{
  runTools:(run:NativeRunContext)=>AgentTool[];
  requesterRole(requester:NativeRequester|null|undefined):RunRole;
- projects:{prompt(sessionId:string):Promise<string>;tier(sessionId:string):{tier:'light'|'standard'|'heavy'|'frontier';project:boolean}|null;workerLimit(sessionId:string):number|null;isProject?(sessionId:string):boolean;wakeable?(sessionId:string):boolean;maxRuns?():number;
+ projects:{prompt(sessionId:string,privateOwner:boolean):Promise<string>;tier(sessionId:string):{tier:'light'|'standard'|'heavy'|'frontier';project:boolean}|null;workerLimit(sessionId:string):number|null;isProject?(sessionId:string):boolean;wakeable?(sessionId:string):boolean;maxRuns?():number;
   maxQueued?(sessionId:string):number|null;runLimited?(sessionId:string):Promise<boolean>;usageLine?(sessionId:string):Promise<string>}|undefined;
  /** Step O2: tells the orchestrators about workers a restart cut off, once projects are known. */
  projectsReady?():void;
@@ -206,7 +206,7 @@ export function installProjects(agent:{
  agent.runTools=run=>[...tools(run),...run.role!=='main'?[]:service.projectOf(run.sessionId)?[projectReportTool(service,run)]:[projectTool(service,run,roleOf,discord)],
   ...inProject(run)?[projectTodoTool(service.todos,run,roleOf)]:[]];
  // Step O2: projects' own run slots (orchestrator.maxProjectRuns), workers that outlive their run and wake a project that is active.
- agent.projects={prompt:sessionId=>service.promptFor(sessionId),tier:sessionId=>service.tierFor(sessionId),workerLimit:sessionId=>service.workerLimit(sessionId),
+ agent.projects={prompt:(sessionId,privateOwner)=>service.promptFor(sessionId,privateOwner),tier:sessionId=>service.tierFor(sessionId),workerLimit:sessionId=>service.workerLimit(sessionId),
   isProject:sessionId=>service.isProject(sessionId),wakeable:sessionId=>service.wakeable(sessionId),maxRuns:()=>service.maxRuns(),
   // Step O4: the project queue (10) and hourly most of runs (12); step O3: the cost line of `/usage` in a project's conversation.
   maxQueued:sessionId=>service.maxQueued(sessionId),runLimited:sessionId=>service.runLimited(sessionId),usageLine:sessionId=>service.usageLine(sessionId)};

@@ -1,5 +1,6 @@
+import {readFile} from 'node:fs/promises';
 import {z} from 'zod';
-import {ProjectList} from '@agent-os/contracts/projects';
+import {ProjectList,ProjectRunSettings,ProjectRunSettingsView} from '@agent-os/contracts/projects';
 import {ProjectTodo,ProjectTodoDetail,ProjectTodoList,projectTodoPriorityLabels,projectTodoStateLabels,type ProjectTodoActor} from '@agent-os/contracts/project-todos';
 import type {CliIo} from '../agentos.ts';
 import {ControlClient} from './client.ts';
@@ -42,6 +43,12 @@ export async function projectCommand(argv:readonly string[],{home,io}:{home:stri
    :found.kind==='unbound'?['이 폴더('+found.root+')는 어느 프로젝트에도 연결되어 있지 않습니다.'+(found.remote?' Control과 다른 컴퓨터의 폴더라 자동으로 만들지 않습니다.':'')]
    :['Control에서 프로젝트를 확인하지 못했습니다: '+found.detail]);
   return found.kind==='unavailable'?1:0;
+ }
+ if(area==='settings'){
+  if(rest.length<1||rest.length>2){io.err('사용법: agentos project settings PROJECT [설정.json]');return 2;}
+  const path='/api/cli/projects/'+encodeURIComponent(rest[0]!)+'/run-settings';
+  const saved=rest[1]?await client.call('PUT',path,ProjectRunSettingsView,ProjectRunSettings.parse(JSON.parse(await readFile(rest[1],'utf8')))):await client.call('GET',path,ProjectRunSettingsView);
+  io.out(JSON.stringify(saved,null,2));return 0;
  }
  if(area==='sessions'){
   if(rest.length!==1){io.err(usage);return 2;}

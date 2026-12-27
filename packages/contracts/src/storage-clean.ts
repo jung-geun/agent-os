@@ -94,6 +94,20 @@ export const StorageView=z.object({
  last:z.number().nullable(),next:z.number().nullable(),
 }).strict();
 export type StorageView=z.infer<typeof StorageView>;
+/** The git worktrees of one repository (native-worktree.ts `overview`): folders AgentOS keeps, and those somebody made with git alone. */
+export const StorageWorktreeRepo=z.object({
+ repo:z.string(),busy:z.number(),free:z.number(),
+ /** Folders of ended work that had to stay: why, and the files that would be lost (names only). */
+ kept:z.array(z.object({path:z.string(),branch:z.string().nullable(),why:z.string(),files:z.array(z.string())})),
+ /** Only listed: AgentOS never deletes these by itself. */
+ unmanaged:z.array(z.object({path:z.string(),branch:z.string().nullable()})),
+});
+export type StorageWorktreeRepo=z.infer<typeof StorageWorktreeRepo>;
+export const worktreePool={default:8,max:64} as const;
+export const WorktreePoolLimit=z.number().int().min(0).max(worktreePool.max);
+export const StorageWorktrees=z.object({limit:WorktreePoolLimit,repos:z.array(StorageWorktreeRepo)});
+export type StorageWorktrees=z.infer<typeof StorageWorktrees>;
+export const StorageWorktreesRequest=z.object({limit:WorktreePoolLimit}).strict();
 export const StorageApply=z.object({previewId:z.string().max(100),ids:z.array(z.string().max(200)).min(1).max(1000)}).strict();
 export const StorageRestore=z.object({entry:z.string().max(100),item:z.string().max(200)}).strict();
 export const StoragePreviewRequest=z.object({areas:z.array(StorageArea).min(1).max(storageAreas.length).optional()}).strict();

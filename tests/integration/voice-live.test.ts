@@ -9,7 +9,7 @@ import type {NativeEvent} from '@agent-os/contracts/native-agent';
 import {VoiceLiveTurnEvent} from '@agent-os/contracts/voice-live';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {NativeVoice,type VoiceKeys} from '../../apps/control/src/native-voice.ts';
-import {MintLimiter,pcmFromWav,resamplePcm16,SentenceSplitter,speakAgentReply,VoiceLive,type Clip,type LiveAgentPort,type SpokenReplyEvent} from '../../apps/control/src/native-voice-live.ts';
+import {MintLimiter,mp3Rate,pcmFromWav,resamplePcm16,SentenceSplitter,speakAgentReply,VoiceLive,wavFromPcm16,type Clip,type LiveAgentPort,type SpokenReplyEvent} from '../../apps/control/src/native-voice-live.ts';
 import {registerVoiceLiveRoutes,type LiveRouteAgent} from '../../apps/control/src/native-voice-live-routes.ts';
 import type {AuthService} from '../../apps/control/src/auth.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
@@ -111,6 +111,13 @@ describe('live voice: credentials, routes and spoken replies',()=>{
   expect(declarations.map(item=>item.name)).toEqual(['ask_agent','get_status']);
   expect(declarations[0]!.parameters!.type).toBe('OBJECT');
   expect(token.setup).toEqual(sent.bidiGenerateContentSetup);
+  const first=await live.mint('realtime-gemini','{"recent":["이름 후보는 솔과 별"]}',{owner:'owner:test'});
+  if(first.engine!=='realtime-gemini')throw new Error('wrong engine');
+  expect(first.setup.systemInstruction).toEqual({parts:[{text:expect.stringContaining('이름 후보는 솔과 별')}]});
+  await live.update({geminiVoice:'Puck'});
+  const restored=await live.mint('realtime-gemini','{"recent":["별로 정했어요"]}',{owner:'owner:test',id:first.callId,resume:'test-resume'});
+  expect(restored).toMatchObject({voice:first.voice,model:first.model,callId:first.callId,setup:{sessionResumption:{handle:'test-resume'},contextWindowCompression:{slidingWindow:{}}}});
+  await expect(live.mint('realtime-gemini','',{owner:'another',id:first.callId,resume:'test-resume'})).rejects.toMatchObject({code:'voice_call_expired'});
  });
 
  it('refuses realtime with only a subscription login and says why, without calling the provider',async()=>{
@@ -126,6 +133,26 @@ describe('live voice: credentials, routes and spoken replies',()=>{
   expect(status.engines['realtime-gemini'].reason).toContain('구독 로그인');
   await expect(live.mint('realtime-openai')).rejects.toThrow('구독 로그인으로는 쓸 수 없고');
   await expect(live.mint('realtime-gemini')).rejects.toThrow('Gemini API 키 연결이 필요합니다');
+  expect(calls).toEqual([]);
+ });
+
+ it('keeps a call without any API key: local whisper and the system voice, or says what is missing',async()=>{
+  const bin=join(work,'bin');await mkdir(bin,{recursive:true});
+  const tool=async(name:string,body:string)=>writeFile(join(bin,name),'#!/bin/sh\n'+body+'\n',{mode:0o755});
+  const voice=new NativeVoice({store:memoryStore(),root:join(work,'voice'),keys:keys(),openaiBase:base,geminiBase:base,path:bin+':/usr/bin:/bin',platform:'linux'});
+  const live=new VoiceLive({voice,store:memoryStore(),openaiBase:base,geminiBase:base});
+  const none=await live.status();
+  expect(none).toMatchObject({pipeline:{stt:[],tts:null},engines:{pipeline:{ok:false,reason:'OpenAI·Gemini API 키가 없고 이 컴퓨터의 Whisper도 없습니다.'},'realtime-gemini':{ok:false}}});
+  await tool('whisper','out=""; while [ $# -gt 0 ]; do if [ "$1" = "--output_dir" ]; then out="$2"; fi; shift; done; printf "디스크 확인해 줘" > "$out/audio.txt"');
+  expect((await live.status()).engines.pipeline.reason).toContain('시스템 음성');
+  const wavFile=join(work,'said.wav');await writeFile(wavFile,wavFromPcm16(pcm24k,24000));
+  await tool('espeak-ng','while [ $# -gt 0 ]; do if [ "$1" = "-w" ]; then cp '+wavFile+' "$2"; fi; shift; done');
+  expect(await live.status()).toMatchObject({pipeline:{stt:['local'],tts:'macos'},engines:{pipeline:{ok:true}}});
+  expect(await live.transcribe(wavFromPcm16(pcm24k,24000),'audio/wav')).toBe('디스크 확인해 줘');
+  const render=await live.pipelineRenderer('owner:test','call-1'),clip=await render('확인했습니다.',AbortSignal.timeout(10_000));
+  expect(clip).toMatchObject({mimeType:'audio/wav',backend:'macos'});
+  expect(pcmFromWav(clip.data).pcm.equals(pcm24k)).toBe(true);
+  // Nothing went to a provider.
   expect(calls).toEqual([]);
  });
 
@@ -151,7 +178,7 @@ describe('live voice: credentials, routes and spoken replies',()=>{
    registerVoiceLiveRoutes(app,{live,agent,auth});
    return app;
   };
-  const routes=[['GET','/api/native-agent/voice/live'],['PUT','/api/native-agent/voice/live'],['POST','/api/native-agent/voice/live/token'],['POST','/api/native-agent/voice/live/turn']] as const;
+  const routes=[['GET','/api/native-agent/voice/live'],['GET','/api/native-agent/voice/live/timing'],['POST','/api/native-agent/voice/live/timing'],['PUT','/api/native-agent/voice/live'],['POST','/api/native-agent/voice/live/token'],['POST','/api/native-agent/voice/live/turn']] as const;
   it('refuse agents and anonymous callers, and never show a key',async()=>{
    const app=appWith(liveWith({openai:OPENAI_KEY,gemini:GEMINI_KEY}));
    for(const [method,url] of routes){
@@ -177,6 +204,25 @@ describe('live voice: credentials, routes and spoken replies',()=>{
    await app.close();
   });
 
+  it('keeps names and numbers of the last calls, and refuses words',async()=>{
+   const app=appWith(liveWith({})),url='/api/native-agent/voice/live/timing';
+   const turn={engine:'realtime-gemini',model:'gemini-live',voice:'Kore',sampleRate:24000,deviceRate:16000,reconnects:1,firstAudioMs:820,handoverMs:null};
+   const id=(n:number)=>'6f1c2b3a-1111-4222-8333-'+String(n).padStart(12,'0');
+   const post=(payload:Record<string,unknown>)=>app.inject({method:'POST',url,payload});
+   for(let n=0;n<22;n++)expect((await post({id:id(n),turns:[turn]})).statusCode).toBe(200);
+   expect((await post({id:id(21),turns:[turn,{...turn,voice:'Puck'}]})).statusCode).toBe(200);
+   const {calls:kept}=(await app.inject({method:'GET',url})).json() as {calls:{id:string;endedAt:string;turns:unknown[]}[]};
+   expect(kept).toHaveLength(20);
+   expect(kept[0]).toEqual({id:id(21),endedAt:expect.any(String),turns:[turn,{...turn,voice:'Puck'}]});
+   for(const extra of [{text:'들은 말'},{audio:'AAAA'},{voice:'가'.repeat(81)}])expect((await post({id:id(30),turns:[{...turn,...extra}]})).statusCode).toBe(422);
+   await app.close();
+  });
+  it('reads the sample rate of an MP3 clip',()=>{
+   expect(mp3Rate(Buffer.from([0xff,0xf3,0x84,0xc4,0,0]))).toBe(24000);
+   expect(mp3Rate(Buffer.concat([Buffer.from('ID3'),Buffer.from([3,0,0,0,0,0,2,9,9]),Buffer.from([0xff,0xfb,0x90,0x00,0,0])]))).toBe(44100);
+   expect(mp3Rate(Buffer.from('ID3fake-mp3:text'))).toBeUndefined();
+  });
+
   it('streams a spoken turn: transcript, session, sentences with their audio in order, then the final answer',async()=>{
    const live=liveWith({openai:OPENAI_KEY});
    const listeners=new Set<(event:NativeEvent)=>void>(),submitted:unknown[]=[];
@@ -184,7 +230,7 @@ describe('live voice: credentials, routes and spoken replies',()=>{
    let seq=0;
    const emit=(type:NativeEvent['type'],payload:Record<string,unknown>)=>{const event:NativeEvent={seq:++seq,sessionId:session,runId:run,parentRunId:null,role:'main',type,payload,at:new Date().toISOString()};for(const listener of listeners)listener(event);};
    const agent:LiveRouteAgent={
-    createSession:async()=>({id:session}),
+    createSession:async()=>({id:session}),ensureVoiceMain:async()=>session,
     submit:async(_id,input)=>{submitted.push(input);return {runId:run,state:'queued'};},
     watch:async(_id,listener)=>{listeners.add(listener);
      setTimeout(()=>{emit('run.started',{});emit('tool.start',{name:'exec',input:{command:'df -h'}});emit('message.delta',{text:'디스크는 40% 사용 중입니다. 가장 큰 폴더는'});emit('message.delta',{text:' ~/Library 입니다.\n```\nsecret code\n```\n끝.'});emit('message.final',{text:'디스크는 40% 사용 중입니다. 가장 큰 폴더는 ~/Library 입니다.\n```\nsecret code\n```\n끝.'});emit('run.finished',{state:'succeeded'});},20);
@@ -197,17 +243,20 @@ describe('live voice: credentials, routes and spoken replies',()=>{
    expect(response.headers['content-type']).toContain('application/x-ndjson');
    const events=response.body.trim().split('\n').map(line=>VoiceLiveTurnEvent.parse(JSON.parse(line)));
    expect(events[0]).toEqual({type:'transcript',text:'디스크 용량 알려줘'});
-   expect(events[1]).toEqual({type:'session',sessionId:session,created:true});
+   expect(events[1]).toEqual({type:'session',sessionId:session,created:false});
    expect(events.find(event=>event.type==='status'&&event.text.includes('exec: df -h'))).toBeTruthy();
    const sentences=events.flatMap(event=>event.type==='sentence'?[event.text]:[]);
    expect(sentences).toEqual(['디스크는 40% 사용 중입니다.','가장 큰 폴더는 ~/Library 입니다.','끝.']);
    const audio=events.flatMap(event=>event.type==='audio'?[event]:[]);
    expect(audio.map(event=>event.index)).toEqual([0,1,2]);
    expect(Buffer.from(audio[1]!.data,'base64').toString()).toBe('ID3fake-mp3:가장 큰 폴더는 ~/Library 입니다.');
+   // What the voice is made with is said once before the first audio, and again only when it changes.
+   expect(events.filter(event=>event.type==='voice')).toEqual([{type:'voice',model:'gpt-4o-mini-tts',voice:'alloy',sampleRate:null}]);
+   expect(events.findIndex(event=>event.type==='voice')).toBeLessThan(events.indexOf(audio[0]!));
    // Each sentence is announced before its audio.
    for(const item of audio)expect(events.findIndex(event=>event.type==='sentence'&&event.index===item.index)).toBeLessThan(events.indexOf(item));
    expect(events.at(-1)).toMatchObject({type:'final',state:'succeeded'});
-   expect(submitted[0]).toMatchObject({message:'🎙️ 디스크 용량 알려줘',idempotencyKey:'voice-live:turn-0001'});
+   expect(submitted[0]).toMatchObject({message:'🎙️ 디스크 용량 알려줘',idempotencyKey:'spoken:voice-live:turn-0001'});
    expect(calls.some(call=>call.body.includes('secret code'))).toBe(false);
    // Nothing heard is a refusal before any stream.
    behaviour['/v1/audio/transcriptions']={status:200,body:{text:'  '}};
@@ -322,12 +371,17 @@ describe('live voice turn with the real agent',()=>{
   // Over a real socket, so the stream is read as the browser reads it (chunks as they come).
   await app.listen({host:'127.0.0.1',port:0});
   const address=app.server.address() as {port:number};
+  const mains=await Promise.all(Array.from({length:4},()=>app.inject({method:'POST',url:'/api/native-agent/voice/live/main',payload:{}})));
+  const mainId=mains[0]!.json().id as string;
+  expect(mains.every(item=>item.json().id===mainId)).toBe(true);
+  expect((await agent.listSessions()).items[0]).toMatchObject({id:mainId,title:'메인',pinnedAt:expect.any(String)});
   const response=await fetch('http://127.0.0.1:'+address.port+'/api/native-agent/voice/live/turn',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId:null,text:'디스크 확인해 줘',speak:true,idempotencyKey:'real-turn-1'})});
   expect(response.headers.get('content-type')).toContain('application/x-ndjson');
   const body=await response.text();
   const events=body.trim().split('\n').map(line=>VoiceLiveTurnEvent.parse(JSON.parse(line)));
   const session=events.find(event=>event.type==='session');
   if(session?.type!=='session')throw new Error('no session event: '+body);
+  expect(session.sessionId).toBe(mainId);
   expect(events.flatMap(event=>event.type==='sentence'?[event.text]:[])).toEqual(['네, 확인했습니다.','디스크는 충분합니다.']);
   expect(events.filter(event=>event.type==='audio')).toHaveLength(2);
   expect(events.at(-1)).toEqual({type:'final',state:'succeeded',text:'네, 확인했습니다. 디스크는 충분합니다.'});
@@ -338,7 +392,10 @@ describe('live voice turn with the real agent',()=>{
   const second=asked.body.trim().split('\n').map(line=>VoiceLiveTurnEvent.parse(JSON.parse(line)));
   expect(second.some(event=>event.type==='audio')).toBe(false);
   expect(second.at(-1)).toMatchObject({type:'final',state:'succeeded'});
+  const repeat=await app.inject({method:'POST',url:'/api/native-agent/voice/live/turn',payload:{sessionId:session.sessionId,text:'로그 정리해 줘',speak:false,source:'ask_agent',acceptedOnly:true,idempotencyKey:'real-turn-2'}});
+  expect(repeat.body).toContain('"type":"run"');
   const runs=(await agent.detail(session.sessionId)).runs;
-  expect(runs.at(-1)!.prompt).toBe('🎙️ 라이브 음성 요청: 로그 정리해 줘\n\n(이번 요청 전 음성 대화)\n사용자: 안녕\nAI: 안녕하세요');
+  expect(runs).toHaveLength(2);
+  expect(runs.at(-1)!.prompt).toBe('🎙️ 로그 정리해 줘');
  },60000);
 });

@@ -62,12 +62,12 @@ function secretPlace(path:string,home:string):string|null{
 }
 
 /** What one run gets of the development computers; `defaultHost` is a child's (spawn_agent host). */
-export function devHostsForRun(service:DevHostService,run:NativeRunContext,defaultHost?:string,guard?:Pick<SshCommandGuard,'refuse'>):DevHostExec{
+export function devHostsForRun(service:DevHostService,run:NativeRunContext,defaultHost?:string,guard?:Pick<SshCommandGuard,'refuse'>,defaultCwd?:string):DevHostExec{
  const exec:DevHostExec={
   available:service.usableCount()>0,
   ...defaultHost?{defaultHost}:{},
   ...guard?{refuse:(command:string)=>guard.refuse(command)}:{},
-  prepare:async(host,input)=>{if(!trustedRole(run))throw refuse();return service.execPlan(host,input);},
+  prepare:async(host,input)=>{if(!trustedRole(run))throw refuse();return service.execPlan(host,host===defaultHost&&defaultCwd?{...input,cwd:input.cwd??defaultCwd}:input);},
   settle:async(host,code,output)=>{
    if(!DevHostService.keyChanged(code,output))return null;
    await service.blockForKeyChange(host);
@@ -81,7 +81,7 @@ export function devHostsForRun(service:DevHostService,run:NativeRunContext,defau
    if(!host||host===LOCAL_HOST)return undefined;
    const entry=service.entry(host);if(!entry?.facts?.home)return {host};
    try{
-    const root=service.require(host).root,cwd=resolveRemoteCwd(root,entry.facts.home,typeof input.cwd==='string'?input.cwd:undefined);
+    const root=service.require(host).root,cwd=resolveRemoteCwd(root,entry.facts.home,typeof input.cwd==='string'?input.cwd:host===defaultHost?defaultCwd:undefined);
     const outside=outsideWorkRoot(typeof input.command==='string'?input.command:'',cwd,root,entry.facts.home);
     return outside?{host,outside}:{host};
    }catch{return {host};}
@@ -165,7 +165,7 @@ function commandText(tool:string,args:unknown):string|null{
 }
 
 /** What NativeAgentService.devHosts holds (native-agent.ts reads it when a run starts and when spawn_agent names a host). */
-export interface DevHostsHook {/** Why a command of a tool other than exec (terminal, pane, code_execution, automation_save) may not run: it names an SSH connection that is off. */refuseCall?(tool:string,args:unknown):Promise<string|null>;legacyHost?(alias:string):boolean;available?():boolean;forRun(run:NativeRunContext,defaultHost?:string):DevHostExec;check(alias:string):void;selected(sessionId:string):Promise<string|undefined>;select(sessionId:string,alias:string):Promise<void>;sandbox(run:NativeRunContext,alias:string):NonNullable<DevHostExec['sandbox']>;status(alias:string):string}
+export interface DevHostsHook {/** Why a command of a tool other than exec (terminal, pane, code_execution, automation_save) may not run: it names an SSH connection that is off. */refuseCall?(tool:string,args:unknown):Promise<string|null>;legacyHost?(alias:string):boolean;available?():boolean;forRun(run:NativeRunContext,defaultHost?:string,defaultCwd?:string):DevHostExec;check(alias:string):void;selectionSet?(sessionId:string):Promise<boolean>;selected(sessionId:string):Promise<string|undefined>;select(sessionId:string,alias:string):Promise<void>;sandbox(run:NativeRunContext,alias:string,workDir?:string):NonNullable<DevHostExec['sandbox']>;status(alias:string):string}
 /** Wiring (main.ts, after installAgentOSSettings, which replaces extraGuide): exec host, dev_hosts, dev_sync, spawn_agent host, the prompt line. */
 export function installDevHosts(agent:{devHosts:DevHostsHook|undefined;extraGuide:(role:NativeRole)=>string},service:DevHostService,guard?:Pick<SshCommandGuard,'refuse'>){
  const shells=new Map<string,{alias:string;root:string;fingerprint:string;shell:SandboxShell}>();
@@ -175,6 +175,7 @@ export function installDevHosts(agent:{devHosts:DevHostsHook|undefined;extraGuid
  agent.devHosts={
   available:()=>service.usableCount()>0,
   ...guard?{refuseCall:async(tool:string,args:unknown)=>{const text=commandText(tool,args);return text?guard.refuse(text):null;}}:{},
+  selectionSet:async id=>(await service.options.store.get(key(id)))!==undefined,
   selected:async id=>{
    await service.reconcile();
    const raw=await service.options.store.get(key(id));if(raw===undefined)return undefined;
@@ -189,10 +190,12 @@ export function installDevHosts(agent:{devHosts:DevHostsHook|undefined;extraGuid
    await service.options.store.set(key(id),JSON.stringify(binding));const old=shells.get(id);if(old){old.shell.close();shells.delete(id);}
   },
   status:alias=>service.connections.status(alias).state,
-  sandbox:(run,alias)=>{
+  sandbox:(run,alias,workDir)=>{
    if(!trustedRole(run))throw refuse();const fingerprint=service.requireSandbox(alias).entry.hostKey!.fingerprint;
    const check=()=>{if(!trustedRole(run))throw refuse();service.connections.checkChannel(alias);if(service.requireSandbox(alias).entry.hostKey?.fingerprint!==fingerprint)throw new AppError('ssh_host_key_mismatch','실행 중 호스트가 변경되었습니다.',409);};
-   const {entry,root,home}=service.requireSandbox(alias),channel=(argv:string[],pty:boolean)=>{check();return service.connections.channel(alias,argv,pty);};
+   const {entry,root:hostRoot,home}=service.requireSandbox(alias),root=workDir?resolveRemoteCwd(hostRoot,home,workDir):hostRoot;
+   if(root!==hostRoot&&!root.startsWith(hostRoot==='/'?'/':hostRoot+'/'))throw new AppError('invalid_input','Project folder must be inside the sandbox work root.',422);
+   const channel=(argv:string[],pty:boolean)=>{check();return service.connections.channel(alias,argv,pty);};
    // Looked up at every use: a shell ended by a switch-off is replaced once the owner switched the connection on again.
    const shell=()=>{let slot=shells.get(run.sessionId);if(!slot||slot.alias!==alias||slot.root!==root||slot.fingerprint!==fingerprint){slot?.shell.close();slot={alias,root,fingerprint,shell:new SandboxShell(root,(argv,pty)=>service.connections.channel(alias,argv,pty))};shells.set(run.sessionId,slot);}return slot.shell;};shell();
    // Every operation: the state as it is on disk now, then the signal that ends the operation when the connection is switched off.
@@ -201,7 +204,7 @@ export function installDevHosts(agent:{devHosts:DevHostsHook|undefined;extraGuid
     exec:async(command,cwd,ms,signal)=>{const both=await joined(signal),granted=service.signal(alias);try{return await shell().exec(command,cwd===undefined?undefined:resolveRemoteCwd(root,home,cwd),ms,both,check);}catch(error){throw granted.aborted?granted.reason:error;}},
     bytes:async(path,limit,signal)=>sandboxBytes(channel,root,resolveRemoteCwd(root,home,path),limit,await joined(signal),check),
     file:async(op,path,args,signal)=>sandboxFile(channel,root,resolveRemoteCwd(root,home,path),op,args,await joined(signal),check)};
-  },forRun:(run,defaultHost)=>devHostsForRun(service,run,defaultHost,guard),legacyHost:alias=>service.require(alias).entry.sandboxFull!==true,check:alias=>{service.require(alias);}};
+  },forRun:(run,defaultHost,defaultCwd)=>devHostsForRun(service,run,defaultHost,guard,defaultCwd),legacyHost:alias=>service.require(alias).entry.sandboxFull!==true,check:alias=>{service.require(alias);}};
  const guide=agent.extraGuide;
  agent.extraGuide=role=>guide(role)+devHostsPromptLine(service.usableCount());
 }

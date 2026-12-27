@@ -25,7 +25,11 @@ describe('voice call engine',()=>{
   expect(callEngine(status('pipeline'),{stt:false,tts:false}).note).toBeNull();
  });
  it('uses the browser speech when the server has none, and says why it cannot start when neither has it',()=>{
-  expect(callEngine(status('pipeline',{},{stt:[],tts:null}),{stt:true,tts:true})).toMatchObject({engine:'pipeline',plan:{stt:'browser',tts:'browser'}});
+  const browser=callEngine(status('pipeline',{},{stt:[],tts:'macos'}),{stt:true,tts:true},true);
+  expect(browser).toMatchObject({engine:'pipeline',plan:{stt:'browser',tts:'server'}});
+  // The call itself says what is missing and what happens to the owner's voice instead.
+  expect(browser.note).toBe('음성 인식(API 키나 Whisper)이 없어 브라우저가 대신 받아씁니다. Chrome은 말소리를 Google 서버로 보냅니다.');
+  expect(callEngine(status('realtime-gemini',{'realtime-gemini':{ok:false,reason:'키가 없습니다.'}},{stt:[],tts:null}),{stt:true,tts:true}).note).toMatch(/^Gemini Live을\(를\) 쓸 수 없어 .*키가 없습니다\. 음성 인식.*브라우저 목소리로 읽습니다\.$/);
   const none=callEngine(status('pipeline',{pipeline:{ok:false,reason:'음성 인식 백엔드가 없습니다.'}},{stt:[],tts:null}),{stt:false,tts:false});
   expect(none.engine).toBeNull();
   expect(none.note).toContain('음성 인식 백엔드가 없습니다.');

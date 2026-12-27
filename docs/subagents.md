@@ -67,6 +67,15 @@ tier: standard                    # (AgentOS 확장) 모델 등급
 - 읽기 전용 API: `GET /api/native-agent/sessions/:id/git` (파일 diff는 `?path=상대경로`). 소유자 전용이며, 에이전트 키로는 접근할 수 없습니다. 작업 중 패널을 열어 둔 경우 보이는 탭에서 10초마다 새로 읽습니다.
 - 채팅 명령 `/diff`와 기존 `/sessions/:id/changes` API는 이전처럼 체크포인트 기반 변경과 git 요약을 제공합니다.
 
+## 격리 작업 폴더 (Git 워크트리)
+
+`spawn_agent`의 `isolation:"worktree"`(또는 같은 저장소에서 둘 이상이 일할 때 자동)는 하위 에이전트에게 브랜치 `agentos/…`와 작업 폴더를 따로 줍니다.
+
+- 하위 에이전트가 끝나면 남은 변경을 커밋하고, 잃을 것이 없으면 폴더를 바로 돌려받습니다. `wait_agent` 결과에 `folder: given back` 또는 `folder kept:`와 이유가 나옵니다. `diff`와 `merge`는 폴더 없이 브랜치로 합니다.
+- `resume_agent`로 이어서 실행하면 같은 경로에 폴더를 다시 만듭니다. 만들 수 없으면 원본에서 일하지 않고 그 실행이 실패합니다. 빌드 결과는 돌아오지 않습니다.
+- 다른 브랜치의 폴더가 필요하면 메인과 하위 에이전트 모두 `worktree` 도구의 `create`·`list`·`release`를 씁니다. 하위 에이전트에게는 이 세 가지만 있고, `diff`·`merge`·`remove`·`status`는 메인에만 있습니다.
+- 폴더 수, 남기는 조건, 복제 방식은 [저장 공간 정리](storage.md)의 "작업 폴더"에 있습니다.
+
 ## 저장소 (채팅 사이드바의 git 추적)
 
 세션 목록 아래의 접이식 **저장소** 구역은 AgentOS가 일하는 git 저장소의 상태를 보여 줍니다(`apps/control/src/git-repos.ts`, `apps/web/src/agent-chat-repos.tsx`). 저장소가 하나도 없으면 구역 자체가 없습니다.

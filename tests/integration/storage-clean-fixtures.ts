@@ -1,4 +1,4 @@
-import {storageDefaults,type StorageCandidate,type StorageHistoryEntry,type StoragePreview,type StorageView} from '@agent-os/contracts/storage-clean';
+import {storageDefaults,type StorageCandidate,type StorageHistoryEntry,type StoragePreview,type StorageView,type StorageWorktrees} from '@agent-os/contracts/storage-clean';
 
 const GIB=1024**3,at=Date.UTC(2026,0,15,12);
 const dir='/Users/owner/Library/Application Support/AgentOS/worktrees/project/isolated-worktree';
@@ -11,4 +11,5 @@ export function storageFixtures(now=at){
  const preview:StoragePreview={id:'preview-1',at:now,space:view.space,items:[worktree,modules],refused:[protectedItem],freeable:3*GIB,byArea:[{area:'worktree',bytes:2*GIB,count:1},{area:'node-modules',bytes:GIB,count:1}]};
  return structuredClone({view,preview,entry});
 }
+export function exampleStorageWorktrees():StorageWorktrees{return {limit:8,repos:[]};}
 export function exampleStorageView():StorageView{const {view,entry}=storageFixtures();return {...view,history:[entry],last:entry.at};}

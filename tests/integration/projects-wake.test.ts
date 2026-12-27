@@ -228,6 +228,29 @@ describe('projects step O2 (workers outlive their run, waking, run slots)',()=>{
   expect(await agentRuns(project.sessionId)).toHaveLength(2);
  },60000);
 
+ it('tarsus-shutdown: a model request that ends in an error because Control stops is an interruption, not a failure',async()=>{
+  const project=await create('shutdown'),{held}=gate(),stream=model.api.streamApproved.bind(model.api);
+  let cut=0;
+  model.api.streamApproved=async function*(...args:Parameters<typeof stream>){
+   let last:Record<string,unknown>|undefined;
+   try{for await(const event of stream(...args)){if(event.type==='start')last=event.partial as unknown as Record<string,unknown>;yield event;}}
+   catch(error){
+    if(!args[3].signal.aborted||!last)throw error;
+    cut++;yield {type:'error',reason:'error',error:{...last,stopReason:'error',errorMessage:'socket closed'}} as never;
+   }
+  } as typeof stream;
+  handler=request=>{
+   if(isChild(request))return child(request,held);
+   if(isProjectRun(request)&&onUser(request)&&/맡겨/.test(lastUser(request)))return {tools:[{name:'spawn_agent',args:{role:'task',task:'일 1'}}]};
+   return {text:'확인'};
+  };
+  expect((await finish((await hand('shutdown','하나 맡겨')).runId)).state).toBe('succeeded');
+  await until(()=>model.requests.some(isChild));
+  projects.close();await service.close();
+  expect(cut).toBeGreaterThan(0);
+  expect((await workers(project.sessionId))[0]).toMatchObject({state:'interrupted',error_code:'restart_interrupted'});
+ },60000);
+
  it('keeps the previous ordinary conversation lifetime with detachedChildren off',async()=>{
   await f.store.set('native-detached-children.json','off');
   const {held}=gate();

@@ -1,3 +1,4 @@
+import {MainVoiceContext,useVoiceCall,VoiceCallBar,VoiceCallButton,VoiceCallDetails} from './voice-call.tsx';
 import {memo,useCallback,useEffect,useLayoutEffect,useMemo,useReducer,useRef,useState,type CSSProperties,type Dispatch,type MouseEvent,type PointerEvent} from 'react';
 import {MemoryRouter,useLocation,useNavigate,useNavigationType} from 'react-router';
 import {useQuery} from '@tanstack/react-query';
@@ -260,18 +261,27 @@ function OwnerDesktop({ownerId,agent}:{ownerId:string;agent:boolean}){
  const sharedNotice=notice||shared.view.error;
  const activeModel=state.showingDesktop?undefined:state.windows.find(window=>window.id===state.activeId&&!window.closed);
  const openApps={windows:state.windows,activeId:state.showingDesktop?null:state.activeId,activate:(id:string)=>perform({type:'activate',id}),closeWindow:(id:string)=>void closeWindow(id).catch(()=>{})};
- return <WebDesktopContext.Provider value={desktop}><SystemMetricsProvider enabled={!agent}><SystemMemoryProvider enabled={!agent}><NotificationCenterProvider enabled={!agent} ownerId={ownerId} seedCursor={readStandaloneCursor} openApp={openApp}><StandaloneControlProvider enabled={!agent}><MenubarStatusProvider health={health.error?undefined:health.data} healthError={!!health.error} openApp={openApp} mobile={mobile}><div className="web-desktop app-shell" data-theme={theme} data-shell={mobile?'mobile':'desktop'} data-input-mode={keyboardNavigation?'keyboard':'pointer'} onPointerDownCapture={()=>setKeyboardNavigation(false)} onKeyDownCapture={event=>{if(event.key==='Tab'||event.key.startsWith('Arrow'))setKeyboardNavigation(true);}}>
+ const call=useVoiceCall({onSession:id=>openApp('task-console','/task-console?session='+encodeURIComponent(id))});
+ useEffect(()=>{if(ownerId&&!agent)void api('/api/native-agent/voice/live/main',{}).catch(()=>undefined);},[ownerId,agent]);
+ useEffect(()=>{if(agent||loggingOut)call.end();},[agent,loggingOut,call.end]);
+ return <MainVoiceContext.Provider value={agent?null:call}><WebDesktopContext.Provider value={desktop}><SystemMetricsProvider enabled={!agent}><SystemMemoryProvider enabled={!agent}><NotificationCenterProvider enabled={!agent} ownerId={ownerId} seedCursor={readStandaloneCursor} openApp={openApp}><StandaloneControlProvider enabled={!agent}><MenubarStatusProvider health={health.error?undefined:health.data} healthError={!!health.error} openApp={openApp} mobile={mobile}><div className="web-desktop app-shell" data-theme={theme} data-shell={mobile?'mobile':'desktop'} data-input-mode={keyboardNavigation?'keyboard':'pointer'} onPointerDownCapture={()=>setKeyboardNavigation(false)} onKeyDownCapture={event=>{if(event.key==='Tab'||event.key.startsWith('Arrow'))setKeyboardNavigation(true);}}>
   <AgentOSComputerViewport owner={!agent}/>
   <header className="desktop-topbar">
    <DesktopApplications openApp={openApp} pins={pins} togglePin={togglePin} mobile={mobile?openApps:undefined}/>
    {mobile?<MobileAppTitle model={activeModel}/>:<span className="desktop-brand">Agent OS</span>}
-   <DesktopSpotlight openApp={openApp}/>{!agent&&<MenubarStatusItems/>}
+   <DesktopSpotlight openApp={openApp}/>{!agent&&<VoiceCallButton call={call} disabled={loggingOut}/>}{!agent&&<MenubarStatusItems/>}
    {!agent&&<UpdateIndicator openApp={openApp}/>}
    {/* The mobile shell keeps the bar to the app: notifications move into the account button, the shared-screen chip and clock go. */}
    {!agent&&<NotificationBell activity={<StandaloneActivityStatus/>} trigger={!mobile}/>}
    {!mobile&&<SharedDesktopStatusChip status={shared.view.status} pending={shared.view.pending} peers={shared.view.peers.length}/>}{!mobile&&<Clock/>}
    {agent?<span className="shell-agent-principal">에이전트 화면</span>:<ShellAccountMenu mobile={mobile} openSettings={()=>openApp('control-panel','/agent-settings/account')} openSystem={()=>openApp('control-panel','/agent-settings')} beginLogout={beginLogout}/>}
   </header>
+  {!agent&&(call.active||call.error||call.note||call.turns.length>0)&&<section className="desktop-main-call" aria-label="메인 통화">
+   {call.active&&<VoiceCallBar call={call}/>}
+   {call.error&&<p role="alert">{call.error} <button type="button" onClick={call.clearError}>닫기</button></p>}
+   {call.note&&<p role="status">{call.note}</p>}
+   <VoiceCallDetails call={call}/>
+  </section>}
   <div className="shell-action-feedback" role="status" aria-live="polite" aria-atomic="true">{shell.action}</div>
   {shell.error&&<p className="shell-connection-error" role="status">{shell.error}</p>}
   {!agent&&<NotificationToasts/>}
@@ -289,5 +299,5 @@ function OwnerDesktop({ownerId,agent}:{ownerId:string;agent:boolean}){
    ?<MobileTabBar windows={state.windows} activeId={state.activeId} showingDesktop={state.showingDesktop} activate={openApps.activate} showDesktop={showDesktop} closeWindow={openApps.closeWindow}/>
    :<DesktopDock pins={pins} pinNotice={pinNotice} togglePin={togglePin} windows={state.windows} activeId={state.activeId} showingDesktop={state.showingDesktop} openApp={openApp} activate={id=>perform({type:'activate',id})} minimize={id=>perform({type:'minimize',id})} showDesktop={showDesktop}/>}
   {!agent&&<MenubarStatusPopover/>}
- </div></MenubarStatusProvider></StandaloneControlProvider></NotificationCenterProvider></SystemMemoryProvider></SystemMetricsProvider></WebDesktopContext.Provider>;
+ </div></MenubarStatusProvider></StandaloneControlProvider></NotificationCenterProvider></SystemMemoryProvider></SystemMetricsProvider></WebDesktopContext.Provider></MainVoiceContext.Provider>;
 }

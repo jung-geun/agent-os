@@ -1,3 +1,4 @@
+import type {ProjectRunDefaults} from '@agent-os/contracts/projects';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
@@ -29,6 +30,7 @@ export interface ChatStartDeps {
  db:Database;store:Store;cliAgents:Pick<CliAgentService,'status'>;
  agent:Pick<NativeAgentService,'startCliRun'|'getSession'>&{questionQueue:Pick<NativeAgentService['questionQueue'],'list'>};
  /** The setting agent.suggestions (next-input.ts). */
+ projectDefaults?:(id:string)=>Promise<ProjectRunDefaults>|undefined;
  suggestions:()=>Promise<boolean>;knownSecrets:()=>readonly string[];now?:()=>number;
 }
 
@@ -52,14 +54,22 @@ export class ChatStartService {
 
  async choice(sessionId:string):Promise<ChatHarnessChoice>{
   const parsed=ChatHarnessChoice.safeParse((await this.load()).choices[sessionId]);
-  return parsed.success?parsed.data:nativeChoice;
+  const defaults=await this.deps.projectDefaults?.(sessionId);
+  if(parsed.success&&(!defaults?.allowedHarnesses||defaults.allowedHarnesses.includes(parsed.data.harness))&&
+   (!defaults?.environment||defaults.environment.kind==='local'||parsed.data.harness==='native'))return parsed.data;
+  const harness=defaults?.preferredHarness??(defaults?.allowedHarnesses&&!defaults.allowedHarnesses.includes('native')?defaults.allowedHarnesses[0]:undefined);
+  // Keep the configured choice even when unavailable: the web shows why, and task() refuses rather than silently sending to native.
+  return harness?ChatHarnessChoice.parse({harness}):nativeChoice;
  }
  async choose(sessionId:string,input:unknown):Promise<ChatHarnessChoice>{
   const wanted=ChatHarnessChoice.parse(input),choice=wanted.harness==='native'?nativeChoice:wanted,session=await this.deps.agent.getSession(sessionId);
   if(session.parentSessionId!==null)throw new AppError('subsession_read_only','하위 세션에서는 일할 에이전트를 고를 수 없습니다.',409);
+  const defaults=await this.deps.projectDefaults?.(sessionId);
+  if(defaults?.allowedHarnesses&&!defaults.allowedHarnesses.includes(choice.harness))throw new AppError('forbidden','이 프로젝트에서 허용하지 않은 하니스입니다.',403);
+  if(choice.harness!=='native'&&defaults?.environment&&defaults.environment.kind!=='local')throw new AppError('invalid_input','원격 실행 프로젝트의 대화에서는 로컬 CLI를 쓸 수 없습니다.',422);
   await this.change(state=>{
    delete state.choices[sessionId];
-   if(choice.harness!=='native')state.choices[sessionId]={at:this.now(),...choice};
+   if(choice.harness!=='native'||defaults?.preferredHarness)state.choices[sessionId]={at:this.now(),...choice};
    state.choices=Object.fromEntries(Object.entries(state.choices).sort((a,b)=>b[1].at-a[1].at).slice(0,keepChoices));
   });
   return choice;
