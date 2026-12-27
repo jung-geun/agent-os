@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import type {SystemMetricsService} from './system-metrics.ts';
 import type {DiskExplorer} from './disk-explorer.ts';
-import {DiskScan} from './disk-scan.ts';
+import {DiskScan,type DiskScanOptions} from './disk-scan.ts';
 
 // Projections, not aliases for the browser's session-authenticated APIs. No file contents,
 // process command lines, question text, model credentials or update/error messages on the wire.
@@ -12,6 +12,7 @@ export interface FastViews {
  metrics:()=>ReturnType<SystemMetricsService['status']>;
  explorer:DiskExplorer;
  protectedRoots:string[];
+ diskScan?:Pick<DiskScanOptions,'onFallback'|'onNativeSuccess'>&{implementation:()=>Promise<'ts'|'rust'>};
 }
 const diskQuery=z.object({path:z.string().max(4096).optional(),top:z.coerce.number().int().min(1).max(50).default(10)}).strict();
 export function registerCliFastRoutes(app:FastifyInstance,local:(request:FastifyRequest)=>void,views:FastViews){
@@ -31,7 +32,7 @@ export function registerCliFastRoutes(app:FastifyInstance,local:(request:Fastify
   busy=true;
   try{
    const {real}=await views.explorer.readable(path);
-   const scan=new DiskScan(real,{protectedRoots:views.protectedRoots,listDepth:1,threads:2,timeMs:5000,maxEntries:250_000});
+   const scan=new DiskScan(real,{protectedRoots:views.protectedRoots,listDepth:1,threads:2,timeMs:5000,maxEntries:250_000,...views.diskScan,impl:await views.diskScan?.implementation()});
    const stop=()=>scan.stop('cancelled');
    reply.raw.once('close',stop);
    try{

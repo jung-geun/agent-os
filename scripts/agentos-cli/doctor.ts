@@ -7,6 +7,9 @@ import {DatabaseSync} from 'node:sqlite';
 import {z} from 'zod';
 import {UpgradeProposal,upgradeBusyStates} from '@agent-os/contracts/upgrade';
 import {jobRunner} from '@agent-os/contracts/npm-package';
+import {DiskScanDiagnostics} from '../../apps/control/src/disk-scan-setting.ts';
+import {PrivateStore} from '../../apps/control/src/config.ts';
+import {diskScanner} from '@agent-os/contracts/npm-package';
 import {jobRunnerAvailable} from '../../apps/control/src/native-job-process.ts';
 import {isSupportedNodeRuntime} from '@agent-os/contracts/node-runtime';
 import type {CliOverview} from '@agent-os/contracts/local-cli';
@@ -335,6 +338,10 @@ export async function runDoctor(options:DoctorOptions):Promise<DoctorReport>{
   else try{overview=await client.overview();add({id:'cli-token',group:'연결',title:'agentos CLI 토큰',state:'ok',detail:'Control API에 연결됨'});}
   catch(error){add({id:'cli-token',group:'연결',title:'agentos CLI 토큰',state:'warn',detail:error instanceof ControlError?error.message:message(error)});}
  }
+ await guard('disk-scan','기본','디스크 스캐너',async()=>{
+  const status=overview?.diskScan??await new DiskScanDiagnostics().status(new PrivateStore(privateDir),join(root,diskScanner.target));
+  add({id:'disk-scan',group:'기본',title:'디스크 스캐너',state:status.warning?'warn':'ok',detail:status.summary});
+ });
  if(overview){
   const {agent,discord,models}=overview;
   add({id:'agent',group:'연결',title:'에이전트',state:agent.blocker?'error':agent.enabled?'ok':'warn',detail:(agent.enabled?'켜짐':'꺼짐')+' · 모델 '+(agent.model??'(선택 안 됨)')+(agent.blocker?' — '+agent.blocker:'')});

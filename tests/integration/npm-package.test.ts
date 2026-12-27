@@ -116,6 +116,10 @@ describe('built package and manifest',()=>{
   const report=await materializeNatives(release,PACKAGE_NAME,{platform:'linux-x64',env:{}});
   expect(report.missing).toEqual([]);
   expect(report.installed.sort()).toEqual(nativeBinaries['linux-x64'].map(binary=>binary.file).sort());
+  const scannerPath=join(release,'.build','disk-scan','agentos-diskscan');
+  expect((await stat(scannerPath)).mode&0o777).toBe(0o700);
+  const scannerSource=join(release,'node_modules',...platformPackageName('linux-x64').split('/'),'bin','agentos-diskscan');
+  expect(JSON.parse(await readFile(join(dir,'manifest.json'),'utf8')).files['bin/agentos-diskscan']).toMatch(/^[a-f0-9]{64}$/);
   const bridge=await stat(join(release,'.build','host-bridge','host-bridge'));
   expect(bridge.mode&0o777).toBe(0o700);
   expect((await materializeNatives(release,PACKAGE_NAME,{platform:'linux-x64',env:{}})).unchanged.length).toBe(nativeBinaries['linux-x64'].length);
@@ -138,10 +142,21 @@ describe('built package and manifest',()=>{
   const unverified=await materializeNatives(release,PACKAGE_NAME,{platform:'linux-x64',env:{}});
   expect(unverified.problems.join(' ')).toContain('manifest.json');
   expect(await lstat(runnerPath).then(()=>true,()=>false)).toBe(false);
+  await cp(join(dir,'manifest.json'),join(release,'node_modules',...platformPackageName('linux-x64').split('/'),'manifest.json'));
+  await writeFile(scannerSource,'tampered scanner');await rm(scannerPath);
+  const refusedScanner=await materializeNatives(release,PACKAGE_NAME,{platform:'linux-x64',env:{}});
+  expect(refusedScanner.problems.join(' ')).toContain('agentos-diskscan');
+  expect(await lstat(scannerPath).then(()=>true,()=>false)).toBe(false);
   // Without any platform package: nothing installed, doctor names what is missing.
   const bare=join(base,'bare');await cp(result.mainDir,bare,{recursive:true});
   expect((await materializeNatives(bare,PACKAGE_NAME,{platform:'linux-x64',env:{}})).missing.map(item=>item.file)).toContain('host-bridge');
  });
+
+ it('rejects a release build whose native inputs lack the disk scanner',async()=>{
+  const incomplete=join(base,'incomplete');await cp(natives,incomplete,{recursive:true});
+  await rm(join(incomplete,'agentos-diskscan'),{force:true});
+  await expect(buildNpmPackage({out:join(base,'missing-scanner'),version:'9.9.9-test.1',skipWeb:true,platforms:['linux-x64'],nativeDirs:{'linux-x64':incomplete}})).rejects.toThrow(/필수.*agentos-diskscan/);
+ },60_000);
 
  it('links the workspace packages and the vendored SDK, idempotently',async()=>{
   const release=join(base,'links');await cp(result.mainDir,release,{recursive:true});

@@ -123,10 +123,10 @@ export async function withFileLock<T>(path:string,work:()=>Promise<T>):Promise<T
 
 function text(value:string,details:JsonValue=null):ToolOutput{return {content:[{type:'text',text:value}],details};}
 /** `parameters` overrides the schema shown to the model; `schema` always validates what the model sends. */
-function nativeTool<S extends z.ZodType>(name:string,description:string,schema:S,run:(input:z.infer<S>,signal:AbortSignal|undefined)=>Promise<ToolOutput>,parameters:Record<string,unknown>=z.toJSONSchema(schema,{io:'input'})):AgentTool{
+function nativeTool<S extends z.ZodType>(name:string,description:string,schema:S,run:(input:z.infer<S>,signal:AbortSignal|undefined,raw:unknown)=>Promise<ToolOutput>,parameters:Record<string,unknown>=z.toJSONSchema(schema,{io:'input'})):AgentTool{
  return {
   name,label:name,description,parameters:Type.Unsafe<Record<string,unknown>>(parameters),executionMode:'sequential',replay:'never',
-  execute:async(_toolCallId,args,signal)=>{signal?.throwIfAborted();return run(schema.parse(args),signal);},
+  execute:async(_toolCallId,args,signal)=>{signal?.throwIfAborted();return run(schema.parse(args),signal,args);},
  };
 }
 
@@ -219,7 +219,7 @@ export function execSandboxProfile(scope:NativeToolContext['scope'],root:string,
  * exec on a development computer: the system ssh (BatchMode, pinned host key; dev-hosts.ts) with the command as one quoted argument of
  * a fixed wrapper, never through a local shell. Same time limit, output cap, compaction and background handling as a local command.
  */
-async function remoteExec(context:NativeToolContext,host:string,input:{command:string;cwd?:string},timeoutMs:number,signal:AbortSignal|undefined,git?:GitExecSession|null):Promise<ToolOutput>{
+async function remoteExec(context:NativeToolContext,host:string,input:{command:string;cwd?:string},timeoutMs:number,signal:AbortSignal|undefined,git:GitExecSession|null,watch?:ExecWatch):Promise<ToolOutput>{
  const dev=context.devHosts;
  if(!dev)throw new AppError('invalid_input','No development computers are connected here (host "'+host+'"). Run the command on this machine without host.',422);
  // The relay's settings go in front of the command as exports (no credential among them); the audit and the output show the command alone.
@@ -228,7 +228,7 @@ async function remoteExec(context:NativeToolContext,host:string,input:{command:s
  await context.audit('native_agent.exec',{scope:context.scope,host,cwd:plan.cwd,command:input.command.slice(0,500)});
  plan.signal?.throwIfAborted();
  // stdin stays an open pipe that is never written: the remote wrapper stops the command when it closes (ssh ended).
- const link=execLink.getStore(),watch=execWatch.getStore();
+ const link=execLink.getStore();
  if(link&&git)link.hide=Object.values(git.env).filter(value=>git.mask(value)!==value);
  const child=link?spawnUnderRunner(link,{file:plan.file,args:plan.args,env:plan.env,cwd:plan.localCwd,stdin:'pipe',timeoutMs}):spawn(plan.file,plan.args,{env:plan.env,cwd:plan.localCwd,detached:true,stdio:['pipe','pipe','pipe']});
  if(link&&child.pid!==undefined)link.started({pid:child.pid,root:context.root,cwd:plan.cwd,scope:context.scope,host,command:input.command,timeoutMs});
@@ -273,7 +273,7 @@ function watched(watch:ExecWatch,git:GitExecSession|null|undefined){
  return (chunk:Buffer)=>{const text=rest+decoder.write(chunk),end=text.lastIndexOf('\n')+1;rest=text.slice(end);if(end)watch.stdout(git.mask(text.slice(0,end)));};
 }
 /** exec with a Git 소스 relay session around it when the run has one (opened before the command, revoked as soon as it ended). */
-async function execCommand(context:NativeToolContext,input:{command:string;cwd?:string;timeoutMs?:number;host?:string},signal:AbortSignal|undefined):Promise<ToolOutput>{
+async function execCommand(context:NativeToolContext,input:{command:string;cwd?:string;timeoutMs?:number;host?:string},signal:AbortSignal|undefined,watch?:ExecWatch):Promise<ToolOutput>{
  const host=input.host??context.devHosts?.defaultHost,remote=host&&host!=='local'?host:undefined;
  const refused=await context.devHosts?.refuse?.(input.command);if(refused)throw new AppError('ssh_connection_off',refused,403);
  const link=execLink.getStore();
@@ -281,7 +281,7 @@ async function execCommand(context:NativeToolContext,input:{command:string;cwd?:
  let release:(()=>void)|undefined;
  try{
  // A monitor only watches, often the very command that holds the slot: it never queues.
- if(!remote&&!execWatch.getStore()&&!lightCommand(input.command)&&(duration?.knownLong||admissionCandidate(!!link?.keep,input.timeoutMs))){
+ if(!remote&&!watch&&!lightCommand(input.command)&&(duration?.knownLong||admissionCandidate(!!link?.keep,input.timeoutMs))){
   await link?.queueState?.(context.root,context.scope,true);
   release=await commandAdmission.wait(signal,observation?.wait??link?.admission,link?dirname(dirname(link.dir)):undefined); // private state, shared by the generations
   await link?.queueState?.(context.root,context.scope,false);
@@ -289,13 +289,13 @@ async function execCommand(context:NativeToolContext,input:{command:string;cwd?:
  signal?.throwIfAborted();
  // Only commands that mention git get a session (git, pip install git+…, go get through git): others run exactly as before.
  const git=context.git&&gitCommand.test(input.command)?await context.git.open(remote).catch(()=>null):null;
- try{return await execCommandWith(context,input,signal,git,child=>{if(duration)child.once('close',duration.started());observation?.started(child.pid);release?.();});}finally{git?.close();}
+ try{return await execCommandWith(context,input,signal,git,watch,child=>{if(duration)child.once('close',duration.started());observation?.started(child.pid);release?.();});}finally{git?.close();}
  }finally{observation?.close();release?.();}
 }
-async function execCommandWith(context:NativeToolContext,input:{command:string;cwd?:string;timeoutMs?:number;host?:string},signal:AbortSignal|undefined,git:GitExecSession|null,started?:(child:ChildProcess)=>void):Promise<ToolOutput>{
- const limits=execLimits[context.scope],watchMs=execWatch.getStore()?.timeoutMs,timeoutMs=watchMs??Math.min(input.timeoutMs??limits.defaultMs,limits.maxMs);
+async function execCommandWith(context:NativeToolContext,input:{command:string;cwd?:string;timeoutMs?:number;host?:string},signal:AbortSignal|undefined,git:GitExecSession|null,watch:ExecWatch|undefined,started?:(child:ChildProcess)=>void):Promise<ToolOutput>{
+ const limits=execLimits[context.scope],timeoutMs=watch?.timeoutMs??Math.min(input.timeoutMs??limits.defaultMs,limits.maxMs);
  const host=input.host??context.devHosts?.defaultHost;
- if(host&&host!=='local')return remoteExec(context,host,input,timeoutMs,signal,git);
+ if(host&&host!=='local')return remoteExec(context,host,input,timeoutMs,signal,git,watch);
  const cwd=await resolveNativePath(context,input.cwd??'.');
  if(!(await lstat(cwd).catch(()=>undefined))?.isDirectory())throw new AppError('invalid_input','Working directory does not exist: '+cwd,422);
  // Path checks only cover the starting folder; the command itself is confined by the OS (see execLauncher) or by a container/VM.
@@ -316,7 +316,7 @@ async function execCommandWith(context:NativeToolContext,input:{command:string;c
  // Both sandboxes apply themselves and exec bash in place, so the pid and process group stay the command's own.
  // A container launcher is the docker/container CLI: it gets its own minimal environment, and the command only the one it passes on.
  // A run that keeps its jobs starts it under the runner, so a background command outlives Control (native-job-process.ts).
- const link=execLink.getStore(),remove=container?.remove,watch=execWatch.getStore();
+ const link=execLink.getStore(),remove=container?.remove;
  if(link&&git&&!container)link.hide=Object.values(git.env).filter(value=>git.mask(value)!==value);
  const child=link?spawnUnderRunner(link,{file:launcher.file,args:launcher.args,env:container?.env??env,cwd,local:true,stdin:'ignore',timeoutMs,remove}):spawn(launcher.file,launcher.args,{cwd,env:container?.env??env,detached:true,stdio:['ignore','pipe','pipe']});
  const untrack=trackLocalCommand(child.pid);started?.(child);child.once('close',untrack);child.once('error',untrack);
@@ -426,7 +426,7 @@ export function workspaceTools(context:NativeToolContext):AgentTool[]{
  }
  // Where paths may point is said once, in the system prompt (native-prompt.ts whereLine); resolveNativePath enforces it.
  return [
-  nativeTool('exec','Run bash; returns output and exit status. '+(context.scope==='host'?'Protected AgentOS state is out of reach. ':'Only the workspace is reachable. ')+execSandboxSentence(context.scope,context.execIsolation,detectExecIsolation)+'. No stdin; timeout 120 s. Put temporary files and copies in $AGENTOS_SCRATCH when set, not /tmp.'+(context.devHosts?.available?' host: run it on a development computer over SSH'+(context.devHosts.defaultHost?' (default here: '+context.devHosts.defaultHost+')':'')+'.':''),ExecInput,(input,signal)=>execCommand(context,input,signal),z.toJSONSchema(context.devHosts?.available||context.devHosts?.defaultHost?ExecHostShown:ExecShown,{io:'input'})),
+  nativeTool('exec','Run bash; returns output and exit status. '+(context.scope==='host'?'Protected AgentOS state is out of reach. ':'Only the workspace is reachable. ')+execSandboxSentence(context.scope,context.execIsolation,detectExecIsolation)+'. No stdin; timeout 120 s. Put temporary files and copies in $AGENTOS_SCRATCH when set, not /tmp.'+(context.devHosts?.available?' host: run it on a development computer over SSH'+(context.devHosts.defaultHost?' (default here: '+context.devHosts.defaultHost+')':'')+'.':''),ExecInput,(input,signal,raw)=>execCommand(context,input,signal,(raw as {[execWatch]?:ExecWatch})[execWatch]),z.toJSONSchema(context.devHosts?.available||context.devHosts?.defaultHost?ExecHostShown:ExecShown,{io:'input'})),
   ...context.devHosts?.available?context.devHosts.tools({resolve:path=>resolveNativePath(context,path),root:context.root,audit:context.audit,limitMs:execLimits[context.scope].maxMs}):[],
   nativeTool('read_file','Read a UTF-8 text file with line numbers (default first 2000 lines, at most 256 KB; offset/limit for more).',ReadInput,async input=>{
    const path=await resolveNativePath(context,input.path),lines=(await readText(path)).split('\n'),from=(input.offset??1)-1,to=Math.min(lines.length,from+(input.limit??2000));

@@ -3,7 +3,7 @@ import {defaultTurnSettings} from './native-agent.ts';
 import {BrowserEngineSettings} from './browser-chrome.ts';
 import {housekeepingDefaults} from '@agent-os/contracts/housekeeping';
 import {z} from 'zod';
-import {diskScanSetting} from './disk-scan-setting.ts';
+import {diskScanSetting,type DiskScanDiagnostics} from './disk-scan-setting.ts';
 import {packageUpdateSettingRows} from './package-update.ts';
 import {AppError} from '@agent-os/contracts';
 import {nativeQueueLimits,NativeConfig,NativeDiscordChannel,NativeEffortSetting,type NativeDiscordStatus,type NativeStatus} from '@agent-os/contracts/native-agent';
@@ -89,6 +89,7 @@ const LastFailure=z.object({at:z.string(),key:z.string(),error:z.string(),reques
 type LastFailure=z.infer<typeof LastFailure>;
 
 export interface AgentOSSettingsDeps {
+ diskScanDiagnostics?:DiskScanDiagnostics;
  housekeeping?:Pick<import('./housekeeping.ts').Housekeeping,'settings'|'list'>;
  agent:{
   status():Promise<NativeStatus>;
@@ -333,7 +334,7 @@ export class AgentOSSettings {
    ...withDefaults(forumSettingRows,this.deps.store),
    ...withDefaults(execSandboxSettingRows,this.deps.store,['agent.execSandbox','agent.execSandboxNetwork']),
    ...withDefaults(computerSpeedSettingRows,this.deps.store),
-   ...withDefaults(packageUpdateSettingRows,this.deps.store,['update.auto','update.periodicCheck']),...withDefaults(store=>[diskScanSetting(store)],this.deps.store),
+   ...withDefaults(packageUpdateSettingRows,this.deps.store,['update.auto','update.periodicCheck']),diskScanSetting(this.deps.store,this.deps.diskScanDiagnostics),
    {key:'turns.turns',group:'작업 구간(체크포인트)',description:'메인 작업이 계속할지 묻기 전까지의 모델 호출 수.',values:'10 ~ 280',who:'manager',defaultValue:()=>defaultTurnSettings.turns,read:async()=>agent.turnLimit().turns,parse:input=>int(input,10,280),write:async value=>{await agent.setTurnLimit({turns:value as number});}},
    {key:'turns.unlimited',group:'작업 구간(체크포인트)',description:'턴·시간 체크포인트 끄기 (토큰 한도 가까이에서만 묻습니다).',values:'true | false',who:'manager',defaultValue:()=>defaultTurnSettings.unlimited,read:async()=>agent.turnLimit().unlimited,parse:bool,write:async value=>{await agent.setTurnLimit({unlimited:value as boolean});}},
   ];

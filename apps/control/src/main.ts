@@ -152,7 +152,7 @@ import {createActivityProbe} from './activity-probe.ts';
 import {registerActivityRoutes} from './activity-routes.ts';
 import {DiskExplorer} from './disk-explorer.ts';
 import {registerDiskExplorerRoutes} from './disk-explorer-routes.ts';
-import {readDiskScanImpl} from './disk-scan-setting.ts';
+import {DiskScanDiagnostics,readDiskScanImpl} from './disk-scan-setting.ts';
 import {DiskScans} from './disk-scan.ts';
 import {installActivity} from './activity-tool.ts';
 import {installAgentTerminals} from './agent-terminals-tool.ts';
@@ -506,7 +506,10 @@ const quotaControl=new QuotaControlService({balancer:nativeAgent.balancer,models
 nativeAgent.quotaControl=quotaControl;app.addHook('preClose',async()=>{quotaControl.opener.close();});
 // The agent reads and (for a manager's request) changes AgentOS settings through the same services the owner's routes use (agentos-settings.ts).
 // releases: the agent-update plugin's watcher while it runs (source installs, dev mode or not), read each time the catalogue lists.
-const agentosSettings=installAgentOSSettings(nativeAgent,{agent:nativeAgent,discord,telegram,slack,automations,get releases(){return releases??undefined;},browser:realChrome,remote:remoteAccess,remoteVms,everywhere,quotaControl,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'AgentOS settings change failed')});
+const diskScanDiagnostics=new DiskScanDiagnostics(message=>app.log.warn(message));
+const diskScanRuntime={implementation:()=>readDiskScanImpl(hostPrivate),onFallback:diskScanDiagnostics.fallback,onNativeSuccess:diskScanDiagnostics.success};
+const diskScanStatus=()=>diskScanDiagnostics.status(hostPrivate);
+const agentosSettings=installAgentOSSettings(nativeAgent,{diskScanDiagnostics,agent:nativeAgent,discord,telegram,slack,automations,get releases(){return releases??undefined;},browser:realChrome,remote:remoteAccess,remoteVms,everywhere,quotaControl,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'AgentOS settings change failed')});
 // Chat history (chat-history.ts): the agent reads earlier messages of its Discord/Telegram/Slack chat and their attachments; after installAgentOSSettings, which replaces runTools/extraGuide.
 installChatHistory(nativeAgent,{sources:historySources,automationContext:(runId,sessionId,id)=>automations.contextFor(runId,sessionId,id),attachments:nativeAgent.attachments,getSession:id=>nativeAgent.getSession(id)});
 // Skill workshop (skill-workshop.ts): drafts reusable skills from long successful runs; the owner approves them in the Library.
@@ -546,9 +549,9 @@ app.addHook('preClose',async()=>{projectChecks.close();projects.close();});
 const activity=new ActivityService({spans:new ActivitySpans(db.sql),store:hostPrivate,probe:createActivityProbe(),get journal(){return memoryFacade.available?(entry:{slug:string;title:string;content:string})=>memoryFacade.record(entry):undefined;},audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Activity tracking reported a problem')});registerActivityRoutes(app,{activity,auth:ownerAuth});everywhere.activity=activity;installActivity(nativeAgent,activity);if(remoteVms)installRemoteVm(nativeAgent,remoteVms);if(remoteAgents)installRemoteAgents(nativeAgent,remoteAgents);await activity.start();app.addHook('preClose',async()=>{activity.close();});
 // 파일·디스크 탐색기 (disk-explorer*.ts, disk-scan*.ts): 소유자 전용 목록·미리보기·크기 스캔(작업 스레드, 메모리 캐시)·휴지통 이동.
 const privateReal=await realpath(config.privateDir).catch(()=>config.privateDir),protectedRoots=[...new Set([config.privateDir,privateReal])];
-const diskScans=new DiskScans({onFallback:message=>app.log.warn(message),protectedRoots});
+const diskScans=new DiskScans({...diskScanRuntime,protectedRoots});
 const explorer=new DiskExplorer({home:homedir(),privateRoots:[config.privateDir],keepRoots:[join(config.home,'current'),join(config.home,'releases'),join(config.home,'runtime')],workspace:agentWorkspace,scans:diskScans});
-registerDiskExplorerRoutes(app,{implementation:()=>readDiskScanImpl(hostPrivate),explorer,auth:ownerAuth});app.addHook('preClose',async()=>{diskScans.close();});
+registerDiskExplorerRoutes(app,{implementation:diskScanRuntime.implementation,explorer,auth:ownerAuth});app.addHook('preClose',async()=>{diskScans.close();});
 // 개발 컴퓨터 (dev-hosts*.ts, docs/sandboxes.md): Mac minis and SSH servers the owner switched on; agents use exec host, dev_hosts and dev_sync.
 const devHosts=await new DevHostService({store:hostPrivate,privateDir:config.privateDir,identityFile:async()=>{const own=new AgentSshIdentity(config.privateDir);return await own.status()?own.identityFile():null;},notifyOwner:text=>automations.notifyOwner(text),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Development computers reported a problem')}).load();
 registerDevHostRoutes(app,{devHosts,auth:ownerAuth});devHosts.watch();
@@ -665,9 +668,9 @@ const externalOwners={mcp:externalAgentOwner(mcpClients,externalAccess,externalT
 const nativeExec=new NativeExecService({agent:nativeAgent,store:hostPrivate,tokens:{ownsSession:(id,sessionId)=>apiTokens.ownsSession(id,sessionId),rememberSession:(id,sessionId)=>apiTokens.rememberSession(id,sessionId)},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'agentos exec reported a problem')});
 const ownVersion=generationIdentity?.version??sourceVersion;
 const kubernetes=new KubernetesService();
-await registerCliRoutes(app,{mcpServers,mcpCallbackOrigin:config.origin,kubernetes,quotaControl,gitSources:()=>gitSources,security:()=>({security,reviews:securityReviews,fixes:securityFixes,schedule:securitySchedule}),exec:nativeExec,external:externalOwners,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,workspaces:{workspaces:workspaceProjects,hostId:controlHostId},
+await registerCliRoutes(app,{diskScanStatus,mcpServers,mcpCallbackOrigin:config.origin,kubernetes,quotaControl,gitSources:()=>gitSources,security:()=>({security,reviews:securityReviews,fixes:securityFixes,schedule:securitySchedule}),exec:nativeExec,external:externalOwners,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,workspaces:{workspaces:workspaceProjects,hostId:controlHostId},
  ollama,
- fast:{explorer,protectedRoots,metrics:()=>metrics.status(),status:async()=>{
+ fast:{explorer,protectedRoots,diskScan:diskScanRuntime,metrics:()=>metrics.status(),status:async()=>{
   const [state,release,stored,runs]=await Promise.all([readUpdateState(config.home),releases?.status(),hostPrivate.get('native-agent.json'),db.sql`SELECT count(*) AS n FROM native_runs WHERE state='running'`]);
   const agent=readStoredConfig(stored,undefined);
   return {version:ownVersion,model:agent.model,memory:memoryFacade.available?memoryFacade.status().state:'off',edition:currentEdition(),latest:state?.latest?.version??release?.latestTag??null,lastUpdate:state?.last?.outcome??null,...nativeAgent.questions.counts(),running:Number(runs[0]?.n??0),agent:agent.enabled,discord:discord.status().state};

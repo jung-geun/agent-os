@@ -383,7 +383,7 @@ packages/contracts (zod 4, 단일 출처)
 | 1-3 | **Rust 지표 수집기**(`agentos-metricsd`): OS 지표와 Control `/metrics` 샘플링 → SQLite(은퇴 스키마 재사용) + 범위 질의 API. 웹 작업 관리자를 새 API로 옮김. Prometheus는 선택 사항으로 유지 | 수집기 RSS **≤ 15 MB**(지금 100.6 MB), 유휴 CPU **≤ 0.3 %**, 7일 기록 그래프 동작, 디스크 상한 지킴 | `agentos metrics top`·`agentos metrics history --range 1h` |
 | 1-4 | **Go CLI 첫 판**(`agentos` Go 바이너리): `status`·`doctor` 읽기 부분·`supervisor`·`disk`·`metrics`. 나머지 명령은 TS CLI로 넘김(execve) | `agentos status` 끝까지 **≤ 50 ms**(지금 Node+tsx 바닥 113 ms 이상), linux-x64·arm64·darwin-arm64·windows 바이너리 생성 | CLI 자체 |
 
-진행: **1-2**는 `impl.diskScan=rust` 실험 선택 경로와 자동 TS 대체를 구현했다(기본값 `ts`, 번들 편입은 후속). [개발 서버 실측·차등 시험](disk-explorer.md#선택적-rust-스캐너-1단계-pr-2).
+진행: **1-2 배포 전환 완료(v0.1.60, 2026-12-27 소유자 승인)**. `agentos-diskscan`을 세 릴리스 플랫폼과 컨테이너에 포함하고 새 스캔의 기본값을 `rust`로 바꿨다. 저장한 `ts`는 유지하며, Rust 실패 시 해당 스캔만 TS로 대체하고 설정·`doctor`에 이유를 표시한다. 성능 기준은 입력에 따라 다르고 Control RSS 증가 ≤10 MB 목표는 별도로 남아 있다. [실측·차등 시험](disk-explorer.md#기본-rust-스캐너-1단계-pr-2).
 
 1단계가 끝나면 상주 메모리가 약 **190 MB 줄어든다**[추정: 111→5, 100.6→15]. 첫 경계·계약 시험 기반도 이때 생긴다.
 

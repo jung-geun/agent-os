@@ -24,7 +24,7 @@ import type {AppConfig} from '../../apps/control/src/config.ts';
 const root=resolve(import.meta.dirname,'../..');
 const run=promisify(execFile);
 const token='aos_cli_'+'t'.repeat(43);
-const overview:CliOverview={agent:{enabled:true,connectionId:randomUUID(),model:'gpt-test',blocker:null,memory:{state:'ready',detail:''}},
+const overview:CliOverview={diskScan:{configured:'rust',warning:true,summary:'Rust → TS: 응답 시간 초과'},agent:{enabled:true,connectionId:randomUUID(),model:'gpt-test',blocker:null,memory:{state:'ready',detail:''}},
  discord:{enabled:true,tokenSet:false,state:'error',botName:null,error:'토큰 없음',warning:null},
  models:[{id:randomUUID(),label:'OpenAI',providerId:'openai',status:'configured',models:4}],
  upgrade:{busy:false,items:[],releases:null}};
@@ -83,6 +83,7 @@ describe('agentos doctor',()=>{
   expect(check(report,'disk')?.state).toMatch(/ok|warn|error/);
   expect(report.summary.error).toBeGreaterThan(0);
   // The token is sent to Control and never appears in the report.
+  expect(report.checks.find(item=>item.id==='disk-scan')).toMatchObject({state:'warn',detail:'Rust → TS: 응답 시간 초과'});
   expect(requests.find(item=>item.url==='/api/cli/overview')?.auth).toBe('Bearer '+token);
   expect(JSON.stringify(report)).not.toContain(token);
  });

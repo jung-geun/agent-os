@@ -449,7 +449,7 @@ export class BackgroundJobs {
   const {monitor:watch,...call}=args;
   if(typeof args.command==='string')job.command=args.command;
   const feed=watch&&this.host.monitor?this.#feed(job,watch as MonitorInput):undefined;
-  const plain=()=>tool.execute(toolCallId+':'+job.id,call as never,signal),run=feed?()=>execWatch.run(feed,plain):plain;
+  const run=()=>tool.execute(toolCallId+':'+job.id,(feed?{...call,[execWatch]:feed}:call) as never,signal);
   if(feed){
    signal.addEventListener('abort',()=>feed.close(),{once:true});
    this.host.changed(job);
@@ -458,8 +458,8 @@ export class BackgroundJobs {
    // Recorded before the work starts.
    await record.open(job,args,link);
    signal.throwIfAborted();
-   return link?execLink.run(link,run):run();
-  }:run,signal,feed);
+   return link?execLink.run(link,run):execLink.exit(run);
+  }:()=>execLink.exit(run),signal,feed);
   return job;
  }
  #feed(job:BackgroundJob,input:MonitorInput):MonitorFeed{
@@ -523,7 +523,7 @@ export class BackgroundJobs {
    // Only a job is left running by a restart; a command still in the foreground stops with its run.
    if(link)link.releasing=()=>!!handed?.released||!!record?.releasing()&&handed?.state==='running';
    const run=()=>tool.execute(toolCallId,args as never,own,onUpdate?partial=>{if(attached)onUpdate(partial);}:undefined);
-   const running=link?execLink.run(link,run):run();
+   const running=link?execLink.run(link,run):execLink.exit(run);
    const settled=running.then(()=>'done' as const,()=>'done' as const);
    const steered=message.arrived.then(()=>new Promise<'message'>(resolve=>{grace=setTimeout(()=>resolve('message'),asyncLimits.handoffGraceMs);grace.unref?.();}));
    const due=new Promise<'budget'>(resolve=>{if(policy?.budgetMs){budget=setTimeout(()=>resolve('budget'),policy.budgetMs);budget.unref?.();}});

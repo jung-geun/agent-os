@@ -8,6 +8,7 @@ import {appendEvent} from '@agent-os/db';
 import {NativeAgentService,withExecutionModes} from '../../apps/control/src/native-agent.ts';
 import type {MemoryNote,NativeMemory} from '../../apps/control/src/native-memory.ts';
 import {BackgroundJobs,backgroundTools} from '../../apps/control/src/native-async.ts';
+import {execLink,type ExecLink} from '../../apps/control/src/native-job-process.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolNamesOf,toolResults,userTexts,type Turn} from './native-model.ts';
 
@@ -41,6 +42,13 @@ describe('native agent background jobs',()=>{
  const jobId=(text:string)=>/background job (j-[0-9a-f]{6})/.exec(text)?.[1];
  const jobEvents=(events:NativeEvent[])=>events.filter(event=>event.type==='run.job').map(event=>event.payload);
  const toolSchema=(request:ModelStreamRequest,name:string)=>((request.context as {tools?:{name:string;parameters?:{properties?:Record<string,unknown>}}[]}).tools??[]).find(tool=>tool.name===name)?.parameters;
+
+ it('tarsus-link starts a call without a record outside the job whose context it inherited',async()=>{
+  const jobs=new BackgroundJobs({signal:new AbortController().signal,deliver:()=>true,changed:()=>undefined}),seen:unknown[]=[];
+  const tool={name:'exec',label:'exec',description:'exec',parameters:{} as never,execute:async()=>{seen.push(execLink.getStore());return {content:[],details:null};}};
+  await execLink.run({token:'other-job'} as ExecLink,async()=>{await jobs.start(tool as never,'call',{command:'true'}).done;});
+  expect(seen).toEqual([undefined]);
+ });
 
  it('announces completion without injecting the result, and returns the output by ID',async()=>{
   const search=gate(),step=gate();
