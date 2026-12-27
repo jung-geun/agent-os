@@ -194,7 +194,10 @@ it('tarsus-expand coexists with the previous schema; old reads and deletion leav
   const legacyList=()=>old.sql`SELECT * FROM native_sessions ORDER BY id`,before=await legacyList();
   await next.migrate();await next.migrate();await new ProjectSidebarGroups(next).move(id,{projectId:project});
   await old.migrate(previous);
-  expect(await legacyList()).toEqual(before);
+  // Later expand migrations may add columns; every column the old version knows keeps its value.
+  const after=await legacyList();
+  expect(after).toHaveLength(before.length);
+  expect(after).toMatchObject(before);
   expect(await old.sql`SELECT * FROM project_sessions`).toEqual([]);
   await old.sql`DELETE FROM native_sessions WHERE id=${id}`;
   expect(await next.sql`SELECT * FROM project_sidebar_groups`).toEqual([]);

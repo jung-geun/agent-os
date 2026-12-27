@@ -1,5 +1,6 @@
+import {ChildEngine} from './cli-agents.ts';
 import {z} from 'zod';
-import {NativeRequester} from './native-agent.ts';
+import {NativeEffortSetting,NativeRequester} from './native-agent.ts';
 import {ReportRoute} from './report-route.ts';
 
 /**
@@ -105,6 +106,7 @@ export const Project=z.object({
 export type Project=z.infer<typeof Project>;
 /** A project as the list shows it: with its latest activity, what its conversation does now, open hand-overs and cost. */
 export const ProjectSummary=Project.extend({
+ category:z.string().optional(),categoryKey:z.string().optional(),
  lastActivityAt:z.string().nullable(),
  /** State of the newest run of its conversation (null: never ran). */
  runState:z.string().nullable(),
@@ -183,3 +185,21 @@ export const ProjectReportInput=z.object({
  status:z.string().max(projectLimits.statusMax).optional().describe('the project status summary to keep (replaces the previous one)'),
 }).strict();
 export type ProjectReportInput=z.infer<typeof ProjectReportInput>;
+
+
+export const ProjectHarness=ChildEngine;
+const hostAlias=z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/);
+export const ProjectRunDefaults=z.object({
+ environment:z.discriminatedUnion('kind',[z.object({kind:z.literal('local')}).strict(),z.object({kind:z.enum(['dev-host','sandbox']),host:hostAlias}).strict()]).optional(),
+ workDir:ProjectWorkDir.optional(),
+ repository:z.string().trim().min(1).max(500).refine(value=>!/[:][/]{2}[^/]*@|[\r\n?#]/.test(value),'인증 정보나 쿼리가 없는 저장소 주소를 입력하세요.').optional(),
+ branch:z.string().trim().min(1).max(200).regex(/^[^\s\u0000-\u001f~^:?*\[\\]+$/u).optional(),
+ allowedHarnesses:z.array(ProjectHarness).min(1).max(ProjectHarness.options.length).optional(),preferredHarness:ProjectHarness.optional(),
+ model:z.object({connectionId:z.uuid(),model:z.string().trim().min(1).max(200)}).strict().optional(),
+ effort:NativeEffortSetting.optional(),instructions:z.string().trim().min(1).max(8192).optional(),shareInstructions:z.boolean().optional(),
+}).strict().refine(value=>!value.allowedHarnesses||!value.preferredHarness||value.allowedHarnesses.includes(value.preferredHarness),'선호 하니스는 허용한 하니스 중에서 고르세요.')
+ .refine(value=>!value.environment||value.environment.kind==='local'||((!value.preferredHarness||value.preferredHarness==='native')&&(!value.allowedHarnesses||value.allowedHarnesses.every(h=>h==='native'))),'원격 실행에는 네이티브 하니스만 쓸 수 있습니다.');
+export type ProjectRunDefaults=z.infer<typeof ProjectRunDefaults>;
+export const ProjectRunSettings=z.object({name:z.string().trim().min(1).max(projectLimits.nameMax),defaults:ProjectRunDefaults}).strict();
+export const ProjectRunSettingsView=ProjectRunSettings.extend({suggestions:z.object({workDir:ProjectWorkDir.optional(),repository:z.string().optional()})});
+export type ProjectRunSettingsView=z.infer<typeof ProjectRunSettingsView>;

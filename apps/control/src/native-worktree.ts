@@ -1,25 +1,36 @@
-import {copyGitIndex} from './git-index-copy.ts';
-import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {lstat,mkdir,open,readFile,readdir,readlink,realpath,rename,rm,rmdir,stat,symlink,unlink,writeFile} from 'node:fs/promises';
 import {homedir,tmpdir} from 'node:os';
 import {basename,dirname,isAbsolute,join,relative,resolve} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {AppError} from '@agent-os/contracts';
 import type {NativeRole,NativeWorktreeInfo} from '@agent-os/contracts/native-agent';
+import {worktreePool,type StorageWorktreeRepo} from '@agent-os/contracts/storage-clean';
+import {openProcessPaths} from '../../../scripts/agentos-cli/process-paths.ts';
+import {copyGitIndex} from './git-index-copy.ts';
 import {resolveNativePath,type NativeToolContext} from './native-agent-tools.ts';
+import {dropRegistration,freeFolders,giveBack,makeFolder,poolOf,poolRoot,processAlive,tidyPool,type Held,type MadeFrom,type OpenPaths} from './native-worktree-folder.ts';
+import {agentIdentity,dirtyPaths,exists,git,gitOk,midOperation,ownerIdentity,repoOf,run,shortstat,withRepoLock,type Result} from './native-worktree-git.ts';
 import {pathInside as inside} from './path-inside.ts';
+
+export {midOperation,repoOf,withRepoLock};
 
 /**
  * Worktree isolation for spawn_agent children (`isolation:"worktree"`, or chosen automatically when two coding children – or a
  * child and its parent – work in one git repository).
  *
- * git: the child gets `git worktree add -b agentos/<slug>-<run8> <home>/worktrees/<repo>/<run8> <base>`. The base is the main
+ * git: the child gets a worktree on the new branch agentos/<slug>-<run8> in <home>/worktrees/<repo>/<run8> at <base>; its files are
+ * cloned or a free folder's (native-worktree-folder.ts), and equal to what `git worktree add` writes. The base is the main
  * working tree's HEAD, or – when the main tree has uncommitted changes – a snapshot commit of exactly what the parent sees (tracked
  * edits and untracked, not ignored files), built with a temporary index: `git add -A` into a copy of the index, `write-tree`,
  * `commit-tree -p HEAD`. Nothing in the main tree changes (not its index, not its files, no stash entry); only objects are added.
  * When the child ends, what it left uncommitted is committed on its branch, and commits plus a diff stat are recorded.
  * Merging a snapshot-based branch cherry-picks only the child's own commits (base..tip), so the parent's uncommitted work is never
  * committed behind its back; otherwise the branch is merged with --no-ff.
+ * Then the folder is given back (`release`) as soon as nothing would be lost; diff and merge read the branch, and a resumed child
+ * gets the folder again at the same path (`reopen`). A folder that has to stay says why (`held`) and is tried again by `sweep`,
+ * which also undoes what a crash left half made. The worktree tool makes such folders for any branch (`open`, kind 'manual'): the
+ * same rules, but nothing is committed for it and its branch is never deleted.
  *
  * copy (not a git repository): an APFS clone (`cp -c`, reflink on Linux) of the directory, with a sidecar git directory next to it
  * (`<run8>.git`, outside the copy) holding the copy's starting state as a baseline commit, so the child's changes come out as an
@@ -35,7 +46,11 @@ import {pathInside as inside} from './path-inside.ts';
  * refused. Worktree directories pass the file tools' path checks (scope and protected AgentOS state).
  */
 
-export const worktreeLimits={staleDays:7,copyMaxEntries:100_000,patchBytes:48*1024,toolPatchBytes:60*1024,gitTimeoutMs:120_000,records:500} as const;
+export const worktreeLimits={staleDays:7,copyMaxEntries:100_000,patchBytes:48*1024,toolPatchBytes:60*1024,records:500,
+ /** Folders kept per repository (busy and free together) unless the owner chose another number; busy ones are never limited. */
+ pool:worktreePool.default,
+ /** Unused free folders go after this many days; a worktree made with the tool counts as left behind this many hours after its conversation stopped. */
+ freeDays:7,leftHours:24} as const;
 export type WorktreeState='active'|'finished'|'merged'|'removed';
 export interface WorktreeRecord {
  /** The child's first runId; a resumed child keeps its record (runIds lists every run). */
@@ -60,10 +75,22 @@ export interface WorktreeRecord {
  commits:{sha:string;subject:string}[];
  stat:{files:number;insertions:number;deletions:number}|null;
  note?:string;
+ // Added in 0.1.60. An older Control reads past these fields and keeps them when it writes the file.
+ /** Counts this version's changes, so an older Control's copy of the file from before them is recognised. */
+ rev?:number;
+ /** Made with the worktree tool for a branch, not for a child agent: its branch is never deleted, nothing is committed for it. */
+ kind?:'manual';
+ /** The process that is making it: a record that still says so after that process died is undone. */
+ making?:number;
+ /** Where the files came from. */
+ made?:MadeFrom;
+ /** The folder was given back; the branch has everything, and the folder is made again when the child goes on. */
+ releasedAt?:string;
+ /** Why the folder of ended work is still there. */
+ held?:Held&{at:string};
 }
 export interface WorktreeScope {scope:NativeToolContext['scope'];root:string;protectedRoots:readonly string[]}
 
-const exists=(path:string)=>lstat(path).then(()=>true,()=>false);
 const short=(sha:string|null)=>sha?sha.slice(0,8):'';
 const cut=(text:string,max:number)=>text.length>max?text.slice(0,max)+'\n[... '+(text.length-max)+' more characters ...]':text;
 /** Branch-safe ASCII slug of a task title; "task" when nothing ASCII is left (a Korean title). */
@@ -73,28 +100,6 @@ export function branchSlug(title:string):string{
 }
 const dirName=(value:string)=>value.replace(/[^A-Za-z0-9._-]+/g,'-').replace(/^[-.]+/,'').slice(0,60)||'dir';
 
-// ---- git ----
-interface Result {code:number;stdout:string;stderr:string}
-/** Control's environment minus anything that would point git elsewhere (GIT_DIR, GIT_INDEX_FILE…); no prompts, no optional locks. */
-function gitEnv(extra:Record<string,string>={}):Record<string,string>{
- const env:Record<string,string>={};
- for(const [key,value] of Object.entries(process.env))if(value!==undefined&&!key.startsWith('GIT_'))env[key]=value;
- return {...env,GIT_TERMINAL_PROMPT:'0',GIT_OPTIONAL_LOCKS:'0',LC_ALL:'C',...extra};
-}
-function run(file:string,args:string[],options:{cwd:string;env?:Record<string,string>}):Promise<Result>{
- return new Promise(done=>{
-  execFile(file,args,{cwd:options.cwd,env:gitEnv(options.env),maxBuffer:64*1024*1024,timeout:worktreeLimits.gitTimeoutMs,encoding:'utf8'},(error,stdout,stderr)=>{
-   const code=error?typeof (error as {code?:unknown}).code==='number'?(error as {code:number}).code:1:0;
-   done({code,stdout:String(stdout??''),stderr:String(stderr??'')+(error&&code===1&&!stderr?String(error.message):'')});
-  });
- });
-}
-const git=(args:string[],cwd:string,env?:Record<string,string>)=>run('git',args,{cwd,...env?{env}:{}});
-async function gitOk(args:string[],cwd:string,env?:Record<string,string>):Promise<string>{
- const result=await git(args,cwd,env);
- if(result.code!==0)throw new AppError('worktree_failed','git '+args.slice(0,3).join(' ')+' 실패: '+(result.stderr||result.stdout).trim().slice(0,600),409);
- return result.stdout;
-}
 /** The web project's checkout (not a child-run worktree; the project's session keeps it). */
 export async function ensureWorkspaceProjectWorktree({root,path,branch,base}:{root:string;path:string;branch:string;base:string}){
  const registered=async()=>(await gitOk(['worktree','list','--porcelain','-z'],root)).split('\0\0')
@@ -106,55 +111,6 @@ export async function ensureWorkspaceProjectWorktree({root,path,branch,base}:{ro
  }
  return {path,branch};
 }
-/** Commits AgentOS makes itself (snapshots, a child's leftovers, the copy baseline): its own identity, no signing prompt, no hooks. */
-const agentIdentity={GIT_AUTHOR_NAME:'AgentOS sub-agent',GIT_AUTHOR_EMAIL:'agentos@localhost',GIT_COMMITTER_NAME:'AgentOS',GIT_COMMITTER_EMAIL:'agentos@localhost'};
-/** For commits in the owner's main tree (a merge): their identity when configured, else AgentOS's. */
-async function ownerIdentity(cwd:string):Promise<Record<string,string>>{
- const email=(await git(['config','user.email'],cwd)).stdout.trim();
- return email?{}:{GIT_AUTHOR_NAME:'AgentOS',GIT_AUTHOR_EMAIL:'agentos@localhost',GIT_COMMITTER_NAME:'AgentOS',GIT_COMMITTER_EMAIL:'agentos@localhost'};
-}
-
-/** The repository `dir` belongs to: its working tree top, this tree's git dir and the shared (common) git dir; null outside git. */
-export async function repoOf(dir:string):Promise<{top:string;gitDir:string;commonDir:string}|null>{
- const result=await git(['rev-parse','--show-toplevel','--absolute-git-dir','--git-common-dir'],dir);
- if(result.code!==0)return null;
- const [top,gitDir,common]=result.stdout.split('\n').map(line=>line.trim());
- if(!top||!gitDir||!common)return null;
- return {top:await realpath(top),gitDir:await realpath(gitDir),commonDir:await realpath(resolve(dir,common))};
-}
-/** What the tree is in the middle of, from the markers git leaves in its git dir; null when it is not. */
-export async function midOperation(gitDir:string):Promise<string|null>{
- for(const [marker,label] of [['MERGE_HEAD','merge'],['rebase-merge','rebase'],['rebase-apply','rebase/am'],['CHERRY_PICK_HEAD','cherry-pick'],['REVERT_HEAD','revert']] as const)if(await exists(join(gitDir,marker)))return label;
- return null;
-}
-/** Paths `git status` reports in a tree (tracked changes and untracked, not ignored files). */
-async function dirtyPaths(cwd:string,env?:Record<string,string>):Promise<string[]>{
- const out=await gitOk(['status','--porcelain','-z','--untracked-files=all'],cwd,env),paths:string[]=[];
- const parts=out.split('\0');
- for(let index=0;index<parts.length;index++){
-  const entry=parts[index]!;if(entry.length<4)continue;
-  paths.push(entry.slice(3));
-  // A rename lists its source as the next entry.
-  if(entry[0]==='R'||entry[0]==='C')index++;
- }
- return paths;
-}
-function shortstat(text:string){
- const files=/(\d+) files? changed/.exec(text),add=/(\d+) insertions?/.exec(text),del=/(\d+) deletions?/.exec(text);
- return {files:Number(files?.[1]??0),insertions:Number(add?.[1]??0),deletions:Number(del?.[1]??0)};
-}
-
-// ---- locks ----
-const repoLocks=new Map<string,Promise<unknown>>();
-/** Create, finish, merge and remove of one repository run one after another, so parallel children never race in git. */
-export async function withRepoLock<T>(key:string,work:()=>Promise<T>):Promise<T>{
- const before=repoLocks.get(key)??Promise.resolve();
- const mine=before.catch(()=>undefined).then(work);
- const settled=mine.catch(()=>undefined);
- repoLocks.set(key,settled);
- try{return await mine;}finally{if(repoLocks.get(key)===settled)repoLocks.delete(key);}
-}
-
 // ---- node_modules ----
 const cacheEntries=new Set(['.vite','.vite-temp','.vitest-cache','.cache','.turbo','.parcel-cache','.eslintcache']);
 /** node_modules directories of a checkout (not inside another node_modules or .git), at most a few levels deep. */
@@ -255,28 +211,72 @@ async function cloneInto(from:string,toDir:string){
 }
 
 // ---- registry ----
-/** The worktree records, a JSON file next to the native agent's sessions; writes are serialised and atomic. */
+const lockStaleMs=30_000,lockWaitMs=5_000;
+/**
+ * The worktree records, a JSON file next to the native agent's sessions; writes are serialised and atomic. During an update two
+ * Controls use the file: it is read again whenever it changed, and changes take turns through a lock file. A version before 0.1.60
+ * reads it once and later writes its own copy over it, so what this process knows to be newer (`rev`) is put back.
+ */
 class Registry {
- private records:WorktreeRecord[]|null=null;
+ private records:WorktreeRecord[]=[];
+ private version='';
+ /** Records this process wrote and nobody removed. */
+ private readonly own=new Set<string>();
  private chain:Promise<unknown>=Promise.resolve();
  constructor(private readonly file:string){}
+ private async versionNow(){const info=await stat(this.file,{bigint:true}).catch(()=>null);return info?[info.ino,info.mtimeNs,info.size].join(':'):'';}
  private async load():Promise<WorktreeRecord[]>{
-  if(this.records)return this.records;
-  try{const parsed=JSON.parse(await readFile(this.file,'utf8')) as unknown;this.records=Array.isArray(parsed)?parsed as WorktreeRecord[]:[];}
-  catch{this.records=[];}
+  const version=await this.versionNow();
+  if(version===this.version)return this.records;
+  let stored:WorktreeRecord[]=[];
+  if(version){
+   const text=await readFile(this.file,'utf8');
+   try{const parsed=JSON.parse(text) as unknown;if(!Array.isArray(parsed))throw new Error('not a list');stored=parsed as WorktreeRecord[];}
+   // Kept aside, never just written over: which folders hold work would be forgotten with it.
+   catch{await writeFile(this.file+'.unreadable-'+Date.now(),text,{mode:0o600});stored=this.records;}
+  }
+  const known=new Map(this.records.map(record=>[record.id,record])),present=new Set(stored.map(record=>record.id));
+  this.records=[...stored.map(record=>{const mine=known.get(record.id);return mine&&(mine.rev??0)>(record.rev??0)?mine:record;}),...this.records.filter(record=>this.own.has(record.id)&&!present.has(record.id))];
+  this.version=version;
   return this.records;
  }
- async all():Promise<WorktreeRecord[]>{await this.chain.catch(()=>undefined);return (await this.load()).map(record=>structuredClone(record));}
- update<T>(change:(records:WorktreeRecord[])=>T):Promise<T>{
+ async all():Promise<WorktreeRecord[]>{
+  const next=this.chain.catch(()=>undefined).then(async()=>(await this.load()).map(record=>structuredClone(record)));
+  this.chain=next.catch(()=>undefined);
+  return next;
+ }
+ private async locked<T>(work:()=>Promise<T>):Promise<T>{
+  const lock=this.file+'.lock',token=[process.pid,randomUUID()].join(':'),until=Date.now()+lockWaitMs,read=()=>readFile(lock,'utf8').catch(()=>'');
+  let held=false;
+  while(!held&&Date.now()<until){
+   held=await writeFile(lock,token,{flag:'wx',mode:0o600}).then(()=>true,()=>false);
+   if(held)break;
+   const [text,info]=await Promise.all([read(),stat(lock).catch(()=>null)]);
+   if(info&&(Date.now()-info.mtimeMs>lockStaleMs||text&&!processAlive(Number(text.split(':')[0]))))await rm(lock,{force:true});
+   else await delay(20);
+  }
+  // Recording is never given up for the lock: a lost turn costs less than a folder nobody knows.
+  try{return await work();}
+  finally{if(held&&await read()===token)await rm(lock,{force:true});}
+ }
+ /** `change` alters the records in place; `touched` is the id it is about, whose `rev` counts up. */
+ update<T>(touched:string,change:(records:WorktreeRecord[])=>T):Promise<T>{
   const next=this.chain.catch(()=>undefined).then(async()=>{
-   const records=await this.load(),result=change(records);
-   // Removed records go first when the file grows past its bound.
-   while(records.length>worktreeLimits.records){const at=records.findIndex(record=>record.state==='removed');records.splice(at>=0?at:0,1);}
    await mkdir(dirname(this.file),{recursive:true,mode:0o700});
-   const temporary=this.file+'.'+randomUUID()+'.tmp',handle=await open(temporary,'wx',0o600);
-   try{await handle.writeFile(JSON.stringify(records,null,1));await handle.sync();}finally{await handle.close();}
-   try{await rename(temporary,this.file);}catch(error){await unlink(temporary).catch(()=>undefined);throw error;}
-   return result;
+   return this.locked(async()=>{
+    const records=await this.load(),result=change(records),record=records.find(item=>item.id===touched);
+    if(record){record.rev=(record.rev??0)+1;this.own.add(touched);}else this.own.delete(touched);
+    // Removed records go first when the file grows past its bound, then those whose folder is gone.
+    while(records.length>worktreeLimits.records){
+     const removed=records.findIndex(item=>item.state==='removed'),at=removed>=0?removed:Math.max(0,records.findIndex(item=>item.releasedAt));
+     this.own.delete(records[at]!.id);records.splice(at,1);
+    }
+    const temporary=this.file+'.'+randomUUID()+'.tmp',handle=await open(temporary,'wx',0o600);
+    try{await handle.writeFile(JSON.stringify(records,null,1));await handle.sync();}finally{await handle.close();}
+    try{await rename(temporary,this.file);}catch(error){await unlink(temporary).catch(()=>undefined);throw error;}
+    this.version=await this.versionNow();
+    return result;
+   });
   });
   this.chain=next.catch(()=>undefined);
   return next;
@@ -289,10 +289,39 @@ export interface WorktreeCreate {
  cwd:string;
  context:WorktreeScope;
 }
+/** A worktree for a branch, asked for with the worktree tool. */
+export interface WorktreeOpen {
+ parentSessionId:string;parentRunId:string;role:NativeRole;
+ /** Any folder of the repository. */
+ cwd:string;
+ /** Checked out when it exists, else made at `base` (default: the commit `cwd` is on). */
+ branch:string;base?:string;
+ context:WorktreeScope;
+}
+export interface WorktreeOptions {
+ home:string;file?:string;
+ /** Folders per repository, the owner's setting. */
+ limit?:()=>Promise<number>;
+ openPaths?:OpenPaths;
+ /** False: make folders without copy-on-write (tests of file systems that have none). */
+ clone?:boolean;
+}
+export interface WorktreeSweep {
+ /** How long ago the work of a record ended; null while it runs, may start again by itself, or is unknown. */
+ idle:(record:WorktreeRecord)=>Promise<number|null>;
+ /** Disk space is short: free folders go too. */
+ low?:boolean;
+ before?:(record:WorktreeRecord)=>Promise<void>;
+}
+/** Keeps a record's commits whatever happens to its branch. */
+const pin=(record:Pick<WorktreeRecord,'id'>)=>'refs/agentos/saved/'+record.id;
+const HOUR=3_600_000;
 
 export class NativeWorktrees {
  private readonly registry:Registry;
- constructor(private readonly options:{home:string;file?:string}){this.registry=new Registry(options.file??join(options.home,'native-agent','worktrees.json'));}
+ /** Records this process is making right now. */
+ private readonly making=new Set<string>();
+ constructor(private readonly options:WorktreeOptions){this.registry=new Registry(options.file??join(options.home,'native-agent','worktrees.json'));}
 
  /** Where worktrees live: under the AgentOS home, or inside the workspace for a workspace-scoped agent (the only place it may reach). */
  private async rootFor(context:WorktreeScope):Promise<string>{
@@ -320,9 +349,47 @@ export class NativeWorktrees {
   const cwd=await this.checked(context,input.cwd,'작업 디렉터리');
   if(!(await stat(cwd).catch(()=>undefined))?.isDirectory())throw new AppError('invalid_input','작업 디렉터리가 없습니다: '+cwd,422);
   const root=await this.rootFor(context),repo=await repoOf(cwd),id8=input.runId.slice(0,8);
-  const record=repo?await this.createGit(input,cwd,root,repo,id8):await this.createCopy(input,cwd,root,id8);
-  await this.registry.update(records=>{records.push(record);});
+  if(repo)return this.createGit(input,cwd,root,repo,id8);
+  const record=await this.createCopy(input,cwd,root,id8);
+  await this.registry.update(record.id,records=>{records.push(record);});
   return structuredClone(record);
+ }
+ private readonly openPaths:OpenPaths=()=>(this.options.openPaths??openProcessPaths)();
+ /** Folders per repository (the owner's setting, else the default). */
+ async limit():Promise<number>{return await this.options.limit?.().catch(()=>worktreeLimits.pool)??worktreeLimits.pool;}
+ private poolFor(record:Pick<WorktreeRecord,'dir'|'gitDir'>){return poolOf(dirname(dirname(record.dir)),record.gitDir);}
+ private folder(record:WorktreeRecord,source:string,branch:string,base:string|null){
+  return makeFolder({dir:record.dir,source,commonDir:record.gitDir,branch,base,pool:this.poolFor(record),openPaths:this.openPaths,...this.options.clone===false?{clone:false}:{}});
+ }
+ /**
+  * Makes the folder of a new record. The record is written first, so a crash on the way leaves something the next sweep can undo;
+  * the caller holds the repository's lock.
+  */
+ private async build(record:WorktreeRecord,source:string,existingBranch=false):Promise<WorktreeRecord>{
+  this.making.add(record.id);
+  try{
+   await this.registry.update(record.id,records=>{records.push({...record,making:process.pid});});
+   try{
+    const made=await this.folder(record,source,record.branch!,existingBranch?null:record.base),nodeModules=await this.furnish(record,source);
+    return (await this.save(record.id,current=>{delete current.making;current.made=made;current.nodeModules=nodeModules;}))!;
+   }catch(error){
+    await this.undo(record).catch(()=>undefined);
+    throw error;
+   }
+  }finally{this.making.delete(record.id);}
+ }
+ /** The working directory and the links to installed packages. */
+ private async furnish(record:WorktreeRecord,source:string):Promise<string[]>{
+  await mkdir(record.cwd,{recursive:true});
+  return prepareModules(source,record.dir,async rel=>(await git(['check-ignore','-q',rel],record.dir)).code===0).catch(()=>[]);
+ }
+ /** Takes back a worktree nobody has worked in: the folder, a branch without commits of its own, the record. */
+ private async undo(record:WorktreeRecord){
+  await git(['worktree','remove','--force','--force',record.dir],record.gitDir);
+  await rm(record.dir,{recursive:true,force:true});await dropRegistration(record.gitDir,record.dir);
+  const tip=(await git(['rev-parse','--verify','-q','refs/heads/'+record.branch],record.gitDir)).stdout.trim();
+  if(record.kind!=='manual'&&record.branch?.startsWith('agentos/')&&tip===record.base)await git(['branch','-D',record.branch],record.gitDir);
+  await this.registry.update(record.id,records=>{const at=records.findIndex(item=>item.id===record.id);if(at>=0)records.splice(at,1);});
  }
 
  private async createGit(input:WorktreeCreate,cwd:string,root:string,repo:{top:string;gitDir:string;commonDir:string},id8:string):Promise<WorktreeRecord>{
@@ -339,13 +406,76 @@ export class NativeWorktrees {
    let branch='agentos/'+branchSlug(input.title)+'-'+id8;
    for(let n=2;(await git(['rev-parse','--verify','-q','refs/heads/'+branch],repo.top)).code===0;n++)branch='agentos/'+branchSlug(input.title)+'-'+id8+'-'+n;
    await mkdir(dirname(dir),{recursive:true});
-   await gitOk(['worktree','add','-q','-b',branch,dir,base],repo.top);
-   const real=await realpath(dir),childCwd=join(real,relative(repo.top,cwd));
-   await mkdir(childCwd,{recursive:true});
-   const nodeModules=await prepareModules(repo.top,real,async rel=>(await git(['check-ignore','-q',rel],real)).code===0).catch(()=>[]);
-   const now=new Date().toISOString();
-   return {id:input.runId,runIds:[input.runId],sessionId:input.sessionId,parentSessionId:input.parentSessionId,parentRunId:input.parentRunId,role:input.role,title:input.title,mode:'git' as const,repo:repo.top,gitDir:repo.commonDir,dir:real,cwd:childCwd,branch,base,head,snapshot,nodeModules,state:'active' as const,createdAt:now,finishedAt:null,mergedAt:null,removedAt:null,commits:[],stat:null};
+   const real=join(await realpath(dirname(dir)),basename(dir)),now=new Date().toISOString();
+   return this.build({id:input.runId,runIds:[input.runId],sessionId:input.sessionId,parentSessionId:input.parentSessionId,parentRunId:input.parentRunId,role:input.role,title:input.title,mode:'git',repo:repo.top,gitDir:repo.commonDir,dir:real,cwd:join(real,relative(repo.top,cwd)),branch,base,head,snapshot,nodeModules:[],state:'active',createdAt:now,finishedAt:null,mergedAt:null,removedAt:null,commits:[],stat:null},repo.top);
   });
+ }
+ /**
+  * The worktree tool's `create`: a folder for a branch, kept for the conversation. The same branch again gives the same folder (made
+  * again when it was given back).
+  */
+ async open(input:WorktreeOpen):Promise<{record:WorktreeRecord;known:boolean}>{
+  const cwd=await this.checked(input.context,input.cwd,'작업 디렉터리'),repo=await stat(cwd).then(info=>info.isDirectory()?repoOf(cwd):null,()=>null);
+  if(!repo)throw new AppError('invalid_input','git 저장소가 아닙니다: '+cwd,422);
+  const named=await git(['check-ref-format','--branch',input.branch],repo.top);
+  if(named.code!==0||named.stdout.trim()!==input.branch)throw new AppError('invalid_input','브랜치 이름으로 쓸 수 없습니다: '+input.branch,422);
+  const root=await this.rootFor(input.context);
+  return withRepoLock(repo.commonDir,async()=>{
+   const mine=(await this.registry.all()).findLast(record=>record.kind==='manual'&&record.parentSessionId===input.parentSessionId&&record.gitDir===repo.commonDir&&record.branch===input.branch&&record.state!=='removed'&&!record.making);
+   if(mine)return {record:await this.revive(mine),known:true};
+   const listed=(await gitOk(['worktree','list','--porcelain','-z'],repo.top)).split('\0\0').map(entry=>entry.split('\0').filter(Boolean));
+   const pathOf=(entry:string[]|undefined)=>entry?.[0]?.slice('worktree '.length);
+   // Another worktree's folder may be gone tomorrow: the record names the repository's own checkout.
+   const main=listed[0]?.includes('bare')?repo.top:pathOf(listed[0])??repo.top,id=randomUUID();
+   const dir=await this.checked(input.context,join(root,dirName(basename(main)),id.slice(0,8)),'워크트리');
+   if(inside(repo.top,dir)||inside(main,dir))throw new AppError('forbidden','워크트리 폴더('+dir+')가 저장소 안에 생깁니다.',403);
+   const taken=listed.find(entry=>entry.includes('branch refs/heads/'+input.branch));
+   if(taken)throw new AppError('conflict','브랜치 '+input.branch+'은(는) 이미 다른 폴더에서 열려 있습니다: '+pathOf(taken),409);
+   const commit=async(name:string)=>(await git(['rev-parse','--verify','-q','--end-of-options',name+'^{commit}'],repo.top)).stdout.trim();
+   const old=await commit('refs/heads/'+input.branch),base=old||await commit(input.base??'HEAD');
+   if(!base)throw new AppError('invalid_input','기준 커밋을 찾을 수 없습니다: '+(input.base??'HEAD'),422);
+   await mkdir(dirname(dir),{recursive:true});
+   const real=join(await realpath(dirname(dir)),basename(dir)),now=new Date().toISOString();
+   const record=await this.build({id,runIds:[id],sessionId:randomUUID(),parentSessionId:input.parentSessionId,parentRunId:input.parentRunId,role:input.role,title:input.branch,kind:'manual',mode:'git',repo:main,gitDir:repo.commonDir,dir:real,cwd:real,branch:input.branch,base,head:base,snapshot:false,nodeModules:[],state:'active',createdAt:now,finishedAt:null,mergedAt:null,removedAt:null,commits:[],stat:null},repo.top,!!old);
+   return {record,known:false};
+  });
+ }
+ /** Makes a record active, and its folder again at the same path when it was given back. The caller holds the repository's lock. */
+ private async revive(record:WorktreeRecord,runId?:string):Promise<WorktreeRecord>{
+  if(record.making)await this.clearHalfMade(record);
+  let branch=record.branch!,nodeModules=record.nodeModules,made=record.made;
+  if(!await exists(record.dir)){
+   this.making.add(record.id);
+   await this.save(record.id,current=>{current.making=process.pid;current.releasedAt??=new Date().toISOString();});
+   const source=await exists(record.repo)?record.repo:record.gitDir,ref=await this.tipOf(record);
+   if(!ref)throw new AppError('worktree_failed','브랜치 '+branch+'이(가) 사라져 워크트리를 다시 만들 수 없습니다.',409);
+   const tip=(await gitOk(['rev-parse',ref+'^{commit}'],source)).trim();
+   await dropRegistration(record.gitDir,record.dir);
+   const elsewhere=(await gitOk(['worktree','list','--porcelain','-z'],source)).split('\0').includes('branch refs/heads/'+branch);
+   // The branch is checked out somewhere else, or gone: the work goes on where it ended, on a new branch.
+   if(elsewhere)for(let n=2;branch===record.branch||(await git(['rev-parse','--verify','-q','refs/heads/'+branch],source)).code===0;n++)branch=record.branch+'-'+n;
+   try{made=await this.folder(record,source,branch,elsewhere||ref===pin(record)?tip:null);nodeModules=await this.furnish(record,source);}
+   catch(error){await this.clearHalfMade(record).catch(()=>undefined);throw error;}
+   finally{this.making.delete(record.id);}
+  }
+  const merged=record.state==='merged'?(await gitOk(['rev-parse','HEAD'],record.dir)).trim():null;
+  return (await this.save(record.id,current=>{
+   current.state='active';current.branch=branch;current.nodeModules=nodeModules;if(made)current.made=made;delete current.releasedAt;delete current.held;delete current.making;
+   if(runId&&!current.runIds.includes(runId))current.runIds.push(runId);
+   // What was merged is not merged twice: the next merge takes what comes after it.
+   if(merged){current.base=merged;current.mergedAt=null;}
+  }))!;
+ }
+ /** Removes a folder that was being made again when something stopped it: nobody has worked in it, and the branch has everything. */
+ private async clearHalfMade(record:WorktreeRecord){
+  await git(['worktree','remove','--force','--force',record.dir],record.gitDir);
+  await rm(record.dir,{recursive:true,force:true});await dropRegistration(record.gitDir,record.dir);
+  await this.save(record.id,current=>{delete current.making;});
+ }
+ /** The ref that has a git record's work when its folder is gone: its branch, else the commit kept as the folder went. */
+ private async tipOf(record:WorktreeRecord):Promise<string|null>{
+  for(const ref of ['refs/heads/'+record.branch,pin(record)])if((await git(['rev-parse','--verify','-q',ref+'^{commit}'],record.gitDir)).code===0)return ref;
+  return null;
  }
  /** HEAD, or a snapshot commit of the main tree's uncommitted state made with a temporary index (see the header). */
  private async baseOf(repo:{top:string;gitDir:string},head:string,title:string):Promise<{base:string;snapshot:boolean}>{
@@ -394,6 +524,12 @@ export class NativeWorktrees {
  private where(record:WorktreeRecord):{cwd:string;env:Record<string,string>|undefined}{
   return record.mode==='git'?{cwd:record.dir,env:undefined}:{cwd:record.dir,env:{GIT_DIR:record.gitDir,GIT_WORK_TREE:record.dir}};
  }
+ /** The same for reading its commits, which outlive the folder of a git worktree. */
+ private async history(record:WorktreeRecord):Promise<{cwd:string;env:Record<string,string>|undefined;tip:string}>{
+  const here=record.mode==='copy'||await exists(record.dir),tip=here?'HEAD':await this.tipOf(record);
+  if(!tip)throw new AppError('not_found','워크트리 폴더와 브랜치('+record.branch+')가 모두 없습니다.',404);
+  return here?{...this.where(record),tip}:{cwd:record.gitDir,env:undefined,tip};
+ }
  private lockKey(record:WorktreeRecord){return record.mode==='git'?record.gitDir:record.repo;}
 
  /**
@@ -407,6 +543,9 @@ export class NativeWorktrees {
   try{
    await withRepoLock(this.lockKey(record),async()=>{
     const {cwd,env}=this.where(record);
+    if(record.kind==='manual'||!await exists(cwd))return;
+    // A folder that lost its git data would commit into whatever repository is around it.
+    if(record.mode==='git'&&(await repoOf(cwd))?.top!==cwd)throw new AppError('worktree_failed','연결된 git 워크트리가 아닙니다.',409);
     if((await dirtyPaths(cwd,env)).length){
      await gitOk(['add','-A','--','.'],cwd,env);
      await gitOk(['-c','commit.gpgsign=false','commit','-q','--no-verify','-m','AgentOS sub-agent: '+record.title.slice(0,100)+'\n\nChanges the sub-agent left uncommitted when its run ended ('+state+', run '+record.runIds.at(-1)+').'],cwd,{...env,...agentIdentity});
@@ -418,20 +557,121 @@ export class NativeWorktrees {
  }
  /** Commits since the base and the diff stat of the worktree's history. */
  private async facts(record:WorktreeRecord){
-  const {cwd,env}=this.where(record);
-  const log=await gitOk(['log','--format=%H%x09%s','-n','50',record.base+'..HEAD'],cwd,env);
+  const {cwd,env,tip}=await this.history(record);
+  const log=await gitOk(['log','--format=%H%x09%s','-n','50',record.base+'..'+tip],cwd,env);
   const commits=log.split('\n').filter(Boolean).map(line=>{const [sha,...subject]=line.split('\t');return {sha:sha!,subject:subject.join('\t').slice(0,200)};});
-  const stat=shortstat(await gitOk(['diff','--shortstat',record.base,'HEAD'],cwd,env));
+  const stat=shortstat(await gitOk(['diff','--shortstat',record.base,tip],cwd,env));
   return {commits,stat};
  }
- /** A resumed child works on in its worktree again. */
+ /** A resumed child works on in its worktree again; the folder is made again when it was given back. */
  async reopen(sessionId:string,runId:string):Promise<WorktreeRecord|null>{
-  const record=(await this.registry.all()).filter(item=>item.sessionId===sessionId&&(item.state==='active'||item.state==='finished')).at(-1);
-  if(!record||!(await exists(record.dir)))return null;
+  const record=(await this.registry.all()).findLast(item=>item.sessionId===sessionId&&item.kind!=='manual'&&item.state!=='removed');
+  if(!record)return null;
+  if(record.mode==='git')return withRepoLock(this.lockKey(record),async()=>this.revive(await this.get(record.id)??record,runId));
+  if(record.state==='merged'||!await exists(record.dir))return null;
   return this.save(record.id,current=>{current.state='active';if(!current.runIds.includes(runId))current.runIds.push(runId);});
  }
+ /**
+  * Gives the folder of ended work back (native-worktree-folder.ts): the branch and its commits stay. When something would be lost,
+  * is in use or cannot be told, the folder stays and the record says why. Never throws.
+  */
+ async release(id:string,before?:(record:WorktreeRecord)=>Promise<void>):Promise<WorktreeRecord|null>{
+  const ended=(record:WorktreeRecord|null)=>record?.mode==='git'&&!!record.branch&&(record.state==='finished'||record.state==='merged');
+  const record=await this.get(id);
+  if(!record||!ended(record))return record;
+  return withRepoLock(this.lockKey(record),async()=>{
+   const now=await this.get(id),at=new Date().toISOString();
+   if(!now||!ended(now))return now;
+   if(!await exists(now.dir))return now.releasedAt?now:this.save(id,current=>{current.releasedAt=at;delete current.held;});
+   // An older Control deletes the branch of a record whose folder is gone without asking; this ref keeps the commits even then.
+   const saved=await git(['update-ref',pin(now),'refs/heads/'+now.branch],now.gitDir),pool=this.poolFor(now);
+   const result=saved.code!==0?{held:{why:'브랜치 '+now.branch+'을(를) 찾을 수 없습니다.'}}
+    :await giveBack({dir:now.dir,commonDir:now.gitDir,branch:now.branch!,id,pool,linked:now.nodeModules,openPaths:this.openPaths,...before?{before:()=>before(now)}:{},
+     keepFree:async()=>await this.busy(now.gitDir,id)+(await freeFolders(pool)).length<await this.limit()});
+   return this.save(id,current=>{if('held' in result)current.held={...result.held,at};else{delete current.held;current.releasedAt=at;}});
+  }).catch((error:unknown)=>this.save(id,current=>{current.held={why:'정리하지 못했습니다: '+(error instanceof Error?error.message:String(error)).slice(0,200),at:new Date().toISOString()};}));
+ }
+ /** Folders of a repository that exist and are not free. */
+ private async busy(gitDir:string,except?:string):Promise<number>{
+  let count=0;
+  for(const record of await this.registry.all())if(record.mode==='git'&&record.gitDir===gitDir&&record.id!==except&&record.state!=='removed'&&await exists(record.dir))count++;
+  return count;
+ }
+ /**
+  * Now and then: undoes what a crash left half made, closes records whose child is gone, gives back the folders that had to stay
+  * until now, and trims the pools. What cannot be told stays as it is.
+  */
+ async sweep({idle,low=false,before}:WorktreeSweep):Promise<void>{
+  for(const record of await this.registry.all()){
+   if(record.mode!=='git'||record.state==='removed')continue;
+   if(record.making){
+    if(!this.making.has(record.id)&&(record.making===process.pid||!processAlive(record.making)))await withRepoLock(this.lockKey(record),()=>record.releasedAt?this.clearHalfMade(record):this.undo(record)).catch(()=>undefined);
+    continue;
+   }
+   if(!await exists(record.dir)||record.held&&Date.now()-Date.parse(record.held.at)<HOUR)continue;
+   const since=await idle(record).catch(()=>null);
+   if(since===null)continue;
+   if(record.state==='active'){
+    if(since<(record.kind==='manual'?worktreeLimits.leftHours:1)*HOUR)continue;
+    await this.finish(record.id,'interrupted');
+   }
+   // Asked again right before the folder moves: another Control may have let the child go on meanwhile.
+   await this.release(record.id,async item=>{
+    if(await idle(item).catch(()=>null)===null)throw new AppError('conflict','작업이 다시 시작되었습니다.',409);
+    await before?.(item);
+   });
+  }
+  await this.tidy(low);
+ }
+ /** Repairs and trims the pools (also right after the owner chose a smaller number). */
+ async tidy(low=false):Promise<void>{
+  const records=(await this.registry.all()).filter(record=>record.mode==='git'),limit=await this.limit();
+  const pools=new Map(records.map(record=>[this.poolFor(record),record.gitDir] as const)),roots=new Set([join(this.options.home,'worktrees'),...records.map(record=>dirname(dirname(record.dir)))]);
+  for(const root of roots)for(const name of await readdir(join(root,poolRoot)).catch(()=>[])){
+   const pool=join(root,poolRoot,name),commonDir=pools.get(pool)??null;
+   await withRepoLock(commonDir??pool,async()=>tidyPool({pool,commonDir,keep:low?0:Math.max(0,limit-(commonDir?await this.busy(commonDir):0)),days:worktreeLimits.freeDays,
+    home:id=>records.find(record=>record.id===id&&record.state!=='removed')?.dir??null})).catch(()=>undefined);
+  }
+ }
+ /**
+  * Per repository, for the owner: how many folders are in use and free, which had to stay and why, and the worktrees somebody made
+  * with git alone. `near` names folders of repositories to look at besides the recorded ones; `temp` folders whose entries may be such
+  * worktrees. Reads only.
+  */
+ async overview({near=[],temp=[]}:{near?:readonly string[];temp?:readonly string[]}={}):Promise<StorageWorktreeRepo[]>{
+  const records=(await this.registry.all()).filter(record=>record.mode==='git'&&record.state!=='removed'),repos=new Map<string,WorktreeRecord[]>(),home=join(this.options.home,'worktrees');
+  for(const record of records)repos.set(record.gitDir,[...repos.get(record.gitDir)??[],record]);
+  const add=(gitDir:string|undefined)=>{if(gitDir&&!repos.has(gitDir))repos.set(gitDir,[]);};
+  for(const dir of new Set(near))if(await exists(dir))add((await repoOf(dir).catch(()=>null))?.commonDir);
+  for(const parent of new Set(temp))for(const entry of await readdir(parent,{withFileTypes:true}).catch(()=>[])){
+   if(!entry.isDirectory())continue;
+   const file=join(parent,entry.name,'.git'),info=await lstat(file).catch(()=>null);
+   if(!info?.isFile()||info.size>4096)continue;
+   const common=/^gitdir: (\/.+)\/worktrees\/[^/]+$/.exec((await readFile(file,'utf8').catch(()=>'')).trim())?.[1];
+   if(common)add(await realpath(common).catch(()=>undefined));
+  }
+  const out:StorageWorktreeRepo[]=[],real=await realpath(home).catch(()=>home);
+  for(const [gitDir,mine] of repos){
+   const listed=(await git(['worktree','list','--porcelain','-z'],gitDir)).stdout.split('\0\0').map(entry=>entry.split('\0').filter(Boolean));
+   const main=listed[0]?.[0]?.slice('worktree '.length)??gitDir,roots=new Set([real,...mine.map(record=>dirname(dirname(record.dir)))]),kept:StorageWorktreeRepo['kept']=[],unmanaged:StorageWorktreeRepo['unmanaged']=[];
+   let busy=0,free=0;
+   for(const record of mine){
+    if(!await exists(record.dir))continue;
+    if(record.state==='active')busy++;
+    else kept.push({path:record.dir,branch:record.branch,why:record.held?.why??'곧 확인합니다.',files:record.held?.files??[]});
+   }
+   for(const pool of new Set([...roots].map(root=>poolOf(root,gitDir))))free+=(await freeFolders(pool)).length;
+   for(const entry of listed.slice(1)){
+    const path=entry[0]?.slice('worktree '.length);
+    if(path&&![...roots].some(root=>inside(root,path))&&await exists(path))unmanaged.push({path,branch:entry.find(line=>line.startsWith('branch '))?.slice('branch refs/heads/'.length)??null});
+   }
+   if(busy+free+kept.length+unmanaged.length)out.push({repo:basename(main)==='.git'?dirname(main):main,busy,free,kept,unmanaged});
+  }
+  const size=(row:StorageWorktreeRepo)=>row.busy+row.free+row.kept.length+row.unmanaged.length;
+  return out.sort((a,b)=>size(b)-size(a)||a.repo.localeCompare(b.repo));
+ }
  private async save(id:string,change:(record:WorktreeRecord)=>void):Promise<WorktreeRecord|null>{
-  return this.registry.update(records=>{const record=records.find(item=>item.id===id);if(!record)return null;change(record);return structuredClone(record);});
+  return this.registry.update(id,records=>{const record=records.find(item=>item.id===id);if(!record)return null;change(record);return structuredClone(record);});
  }
  async get(id:string):Promise<WorktreeRecord|null>{return (await this.registry.all()).find(record=>record.id===id||record.runIds.includes(id)||record.sessionId===id)??null;}
  async ofConversation(parentSessionId:string):Promise<WorktreeRecord[]>{return (await this.registry.all()).filter(record=>record.parentSessionId===parentSessionId);}
@@ -441,14 +681,14 @@ export class NativeWorktrees {
   const record=await this.get(id);
   if(!record)return;
   await this.removeNow(record).catch(()=>undefined);
-  await this.registry.update(records=>{const at=records.findIndex(item=>item.id===id);if(at>=0)records.splice(at,1);});
+  await this.registry.update(id,records=>{const at=records.findIndex(item=>item.id===id);if(at>=0)records.splice(at,1);});
  }
 
  /** The stat, or the full patch (bounded), of the child's changes; for a child still working, including what it has not committed. */
  async diff(record:WorktreeRecord,full:boolean,maxBytes:number=worktreeLimits.toolPatchBytes):Promise<{stat:string;patch:string;truncated:boolean;files:number}>{
-  const {cwd,env}=this.where(record);
-  if(!(await exists(record.dir)))return {stat:'(워크트리 폴더가 없습니다)',patch:'',truncated:false,files:0};
-  const live=record.state==='active';
+  const {cwd,env,tip}=await this.history(record).catch(()=>({...this.where(record),tip:''}));
+  if(!tip||record.mode==='copy'&&!(await exists(record.dir)))return {stat:'(워크트리 폴더도 브랜치도 없습니다)',patch:'',truncated:false,files:0};
+  const live=record.state==='active'&&tip==='HEAD';
   // Untracked files of a running child show up through an intent-to-add in a throwaway index.
   const index=live?join(tmpdir(),'agentos-diff-index-'+randomUUID()):null;
   try{
@@ -459,7 +699,7 @@ export class NativeWorktrees {
     diffEnv={...env,GIT_INDEX_FILE:index};
     await git(['add','-A','-N','--','.'],cwd,diffEnv);
    }
-   const range=live?[record.base]:[record.base,'HEAD'];
+   const range=live?[record.base]:[record.base,tip];
    const stat=(await gitOk(['diff','--stat=160','--stat-count=200',...range],cwd,diffEnv)).trimEnd();
    const files=(await gitOk(['diff','--name-only',...range],cwd,diffEnv)).split('\n').filter(Boolean).length;
    if(!full)return {stat,patch:'',truncated:false,files};
@@ -532,12 +772,14 @@ export class NativeWorktrees {
 
  /** Whether removing the worktree would lose work: commits not in the main tree, or uncommitted changes in the worktree. */
  private async unmerged(record:WorktreeRecord):Promise<string|null>{
-  if(!(await exists(record.dir)))return null;
-  const {cwd,env}=this.where(record);
-  const dirty=await dirtyPaths(cwd,env).catch(()=>[]);
+  const here=await exists(record.dir);
+  if(!here&&record.mode==='copy')return null;
+  const {cwd,env,tip:ref}=await this.history(record).catch(()=>({...this.where(record),tip:''}));
+  if(!ref)return null;
+  const dirty=here?await dirtyPaths(cwd,env).catch(()=>[]):[];
   if(dirty.length)return '커밋되지 않은 변경 '+dirty.length+'개';
   if(record.state==='merged')return null;
-  const tip=(await git(['rev-parse','HEAD'],cwd,env)).stdout.trim();
+  const tip=(await git(['rev-parse',ref],cwd,env)).stdout.trim();
   if(!tip||tip===record.base)return null;
   if(record.mode==='git'&&(await git(['merge-base','--is-ancestor',tip,'HEAD'],record.repo)).code===0)return null;
   const count=(await git(['rev-list','--count',record.base+'..'+tip],cwd,env)).stdout.trim();
@@ -552,13 +794,15 @@ export class NativeWorktrees {
   await before?.();
   await withRepoLock(this.lockKey(record),()=>this.removeNow(record));
   await this.save(record.id,current=>{current.state='removed';current.removedAt=new Date().toISOString();});
-  return (record.mode==='git'?'워크트리 '+record.dir+'와 브랜치 '+record.branch:'복사본 '+record.dir)+'을(를) 지웠습니다'+(lost?' (버린 것: '+lost+')':'')+'.';
+  return (record.mode==='git'?'워크트리 '+record.dir+(record.kind==='manual'?'':'와 브랜치 '+record.branch):'복사본 '+record.dir)+'을(를) 지웠습니다'+(lost?' (버린 것: '+lost+')':'')+'.';
  }
  private async removeNow(record:WorktreeRecord){
   if(record.mode==='git'){
    if(await exists(record.dir))await gitOk(['worktree','remove','--force',record.dir],record.repo);
-   else await git(['worktree','prune'],record.repo);
-   // Only AgentOS's own branches are ever deleted.
+   else await dropRegistration(record.gitDir,record.dir);
+   // Only branches AgentOS made for a child are ever deleted.
+   if(record.kind==='manual')return;
+   await git(['update-ref','-d',pin(record)],record.repo);
    if(record.branch?.startsWith('agentos/')&&(await git(['rev-parse','--verify','-q','refs/heads/'+record.branch],record.repo)).code===0)await gitOk(['branch','-D',record.branch],record.repo);
   }else{
    await rm(record.dir,{recursive:true,force:true});
@@ -576,7 +820,7 @@ export class NativeWorktrees {
   for(const record of records){
    counts[record.state]++;
    if(record.state==='removed')continue;
-   if(!(await exists(record.dir))){missing.push(record);continue;}
+   if(!(await exists(record.dir))){if(!record.releasedAt)missing.push(record);continue;}
    if(!running(record.parentSessionId)&&Date.parse(record.finishedAt??record.createdAt)<limit)stale.push(record);
   }
   return {counts,stale,missing};
@@ -596,7 +840,8 @@ export function worktreeInfo(record:WorktreeRecord,diff?:{stat:string;patch:stri
 export function worktreeReport(record:WorktreeRecord):string{
  const stat=record.stat,where=record.mode==='git'?'worktree '+record.dir+' · branch '+record.branch+' · base '+short(record.base)+(record.snapshot?' (snapshot of the main tree\'s uncommitted changes)':''):'copy '+record.dir+' of '+record.repo+' (not a git repository)';
  const commits=record.commits.length?'\ncommits: '+record.commits.slice(0,10).map(commit=>short(commit.sha)+' '+commit.subject.split('\n')[0]).join('; ')+(record.commits.length>10?'; …':''):'\ncommits: none';
- return where+' · state '+record.state+(stat?' · changed '+stat.files+' files (+'+stat.insertions+' −'+stat.deletions+')':'')+commits+(record.note?'\nnote: '+record.note:'')+'\nNext: worktree action "diff" to review, "merge" to bring it into '+record.repo+', "remove" when done.';
+ return where+' · state '+record.state+(stat?' · changed '+stat.files+' files (+'+stat.insertions+' −'+stat.deletions+')':'')+commits+(record.note?'\nnote: '+record.note:'')+(record.releasedAt?'\nfolder: given back; everything is on the branch (read it with worktree "diff" or git show '+record.branch+':<path>; resume_agent makes the folder again)':record.held?'\nfolder kept: '+record.held.why+(record.held.files?.length?' '+record.held.files.slice(0,10).join(', '):''):'')
+  +'\nNext: worktree action "diff" to review, "merge" to bring it into '+record.repo+', "remove" when done.';
 }
 /** The note a worktree child gets at the end of its task. */
 export function worktreePrompt(record:WorktreeRecord,original:string):string{

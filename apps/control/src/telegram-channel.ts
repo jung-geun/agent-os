@@ -1,3 +1,4 @@
+import {observedNow,type MessengerDiscovery} from './messenger-projects.ts';
 import {DeliveryMessageMissing} from './channel-delivery.ts';
 import {safety} from './safety-runtime.ts';
 import {readInterimSettings} from './interim-messages.ts';
@@ -138,6 +139,36 @@ export class TelegramChannelService implements ChatTransport {
   this.#closed=options.startStopped===true;
   if(!this.#closed)this.#pair();
  }
+ #messengerProjects?:MessengerDiscovery;
+ connectMessengerProjects(service:MessengerDiscovery){
+  this.#messengerProjects=service;
+  if(this.#connection?.botId!=null)this.#discoverGroups(this.#connection);
+ }
+ #projectAddress(connection:Connection,channelId:string){
+  return {platform:'telegram' as const,connectorId:String(connection.botId),teamId:channelId,channelId};
+ }
+ async #discoverGroup(connection:Connection,rule:NativeTelegramChat,title?:string){
+  const service=this.#messengerProjects,observedAt=observedNow(),address=this.#projectAddress(connection,rule.chatId);
+  if(!service||connection.botId==null)return;
+  if(!title){
+   const info=await this.#call(connection,'getChat',{chat_id:rule.chatId}).catch(error=>{
+    if(error instanceof TelegramError&&[400,403,404].includes(error.code))return null;
+    throw error;
+   });
+   if(connection.controller.signal.aborted)return;
+   const chat=Chat.safeParse(info);
+   if(!chat.success||String(chat.data.id)!==rule.chatId||!['group','supergroup'].includes(chat.data.type)){
+    await service.gone(address,observedAt);return;
+   }
+   title=chat.data.title??rule.title??rule.chatId;
+  }
+  if(this.#connection===connection&&!connection.controller.signal.aborted&&this.#config.allowedChats.some(item=>item.chatId===rule.chatId)){
+   await service.seen({...address,name:title,category:'Telegram',categoryId:String(connection.botId),observedAt});
+  }
+ }
+ #discoverGroups(connection:Connection){
+  if(this.#messengerProjects)for(const rule of this.#config.allowedChats)void this.#discoverGroup(connection,rule).catch(()=>{if(!connection.controller.signal.aborted)this.#report('Telegram 프로젝트 채널을 읽지 못했습니다.');});
+ }
  /** Pairing approvals add users here while the service runs (one leader generation at a time). */
  #pair(){
   this.#unpaired??=this.options.pairing?.register('telegram',{allow:userId=>this.allowUser(userId),isAllowed:userId=>this.#config.allowedUserIds.includes(userId),
@@ -178,6 +209,10 @@ export class TelegramChannelService implements ChatTransport {
     await this.store.set(managersFile,JSON.stringify(managers));
     await this.store.set(configFile,JSON.stringify(config));
    }catch{this.#loaded=false;throw new AppError('service_unavailable','Telegram 연결 설정을 저장하지 못했습니다.',503);}
+   const old=this.#connection,service=this.#messengerProjects;
+   if(old&&old.botId!=null&&service)for(const group of this.#config.allowedChats){
+    if(!config.enabled||!config.allowedChats.some(item=>item.chatId===group.chatId))void service.gone(this.#projectAddress(old,group.chatId)).catch(()=>this.#report('Telegram 프로젝트 채널을 해제하지 못했습니다.'));
+   }
    this.#config=config;this.#managers=managers;this.#token=nextToken;
    this.#restart();
    return this.status();
@@ -319,6 +354,7 @@ export class TelegramChannelService implements ChatTransport {
     if(connection.botId===null){
      const me=Me.parse(await this.#call(connection,'getMe'));
      connection.botId=me.id;connection.username=me.username;
+     this.#discoverGroups(connection);
      this.#botName='@'+me.username;this.#state='ready';this.#error=null;this.#deliveryWake?.();
      void this.#call(connection,'setMyCommands',{commands:telegramCommands}).catch(()=>{if(!signal.aborted)this.#report('Telegram 명령 메뉴를 등록하지 못했습니다.');});
     }
@@ -403,7 +439,7 @@ export class TelegramChannelService implements ChatTransport {
   this.#recent.add(key);
   if(this.#recent.size>1000)this.#recent.delete(this.#recent.values().next().value!);
   const threadId=first.is_topic_message&&first.message_thread_id!==undefined?String(first.message_thread_id):undefined;
-  const target:ChatTarget={chatId,threadId,ref:'telegram:'+chatId+(threadId?':'+threadId:''),dm,...!dm&&chat.title?{chatName:clip(chat.title,100)}:{}};
+  const target:ChatTarget={chatId,threadId,ref:'telegram:'+chatId+(threadId?':'+threadId:''),dm,...!dm?{teamId:chatId}:{},...!dm&&chat.title?{chatName:clip(chat.title,100)}:{}};
   // The bot's name is no part of the message; "/new@bot" is "/new".
   const text=raw.replace(new RegExp('^(/[a-z0-9_]+)@'+username+'\\b','i'),'$1').replace(new RegExp('@'+username+'\\b','gi'),'').trim();
   const user={id:userId,name:nameOf(from)};
@@ -411,6 +447,7 @@ export class TelegramChannelService implements ChatTransport {
   const prompt=first.reply_to_message?this.core.askByPrompt(chatId,String(first.reply_to_message.message_id)):undefined;
   if(prompt&&text&&!retry&&!guest){void this.core.askAction(prompt.token,chatId,user,{kind:'text',value:text},'telegram:fr:'+key).then(result=>'note' in result?this.core.reply(target,result.note,String(first.message_id)):undefined).catch(()=>undefined);return true;}
   const admitted=this.core.admit(async()=>{
+   if(rule&&chat.title&&!guest)await this.#discoverGroup(connection,rule,chat.title).catch(()=>this.#report('Telegram 프로젝트 채널을 읽지 못했습니다.'));
    const {pictures,voices,documents,skipped}=await this.#files(connection,messages);
    await this.core.deliver({target,messageId:String(first.message_id),userId,userName:user.name,text,pictures,voices,documents,skipped,...retry?{retry}:{},...guest?{guest:true}:{}});
   });

@@ -1,3 +1,4 @@
+import {PastCalls,useMainVoice} from './voice-call.tsx';
 import {useCallback,useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {VoiceLiveStatus,type VoiceLiveEngine,type VoiceLiveSettings} from '@agent-os/contracts/voice-live';
@@ -75,6 +76,7 @@ export function LiveVoiceButton({sessionId,onSession,disabled}:{sessionId:string
 }
 
 export function LiveOverlay({sessionId,onSession,onClose}:{sessionId:string|null;onSession:(id:string)=>void;onClose:()=>void}){
+ const sharedCall=useMainVoice();
  const titleId=useId();
  const [status,setStatus]=useState<VoiceLiveStatus|null>(null),[loadError,setLoadError]=useState(''),[saving,setSaving]=useState(false);
  const devices=useDevices();
@@ -119,12 +121,14 @@ export function LiveOverlay({sessionId,onSession,onClose}:{sessionId:string|null
   finally{setSaving(false);}
  }
  async function allowMicrophone(){
+  if(sharedCall?.active)return;
   setError('');
   try{const stream=await navigator.mediaDevices.getUserMedia({audio:true});stream.getTracks().forEach(track=>track.stop());await devices.refresh();}
   catch(reason){setError(microphoneError(reason));}
  }
  async function togglePreview(){
   if(preview.current){stopPreview();return;}
+  if(sharedCall?.active){setError('통화 중에는 마이크를 시험할 수 없어요.');return;}
   setError('');
   try{preview.current=await MicInput.open(input,false);setPreviewing(true);await devices.refresh();}
   catch(reason){setError(microphoneError(reason));}
@@ -132,7 +136,10 @@ export function LiveOverlay({sessionId,onSession,onClose}:{sessionId:string|null
  async function start(){
   if(!settings||engine.current)return;
   stopPreview();setError('');setCaptions([]);setMuted(false);
-  const created=createEngine(settings.engine,{deviceId:input,speaker:speakerOf(),settings:{...settings},plan:{stt:plan?.stt??'server',tts:plan?.tts??'server'},language:speechLanguage(settings.language,document.documentElement.lang,navigator.language),hooks:{
+  if(sharedCall){onClose();void sharedCall.start();return;}
+  let mainId:string;try{mainId=(await api<{id:string}>('/api/native-agent/voice/live/main',{})).id;}catch(reason){setError(reason instanceof Error?reason.message:'메인 대화를 열지 못했습니다.');return;}
+  currentRef.current=mainId;setCurrent(mainId);onSession(mainId);
+  const created=createEngine(settings.engine,{callId:crypto.randomUUID(),deviceId:input,speaker:speakerOf(),settings:{...settings,earlyStart:false},plan:{stt:plan?.stt??'server',tts:plan?.tts??'server'},language:speechLanguage(settings.language,document.documentElement.lang,navigator.language),hooks:{
    state:value=>{if(engine.current===created)setLive(value);},
    caption:(who,text,how)=>setCaptions(list=>nextCaptions(list,who,text,how,++captionId.current)),
    agent:value=>setAgent(value),
@@ -220,7 +227,7 @@ export function LiveOverlay({sessionId,onSession,onClose}:{sessionId:string|null
      <div className="voice-live-meter" role="meter" aria-label="입력 레벨" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(level*100)}><i style={{width:Math.round(level*100)+'%'}}/></div>
      <div className="voice-live-device-tools">
       {!running&&<button type="button" onClick={()=>void togglePreview()} aria-pressed={previewing}>{previewing?'마이크 확인 끄기':'마이크 확인'}</button>}
-      <button type="button" onClick={()=>void speakerOf().testTone()}>출력 테스트 소리</button>
+      <button type="button" onClick={()=>{if(!sharedCall?.active)void speakerOf().testTone();}}>출력 테스트 소리</button>
       {inputs.labelsHidden&&<button type="button" onClick={()=>void allowMicrophone()}>마이크 권한 허용</button>}
      </div>
      {inputs.labelsHidden&&<p className="voice-live-muted">권한 허용 후 장치 이름이 보입니다.</p>}
@@ -242,12 +249,11 @@ export function LiveOverlay({sessionId,onSession,onClose}:{sessionId:string|null
        </select>
       </label>
       <label className="voice-live-check"><input type="checkbox" checked={settings.pushToTalk} disabled={saving} onChange={event=>void save({pushToTalk:event.target.checked})}/> 누르고 말하기 (스페이스바를 누르는 동안만 듣기)</label>
-      {settings.engine==='pipeline'&&<label className="voice-live-check"><input type="checkbox" checked={settings.earlyStart} disabled={saving} onChange={event=>void save({earlyStart:event.target.checked})}/> 말하는 도중 시작 (말이 끝나기 전에 에이전트가 읽기만 하며 미리 준비)</label>}
-      {settings.engine!=='pipeline'&&<label className="voice-live-check"><input type="checkbox" checked={settings.recordTranscripts} disabled={saving} onChange={event=>void save({recordTranscripts:event.target.checked})}/> 음성 대화를 채팅 기록에 텍스트로 남기기</label>}
       {running&&<p className="voice-live-muted">바꾼 설정은 다음 연결부터 적용됩니다.</p>}
       {settings.engine==='pipeline'&&<p className="voice-live-muted">받아쓰기: {plan?.stt==='browser'?'브라우저 음성 인식':status.pipeline.stt.join(', ')||'없음'} · 음성: {plan?.tts==='browser'?'브라우저 음성':status.pipeline.tts??'없음'}</p>}
      </div>
     </details>
+    <PastCalls/>
     <ol ref={log} className="voice-live-captions" aria-label="실시간 자막" aria-live="polite">
      {!captions.length&&<li className="voice-live-muted">{running?'말씀하세요. 자막이 여기에 나옵니다.':'시작을 누르고 말하면 자막이 여기에 나옵니다.'}</li>}
      {captions.map(item=><li key={item.id} data-who={item.who} data-open={item.open||undefined}><b>{item.who==='user'?'나':'AI'}</b><span>{item.text}</span></li>)}
@@ -263,7 +269,7 @@ export function LiveOverlay({sessionId,onSession,onClose}:{sessionId:string|null
        <button type="button" className="voice-live-end" onClick={end}>종료</button>
       </>}
     </footer>
-    <p className="voice-live-foot">{settings.engine==='pipeline'?'말한 내용과 답변은 이 대화의 채팅 기록에도 남습니다.':settings.recordTranscripts?'에이전트에게 맡긴 요청과 결과, 음성 모델과 나눈 말이 채팅 기록에 남습니다.':'에이전트에게 맡긴 요청과 결과는 채팅 기록에 남습니다(음성 모델과의 잡담은 남지 않음).'} 단축키: M 음소거{settings.pushToTalk?' · Space 누르고 말하기':''} · Esc 닫기</p>
+    <p className="voice-live-foot">말한 내용과 답은 메인 대화에 남아요. M 음소거{settings.pushToTalk?' · Space 누르고 말하기':''} · Esc 닫기</p>
    </>}
   </div>
  </div>;

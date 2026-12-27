@@ -3,7 +3,7 @@ import {automationApprovalChoices} from '@agent-os/contracts/automation-approval
 import {CliAgentStatus,cliAgentDefinitions} from '@agent-os/contracts/cli-agents';
 import {autoModeDefaults,effectiveAutoMode} from '@agent-os/contracts/auto-mode';
 import {updatePlan,updateStageLabels,type UpdateMode,type UpdateStageName} from '@agent-os/contracts/update-progress';
-import {exampleStorageView} from './storage-clean-fixtures.ts';
+import {exampleStorageView,exampleStorageWorktrees} from './storage-clean-fixtures.ts';
 import {exampleSecurityDetail,exampleSecurityDiff,exampleSecurityList,exampleSecurityReview} from './security-ui-fixtures.ts';
 import {exampleHousekeeping} from './housekeeping-fixtures.ts';
 // Realistic API answers for ui-window-audit.test.ts: full-size lists, long names, long paths and every state a row can be in,
@@ -1527,6 +1527,7 @@ export function answer(method:string,pathname:string,query:URLSearchParams):Answ
  if(method==='GET'&&pathname==='/api/housekeeping/notice')return {body:{notice:null}};
  if(method==='GET'&&pathname==='/api/housekeeping')return {body:exampleHousekeeping()};
  if(method==='GET'&&pathname==='/api/housekeeping/storage')return {body:exampleStorageView()};
+ if(method==='GET'&&pathname==='/api/housekeeping/storage/worktrees')return {body:exampleStorageWorktrees()};
  const studio=studioAnswer(method,pathname,query);if(studio)return studio;
  for(const [pattern,handler] of routes)if(pattern.test(pathname)){const body=handler(query,method,pathname);return body===undefined?null:{body};}
  return null;

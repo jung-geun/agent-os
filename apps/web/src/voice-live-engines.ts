@@ -1,23 +1,11 @@
-import {VoiceLiveConnect,VoiceLiveEarly,VoiceLiveToken,VoiceLiveTranscript,VoiceLiveTurnEvent,type VoiceLiveEngine,type VoiceLiveSettings} from '@agent-os/contracts/voice-live';
+import {VoiceMainUpdates,voiceUtterance} from '@agent-os/contracts/voice-live';
+import {VoiceLiveConnect,VoiceLiveEarly,VoiceLiveToken,VoiceLiveTurnEvent,type VoiceCallTurn,type VoiceLiveEngine,type VoiceLiveSettings} from '@agent-os/contracts/voice-live';
 import {api,ApiError} from './api.ts';
 import {BrowserListener,MicInput,Speaker} from './voice-live-audio.ts';
-import {commentaryChunks,concatFloat,delegationRequest,downsample,earlyLength,encodeWav,floatTo16,fromBase64,geminiActions,geminiAudio,geminiInject,geminiToolResponse,gptLiveActions,gptLiveAppend,gptLiveClose,LineReader,LiveToolBridge,openAiActions,openAiFunctionOutput,openAiInject,pcm16Base64ToFloat,rms,SampleRing,toBase64,TranscriptBatch,TranscriptLines,vadConfig,vadInit,vadStep,type AgentTurnResult,type GptLiveAction,type RealtimeAction,type TranscriptLine,type VadState} from './voice-live-model.ts';
+import {commentaryChunks,concatFloat,downsample,earlyLength,encodeWav,floatTo16,fromBase64,geminiActions,geminiAudio,geminiInject,geminiToolResponse,gptLiveActions,gptLiveAppend,gptLiveClose,LineReader,openAiActions,openAiFunctionOutput,openAiInject,pcm16Base64ToFloat,rms,SampleRing,toBase64,TranscriptLines,TurnLog,vadConfig,vadInit,vadStep,type AgentTurnResult,type GptLiveAction,type RealtimeAction,type TurnMark,type VadState} from './voice-live-model.ts';
 
-/*
- * The three engines of the live voice mode behind one interface:
- *  - pipeline: microphone → voice activity detector → one utterance (16 kHz WAV) → /voice/live/turn (server speech-to-text → the chat
- *    session's agent → reply sentences with audio) → played in order; works with any agent model, subscriptions included.
- *  - realtime-openai: WebRTC straight to OpenAI Realtime with a one-minute client secret; the model's ask_agent / get_status calls run the
- *    AgentOS agent through /voice/live/turn.
- *  - realtime-gemini: WebSocket straight to Gemini Live with a one-use ephemeral token, PCM 16 kHz up and 24 kHz down; same functions.
- *  - gpt-live: WebRTC to OpenAI GPT-Live (full duplex: it listens while it speaks and handles interruptions itself). The SDP offer goes
- *    through /voice/live/connect (the server creates the session with the API key). Client delegation: on session.delegation.created
- *    the request is taken from the transcript, the AgentOS agent runs it through /voice/live/turn, and its result goes back with
- *    session.commentary.append (progress quietly with session.thinking.append).
- * Realtime engines report their session time (/voice/live/usage, billed by time) and record what was said in the chat as text
- * (/voice/live/transcript, when recordTranscripts is on). The pipeline can start the agent before the owner finishes ("말하는 도중
- * 시작", /voice/live/early): a held, read-only run on the words so far that the final words continue or take back.
- */
+// Realtime providers render the conversation; the main agent is submitted exactly once from the transcript.
+// The pipeline runs through the same main endpoint and renders the streamed reply, without a realtime provider session.
 
 export type LiveState='connecting'|'listening'|'hearing'|'thinking'|'working'|'speaking';
 export interface EngineHooks {
@@ -27,6 +15,9 @@ export interface EngineHooks {
  /** What the AgentOS agent is doing now (null when it is not working). */
  agent(status:string|null):void;
  error(message:string):void;
+ notice?(text:string):void;
+ /** What is known about turn `n` of the call now (TurnLog); told again when more is known. */
+ turn?(n:number,turn:VoiceCallTurn):void;
  /** A turn created the chat session (the first message of a new conversation). */
  session(id:string):void;
  sessionId():string|null;
@@ -43,6 +34,7 @@ export interface LiveEngine {
 export interface EngineOptions {
  deviceId:string;speaker:Speaker;settings:VoiceLiveSettings;hooks:EngineHooks;
  /** The "일반" engine: where speech is recognised and spoken (default: the server both ways) and in which language the browser does it. */
+ callId?:string;
  plan?:{stt:'server'|'browser'|null;tts:'server'|'browser'|null};language?:string;
 }
 
@@ -51,7 +43,7 @@ async function csrfToken(){
  if(csrf===undefined)csrf=(await api<{csrfToken:string|null}>('/api/owner/session')).csrfToken;
  return csrf;
 }
-export interface TurnBody {sessionId:string|null;text?:string;audio?:{data:string;mimeType:string};speak:boolean;idempotencyKey:string;source:'pipeline'|'ask_agent';context?:string;early?:{runId:string;text:string}}
+export interface TurnBody {sessionId:string|null;callId?:string;acceptedOnly?:boolean;text?:string;audio?:{data:string;mimeType:string};speak:boolean;idempotencyKey:string;source:'pipeline'|'ask_agent';context?:string;early?:{runId:string;text:string}}
 /** An owner POST that may outlive the page (keepalive: the last usage report and transcript as the call ends). */
 async function postOwner(path:string,body:unknown,keepalive=false):Promise<unknown>{
  if(!keepalive)return api(path,body);
@@ -73,24 +65,6 @@ class UsageReporter {
  /** The last report; nothing when the session never connected (it is not counted then). */
  end(seconds?:number|null){if(typeof seconds==='number')this.provider(seconds);if(this.timer)clearInterval(this.timer);this.timer=null;if(this.begun)this.send(true);}
 }
-/** What was said with a realtime voice model, recorded in the chat in batches (and before each agent request, so the order holds). */
-class TranscriptRecorder {
- private readonly batch=new TranscriptBatch();private sending:Promise<void>=Promise.resolve();
- constructor(private readonly engine:'realtime-openai'|'realtime-gemini'|'gpt-live',private readonly hooks:EngineHooks,private readonly enabled:boolean){}
- add(lines:readonly TranscriptLine[]){if(this.enabled)this.batch.add(lines,Date.now());}
- tick(){if(this.batch.due(Date.now()))void this.flush();}
- flush(keepalive=false):Promise<void>{
-  const lines=this.batch.take();
-  if(!lines.length)return this.sending;
-  this.sending=this.sending.then(async()=>{
-   try{
-    const value=VoiceLiveTranscript.safeParse(await postOwner('/api/native-agent/voice/live/transcript',{sessionId:this.hooks.sessionId(),engine:this.engine,idempotencyKey:crypto.randomUUID(),lines},keepalive));
-    if(value.success&&value.data.created&&value.data.sessionId)this.hooks.session(value.data.sessionId);
-   }catch{/* a record that could not be written is not worth interrupting the call */}
-  });
-  return this.sending;
- }
-}
 /**
  * One spoken turn through the server: streams the NDJSON events to `onEvent` and returns the run's final state and text. A refusal
  * before the stream (no speech backend, nothing heard) throws an ApiError with the server's code.
@@ -111,7 +85,8 @@ export async function runAgentTurn(body:TurnBody,onEvent:(event:VoiceLiveTurnEve
   let parsed;try{parsed=VoiceLiveTurnEvent.safeParse(JSON.parse(line));}catch{return;}
   if(!parsed.success)return;
   const event=parsed.data;
-  if(event.type==='final')result={state:event.state,text:event.text};
+  if(body.acceptedOnly&&event.type==='run')result={state:'accepted',text:''};
+ if(event.type==='final')result={state:event.state,text:event.text};
   if(event.type==='error')failure=event.message;
   onEvent(event);
  };
@@ -128,19 +103,6 @@ export async function runAgentTurn(body:TurnBody,onEvent:(event:VoiceLiveTurnEve
 const isAbort=(reason:unknown)=>reason instanceof DOMException&&reason.name==='AbortError';
 const message=(reason:unknown)=>reason instanceof Error?reason.message:String(reason);
 
-/** The ask_agent function of both realtime engines, through the turn route (text only: the realtime model speaks). */
-function agentBridge(hooks:EngineHooks,onLate:(text:string)=>void,signal:AbortSignal){
- return new LiveToolBridge(async(request,context,onStatus)=>runAgentTurn(
-  {sessionId:hooks.sessionId(),text:request,speak:false,source:'ask_agent',idempotencyKey:crypto.randomUUID(),...context?{context}:{}},
-  event=>{if(event.type==='session'&&event.created)hooks.session(event.sessionId);if(event.type==='status')onStatus(event.text);},signal),
- {onStatus:status=>hooks.agent(status),onLate});
-}
-
-/**
- * "말하는 도중 시작" of one utterance: the held run started on the words so far (/voice/live/early). The final turn continues it
- * (early in the turn body) or the server takes it back; an utterance that ends without a turn (too short, barge-in, end) takes it
- * back here.
- */
 class EarlyStart {
  private result:VoiceLiveEarly|null|undefined;private abandoned=false;
  readonly promise:Promise<VoiceLiveEarly|null>;
@@ -167,6 +129,10 @@ class EarlyStart {
  }
 }
 
+type PipelineTurn={controller:AbortController;cut:boolean;runId:string|null;played:boolean};
+const rateOf=(value:number|null|undefined)=>value&&value>=4000&&value<=384_000?Math.round(value):null;
+/** The clock rate WebRTC agreed on for the provider's voice. */
+const peerRate=(peer:RTCPeerConnection|null)=>{try{return rateOf(peer?.getReceivers().find(item=>item.track.kind==='audio')?.getParameters().codecs[0]?.clockRate);}catch{return null;}};
 export class PipelineEngine implements LiveEngine {
  private mic:MicInput|null=null;
  private early:EarlyStart|null=null;
@@ -175,28 +141,58 @@ export class PipelineEngine implements LiveEngine {
  private ring:SampleRing|null=null;
  private chunks:Float32Array[]=[];
  private capturing=false;private talking=false;private stopped=false;
- private turn:AbortController|null=null;
+ private turn:PipelineTurn|null=null;private submission=Promise.resolve();
  private working:string|null=null;
  private rate=48000;
- constructor(private readonly options:EngineOptions){}
+ private readonly log:TurnLog;private readonly journal:MainCallJournal;
+ private readonly streamed=new Set<string>();private readonly pending:{text:string;id:string}[]=[];
+ private reading=false;private replyTimer:ReturnType<typeof setTimeout>|undefined;
+ constructor(private readonly options:EngineOptions){
+  this.log=new TurnLog('pipeline',options.hooks.turn);
+  this.journal=new MainCallJournal(options.hooks,(kind,text,id)=>{if(kind==='answer'&&!this.streamed.has(id)){this.pending.push({text,id});this.readLater();}});
+ }
+ private readLater(){
+  if(this.stopped||this.reading||!this.pending.length)return;
+  clearTimeout(this.replyTimer);
+  this.replyTimer=setTimeout(()=>void this.readReply(),380);
+ }
+ private async readReply(){
+  if(this.stopped||this.reading||this.turn||this.capturing||this.options.speaker.speaking)return;
+  while(this.pending[0]&&this.streamed.has(this.pending[0].id))this.pending.shift();
+  const item=this.pending[0];if(!item)return;
+  this.reading=true;
+  try{
+   if(this.browserTts)await this.options.speaker.speakBrowser(item.text.replace(/```[\s\S]*?(?:```|$)/g,''),this.lang);
+   else if(this.options.callId){
+    const clip=await api<{data:string;mimeType:string;made?:{model:string;voice:string;sampleRate:number|null}}>('/api/native-agent/voice/live/reply',{callId:this.options.callId,runId:item.id});
+    if(this.stopped)return;
+    if(this.capturing||this.turn)return; // Listen first; keep this result queued until the next pause.
+    if(clip.made)Object.assign(this.log.facts,clip.made);
+    if(clip.data)await this.options.speaker.enqueue(new Blob([fromBase64(clip.data) as Uint8Array<ArrayBuffer>],{type:clip.mimeType}));
+   }
+   this.pending.shift();
+  }catch{this.pending.shift();if(!this.stopped)this.options.hooks.error('답을 소리로 읽지 못했어요. 메인에서 확인하세요.');}
+  finally{this.reading=false;this.readLater();}
+ }
  private listener:BrowserListener|null=null;
  private get browserStt(){return this.options.plan?.stt==='browser';}
  private get browserTts(){return this.options.plan?.tts==='browser';}
  private get lang(){return this.options.language??'ko-KR';}
  async start(){
-  this.options.hooks.state('connecting');
+  this.options.hooks.state('connecting');await this.journal.start();if(this.stopped)return;
   // Browser recognition listens on the browser's own microphone; this stream only drives the level meter (no sample frames needed).
   this.mic=await MicInput.open(this.options.deviceId,!this.browserStt);
   if(this.stopped){this.mic.close();return;}
-  this.options.speaker.onSpeaking=()=>this.refresh();
+  this.log.facts.deviceRate=rateOf(this.mic.context?.sampleRate);
+  this.options.speaker.onSpeaking=on=>{if(on){if(this.browserTts)Object.assign(this.log.facts,{model:'브라우저',voice:this.options.speaker.browserVoiceName,sampleRate:null});this.log.sound(performance.now());}this.refresh();if(!on)this.readLater();};
   if(this.browserStt){
    const hooks=this.options.hooks;
    this.listener=new BrowserListener(this.lang,{
     interim:text=>{
-     if(!this.capturing){this.capturing=true;this.refresh();}
+     if(!this.capturing){this.capturing=true;this.log.started();this.refresh();}
      if(this.earlyOn&&!this.early&&earlyLength(text)>=this.options.settings.earlyStartChars)this.early=new EarlyStart({text},hooks);
     },
-    final:text=>{this.capturing=false;const early=this.early;this.early=null;this.interrupt();hooks.caption('user',text,'final');void this.send({text},early);},
+    final:text=>{this.log.ended(performance.now());this.capturing=false;const early=this.early;this.early=null;this.interrupt();hooks.caption('user',text,'final');void this.send({text},early);},
     error:value=>{this.capturing=false;this.dropEarly();hooks.error(value);this.refresh();},
    });
    if(!this.options.settings.pushToTalk)this.listener.start();
@@ -236,14 +232,18 @@ export class PipelineEngine implements LiveEngine {
   this.vad=step.state;
   if(step.event==='start'){
    // Barge-in: speaking over the assistant stops it and this becomes the next request.
-   this.interrupt();
+   this.interrupt();this.log.started();
    this.capturing=true;this.chunks=[this.ring.take(),frame];this.speechAt=performance.now();this.dropEarly();this.refresh();return;
   }
   if(this.capturing){this.chunks.push(frame);if(step.event!=='end')this.maybeEarly();}else this.ring.push(frame);
-  if(step.event==='end')this.finish();
+  if(step.event==='end'){this.log.ended(step.state.voiceAt);this.finish();}
  }
  private interrupt(){
-  if(this.options.speaker.speaking||this.turn){this.turn?.abort();this.turn=null;this.working=null;this.options.speaker.stop();this.options.hooks.agent(null);}
+  if(this.options.speaker.speaking||this.turn){
+   const turn=this.turn;this.turn=null;
+   if(turn){turn.cut=true;if(turn.runId){if(!turn.played)this.streamed.delete(turn.runId);turn.controller.abort();}}
+   this.working=null;this.options.speaker.stop();this.options.hooks.agent(null);
+  }
  }
  private finish(){
   if(this.browserStt){this.listener?.stop();this.capturing=false;this.refresh();return;}
@@ -254,29 +254,41 @@ export class PipelineEngine implements LiveEngine {
   void this.send({audio:{data:toBase64(wav),mimeType:'audio/wav'}},early);
  }
  private async send(input:{audio:{data:string;mimeType:string}}|{text:string},early:EarlyStart|null=null){
-  const controller=new AbortController();this.turn=controller;this.working=null;this.refresh();
-  const hooks=this.options.hooks;
+  const controller=new AbortController(),turn:PipelineTurn={controller,cut:false,runId:null,played:false};
+  this.turn=turn;this.working=null;this.refresh();
+  const hooks=this.options.hooks,sessionId=hooks.sessionId(),mark=this.log.take(performance.now());
+  const previous=this.submission;let accepted!:()=>void;
+  this.submission=new Promise<void>(resolve=>{accepted=resolve;});
   try{
+   // Keep a finished utterance in order through transcription and acceptance. Barge-in only cancels its playback.
+   await previous;
    const started=await early?.take();
-   if(controller.signal.aborted){early?.drop();return;}
-   await runAgentTurn({sessionId:hooks.sessionId(),...input,speak:!this.browserTts,source:'pipeline',idempotencyKey:crypto.randomUUID(),...started?{early:started}:{}},event=>{
-    if(controller.signal.aborted)return;
+   await runAgentTurn({sessionId,...input,...this.options.callId?{callId:this.options.callId}:{},speak:!turn.cut&&!this.browserTts,...turn.cut?{acceptedOnly:true}:{},source:'pipeline',idempotencyKey:crypto.randomUUID(),...started?{early:started}:{}},event=>{
+    if(event.type==='run'){
+     turn.runId=event.runId;accepted();
+     if(!this.stopped)this.log.handed(mark,performance.now());
+     if(turn.cut)controller.abort();else this.streamed.add(event.runId);
+    }
+    if(turn.cut||controller.signal.aborted)return;
     switch(event.type){
      case 'transcript':hooks.caption('user',event.text,'final');break;
      case 'session':if(event.created)hooks.session(event.sessionId);break;
+     case 'speech_error':hooks.error('이 통화의 목소리로 읽지 못했어요. 답은 메인에 남아 있어요.');break;
      case 'status':this.working=event.text;hooks.agent(event.text);break;
-     case 'sentence':hooks.caption('ai',event.text+' ','delta');if(this.browserTts)void this.options.speaker.speakBrowser(event.text,this.lang);break;
-     case 'audio':void this.options.speaker.enqueue(new Blob([fromBase64(event.data) as Uint8Array<ArrayBuffer>],{type:event.mimeType}));break;
+     case 'sentence':hooks.caption('ai',event.text+' ','delta');if(this.browserTts){turn.played=true;void this.options.speaker.speakBrowser(event.text,this.lang);}break;
+     case 'voice':Object.assign(this.log.facts,{model:event.model,voice:event.voice,sampleRate:event.sampleRate});break;
+     case 'audio':turn.played=true;void this.options.speaker.enqueue(new Blob([fromBase64(event.data) as Uint8Array<ArrayBuffer>],{type:event.mimeType}));break;
      case 'final':hooks.caption('ai','','final');hooks.agent(null);break;
      default:break;
     }
     this.refresh();
    },controller.signal);
   }catch(reason){
-   if(!isAbort(reason)&&!controller.signal.aborted&&!(reason instanceof ApiError&&reason.code==='voice_empty'))hooks.error(message(reason));
+   if(!this.stopped&&!isAbort(reason)&&!controller.signal.aborted&&!(reason instanceof ApiError&&reason.code==='voice_empty'))hooks.error(message(reason));
   }finally{
-   if(this.turn===controller){this.turn=null;this.working=null;hooks.agent(null);}
-   this.refresh();
+   accepted();
+   if(this.turn===turn){this.turn=null;this.working=null;hooks.agent(null);}
+   this.refresh();this.readLater();
   }
  }
  setMuted(muted:boolean){
@@ -297,70 +309,156 @@ export class PipelineEngine implements LiveEngine {
  }
  level(){return this.mic?.level()??0;}
  stop(){
-  this.stopped=true;this.turn?.abort();this.turn=null;this.listener?.abort();this.listener=null;this.dropEarly();
+  this.stopped=true;this.journal.stop();clearTimeout(this.replyTimer);this.interrupt();this.listener?.abort();this.listener=null;this.dropEarly();
   this.mic?.close();this.mic=null;
   this.options.speaker.onSpeaking=null;this.options.speaker.stop();
  }
 }
 
+/** Share the canonical conversation journal, not the provider's independent conversation. */
+class MainCallJournal {
+ private cursor=-1;private timer:ReturnType<typeof setTimeout>|undefined;private closed=false;
+ private queued=Promise.resolve();private seen=new Set<string>();
+ constructor(private readonly hooks:EngineHooks,private readonly deliver:(kind:'typed'|'answer',text:string,key:string)=>void){}
+ async start(){if(this.closed)return;window.addEventListener('agentos:main-typed',this.typed);await this.poll();}
+ private typed=(event:Event)=>{
+  const {id,text,key}=(event as CustomEvent<{id:string;text:string;key:string}>).detail;
+  if(id===this.hooks.sessionId())this.receive('typed',text,key);
+ };
+ private receive(kind:'typed'|'answer',text:string,key:string){
+  const id=kind+':'+key;
+  if(this.seen.has(id))return;
+  this.seen.add(id);if(this.seen.size>1000)this.seen.delete(this.seen.values().next().value!);
+  this.deliver(kind,text,key);
+ }
+ private async poll(){
+  try{
+   const update=VoiceMainUpdates.parse(await api('/api/native-agent/voice/live/updates?after='+this.cursor));
+   if(this.closed)return;
+   this.cursor=update.after;
+   for(const item of update.items)this.receive(item.kind,item.text,item.kind==='answer'?item.id:item.key);
+  }catch{/* reconnecting the journal never starts a second run */}
+  finally{if(!this.closed)this.timer=setTimeout(()=>void this.poll(),700);}
+ }
+ submit(text:string,key:string,accepted:()=>void){
+  this.queued=this.queued.then(async()=>{
+   await runAgentTurn({sessionId:this.hooks.sessionId(),text,speak:false,source:'ask_agent',idempotencyKey:key,acceptedOnly:true},event=>{
+    if(event.type==='run'){accepted();if(!this.closed)this.hooks.agent('메인에 보냈어요.');}
+   });
+  }).catch(reason=>{if(!this.closed)this.hooks.error(message(reason));});
+ }
+ exchange(text:string,answer:string,key:string){
+  this.queued=this.queued.then(async()=>{await postOwner('/api/native-agent/voice/live/exchange',{text,answer,idempotencyKey:key},true);}).catch(reason=>{if(!this.closed)this.hooks.error(message(reason));});
+ }
+ stop(){this.closed=true;clearTimeout(this.timer);window.removeEventListener('agentos:main-typed',this.typed);}
+}
+
 abstract class RealtimeBase implements LiveEngine {
- protected mic:MicInput|null=null;
- protected stopped=false;
- protected talking=false;
- protected muted=false;
- protected readonly controller=new AbortController();
- protected readonly bridge:LiveToolBridge;
- private answered=new Set<string>();
- private said:{user:string;ai:string}={user:'',ai:''};
- protected usage=new UsageReporter(undefined);
- protected readonly transcript:TranscriptRecorder;
- private readonly ticker:ReturnType<typeof setInterval>;
- constructor(protected readonly options:EngineOptions,engine:'realtime-openai'|'realtime-gemini'){
-  this.bridge=agentBridge(options.hooks,text=>this.inject(text),this.controller.signal);
-  this.transcript=new TranscriptRecorder(engine,options.hooks,options.settings.recordTranscripts!==false);
-  this.ticker=setInterval(()=>this.transcript.tick(),5000);
-  options.speaker.onSpeaking=on=>{if(!this.stopped)options.hooks.state(on?'speaking':this.bridge.busy?'working':'listening');};
+ protected mic:MicInput|null=null;protected stopped=false;protected muted=false;protected talking=false;
+ protected readonly controller=new AbortController();protected usage=new UsageReporter(undefined);
+ protected readonly journal:MainCallJournal;
+ protected readonly log:TurnLog;protected remoteSpeaking=false;protected hearing=false;protected generating=false;protected connected=false;
+ private said={user:'',ai:''};private local:{text:string;key:string}|null=null;
+ private readonly results:string[]=[];private readonly typedUpdates:string[]=[];
+ private pulse:ReturnType<typeof setTimeout>|undefined;private responseTimer:ReturnType<typeof setTimeout>|undefined;
+ private answered=new Set<string>();private lastInputId='';private suppress=false;private outputEnded=false;
+ private settling:ReturnType<typeof setTimeout>|undefined;private replied=false;
+ /** What was transcribed before the speaker started again: whole words of an earlier sentence. */
+ private before='';
+ /** `marksEnd`: the provider says when the transcript of an utterance is complete (OpenAI). Gemini may not: see settle(). */
+ constructor(protected readonly options:EngineOptions,private readonly marksEnd=true){
+  this.log=new TurnLog(marksEnd?'realtime-openai':'realtime-gemini',options.hooks.turn);
+  this.journal=new MainCallJournal(options.hooks,(kind,text)=>{
+   if(kind==='typed'){this.typedUpdates.push(text);this.drainTyped();}
+   else{this.results.push(text);this.schedule();}
+  });
+  options.speaker.onSpeaking=on=>{if(this.stopped)return;if(on)this.firstAudio();options.hooks.state(on?'speaking':this.hearing?'hearing':'listening');if(!on)this.schedule();};
  }
  abstract start():Promise<void>;
- protected abstract inject(text:string):void;
+ protected abstract inject(text:string,silent?:boolean):void;
  protected abstract answer(callId:string,name:string,output:unknown):void;
- protected async token(engine:'realtime-openai'|'realtime-gemini'){
-  const token=VoiceLiveToken.parse(await api('/api/native-agent/voice/live/token',{engine}));
-  this.usage=new UsageReporter(token.usageId);
-  return token;
+ protected async token(engine:'realtime-openai'|'realtime-gemini',reconnect?:{callId?:string;resume?:string}){
+  const token=VoiceLiveToken.parse(await api('/api/native-agent/voice/live/token',{engine,...reconnect}));
+  this.usage.end();this.usage=new UsageReporter(token.usageId);Object.assign(this.log.facts,{model:token.model,voice:token.voice});return token;
  }
- /** The microphone track is on only while not muted and, in push-to-talk, while the key is held. */
  protected applyMic(){this.mic?.setMuted(this.muted||this.options.settings.pushToTalk&&!this.talking);}
+ protected firstAudio(){this.log.sound(performance.now());}
+ protected userEnd(at=performance.now()){
+  this.log.ended(at);this.hearing=false;this.schedule();this.settle();
+ }
+ /**
+  * Gemini's `inputTranscription.finished` is in its SDK types but not in the API reference, and is reported never to arrive
+  * (googleapis/js-genai#1429; google/adk-python works around it). So an utterance is also complete when the speaker is silent and no
+  * more words came for a while: half a second once the model has begun to answer (its own turn detection ended the turn), else longer.
+  * Words that come later still are the next message: none are lost, and none are sent twice.
+  */
+ protected settle(){
+  clearTimeout(this.settling);
+  if(this.marksEnd||this.hearing||!this.said.user.trim())return;
+  this.settling=setTimeout(()=>{if(!this.hearing)this.finishUser();},this.replied?500:1500);
+ }
+ private modelReplies(){if(!this.replied&&this.said.user.trim()){this.replied=true;this.settle();}}
+ /** Whether the microphone hears speech now (an engine without its own detector: the provider's word is taken). */
+ protected micSpeaking(){return true;}
+ protected userStart(){
+  if(this.hearing)return;
+  // Answered already: what is still open belongs to the turn before. Not answered: the speaker only paused, the words go on.
+  clearTimeout(this.settling);if(!this.marksEnd&&this.replied)this.finishUser();
+  this.flushLocal();this.said.ai='';this.outputEnded=false;this.before=this.said.user;this.hearing=true;this.log.started();this.options.speaker.stop();this.options.hooks.state('hearing');
+ }
+ private drainTyped(){if(this.connected)while(this.typedUpdates.length)this.inject(this.typedUpdates.shift()!,true);}
+ protected schedule(){
+  clearTimeout(this.pulse);
+  if(this.stopped||!this.connected||!this.results.length)return;
+  this.pulse=setTimeout(()=>{
+   if(this.hearing||this.generating||this.remoteSpeaking||this.options.speaker.speaking){this.schedule();return;}
+   this.options.hooks.agent(null);this.suppress=false;this.generating=true;this.said.ai='';this.outputEnded=false;
+   this.inject('Read this verified main-agent answer briefly, without adding claims: '+JSON.stringify(this.results.shift()!));
+   clearTimeout(this.responseTimer);this.responseTimer=setTimeout(()=>{this.generating=false;this.schedule();},15_000);
+  },360);
+ }
+ private finishUser(){
+  const text=this.said.user.trim();this.said.user='';this.before='';this.replied=false;clearTimeout(this.settling);
+  if(!text)return;
+  this.flushLocal();this.options.hooks.caption('user',text,'final');
+  const kind=voiceUtterance(text),key=crypto.randomUUID(),mark=this.log.take(performance.now());this.suppress=kind==='quiet';
+  if(kind==='request')this.journal.submit(text,key,()=>this.log.handed(mark,performance.now()));
+  else if(kind==='local'){this.local={text,key};if(this.outputEnded)this.flushLocal();}
+  else this.journal.exchange(text,'',key);
+ }
+ private flushLocal(){
+  if(!this.local)return;
+  this.journal.exchange(this.local.text,this.said.ai.trim().slice(0,2000),this.local.key);this.local=null;this.said.ai='';
+ }
  protected act(action:RealtimeAction){
   const hooks=this.options.hooks;
   switch(action.kind){
-   case 'ready':hooks.state('listening');this.usage.start();break;
+   case 'ready':this.connected=true;hooks.state('listening');this.usage.start();this.drainTyped();this.schedule();break;
    case 'user_transcript':
-    hooks.caption('user',action.text,action.final?'final':'delta');
-    if(action.final){this.bridge.note('user',action.text);this.transcript.add([{who:'user',text:action.text}]);this.said.user='';}else this.said.user+=action.text;
+    if(action.final&&action.id&&action.id===this.lastInputId)break;
+    if(action.final&&this.hearing)this.userEnd();
+    this.said.user=action.final&&!action.append?action.text:this.said.user+action.text;
+    if(action.final){if(action.id)this.lastInputId=action.id;this.finishUser();}
+    else{hooks.caption('user',action.text,'delta');this.settle();}
     break;
    case 'assistant_transcript':
-    hooks.caption('ai',action.text,action.final?'final':'delta');
-    if(action.final){this.bridge.note('assistant',action.text);this.transcript.add([{who:'ai',text:action.text}]);this.said.ai='';}else this.said.ai+=action.text;
-    break;
-   case 'user_speaking':this.options.speaker.stop();hooks.state('hearing');break;
-   case 'assistant_speaking':hooks.state(action.on?'speaking':this.bridge.busy?'working':'listening');break;
-   case 'interrupted':this.options.speaker.stop();hooks.state('hearing');break;
+    this.modelReplies();
+    this.said.ai=action.final?action.text:this.said.ai+action.text;
+    hooks.caption('ai',action.text,action.final?'final':'delta');break;
+   case 'user_speaking':this.userStart();this.suppress=false;break;
+   case 'user_end':this.userEnd();break;
+   case 'assistant_speaking':this.remoteSpeaking=action.on;if(action.on)this.firstAudio();else this.schedule();hooks.state(action.on?'speaking':'listening');break;
+   case 'interrupted':this.options.speaker.stop();this.generating=false;if(!this.hearing){this.userStart();if(!this.micSpeaking())this.userEnd();}break;
    case 'turn_complete':
-    // Engines that only stream deltas (Gemini) close their captions here.
-    if(this.said.user.trim()){this.bridge.note('user',this.said.user);this.transcript.add([{who:'user',text:this.said.user.trim()}]);hooks.caption('user','','final');}
-    if(this.said.ai.trim()){this.bridge.note('assistant',this.said.ai);this.transcript.add([{who:'ai',text:this.said.ai.trim()}]);hooks.caption('ai','','final');}
-    this.said={user:'',ai:''};
-    break;
-   case 'audio':this.options.speaker.playPcm(pcm16Base64ToFloat(action.data),action.rate);break;
-   case 'function_call':{
+    // Gemini transcription is an independent stream: words may still come after turnComplete, so it only starts the short wait.
+    this.modelReplies();
+    if(this.said.ai.trim())hooks.caption('ai','','final');
+    this.outputEnded=true;this.flushLocal();clearTimeout(this.responseTimer);this.generating=false;this.schedule();break;
+   case 'audio':this.modelReplies();if(!this.hearing&&!this.suppress){this.generating=true;this.log.facts.sampleRate=rateOf(action.rate);this.options.speaker.playPcm(pcm16Base64ToFloat(action.data),action.rate);}break;
+   case 'function_call':
     if(this.answered.has(action.callId))break;
     this.answered.add(action.callId);
-    hooks.state('working');
-    // The talk so far is recorded before the request, so the chat keeps the order.
-    void this.transcript.flush().then(()=>this.bridge.call(action.name,action.args)).then(output=>{if(!this.stopped)this.answer(action.callId,action.name,output);});
-    break;
-   }
+    this.answer(action.callId,action.name,{state:'managed_by_app',message:'The app dispatches finished transcripts. Do not start or repeat a task.'});break;
    case 'error':hooks.error(action.message);break;
   }
  }
@@ -369,25 +467,27 @@ abstract class RealtimeBase implements LiveEngine {
  protected talked(_down:boolean){}
  level(){return this.mic?.level()??0;}
  stop(){
-  this.stopped=true;this.controller.abort();this.mic?.close();this.mic=null;this.options.speaker.onSpeaking=null;this.options.speaker.stop();
-  clearInterval(this.ticker);this.usage.end();
-  if(this.said.user.trim())this.transcript.add([{who:'user',text:this.said.user.trim()}]);
-  if(this.said.ai.trim())this.transcript.add([{who:'ai',text:this.said.ai.trim()}]);
-  this.said={user:'',ai:''};void this.transcript.flush(true);
+  if(this.stopped)return;
+  // Words said just before hanging up still reach the main conversation; half a sentence does not.
+  if(!this.marksEnd){if(this.hearing)this.said.user=this.before;this.finishUser();}
+  clearTimeout(this.settling);this.flushLocal();this.stopped=true;this.journal.stop();this.controller.abort();this.mic?.close();this.mic=null;
+  this.options.speaker.onSpeaking=null;this.options.speaker.stop();clearTimeout(this.pulse);clearTimeout(this.responseTimer);this.usage.end();
  }
 }
 
 export class OpenAiRealtimeEngine extends RealtimeBase {
- constructor(options:EngineOptions){super(options,'realtime-openai');}
+ constructor(options:EngineOptions){super(options);}
  private peer:RTCPeerConnection|null=null;
  private channel:RTCDataChannel|null=null;
  async start(){
   const hooks=this.options.hooks;
   hooks.state('connecting');
+  await this.journal.start();
   const token=await this.token('realtime-openai');
+  if(this.stopped)return;
   if(token.engine!=='realtime-openai')throw new Error('잘못된 연결 정보');
   this.mic=await MicInput.open(this.options.deviceId,false);
-  this.applyMic();
+  if(this.stopped){this.mic.close();return;}this.applyMic();this.log.facts.deviceRate=rateOf(this.mic.context?.sampleRate);
   const peer=new RTCPeerConnection();this.peer=peer;
   peer.ontrack=event=>this.options.speaker.attachStream(event.streams[0]??new MediaStream([event.track]));
   for(const track of this.mic.stream.getAudioTracks())peer.addTrack(track,this.mic.stream);
@@ -402,50 +502,84 @@ export class OpenAiRealtimeEngine extends RealtimeBase {
   if(!response.ok)throw new Error('OpenAI Realtime 연결을 만들지 못했습니다 (HTTP '+response.status+').');
   await peer.setRemoteDescription({type:'answer',sdp:await response.text()});
  }
+ protected firstAudio(){this.log.facts.sampleRate=peerRate(this.peer);super.firstAudio();}
  private send(events:readonly unknown[]){if(this.channel?.readyState==='open')for(const event of events)this.channel.send(JSON.stringify(event));}
- protected inject(text:string){this.send(openAiInject(text));}
- protected answer(callId:string,_name:string,output:unknown){this.send(openAiFunctionOutput(callId,output));}
+ protected inject(text:string,silent=false){const events=openAiInject(silent?'Typed context only, do not reply: '+text:text);this.send(silent?events.slice(0,1):events);}
+ protected answer(callId:string,_name:string,output:unknown){this.send(openAiFunctionOutput(callId,output).slice(0,1));}
  stop(){super.stop();try{this.channel?.close();}catch{/* closed */}this.peer?.close();this.peer=null;this.channel=null;}
 }
 
 export class GeminiLiveEngine extends RealtimeBase {
- constructor(options:EngineOptions){super(options,'realtime-gemini');}
+ constructor(options:EngineOptions){super(options,false);}
+ protected micSpeaking(){return this.vad.phase!=='silence';}
  private socket:WebSocket|null=null;
- private ready=false;
+ private id:string|undefined;private handle:string|undefined;private reconnecting=false;
+ private vad=vadInit();private voiceIdentity:string|undefined;
  async start(){
-  const hooks=this.options.hooks;
-  hooks.state('connecting');
-  const token=await this.token('realtime-gemini');
-  if(token.engine!=='realtime-gemini')throw new Error('잘못된 연결 정보');
-  this.mic=await MicInput.open(this.options.deviceId,true);
-  this.applyMic();
+  this.options.hooks.state('connecting');await this.journal.start();if(this.stopped)return;
+  const connecting=this.open();
+  try{await connecting;this.mic=await MicInput.open(this.options.deviceId,true);}catch(error){if(!this.stopped)throw error;return;}
+  if(this.stopped){this.mic.close();return;}
+  this.applyMic();this.log.facts.deviceRate=rateOf(this.mic.context?.sampleRate);
   this.mic.onFrame((frame,rate)=>{
-   if(!this.ready||this.socket?.readyState!==WebSocket.OPEN)return;
-   this.socket.send(JSON.stringify(geminiAudio(toBase64(new Uint8Array(floatTo16(downsample(frame,rate,16000)).buffer)))));
+   if(this.stopped||!this.connected)return;
+   const prev=this.vad;
+   const step=vadStep(prev,rms(frame),performance.now(),{...vadConfig(this.options.settings.vadSensitivity,this.options.speaker.speaking),silenceMs:380});
+   this.vad=step.state;
+   if(step.event==='start')this.act({kind:'user_speaking'});
+   if(step.event==='end'&&this.hearing)this.userEnd(step.state.voiceAt);
+   this.send(geminiAudio(toBase64(new Uint8Array(floatTo16(downsample(frame,rate,16000)).buffer))));
   });
-  // Ephemeral tokens go on the constrained endpoint as access_token (googleapis/js-genai src/live.ts).
-  const socket=new WebSocket(token.wsUrl+'?access_token='+encodeURIComponent(token.token));this.socket=socket;
-  await new Promise<void>((resolve,reject)=>{
-   socket.onopen=()=>{socket.send(JSON.stringify({setup:token.setup}));resolve();};
-   socket.onerror=()=>reject(new Error('Gemini Live에 연결하지 못했습니다.'));
-  });
-  socket.onmessage=event=>void this.receive(event.data);
-  socket.onclose=event=>{this.ready=false;if(!this.stopped)hooks.error('Gemini Live 연결이 끊겼습니다'+(event.reason?': '+event.reason:' ('+event.code+')')+'.');};
  }
- private async receive(data:unknown){
-  const text=typeof data==='string'?data:data instanceof Blob?await data.text():data instanceof ArrayBuffer?new TextDecoder().decode(data):'';
-  let message:Record<string,unknown>;
-  try{message=JSON.parse(text) as Record<string,unknown>;}catch{return;}
-  for(const action of geminiActions(message)){
-   if(action.kind==='ready')this.ready=true;
-   this.act(action);
-  }
+ private async open(){
+  const token=await this.token('realtime-gemini',{...this.id?{callId:this.id}:{},...this.handle?{resume:this.handle}:{}});
+  if(this.stopped)return;
+  if(token.engine!=='realtime-gemini')throw new Error('잘못된 연결 정보');
+  const identity=token.model+' / '+token.voice;
+  if(this.voiceIdentity&&identity!==this.voiceIdentity)throw new Error('같은 목소리로 다시 연결할 수 없습니다.');
+  this.id=token.callId;this.voiceIdentity=identity;if(token.voiceNotice)this.options.hooks.notice?.(token.voiceNotice);
+  const socket=new WebSocket(token.wsUrl+'?access_token='+encodeURIComponent(token.token));this.socket=socket;
+  socket.binaryType='arraybuffer';
+  await new Promise<void>((resolve,reject)=>{
+   let ready=false;const timer=setTimeout(()=>{reject(new Error('Gemini Live 연결 시간이 지났습니다.'));socket.close();},10_000);
+   socket.onopen=()=>socket.send(JSON.stringify({setup:token.setup}));
+   socket.onerror=()=>{if(!ready){clearTimeout(timer);reject(new Error('Gemini Live에 연결하지 못했습니다.'));}};
+   socket.onclose=()=>{
+    clearTimeout(timer);
+    if(!ready)reject(new Error('Gemini Live 연결이 닫혔습니다.'));
+    else if(this.socket===socket)void this.reconnect();
+   };
+   socket.onmessage=event=>{
+    if(this.stopped||this.socket!==socket)return;
+    let value:Record<string,unknown>;
+    try{value=JSON.parse(typeof event.data==='string'?event.data:new TextDecoder().decode(event.data as ArrayBuffer));}catch{return;}
+    for(const action of geminiActions(value)){
+     if(action.kind==='ready'){ready=true;clearTimeout(timer);resolve();}
+     this.act(action);
+    }
+    const update=value.sessionResumptionUpdate as {resumable?:boolean;newHandle?:string}|undefined;
+    if(update?.resumable&&update.newHandle)this.handle=update.newHandle;
+    if(value.goAway)void this.reconnect();
+   };
+  });
+ }
+ private async reconnect(){
+  if(this.reconnecting||this.stopped)return;
+  this.reconnecting=true;this.log.facts.reconnects++;this.connected=false;this.generating=false;this.hearing=false;this.vad=vadInit();this.settle();this.options.speaker.stop();
+  const old=this.socket;this.socket=null;old?.close();this.usage.end();this.options.hooks.state('connecting');
+  try{
+   try{await this.open();}catch(error){if(!this.handle||this.stopped)throw error;this.handle=undefined;this.options.hooks.notice?.('같은 목소리로 연결하고 메인 대화를 다시 불러왔어요.');await this.open();}
+  }catch(error){if(!this.stopped)this.options.hooks.error('다시 연결하지 못했어요. '+message(error));}
+  finally{this.reconnecting=false;}
  }
  private send(value:unknown){if(this.socket?.readyState===WebSocket.OPEN)this.socket.send(JSON.stringify(value));}
- protected inject(text:string){this.send(geminiInject(text));}
+ protected inject(text:string,silent=false){
+  // Gemini 2.5 BidiGenerateContent: a clientContent update with turnComplete=false adds context without requesting a reply.
+  this.send(silent?geminiInject('Typed context only: '+JSON.stringify(text),false):{realtimeInput:{text}});
+ }
  protected answer(callId:string,name:string,output:unknown){this.send(geminiToolResponse(callId,name,output));}
- protected talked(down:boolean){if(!down)this.send({realtimeInput:{audioStreamEnd:true}});}
- stop(){super.stop();this.ready=false;try{this.socket?.close();}catch{/* closed */}this.socket=null;}
+ protected talked(down:boolean){if(!down){this.userEnd();this.send({realtimeInput:{audioStreamEnd:true}});}}
+ stop(){super.stop();this.connected=false;try{this.socket?.close();}catch{/* closed */}this.socket=null;}
 }
 
 /** Resolves when the offer has all its ICE candidates (the GPT-Live server exchange is one request, no trickle). */
@@ -466,14 +600,13 @@ async function iceGathered(peer:RTCPeerConnection,timeoutMs=10_000){
 export class GptLiveEngine implements LiveEngine {
  private mic:MicInput|null=null;private peer:RTCPeerConnection|null=null;private channel:RTCDataChannel|null=null;
  private stopped=false;private muted=false;private talking=false;private closing=false;
- private readonly lines=new TranscriptLines();private history:TranscriptLine[]=[];private sinceDelegation:TranscriptLine[]=[];
- private readonly transcript:TranscriptRecorder;private usage=new UsageReporter(undefined);
- private readonly controller=new AbortController();private timer:ReturnType<typeof setInterval>|null=null;
- private readonly running=new Map<string,{doing:string;quietAt:number}>();private state:LiveState|null=null;
- constructor(private readonly options:EngineOptions){this.transcript=new TranscriptRecorder('gpt-live',options.hooks,options.settings.recordTranscripts!==false);}
+ private readonly lines=new TranscriptLines();private local:{text:string;key:string}|null=null;
+ private readonly journal:MainCallJournal;private pending:string[]=[];private typed:string[]=[];private usage=new UsageReporter(undefined);
+ private timer:ReturnType<typeof setInterval>|null=null;private readonly log:TurnLog;private state:LiveState|null=null;
+ constructor(private readonly options:EngineOptions){this.log=new TurnLog('gpt-live',options.hooks.turn);this.journal=new MainCallJournal(options.hooks,(kind,text)=>{if(kind==='typed')this.typed.push(text);else this.pending.push(text);});}
  async start(){
   const hooks=this.options.hooks;
-  this.show('connecting');
+  this.show('connecting');await this.journal.start();if(this.stopped)return;
   this.mic=await MicInput.open(this.options.deviceId,false);
   if(this.stopped){this.mic.close();return;}
   this.applyMic();
@@ -492,6 +625,7 @@ export class GptLiveEngine implements LiveEngine {
   // The server creates the session with its API key and returns only the answer: no credential reaches this page.
   const result=VoiceLiveConnect.parse(await api('/api/native-agent/voice/live/connect',{engine:'gpt-live',sdp}));
   this.usage=new UsageReporter(result.usageId);
+  Object.assign(this.log.facts,{model:result.model,voice:result.voice,deviceRate:rateOf(this.mic?.context?.sampleRate)});
   if(this.stopped){this.usage.end();return;}
   await peer.setRemoteDescription({type:'answer',sdp:result.sdp});
   this.timer=setInterval(()=>this.tick(),500);
@@ -502,58 +636,38 @@ export class GptLiveEngine implements LiveEngine {
   const hooks=this.options.hooks,now=Date.now();
   switch(action.kind){
    case 'ready':this.usage.start();this.show('listening');break;
-   case 'user_transcript':this.lines.push('user',action.text,now);hooks.caption('user',action.text,'delta');break;
-   case 'assistant_transcript':this.lines.push('ai',action.text,now);hooks.caption('ai',action.text,'delta');break;
-   case 'delegation':void this.delegate(action.id);break;
+   case 'user_transcript':this.log.ended(now);this.lines.push('user',action.text,now);hooks.caption('user',action.text,'delta');break;
+   // The words come with the voice: the nearest sign of its first sound on this connection.
+   case 'assistant_transcript':this.log.facts.sampleRate=peerRate(this.peer);this.log.sound(now);this.lines.push('ai',action.text,now);hooks.caption('ai',action.text,'delta');break;
+   case 'delegation':break; // Submission follows the transcript, not the model's decision.
    case 'usage':this.usage.provider(action.seconds);break;
    case 'closed':this.usage.end(action.seconds);if(!this.stopped&&!this.closing)hooks.error('GPT-Live 세션이 끝났습니다 ('+action.reason+').');this.teardown();break;
    case 'error':hooks.error(action.message);break;
   }
  }
- /** Lines that ended (a pause of the speaker) close their caption and go to the context and the chat record. */
  private settle(all=false){
-  const closed=this.lines.close(Date.now(),all);
-  for(const line of closed){this.options.hooks.caption(line.who,'','final');this.history.push(line);this.sinceDelegation.push(line);}
-  if(this.history.length>60)this.history.splice(0,this.history.length-60);
-  this.transcript.add(closed);
+  for(const line of this.lines.close(Date.now(),all)){
+   this.options.hooks.caption(line.who,'','final');
+   if(line.who==='user'){
+    if(this.local)this.journal.exchange(this.local.text,'',this.local.key);this.local=null;
+    const kind=voiceUtterance(line.text),key=crypto.randomUUID(),mark=this.log.take(Date.now());
+    if(kind==='request')this.journal.submit(line.text,key,()=>this.log.handed(mark,Date.now()));
+    else if(kind==='local')this.local={text:line.text,key};
+    else this.journal.exchange(line.text,'',key);
+   }else if(this.local){this.journal.exchange(this.local.text,line.text.slice(0,2000),this.local.key);this.local=null;}
+  }
  }
  private tick(){
   if(this.stopped)return;
-  this.settle();this.transcript.tick();
+  this.settle();
+  if(this.channel?.readyState==='open')while(this.typed.length){const text=this.typed.shift()!;for(const chunk of commentaryChunks('Typed context only, do not answer: '+text))this.send(gptLiveAppend(null,chunk,true));}
   const now=Date.now(),user=this.lines.lastAt('user'),ai=this.lines.lastAt('ai');
-  this.show(user!==null&&now-user<1200?'hearing':ai!==null&&now-ai<1200?'speaking':this.running.size?'working':'listening');
- }
- /** Client delegation: the request is the owner's words since the last one; the AgentOS agent runs it and its result is said. */
- private async delegate(id:string){
-  const hooks=this.options.hooks;
-  this.settle(true);
-  const {request,context}=delegationRequest(this.sinceDelegation,this.history);
-  this.sinceDelegation=[];
-  if(!request){this.send(gptLiveAppend(id,'The request was not heard clearly. Ask the owner to say it again.'));return;}
-  const job={doing:'',quietAt:Date.now()};this.running.set(id,job);
-  hooks.agent('요청을 보냈습니다');this.show('working');
-  // The talk before the request is recorded first, so the chat keeps the order.
-  await this.transcript.flush();
-  let result:AgentTurnResult;
-  try{
-   result=await runAgentTurn({sessionId:hooks.sessionId(),text:request,speak:false,source:'ask_agent',idempotencyKey:crypto.randomUUID(),...context?{context}:{}},event=>{
-    if(event.type==='session'&&event.created)hooks.session(event.sessionId);
-    if(event.type==='status'){
-     job.doing=event.text;hooks.agent(event.text);
-     // Quiet progress the model can use when asked, at most every 15 s.
-     if(Date.now()-job.quietAt>=15_000){job.quietAt=Date.now();this.send(gptLiveAppend(id,'AgentOS agent progress: '+event.text.slice(0,300),true));}
-    }
-   },this.controller.signal);
-  }catch(reason){
-   if(this.stopped)return;
-   result={state:'failed',text:reason instanceof Error?reason.message:String(reason)};
-  }finally{
-   this.running.delete(id);
-   if(!this.running.size)hooks.agent(null);
+  const hearing=user!==null&&now-user<1200,speaking=ai!==null&&now-ai<1200;
+  this.show(hearing?'hearing':speaking?'speaking':'listening');
+  if(!hearing&&!speaking&&this.pending.length&&this.channel?.readyState==='open'){
+   this.options.hooks.agent(null);
+   for(const chunk of commentaryChunks('Verified main-agent result: '+this.pending.shift()!))this.send(gptLiveAppend(null,chunk));
   }
-  if(this.stopped)return;
-  const head=result.state==='succeeded'?'AgentOS agent result for the request "'+request.slice(0,200)+'": ':'AgentOS agent '+result.state+' for "'+request.slice(0,200)+'": ';
-  for(const chunk of commentaryChunks(head+(result.text||'(no text)')))this.send(gptLiveAppend(id,chunk));
  }
  private applyMic(){this.mic?.setMuted(this.muted||this.options.settings.pushToTalk&&!this.talking);}
  setMuted(muted:boolean){this.muted=muted;this.applyMic();}
@@ -569,8 +683,7 @@ export class GptLiveEngine implements LiveEngine {
  }
  stop(){
   if(this.stopped)return;
-  this.stopped=true;this.controller.abort();
-  this.settle(true);void this.transcript.flush(true);
+  this.stopped=true;this.settle();if(this.local)this.journal.exchange(this.local.text,'',this.local.key);this.journal.stop();
   // Graceful close: the microphone stops now; the connection stays until session.closed (final usage) or 5 s.
   this.mic?.setMuted(true);
   if(this.channel?.readyState==='open'){this.closing=true;this.send(gptLiveClose());setTimeout(()=>this.teardown(),5000);}

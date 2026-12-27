@@ -14,6 +14,8 @@ import type {NativeRunContext} from '../native-requester.ts';
 import {isSecretRef,resolveSecret} from '../secret-ref.ts';
 import {rowBool,rowInvalid,rowList,type SettingRow} from '../settings-rows-common.ts';
 import type {ToolRuleState} from './policy.ts';
+import {answerBody} from '../mcp-tools.ts';
+import {mainWaitSeconds} from '../native-voice-main.ts';
 
 /*
  * The run tools added for OpenClaw parity (docs/openclaw-tool-parity.md). Each one is off until the owner turns it on (policy.ts) and
@@ -24,6 +26,7 @@ import type {ToolRuleState} from './policy.ts';
  *    route format), after a confirmation card unless agent.messageConfirm is false. Secrets are masked as in every channel message.
  *  - sessions_list / sessions_history / sessions_send: the owner's other web-console conversations (never channel or guest ones);
  *    sending is the owner's own run's alone, asks first (agent.messageConfirm) and can wait for the answer (conversations_turn).
+ *    On by default in the owner's fixed "메인" alone (catalog.ts ownerMainTools); there the answer comes back by itself.
  *  - progress_card: a plan of steps and a short note; the chat shows the newest one where it shows the todo list.
  *  - theme: the console's light/dark/system choice; the console windows open now apply it (setting 외형 › 테마 is per browser).
  *  - secrets: asks the owner for a secret by reference (keychain:/file:/op:///env:), resolves it here and hands the agent only its
@@ -65,7 +68,8 @@ export function messageSettingRows(store:Store):SettingRow[]{
 
 // ---- dependencies ---------------------------------------------------------------------------------------------------------------
 
-export interface ConsoleSession extends DestinationSession {preview?:string}
+/** `project`: the slug of the project whose orchestrator works there (its work goes through project assign). */
+export interface ConsoleSession extends DestinationSession {preview?:string;project?:string|undefined}
 export interface OpenClawRunDeps {
  store:Store;
  rules:ToolRuleState;
@@ -82,6 +86,8 @@ export interface OpenClawRunDeps {
   submit(id:string,input:{message:string;idempotencyKey:string;queueMode?:'followUp'},requester:NativeRequester):Promise<{runId:string}>;
   create(title:string):Promise<{id:string}>;
   completion(runId:string,signal?:AbortSignal):Promise<{state:string;finalText:string|null;errorMessage:string|null}>;
+  /** The owner's fixed "메인" (native-voice-main.ts): what it sends on comes back to it by itself, so it never waits long. */
+  handoff?:{from(sessionId:string):Promise<boolean>;follow(item:{runId:string;sessionId:string;mainId:string}):Promise<void>};
  }|undefined;
  /** The conversation's hidden-secret placeholder of a value (NativeAgentService.secretPlaceholder). */
  placeholder?:((sessionId:string,value:string)=>Promise<string|null>)|undefined;
@@ -95,11 +101,11 @@ const roleOf=(run:NativeRunContext):RunRole=>run.runRole?.()??(run.authority().r
 const trusted=(run:NativeRunContext)=>{const role=roleOf(run);return run.authority().taintedBy===undefined&&(role==='owner'||role==='manager');};
 const consoleOwner=(run:NativeRunContext)=>trusted(run)&&roleOf(run)==='owner'&&run.authority().requester?.kind==='owner';
 const refuse=(why:string)=>new AppError('forbidden',why,403);
-/** A card with two answers; true only when the first one was chosen. */
+/** A card with two answers; true only when the first one was chosen. The card sends "질문: …\n답변: 보내기", so what was answered is read from it. */
 async function confirm(run:NativeRunContext,question:string,id:string,signal:AbortSignal|undefined,yes='보내기'):Promise<boolean>{
  if(!run.ask)return false;
- const answer=await run.ask({question:question.slice(0,300),kind:'single',options:[{label:yes},{label:'취소'}]},{toolCallId:id,signal});
- return answer?.trim()===yes;
+ const answer=await run.ask({question:question.replace(/\s+/g,' ').slice(0,300),kind:'single',options:[{label:yes},{label:'취소'}]},{toolCallId:id,signal});
+ return answer!==null&&answerBody(answer)===yes;
 }
 const clip=(value:string,max:number)=>value.length>max?value.slice(0,max-1)+'…':value;
 
@@ -159,8 +165,8 @@ function sessionTools(deps:OpenClawRunDeps,run:NativeRunContext):AgentTool[]{
    const words=(input.query??'').toLowerCase().split(/\s+/).filter(Boolean);
    const rows=await sessions.list();
    if(!consoleOwner(run))throw refuse('Session access was revoked.');
-   const items=rows.filter(item=>ownerConsole(item)&&item.id!==here).map(item=>({sessionId:item.id,title:maskDestinationText(item.title),updatedAt:item.updatedAt??null,state:item.lastState??null})).filter(item=>words.every(word=>item.title.toLowerCase().includes(word))).slice(0,input.limit??20);
-   return text(items.length?items.map(item=>item.sessionId+' | '+clip(item.title,80)+' | '+(item.updatedAt??'')+(item.state?' | '+item.state:'')).join('\n'):'No other console conversation'+(words.length?' matches.':'.'),{count:items.length,items});
+   const items=rows.filter(item=>ownerConsole(item)&&item.id!==here).map(item=>({sessionId:item.id,title:maskDestinationText(item.title),updatedAt:item.updatedAt??null,state:item.lastState??null,...item.project?{project:item.project}:{}})).filter(item=>words.every(word=>item.title.toLowerCase().includes(word))).slice(0,input.limit??20);
+   return text(items.length?items.map(item=>item.sessionId+' | '+clip(item.title,80)+' | '+(item.updatedAt??'')+(item.state?' | '+item.state:'')+('project' in item?' | project:'+item.project:'')).join('\n'):'No other console conversation'+(words.length?' matches.':'.'),{count:items.length,items});
   }),
   tool('sessions_history','Recent turns (request and answer) of another owner console conversation, newest first.',HistoryInput,async input=>{
    if(!consoleOwner(run))throw refuse('다른 대화 기록은 소유자 본인의 작업에서만 볼 수 있습니다.');
@@ -185,10 +191,11 @@ function sessionTools(deps:OpenClawRunDeps,run:NativeRunContext):AgentTool[]{
    const sessionId=target?.id??(await sessions.create(maskDestinationText(input.newTitle!))).id;
    const key='sessions_send:'+run.runId+':'+createHash('sha256').update(id+input.message).digest('hex').slice(0,16);
    const accepted=await sessions.submit(sessionId,{message:'(다른 대화의 에이전트가 보낸 메시지)\n'+maskDestinationText(input.message),idempotencyKey:key,queueMode:'followUp'},{kind:'owner'});
-   if(!input.wait)return text('Sent to '+where.replace(/^대화 |^새 대화 /,'')+' ('+sessionId+'), run '+accepted.runId+'.',{sessionId,runId:accepted.runId});
-   const timeout=AbortSignal.timeout((input.timeoutSeconds??600)*1000);
+   const main=await sessions.handoff?.from(here)??false,follow=async()=>{if(main)await sessions.handoff!.follow({runId:accepted.runId,sessionId,mainId:here});return main?' Its result comes back to this conversation by itself, once: say it was handed over and end your turn.':'';};
+   if(!input.wait)return text('Sent to '+where.replace(/^대화 |^새 대화 /,'')+' ('+sessionId+'), run '+accepted.runId+'.'+await follow(),{sessionId,runId:accepted.runId});
+   const seconds=main?Math.min(input.timeoutSeconds??mainWaitSeconds,mainWaitSeconds):input.timeoutSeconds??600,timeout=AbortSignal.timeout(seconds*1000);
    const done=await sessions.completion(accepted.runId,signal?AbortSignal.any([signal,timeout]):timeout).catch(()=>null);
-   if(!done)return text('Sent ('+sessionId+', run '+accepted.runId+'); no answer within '+(input.timeoutSeconds??600)+' s. Read it later with sessions_history.',{sessionId,runId:accepted.runId,waited:false});
+   if(!done)return text('Sent ('+sessionId+', run '+accepted.runId+'); no answer within '+seconds+' s.'+(await follow()||' Read it later with sessions_history.'),{sessionId,runId:accepted.runId,waited:false});
    return text('Answer from '+sessionId+' ['+done.state+']:\n'+clip(done.finalText??done.errorMessage??'(no text)',6000),{sessionId,runId:accepted.runId,state:done.state});
   }),
  ];
@@ -237,7 +244,7 @@ function secretsTool(deps:OpenClawRunDeps,run:NativeRunContext):AgentTool{
   if(mine[input.name])return text(input.name+' → '+mine[input.name]!.placeholder+' (already given).');
   if(!run.ask||!deps.placeholder)throw new AppError('service_unavailable','이 실행에서는 소유자에게 비밀값을 물을 수 없습니다.',503);
   const answer=await run.ask({question:('🔑 에이전트가 비밀값 '+input.name+'을(를) 요청합니다'+(input.reason?' — '+input.reason:'')+'. 값은 쓰지 말고 참조로 답하세요: keychain:서비스/계정, file:/경로, op://볼트/항목/필드, env:이름. 거절하려면 "거절".').slice(0,300),kind:'text',placeholder:'keychain:service/account'},{toolCallId:id,signal});
-  const ref=(answer??'').trim();
+  const ref=answerBody(answer??'');
   if(!ref||/^(거절|취소|no|cancel)$/i.test(ref))return text('The owner did not give '+input.name+'.',{given:false});
   if(!isSecretRef(ref))return text('The answer is not a reference (keychain:, file:, op://, env:), so it was not used. Ask the owner to answer with a reference; do not ask them to paste the value.',{given:false});
   let value:string;

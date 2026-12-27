@@ -88,7 +88,7 @@ Claude Code `settings.json`의 `hooks` 형식을 그대로 읽으므로, Claude 
 | `SubagentStart` | 하위 에이전트가 시작·재개될 때 | `agent_id`, `agent_type` | 에이전트 유형(정의 이름 또는 `task`·`coding`, 둘 다 `general-purpose`로도 맞음) | 맥락 |
 | `StopFailure` / `Interrupt` | 주 실행이 실패로 끝남 / 취소됨 | `error`, `error_details`, `last_assistant_message` / `source`, `reason`, `via` | `error` / `source` | 기록 |
 | `TaskCreated` / `TaskCompleted` | `todo_write`가 항목을 만들거나 완료로 바꿀 때 | `task_id`, `task_subject` | — | 막기(목록 전체가 저장되지 않음) |
-| `WorktreeCreate` / `WorktreeRemove` | 하위 에이전트의 격리 worktree를 만들기·지우기 직전 | `name` / `worktree_path` | — | 0이 아닌 종료로 막기 |
+| `WorktreeCreate` / `WorktreeRemove` | 에이전트의 격리 worktree를 만들기 직전 / 폴더를 돌려받거나 지우기 직전 | `name` / `worktree_path` | — | 0이 아닌 종료로 막기 |
 | `PreModelSwitch` / `PostModelSwitch` | 사람이 대화의 모델을 바꾸기 전 / 뒤 | `from_model`, `to_model`, `requested_model`, `source` | 바꿀 모델 | 막기 / 다음 실행에 맥락 |
 | `InstructionsLoaded` / `ConfigChange` | 지침 파일을 불러옴 / 훅 파일이 바뀜 | `file_path`, `memory_type`, `load_reason` / `source`, `file_path` | `load_reason` / `source` | 기록 |
 | `SessionStart` | 새 대화(`startup`), AgentOS 재시작 뒤 첫 실행(`resume`), `/clear` 뒤(`clear`), 압축 뒤(`compact`) | `source` | `source` | 맥락(stdout 평문 또는 `additionalContext`), `continue:false`로 시작 막기(`compact` 제외) |
@@ -239,7 +239,7 @@ exit 0
 | `DirectoryAdded` | ➖ | `/add-dir`이 없습니다 |
 | `FileChanged` | ❌ | 대화가 끝없이 이어지는 상주 서비스라 감시를 언제 끝낼지 정해지지 않아 넣지 않았습니다. 파일 변경은 자동화를 쓰세요 |
 | `WorktreeCreate` | 🔸 | 하위 에이전트의 격리 워크트리를 만들기 직전. 0이 아닌 종료는 만들기를 실패시킵니다. **출력한 경로로 바꾸는 기능은 없습니다**: 병합·정리가 AgentOS가 만든 워크트리에만 맞춰져 있습니다 |
-| `WorktreeRemove` | 🔸 | `worktree` 도구로 지우기 직전. 0이 아닌 종료 뒤에도 폴더가 남아 있으면 지우지 않습니다 |
+| `WorktreeRemove` | 🔸 | 끝난 작업 폴더를 자동으로 돌려받기 직전과 `worktree` 도구로 지우기 직전. 0이 아닌 종료 뒤에도 폴더가 남아 있으면 지우지 않습니다 |
 | `PreCompact` | ✅🆕 | 차단과 stdout 요약 지침 추가 |
 | `PostCompact` | 🆕 | `compact_summary` 포함 |
 | `PreModelSwitch` | 🔸 | 사람이 대화의 모델을 바꿀 때. 차단·시간 초과는 변경을 막고, `ask`는 거부로 봅니다(문서의 비대화형과 같음). 비용 필드(`context_tokens` 등)는 ❌ |

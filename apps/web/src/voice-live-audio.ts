@@ -162,12 +162,20 @@ export class Speaker {
  get sinkId(){return this.sink;}
  get speaking(){return this.current!==null||this.queue.length>0||(this.pcm?.sources.size??0)>0||this.utterances.size>0;}
  private readonly utterances=new Set<SpeechSynthesisUtterance>();
+ private browserVoice:SpeechSynthesisVoice|null|undefined;
+ /** The browser voice in use, once it has spoken. */
+ get browserVoiceName(){return this.browserVoice?.name??null;}
  /** Speaks with the browser's voice (always the system output: setSinkId does not apply to speechSynthesis). */
  speakBrowser(text:string,lang:string):Promise<void>{
   return new Promise(resolve=>{
    const synthesis=globalThis.speechSynthesis;
    if(!synthesis||typeof SpeechSynthesisUtterance==='undefined'){resolve();return;}
+   if(this.browserVoice===undefined){
+    const voices=synthesis.getVoices?.()??[];
+    this.browserVoice=voices.find(voice=>voice.lang===lang)??voices.find(voice=>voice.lang.split('-')[0]===lang.split('-')[0])??voices.find(voice=>voice.default)??null;
+   }
    const utterance=new SpeechSynthesisUtterance(text);utterance.lang=lang;
+   if(this.browserVoice)utterance.voice=this.browserVoice;
    const done=()=>{if(this.utterances.delete(utterance)){if(!this.utterances.size)this.onSpeaking?.(this.speaking);}resolve();};
    utterance.onend=done;utterance.onerror=done;
    this.utterances.add(utterance);this.onSpeaking?.(true);

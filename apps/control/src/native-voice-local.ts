@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
-import {access,constants,readdir,stat} from 'node:fs/promises';
-import {homedir} from 'node:os';
+import {access,constants,lstat,mkdtemp,readdir,rm,stat} from 'node:fs/promises';
+import {homedir,tmpdir} from 'node:os';
 import {join} from 'node:path';
 
 /*
@@ -9,6 +9,7 @@ import {join} from 'node:path';
  *  - Linux: `piper` when it is installed with a voice model (PIPER_MODEL or a *.onnx under ~/.local/share/piper or /usr/share/piper),
  *    else `espeak-ng`. Both write a WAV file; `ffmpeg` (optional) then makes a small Ogg/Opus file. Without ffmpeg the WAV is used.
  * Nothing here is a shell: fixed argv, the text goes through a file or stdin.
+ * These programs (and a local whisper) read and write files: only inside withVoiceFolder, which leaves nothing behind.
  */
 export type LocalTtsEngine=
  |{kind:'macos';say:string;convert:string}
@@ -52,23 +53,55 @@ export function espeakVoice(voice:string,text:string,openAiVoices:readonly strin
  return espeakLanguage(text);
 }
 
-export function runTool(file:string,args:string[],options:{path:string;cwd:string;timeoutMs:number;input?:string}):Promise<void>{
+/** Folders of withVoiceFolder, and of the versions before it, older than any program may run. */
+const folderName=/^agentos-(voice|stt|tts|live-tts)-[\w-]+$/,folderMaxMs=15*60_000;
+/**
+ * A private folder for the files of one local speech program: 0700, made for this call and removed when it ends, also when it failed,
+ * ran out of time or was aborted (runTool has ended the program by then). Speech files are never kept anywhere else.
+ */
+export async function withVoiceFolder<T>(work:(directory:string)=>Promise<T>):Promise<T>{
+ const directory=await mkdtemp(join(tmpdir(),'agentos-voice-'));
+ try{return await work(directory);}finally{await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});}
+}
+/** Removes what a Control that was killed in the middle of such a call left (at start; main.ts). */
+export async function sweepVoiceFolders(root=tmpdir(),now=Date.now()):Promise<number>{
+ let removed=0;
+ for(const name of (await readdir(root).catch(()=>[] as string[])).filter(name=>folderName.test(name))){
+  const folder=join(root,name),info=await lstat(folder).catch(()=>null);
+  if(!info?.isDirectory()||info.uid!==(process.getuid?.()??info.uid)||now-info.mtimeMs<folderMaxMs)continue;
+  await rm(folder,{recursive:true,force:true}).then(()=>{removed++;},()=>undefined);
+ }
+ return removed;
+}
+
+export interface ToolRun {path:string;cwd:string;timeoutMs:number;input?:string;lang?:string;signal?:AbortSignal|undefined}
+/**
+ * Runs one program and gives what it printed. The time limit and an abort kill it with everything it started, and the promise settles
+ * only once it is gone, so its folder can be removed.
+ */
+export function runTool(file:string,args:string[],options:ToolRun):Promise<string>{
  return new Promise((resolve,reject)=>{
-  const child=spawn(file,args,{cwd:options.cwd,env:{PATH:options.path,HOME:homedir(),LANG:'C.UTF-8'},stdio:['pipe','ignore','pipe']});
-  let stderr='';
-  const timer=setTimeout(()=>{child.kill('SIGKILL');reject(new Error(file+' 시간 초과'));},options.timeoutMs);
-  child.stderr.on('data',(chunk:Buffer)=>{stderr=(stderr+chunk.toString('utf8')).slice(-500);});
-  child.once('error',error=>{clearTimeout(timer);reject(error);});
-  child.once('close',code=>{clearTimeout(timer);if(code===0)resolve();else reject(new Error(file+' 종료 코드 '+code+(stderr.trim()?': '+stderr.trim().split('\n').at(-1):'')));});
+  options.signal?.throwIfAborted();
+  const child=spawn(file,args,{cwd:options.cwd,env:{PATH:options.path,HOME:homedir(),LANG:options.lang??'C.UTF-8'},stdio:['pipe','pipe','pipe'],detached:true});
+  let stdout='',stderr='',stopped:{why:unknown}|undefined;
+  const stop=(why:unknown)=>{stopped??={why};try{process.kill(-child.pid!,'SIGKILL');}catch{child.kill('SIGKILL');}};
+  const abort=()=>stop(options.signal!.reason),timer=setTimeout(()=>stop(new Error(file+' 시간 초과')),options.timeoutMs);
+  const done=()=>{clearTimeout(timer);options.signal?.removeEventListener('abort',abort);};
+  options.signal?.addEventListener('abort',abort,{once:true});
+  child.stdout.setEncoding('utf8').on('data',(chunk:string)=>{stdout+=chunk;if(stdout.length>4*1024*1024)stop(new Error(file+' 출력이 너무 많습니다'));});
+  child.stderr.setEncoding('utf8').on('data',(chunk:string)=>{stderr=(stderr+chunk).slice(-500);});
+  child.once('error',error=>{done();reject(error);});
+  child.once('exit',()=>{if(stopped){done();reject(stopped.why);}});
+  child.once('close',code=>{done();if(code===0)resolve(stdout);else reject(new Error(file+' 종료 코드 '+code+(stderr.trim()?': '+stderr.trim().split('\n').at(-1):'')));});
   child.stdin.on('error',()=>undefined);
   child.stdin.end(options.input??'');
  });
 }
 
 /** Speaks `text` into a WAV file (Linux engines). `textFile` holds the same text for espeak-ng. */
-export async function linuxSynthesizeWav(engine:Exclude<LocalTtsEngine,{kind:'macos'}>,text:string,textFile:string,wav:string,options:{voice:string;path:string;cwd:string;timeoutMs:number;openAiVoices?:readonly string[]}){
- if(engine.kind==='piper')await runTool(engine.piper,['--model',engine.model,'--output_file',wav],{path:options.path,cwd:options.cwd,timeoutMs:options.timeoutMs,input:text});
- else await runTool(engine.espeak,['-v',espeakVoice(options.voice,text,options.openAiVoices),'-w',wav,'-f',textFile],{path:options.path,cwd:options.cwd,timeoutMs:options.timeoutMs});
+export async function linuxSynthesizeWav(engine:Exclude<LocalTtsEngine,{kind:'macos'}>,text:string,textFile:string,wav:string,options:{voice:string;path:string;cwd:string;timeoutMs:number;signal?:AbortSignal|undefined;openAiVoices?:readonly string[]}){
+ if(engine.kind==='piper')await runTool(engine.piper,['--model',engine.model,'--output_file',wav],{path:options.path,cwd:options.cwd,timeoutMs:options.timeoutMs,signal:options.signal,input:text});
+ else await runTool(engine.espeak,['-v',espeakVoice(options.voice,text,options.openAiVoices),'-w',wav,'-f',textFile],{path:options.path,cwd:options.cwd,timeoutMs:options.timeoutMs,signal:options.signal});
 }
 /** WAV → Ogg/Opus (small, plays in browsers and Discord). */
 export const opusArgs=(input:string,output:string)=>['-hide_banner','-loglevel','error','-y','-i',input,'-vn','-c:a','libopus','-b:a','32k','-f','ogg',output];

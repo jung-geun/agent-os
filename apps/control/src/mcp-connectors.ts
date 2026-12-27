@@ -222,6 +222,21 @@ export class McpConnectors{
   if(!variant)throw new AppError('not_found','연결 방식을 찾을 수 없습니다: '+variantId,404);
   return {definition,variant};
  }
+ /** Meet uses the existing account and write toggle, never server environment overrides or a custom command. */
+ meetCalendarConnections(){
+  return this.mcp.list().items.flatMap(server=>{
+   const meta=this.#meta.servers[server.id];
+   if(!server.enabled||server.transport!=='stdio'||!meta||!['gog/stdio','google-calendar/gog'].includes(meta.connector+'/'+meta.variant)||server.args[0]!=='mcp')return [];
+   const selection=server.args.find(arg=>arg.startsWith('--allow-tool='))?.slice('--allow-tool='.length).split(',');
+   if(!selection?.includes('calendar'))return [];
+   const accountAt=server.args.indexOf('--account'),account=accountAt<0?undefined:server.args[accountAt+1];
+   if(!account)return [];
+   return [{account,writable:server.args.includes('--allow-write')&&!server.args.includes('--readonly')}];
+  });
+ }
+ meetGog(){return this.#command('gog');}
+ meetGogRun(file:string,args:string[],options:{timeoutMs:number}){return this.#run(file,args,options.timeoutMs);}
+
  /** gog accounts (gog auth list --json). */
  async #gogAccounts(gog:string):Promise<{accounts:McpConnectorAccount[]|null;error:string|null}>{
   const result=await this.#run(gog,['auth','list','--json','--no-input']);

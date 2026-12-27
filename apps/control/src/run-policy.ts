@@ -62,6 +62,7 @@ export const builtinToolRisk:Readonly<Record<string,PluginRisk>>={
  memory_search:'read',session_search:'read',vault_read:'read',skill_read:'read',chat_history:'read',activity:'read',
  todo_write:'read',ask_user:'read',ask_wait:'read',exit_plan_mode:'read',context_compact:'read',jobs:'read',tool_search:'read',enable_tools:'read',mcp_tool_search:'read',screen_overlay:'read',
  list_agents:'read',wait_agent:'read',pane:'write',housekeeping:'read',automation_list:'read',agentos_status:'read',kubernetes:'read',dev_hosts:'read',git_sources:'read',security_check:'read',security_report:'read',security_fix_report:'read',
+ meet_list:'read',meet_create:'network',
  artifact_read:'read',artifact_list:'read',artifact_create:'write-own',artifact_update:'write-own',
  board:'write-own',memory_remember:'write-own',rename_conversation:'write-own',project:'write-own',project_report:'write-own',project_todo:'write-own',
  write_file:'write',edit_file:'write',spawn_agent:'write',resume_agent:'write',task_graph:'write',cancel_agent:'write',worktree:'write',sandbox:'write',dev_sync:'write',
@@ -125,6 +126,7 @@ export function allowTool(policy:RolePolicy,role:RunRole,tool:string,ctx:ToolCon
  if(tool==='agentos_status'&&role!=='owner'&&role!=='manager'&&role!=='system')return deny('AgentOS 상태는 '+who+'에서 볼 수 없습니다.');
  // Kubernetes follows the Docker console: the owner alone.
  if(tool==='cloud_resources'&&(role!=='owner'&&role!=='manager'||!policy.vm))return deny('클라우드 원장은 소유자와 관리자만 볼 수 있습니다.');
+ if((tool==='meet_list'||tool==='meet_create')&&role!=='owner')return deny('Google Meet은 소유자만 쓸 수 있습니다.');
  if(tool==='kubernetes'&&role!=='owner')return deny('Kubernetes는 '+who+'에서 쓸 수 없습니다.');
  const risk=toolRisk(tool,ctx.pluginRisks);
  if(risk===null){

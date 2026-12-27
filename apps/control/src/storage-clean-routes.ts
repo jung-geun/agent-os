@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {AppError} from '@agent-os/contracts';
 import {requireOwner} from '@agent-os/contracts/security';
-import {StorageApply,StorageRestore,StoragePreviewRequest} from '@agent-os/contracts/storage-clean';
+import {StorageApply,StorageRestore,StoragePreviewRequest,StorageWorktreesRequest} from '@agent-os/contracts/storage-clean';
 import {currentAgentAuthority} from './agent-principal.ts';
 import {requireLocalMaintenance} from './operator.ts';
 import {requestHeaders} from './settings.ts';
@@ -19,6 +19,8 @@ export function registerStorageCleanRoutes(app:FastifyInstance,{service,auth}:{s
   if(principal.delegated||currentAgentAuthority())throw denied();
  };
  app.get(path,async(request,reply)=>{await owner(request,false);reply.header('cache-control','no-store');return service.view();});
+ app.get(path+'/worktrees',async(request,reply)=>{await owner(request,false);reply.header('cache-control','no-store');return service.worktrees();});
+ app.put(path+'/worktrees',{bodyLimit:1024},async request=>{await owner(request);return service.worktrees(StorageWorktreesRequest.parse(request.body).limit);});
  app.post(path+'/preview',{bodyLimit:8192},async(request,reply)=>{
   await owner(request);reply.header('cache-control','no-store');return service.preview(StoragePreviewRequest.parse(request.body??{}).areas);
  });
@@ -40,6 +42,7 @@ export function registerStorageOperatorRoutes(app:FastifyInstance,{service,store
  app.post('/api/operator/storage/preview',{bodyLimit:8192},async(request,reply)=>{
   await guard(request);reply.header('cache-control','no-store');return service.preview(StoragePreviewRequest.parse(request.body??{}).areas);
  });
+ app.post('/api/operator/storage/worktrees',{bodyLimit:1024},async(request,reply)=>{await guard(request);reply.header('cache-control','no-store');return service.worktrees();});
  app.post('/api/operator/storage/apply',{bodyLimit:64*1024},async request=>{
   await guard(request);if(!accepting())throw new AppError('busy','Control이 유지보수 중입니다.',409,true);
   const {previewId,ids}=StorageApply.parse(request.body);return service.apply(previewId,ids,'cli');
