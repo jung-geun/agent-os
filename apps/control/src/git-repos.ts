@@ -100,6 +100,11 @@ export const gitGuardFlags=['--no-optional-locks','-c','core.fsmonitor=false','-
 const diffFlags=['--no-ext-diff','--no-textconv','--no-color','--find-renames','--ignore-submodules=all'] as const;
 const emptyTree='4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
+/** `-c` options that switch off the clean/smudge filters listed by `git config --name-only --get-regexp '^filter\\.'`. */
+export function filterOffFlags(names:string):string[]{
+ const drivers=new Set(names.split('\n').map(line=>/^filter\.(.+)\.[^.]+$/.exec(line.trim())?.[1]).filter((name):name is string=>!!name&&!/[\s=]/.test(name)));
+ return [...drivers].flatMap(driver=>['-c','filter.'+driver+'.clean=','-c','filter.'+driver+'.smudge=','-c','filter.'+driver+'.process=','-c','filter.'+driver+'.required=false']);
+}
 /** The subcommand of a git argument array (after global options), checked against the read-only list; throws for anything else. */
 export function readOnlyArgs(args:readonly string[]):string{
  let index=0;
@@ -290,8 +295,7 @@ export class GitRepoService {
  /** `-c` options that switch off the clean/smudge filters the repository configures (a diff against the working tree runs them). */
  private async filtersOff(git:Git):Promise<string[]>{
   const listed=await git(['config','--name-only','--get-regexp','^filter\\.']);
-  const drivers=new Set(listed.stdout.split('\n').map(line=>/^filter\.(.+)\.[^.]+$/.exec(line.trim())?.[1]).filter((name):name is string=>!!name&&!/[\s=]/.test(name)));
-  return [...drivers].flatMap(driver=>['-c','filter.'+driver+'.clean=','-c','filter.'+driver+'.smudge=','-c','filter.'+driver+'.process=','-c','filter.'+driver+'.required=false']);
+  return filterOffFlags(listed.stdout);
  }
  private async guarded(cwd:string,env:Record<string,string>|undefined,deadline:number):Promise<Git>{
   return this.local(cwd,env,await this.filtersOff(this.local(cwd,env,[],deadline)),deadline);

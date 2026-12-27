@@ -223,7 +223,7 @@ describe('recording service',()=>{
   const base:MetricsSources={runs:async()=>{throw new Error('must not scan runs');},tools:async()=>Array.from({length:40},(_,i)=>({tool:'tool'+i,outcome:'ok' as 'ok'|'error',count:100-i})).concat([{tool:'/Users/x/secret',outcome:'error' as const,count:1}]),usage:async()=>[],quota:async()=>null,system:async()=>null};
   const extras:HistoryExtras={
    activeRuns:async()=>[{role:'main',channel:'console',state:'running',count:2},{role:'task',channel:'discord',state:'queued',count:1}],runStates:async()=>[{state:'succeeded',count:7},{state:'failed',count:1}],sessions:async()=>2,
-   usage:async()=>[{provider:'anthropic',model:'m',outcome:'error' as const,requests:2,input:1,output:1,cacheRead:0,cacheWrite:0,buckets:[],durationSum:0,durationCount:0,cost:1.5,ttftSum:2,ttftCount:2,errorCodes:{overloaded:2}}],
+   usage:async()=>[{provider:'anthropic',model:'m',outcome:'error' as const,requests:2,input:1,output:1,cacheRead:0,cacheWrite:0,buckets:[],durationSum:0,durationCount:0,cost:1.5,ttftSum:2,ttftCount:2,errorCodes:{overloaded:2},rateLimits:{burst:3}}],
    system:async()=>({sampledAt:1,reportedAt:1,host:{platform:'darwin',architecture:'arm64',uptimeSeconds:1,publicIp:null,cpu:{logicalCores:8,usagePercent:10,userPercent:5,systemPercent:5,loadAverage:[1,1,1]},memory:{totalBytes:100,freeBytes:40},memoryPressure:'warning',processes:null,disk:{totalBytes:100,availableBytes:25,availableImportantBytes:null},gpu:null,network:{receivedBytesPerSecond:5,sentBytesPerSecond:7,interfaceCount:1},power:null},control:{rssBytes:1,uptimeSeconds:1},compute:null,issues:[]} as never),
    processes:()=>({rows:[{pid:process.pid,name:'node',cpuPercent:12,rssBytes:500,cpuTimeSeconds:1,threadCount:1,user:null,disk:null,network:null,diskTotals:null,networkTotals:null}],omittedCount:0}),
   };
@@ -240,6 +240,9 @@ describe('recording service',()=>{
   expect(samples.find(s=>s.name==='agentos_runs_active_by_role'&&s.labels.role==='coding'&&s.labels.state==='running')!.value).toBe(0);
   expect(samples.find(s=>s.name==='agentos_disk_used_ratio')!.value).toBe(0.75);
   expect(samples.find(s=>s.name==='agentos_memory_pressure_level')!.value).toBe(1);
+  // Refusals by kind of limit (docs/rate-limits.md): one family, or Prometheus refuses the page.
+  expect(names.filter(name=>name==='agentos_model_rate_limits_total')).toHaveLength(1);
+  expect(samples.find(s=>s.name==='agentos_model_rate_limits_total')).toMatchObject({labels:{provider:'anthropic',model:'m',kind:'burst'},value:3});
   expect(JSON.stringify(samples)).not.toContain('/Users/x');
   // every produced sample passes the label rules
   const dirty=samples.filter(s=>cleanSample(s)===null);expect(dirty).toEqual([]);

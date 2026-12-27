@@ -26,7 +26,14 @@ describe('dashboard data',()=>{
  };
  const event=(sessionId:string,runId:string,type:string,payload:unknown,at:number)=>f.db.sql`INSERT INTO native_events(session_id,run_id,type,payload,created_at) VALUES(${sessionId},${runId},${type},${f.db.sql.json(payload as never)},${iso(at)})`;
 
- it('summarises work in progress, today, questions, errors and channels',async()=>{
+ it('counts runs that ended in the last 24 hours, also before midnight',async()=>{
+  const id=await session('자정 전');
+  await run(id,'succeeded',now-24*60*minute,{finished:now-23*60*minute});
+  await run(id,'failed',now-26*60*minute,{finished:now-25*60*minute,error:'하루 전 오류'});
+  const data=NativeDashboard.parse(await new NativeDashboardService({db:f.db,now:()=>now}).read({tzOffset:kst,page:0}));
+  expect(data.today).toEqual({finished:1,failed:0});expect(data.channels.web).toMatchObject({finished:1,failed:0});
+ });
+ it('summarises work in progress, the last 24 hours, questions, errors and channels',async()=>{
   const web=await session('릴리스 준비'),webRun=await run(web,'running',now-10*minute);
   await event(web,webRun,'tool.start',{toolCallId:'1',name:'exec',input:{command:'npm test'}},now-minute);
   const sub=await session('하위 작업','console',null,web),subRun=await run(sub,'running',now-4*minute,{role:'task',parent:webRun});
@@ -40,7 +47,7 @@ describe('dashboard data',()=>{
   const answered=await session('답한 대화'),first=await run(answered,'succeeded',now-30*minute,{finished:now-29*minute});
   await event(answered,first,'run.finished',{state:'succeeded',question:'이미 답함'},now-29*minute);
   await run(answered,'succeeded',now-20*minute,{finished:now-19*minute});
-  // Ended yesterday (KST): not counted today.
+  // Ended 29 hours ago: outside the last 24 hours.
   await run(await session('어제'),'failed',now-30*60*minute,{finished:now-29*60*minute,error:'어제 오류'});
   const data=NativeDashboard.parse(await new NativeDashboardService({db:f.db,now:()=>now}).read({tzOffset:kst}));
   expect(data.running.sessions).toMatchObject([{title:'릴리스 준비',channel:'web',state:'running',doing:'명령 실행: npm test'}]);

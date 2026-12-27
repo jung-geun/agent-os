@@ -57,7 +57,9 @@ const presentationLimits:Record<string,number>={'/api/shared-desktop/presence':1
 // one "upload" bucket of their own that never consumes the generic write budget. Only a validated owner session (the routes are
 // owner-only) receives 600/min; anonymous and agent callers keep 120.
 const uploadRoutes:Record<string,true>={'/api/agent-vault/uploads/:id/chunks':true,'/api/agent-vault/uploads/:id/batch':true,'/api/agent-vault/uploads/:id/skipped':true,
- '/api/agent-vault/uploads/:id/archive':true};
+ '/api/agent-vault/uploads/:id/archive':true,
+ // Parts of a folder sent into a project (project-import-routes.ts): 1 GiB is 512 requests.
+ '/api/project-imports/:id/files':true};
 const ownerUploadLimit=600;
 const limits={read:120,'poll-read':480,write:120,presence:120,'shared-operations':120,upload:120} as const;
 type RequestClass=keyof typeof limits;

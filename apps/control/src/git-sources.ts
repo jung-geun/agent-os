@@ -5,11 +5,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
-import {defaultProtectedBranches,gitSourceAuthLabels,GitSourceCreate,gitSourceIdFrom,gitSourceKindInfo,GitSourceKind,GitSourceRotate,GitSourceTest,GitSourceUpdate,gitHostKeyRefused,GitHostKeyScan,GitSourceId,normalizeGitOrigin,parseGitRemote,
+import {defaultProtectedBranches,gitSourceAuthLabels,GitSourceCreate,gitPathAllowed,gitSourceIdFrom,gitSourceKindInfo,GitSourceKind,GitSourceRotate,GitSourceTest,GitSourceUpdate,gitHostKeyRefused,GitHostKeyScan,GitSourceId,normalizeGitOrigin,parseGitRemote,
  type GitHostKeys,type GitSourceAudit,type GitSourceList,type GitSourceStatus,type GitSourceView} from '@agent-os/contracts/git-sources';
 import {GitHostKeyPin,isGitLoginKind,type GitHostKeyCheck,type GitLoginKind,type GitOAuthApp} from '@agent-os/contracts/git-login';
 import {SSH_BINARY,SSH_KEYGEN,SSH_KEYSCAN} from '../../host-bridge/src/ssh.ts';
-import {gitHttp,replyFields,type GitHttp} from './git-sources-http.ts';
+import {gitHttp,replyFields,type GitHttp,type GitHttpReply} from './git-sources-http.ts';
 import {GitLoginService} from './git-sources-login.ts';
 import {GitRelay,hostKeyReason,refusedHostKey,sshKnownHostsOption,relayEnvironment,type RelayAuditEntry,type RelayCredential,type RelayEvent,type RelayGrantMeta,type RelaySource} from './git-relay.ts';
 import {isSecretRef,resolveSecret,secretRefKind} from './secret-ref.ts';
@@ -92,6 +92,8 @@ export interface GitSourceServiceOptions {store:Store;privateDir:string;audit?:(
  http?:GitHttp;wait?:(ms:number,signal:AbortSignal)=>Promise<void>;sshDir?:string}
 /** One command's use of the relay (native-agent-tools.ts exec): what to put in its environment and how to clean its output. */
 export interface GitRelaySession {sources:readonly RelaySource[];cap:string;httpPort:number;sshPort:number;events:readonly RelayEvent[];secrets:ReadonlySet<string>;storedTokens:readonly string[];revoke():void}
+
+export interface RepositoryApi {api:'github'|'gitlab'|'gitea';host:string;repo:string;protectedBranches:readonly string[];request(path:string,options?:{method?:'GET'|'POST';body?:Record<string,unknown>;signal?:AbortSignal}):Promise<GitHttpReply>}
 
 export class GitSourceService{
  private registry:z.infer<typeof Registry>={version:1,sources:{}};private loaded=false;private broken=false;private writing:Promise<unknown>=Promise.resolve();
@@ -422,6 +424,33 @@ export class GitSourceService{
   await this.relay.start();
   const grant=this.relay.grant(meta);
   return {sources,cap:grant.cap,httpPort:this.relay.httpPort,sshPort:this.relay.sshPort,events:grant.events,secrets:grant.secrets,storedTokens:[...this.rawTokens.values(),...Object.values(this.oauth.grants).flatMap(grant=>grant.refreshToken?[grant.refreshToken]:[])],revoke:grant.revoke};
+ }
+
+ /**
+  * The REST API of the registered host a repository is on, for Control's own features (the 보안 점검: alerts, pull requests): only with a
+  * token source whose scope covers the repository, and only below that repository's own API path. Null when no such source exists.
+  */
+ async repositoryApi(remote:string):Promise<RepositoryApi|null>{
+  await this.ready();
+  const place=parseGitRemote(remote);if(!place)return null;
+  const repo=place.path.replace(/\/+$/,'').replace(/\.git$/,'');
+  if(!/^[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)+$/.test(repo)||repo.split('/').some(part=>part==='.'||part==='..'))return null;
+  const entry=Object.values(this.registry.sources).find(item=>{
+   const host=new URL(item.host);
+   return item.method==='token'&&this.problem(item)===null&&(place.transport==='http'?item.host===place.origin:host.hostname===place.hostname)&&gitPathAllowed(item.scopes,repo);
+  });
+  if(!entry)return null;
+  const info=gitSourceKindInfo[entry.kind],base=entry.apiUrl??info.apiBase(entry.host);
+  if(!base||info.api!=='github'&&info.api!=='gitlab'&&info.api!=='gitea')return null;
+  const api=info.api,root=base+(api==='gitlab'?'/projects/'+encodeURIComponent(repo):'/repos/'+repo);
+  return {api,host:entry.host,repo,protectedBranches:entry.protectedBranches,request:async(path,{method='GET',body,signal}={})=>{
+   if(path.includes('..')||path&&!/^[/?]/.test(path))throw new AppError('invalid_input','API 경로가 잘못되었습니다.',422);
+   const credential=await this.credential(entry);
+   if(credential.kind!=='token')throw new AppError('not_found','토큰이 없습니다',404);
+   const reply=await this.http(root+path,{method,headers:{authorization:(api==='gitea'?'token ':'Bearer ')+credential.token,...api==='github'?{accept:'application/vnd.github+json'}:{},...body?{'content-type':'application/json'}:{}},...body?{body:JSON.stringify(body)}:{},caBundle:entry.caBundle,...signal?{signal}:{}});
+   this.record({source:entry.id,host:entry.host,path:repo,action:'api',operation:(method+' '+path.split('?')[0]!).slice(0,40),outcome:reply.status<400?'ok':'failed',reason:reply.status<400?null:'HTTP '+reply.status});
+   return reply;
+  }};
  }
 
  /**

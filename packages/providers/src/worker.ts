@@ -21,6 +21,8 @@ import { gatedModel, isGatedModel } from '@agent-os/contracts/openai-model-acces
 import { codexAstraReason, filterCodexAstra, isChatGPT, recordCodexAstraAccess } from './openai-model-access.ts';
 import { manifestCatalogFor, mergeManifestModels } from './manifest-merge.ts';
 import { providerErrorCategory } from './error-category.ts';
+import { rateLimitFactsOf } from './rate-limit-facts.ts';
+import type { RateLimitFacts } from '@agent-os/contracts/rate-limit';
 import { anthropicSafetyFailure, type AnthropicStop, classifyProviderError, formatProviderFailure, providerErrorMessage } from './provider-errors.ts';
 
 const abort = new AbortController();
@@ -53,8 +55,9 @@ async function resolveSecret<T extends string | undefined>(value: T): Promise<T 
 
 async function execute(request: WorkerRequest): Promise<void> {
   let safetyStop: AnthropicStop | undefined;
-  let streaming = false, attempt = 0;
-  const releaseNetwork = installProviderFetchGuard({ signal: abort.signal, privateOrigins: request.connection.privateOrigins ?? [], ollamaKind: ollamaKindOf(request.connection.providerId), authorize: async () => { await ask('effect', {}); },
+  let streaming = false, attempt = 0, refused: RateLimitFacts | undefined;
+  const releaseNetwork = installProviderFetchGuard({ signal: abort.signal, privateOrigins: request.connection.privateOrigins ?? [], ollamaKind: ollamaKindOf(request.connection.providerId),
+    onRateLimit: facts => { if (streaming) refused = facts; }, authorize: async () => { await ask('effect', {}); },
     ...request.operation === 'stream' && request.connection.providerId === 'anthropic' ? { onAnthropicStop: (stop?: AnthropicStop) => { safetyStop = stop; } } : {},
     observeResponse: request.operation === 'stream' && request.connection.providerId === 'anthropic' ? http => {
       if (!streaming || http.method !== 'POST' || !new URL(http.url).pathname.endsWith('/v1/messages')) return;
@@ -329,6 +332,9 @@ async function execute(request: WorkerRequest): Promise<void> {
       const terminalStop = event.type === 'error' && event.reason !== 'aborted' ? safetyStop : undefined;
       const failure = failed ? terminalStop ? anthropicSafetyFailure(terminalStop) : classifyProviderError(failed) : undefined, providerMessage = failed && failure ? providerErrorMessage(failed, failure, apiKey ? [apiKey] : []) : undefined;
       const clean = event.type === 'error' ? { ...event, error: { ...event.error, errorMessage: formatProviderFailure(failure!), errorBody: undefined, diagnostics: undefined, errorCode: failure && (terminalStop || failure.type === 'retention_required' || failure.type === 'thinking_bound') ? failure.code : (event.error as { errorCode?: string }).errorCode ?? providerErrorCategory(event.error), ...terminalStop ? { content: [], providerMessage: undefined } : providerMessage ? { providerMessage } : {} } } : event;
+      // The facts of a 429 or 529 travel beside the failure as data (rate-limit-facts.ts); the host takes them off the message.
+      const rateLimit = failed && failure && !terminalStop ? rateLimitFactsOf(failed, failure, refused) : undefined;
+      if (clean.type === 'error' && rateLimit) Object.assign(clean.error, { rateLimit });
       const gate = Promise.withResolvers<void>();
       nextEvent = gate.resolve;
       await send({ type: 'event', event: clean });

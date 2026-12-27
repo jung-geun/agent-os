@@ -39,6 +39,7 @@ import {ProjectTodoFilter} from '@agent-os/contracts/project-todos';
 import type {ProjectService} from './projects.ts';
 import {serveExec,type NativeExecService} from './native-exec.ts';
 import {registerAutoModeRoutes} from './auto-mode-routes.ts';
+import {registerSecurityCliRoutes,type SecurityServices} from './security-routes.ts';
 import {registerKubernetesEndpoints} from './kubernetes-routes.ts';
 import type {KubernetesService} from './kubernetes.ts';
 
@@ -100,6 +101,8 @@ export interface CliRouteDeps {
  questions?:CliQuestionDeps['questions']|undefined;
  /** `agentos git` (git-sources.ts): the owner's registered Git hosts (read when a request comes, so a late service is found). */
  gitSources?:(()=>GitSourceService|undefined)|undefined;
+ /** `agentos security` (security-check.ts). */
+ security?:(()=>SecurityServices|undefined)|undefined;
  /** `agentos quota` (quota-control.ts): 먼저 쓰기 and 5시간 창 미리 열기. */
  quotaControl?:QuotaControlService|undefined;
 }
@@ -146,6 +149,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
  if(deps.kubernetes)registerKubernetesEndpoints(app,'/api/cli/kubernetes',deps.kubernetes,local);
  if(deps.fast)registerCliFastRoutes(app,local,deps.fast);
  registerGitSourceCliRoutes(app,local,()=>deps.gitSources?.());
+ registerSecurityCliRoutes(app,local,()=>deps.security?.());
  registerQuotaControlCliRoutes(app,local,()=>deps.quotaControl);
  if(deps.questions)registerCliQuestionRoutes(app,{local,questions:deps.questions});
  if(deps.ollama)registerOllamaCliRoutes(app,local,deps.ollama);

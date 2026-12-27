@@ -514,7 +514,7 @@ export const NativeUsageProvider=z.object({key:z.string().max(200),name:z.string
 export type NativeUsageProvider=z.infer<typeof NativeUsageProvider>;
 /** `/usages`: every signed-in provider with its accounts and their quota windows, at once. */
 export const NativeUsages=z.object({checkedAt:z.string(),providers:z.array(NativeUsageProvider).max(50),
- /** How runs are spread over the accounts of a provider: weighted (default) or priority (the older soonest-reset order). */
+ /** Legacy share display mode; omitted for ranked selection (drain). */
  balancer:z.enum(['weighted','priority']).optional()}).strict();
 export type NativeUsages=z.infer<typeof NativeUsages>;
 /** "1d 11h", "3h 20m", "45m": how long until `resetsAt` (epoch seconds); '' when unknown, "지금" once it has passed. */

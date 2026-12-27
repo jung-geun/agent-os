@@ -3,7 +3,7 @@ import {useQuery} from '@tanstack/react-query';
 import {DashboardUsage,type DashboardUsagePeriod,type UsageRow} from '@agent-os/contracts/native-dashboard';
 import {api} from './api.ts';
 
-const periods={today:'오늘','7d':'7일','30d':'30일'} as const;
+const periods={'24h':'24시간','7d':'7일','30d':'30일'} as const;
 const groups={providers:'프로바이더',models:'모델',tools:'도구'} as const;
 const labels={requests:'요청',success:'성공',failure:'실패',refused:'권한 거절',input:'입력',cached:'캐시',output:'출력',tokens:'전체 토큰',averageMs:'평균 (ms)',p95Ms:'p95 (ms)',cost:'비용 추정'} as const;
 const reasonLabels:Record<string,string>={permission_refused:'권한 거절',tool_error:'도구 오류',error:'오류',aborted:'중단',length:'출력 길이 한도'};
@@ -15,7 +15,7 @@ const toolColumns:Column[]=['requests','success','failure','refused','averageMs'
 const nameOf=(group:Group,key:string|undefined,rows:UsageRow[])=>key===undefined?null:rows.find(row=>row.key===key)?.label??(group==='models'&&key?String((JSON.parse(key) as string[])[1]):key||'모델 기록 없음');
 
 export function DashboardUsageCard(){
- const [period,setPeriod]=useState<DashboardUsagePeriod>('today'),[group,setGroup]=useState<Group>('providers');
+ const [period,setPeriod]=useState<DashboardUsagePeriod>('24h'),[group,setGroup]=useState<Group>('providers');
  const [provider,setProvider]=useState<string>(),[model,setModel]=useState<string>(),[tool,setTool]=useState<string>();
  const [sort,setSort]=useState<{by:Column;ascending:boolean}>({by:'requests',ascending:false});
  const params=new URLSearchParams({period,tzOffset:String(new Date().getTimezoneOffset())});
@@ -29,8 +29,8 @@ export function DashboardUsageCard(){
  visible.sort((a,b)=>a[by]===b[by]?a.label.localeCompare(b.label):a[by]===null?1:b[by]===null?-1:(a[by]-b[by])*(sort.ascending?1:-1));
  const cells=(row:UsageRow)=>columns.map(key=><td key={key}>{number(row[key])}{key==='failure'&&row.reasons.length>0&&<small className="dash-usage-reasons">{row.reasons.map(({reason,count})=>(reasonLabels[reason]??reason)+' '+count).join(' · ')}</small>}</td>);
  const total=group==='tools'?data?.toolTotal:data?.total;
- const trendName=(period==='today'?'시간별 ':'날짜별 ')+(group==='tools'?'도구 호출':'모델 요청');
- const trend=data?.trend.map(point=>({label:period==='today'?(point.date.split('T')[1]??point.date):point.date,count:group==='tools'?point.toolCalls:point.requests}))??[];
+ const trendName=(period==='24h'?'시간별 ':'날짜별 ')+(group==='tools'?'도구 호출':'모델 요청');
+ const trend=data?.trend.map(point=>({label:point.date.includes('T')?point.date.slice(5).replace('-','/').replace('T',' '):point.date,count:group==='tools'?point.toolCalls:point.requests}))??[];
  const peak=Math.max(1,...trend.map(point=>point.count));
  return <article className="dash-card dash-wide" aria-label="사용량">
   <h3>사용량</h3>

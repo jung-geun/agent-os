@@ -9,7 +9,7 @@ export const webApplications:readonly WebApplication[]=[
  {id:'agent-screen',title:'에이전트의 컴퓨터',path:'/agent-screen',icon:'agent-screen',tone:'teal',group:'작업',width:1180,height:820,launcher:true,summary:'에이전트가 쓰는 가상 컴퓨터 화면을 보고, 필요하면 제어권을 가져옵니다.'},
  {id:'projects',title:'프로젝트',path:'/projects',icon:'projects',tone:'teal',group:'작업',width:1100,height:780,launcher:true,summary:'프로젝트마다 상주하는 태스크 오케스트레이터의 상태·최근 활동·비용을 보고, 프로젝트 대화를 열거나 일시정지·보관하고 새 프로젝트를 만듭니다.'},
  {id:'task-console',title:'에이전트 채팅',path:'/task-console',icon:'task-console',tone:'blue',group:'작업',width:1280,height:820,launcher:true,summary:'Slack·Discord처럼 채팅으로 AgentOS 에이전트에게 일을 시키고, 세션과 하위 세션에 기록되는 명령 실행·하위 에이전트 작업과 출처를 실시간으로 지켜봅니다.'},
- {id:'model-connections',title:'AI 프로바이더',path:'/model-connections',icon:'model-connections',tone:'violet',group:'시스템',width:1050,height:760,launcher:true,summary:'Claude·ChatGPT 구독 로그인이나 API 키로 AI 프로바이더를 연결하고, 연결된 계정과 남은 한도를 확인합니다.'},
+ {id:'model-connections',title:'AI 프로바이더',path:'/model-connections',icon:'model-connections',tone:'violet',group:'시스템',width:1050,height:760,launcher:true,summary:'Claude·ChatGPT 구독 로그인이나 API 키로 AI 프로바이더를 연결하고, 연결된 계정과 남은 한도를 확인하고, 먼저 쓸 계정을 고릅니다.'},
  {id:'control-panel',title:'설정',path:'/agent-settings',icon:'control-panel',tone:'slate',group:'시스템',width:990,height:720,launcher:true,summary:'AI 프로바이더·실행 한도·vault·계정·외형 등 시스템 설정을 변경합니다.'},
  {id:'library',title:'라이브러리',path:'/library',icon:'library',tone:'coral',group:'자료',width:1050,height:720,launcher:true,summary:'재사용하는 프롬프트·에이전트 템플릿·스킬을 버전별로 발행하고 검토합니다.'},
  {id:'macos-vm',title:'컴퓨터 관리',path:'/macos-vm',icon:'macos-vm',tone:'slate',group:'시스템',width:1050,height:740,launcher:false,summary:'에이전트가 쓰는 macOS 가상 컴퓨터를 준비하고 관리합니다.'},

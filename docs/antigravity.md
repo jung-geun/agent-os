@@ -36,5 +36,22 @@
 ## 격리
 답변마다 별도의 임시 폴더(`agentos-agy-*`, 끝나면 삭제)에서 셸·표준입력 없이 실행, 10분·4MB 제한, 최소 환경 변수(`GEMINI_API_KEY`·`GOOGLE_API_KEY` 제거 — 키가 있으면 구독 대신 종량제로 바뀝니다), `--dangerously-skip-permissions` 는 쓰지 않습니다. 임시 폴더는 OS 샌드박스를 뜻하지 않습니다. 저장하는 것은 연결 이름·모델 목록·마지막 한도 줄뿐(0600, `private/antigravity-gemini.json`).
 
+## 관찰 기록: `agy acp`의 권한 이벤트 (2026-12-24, `agy` 1.6.4)
+그날 그 버전에서 본 것만 적습니다. 지금 버전의 동작이나 약관 해석, 권장 방법이 아닙니다. AgentOS는 `agy acp`가 아니라 위의 `agy -p`를 씁니다.
+
+| 한 일 | 본 것 | 근거 |
+|---|---|---|
+| MCP 도구 호출(`call_mcp_tool`) | 실행 전에 `session/request_permission`(`allow_once`/`reject_once`)이 왔고, 허용하자 실행됨 | 프롬프트 3 |
+| 셸 명령, `default` 모드 | `session/request_permission`이 왔고, 거절하자 실행되지 않은 채 답 없이 `end_turn`으로 끝남 | 프롬프트 1, 2 |
+| 내장 `read_file` | 권한 요청 없이 실행됨. 작업 폴더와 `~/.gemini/antigravity-cli/mcp/…`를 읽음 | 프롬프트 1, 2 |
+| `agy --settings`로 `read_file(*)`·`command(*)` 거부 규칙을 주고 `acp` 실행 | 경고 없이 적용되지 않음. 읽기는 실행되고 명령은 그대로 물어봄 | 프롬프트 2 |
+| 작업 폴더 `.agents/hooks.json`의 `PreToolUse` | 내장 `read_file`을 실행 전에 막음 | 프롬프트 3 |
+
+시험의 한계:
+- 실제 프롬프트는 3번뿐입니다. macOS, 개인 Google 로그인, 모델 `gemini-4-carbon-low`, 프로젝트가 없는 임시 폴더에서만 했습니다.
+- 조사 도중 CLI가 1.6.3에서 1.6.4로 스스로 올라갔습니다. 프롬프트마다 어느 버전이었는지는 기록하지 않았습니다.
+- 권한 요청이 오지 않은 내장 도구로 확인한 것은 `read_file` 하나입니다. 다른 내장 도구는 시험하지 않았습니다.
+- 취소(`session/cancel`)와, 훅이 실패하거나 시간을 넘겼을 때의 동작은 실제로 시험하지 않았습니다. 그날의 [훅 문서](https://antigravity.google/docs/hooks/)에는 훅이 실패하면 도구를 그대로 실행한다고 적혀 있었습니다.
+
 ## 관련 코드
 `apps/control/src/antigravity-gemini.ts`(실행·번역), `antigravity-mcp.ts`와 `antigravity-run-tools.ts`(답변별 MCP와 기존 런 도구 연결), `antigravity-model-connections.ts`(연결·라우트 `/api/model-cli/antigravity`), `packages/contracts/src/antigravity-gemini.ts`, `apps/web/src/antigravity-gemini-connect.tsx`. 별도 기능인 “CLI 실행 에이전트”(spawn_agent engine)는 `docs/settings-everywhere.md` 참고.

@@ -262,7 +262,8 @@ describe('model failover: runs',()=>{
   expect(ModelReplySummary.array().parse(done!.replies).filter(reply=>!reply.purpose)).toMatchObject([{model:'claude-opus-5-5',turns:2,tokens:{input:20,output:10}}]);
  },30000);
 
- it('goes on at another provider\'s sign-in when every account of the provider is out of quota, though it has no model of the same tier; never on a paid key',async()=>{
+ // Each case has its own store: what rests after a refusal is shared through it.
+ it.each(['sign-in','paid key'] as const)('with every account of the provider out of quota, goes on at another provider\'s sign-in though it has no model of the same tier, never on a paid key (%s)',async other=>{
   const B='22222222-2222-4222-8222-222222222222',limit={fail:{message:'429 rate_limit_error: usage limit reached',code:'rate_limited'}};
   const run=async(rest:RouterConnection[])=>{
    const {service,served,requests}=await make((request,current)=>{
@@ -272,6 +273,12 @@ describe('model failover: runs',()=>{
    const session=await service.createSession({});
    return {service,served,requests,session,result:await ask(service,session.id,'목록을 보고 정리해')};
   };
+  if(other==='paid key'){
+   const paid=await run([{...codexConnection,providerId:'openai',methodId:'api-key'}]);
+   expect(paid.result.state).toBe('failed');
+   expect(paid.served.map(item=>item.connectionId)).toEqual([A,A,B]);
+   return;
+  }
   const {service,served,requests,session,result}=await run([codexConnection]);
   expect(result).toMatchObject({state:'succeeded',finalText:'Sol이 이어서 끝냄'});
   expect(served.map(item=>item.connectionId)).toEqual([A,A,B,C]);
@@ -279,9 +286,6 @@ describe('model failover: runs',()=>{
   expect(await eventsOf(service,session.id,'tool.start')).toHaveLength(1);
   expect(userTexts(requests.at(-1)!.request).join('\n')).toContain('[AgentOS: result of list_dir]');
   expect(await eventsOf(service,session.id,'run.failover')).toMatchObject([{kind:'quota',to:{connectionId:C,model:'gpt-6.2-sol'}}]);
-  const paid=await run([{...codexConnection,providerId:'openai',methodId:'api-key'}]);
-  expect(paid.result.state).toBe('failed');
-  expect(paid.served.map(item=>item.connectionId)).toEqual([A,A,B]);
  },30000);
 
  it('tries another Fable login, then subscribed Opus without repeating a completed tool',async()=>{

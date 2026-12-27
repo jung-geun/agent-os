@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {RateLimitRecord} from './rate-limit.ts';
 
 /**
  * Model usage of the native agent, for the 사용량 통계 window.
@@ -32,6 +33,8 @@ export const NativeModelUsage=z.looseObject({
   * the provider's error type (`overloaded_error`, `timeout`, …) and HTTP status when there was one. Older records lack them.
   */
  errorCode:z.string().max(60).optional(),errorType:z.string().max(40).optional(),errorStatus:z.number().int().optional(),
+ /** What the provider sent with a 429 or 529 and what it was taken for (docs/rate-limits.md): codes, times and allowlisted headers only. */
+ rateLimit:RateLimitRecord.optional().catch(undefined),
  /** From sending the request to its last event, and to the first streamed token; absent when not measured. */
  durationMs:count.optional(),ttftMs:count.optional(),
 });

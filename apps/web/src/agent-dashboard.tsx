@@ -40,8 +40,8 @@ export function AgentDashboard({onOpen,onClose}:{onOpen:(sessionId:string)=>void
   </header>
   {dashboard.isError&&<p role="alert" className="chat-banner">{dashboard.error instanceof Error?dashboard.error.message:'대시보드를 읽지 못했습니다.'}</p>}
   <div className="dash-grid">
-   <article className="dash-card" aria-label="오늘">
-    <h3>오늘</h3>
+   <article className="dash-card" aria-label="최근 24시간">
+    <h3>최근 24시간</h3>
     <p className="dash-big"><strong>{data?.today.finished??'—'}</strong><span>끝난 실행</span> <strong data-bad={(data?.today.failed??0)>0||undefined}>{data?.today.failed??'—'}</strong><span>실패</span></p>
    </article>
    {pendingUpgrades.length>0&&<article className="dash-card" aria-label="업그레이드 승인 대기">
@@ -70,7 +70,7 @@ export function AgentDashboard({onOpen,onClose}:{onOpen:(sessionId:string)=>void
    </article>
    <article className="dash-card dash-wide" aria-label="채널별 활동">
     <h3>채널별 활동</h3>
-    <table className="dash-table"><thead><tr><th scope="col">채널</th><th scope="col">진행</th><th scope="col">오늘 끝남</th><th scope="col">실패</th><th scope="col">마지막</th></tr></thead>
+    <table className="dash-table"><thead><tr><th scope="col">채널</th><th scope="col">진행</th><th scope="col">24시간 끝남</th><th scope="col">실패</th><th scope="col">마지막</th></tr></thead>
      <tbody>{channelOrder.map(key=>{const row=data?.channels[key];return <tr key={key}><th scope="row">{nativeStatusbarChannelLabels[key]}</th><td>{row?.active??'—'}</td><td>{row?.finished??'—'}</td><td data-bad={(row?.failed??0)>0||undefined}>{row?.failed??'—'}</td><td>{row?.lastAt?clock(row.lastAt):'—'}</td></tr>;})}</tbody></table>
    </article>
    <DashboardPanes onOpen={onOpen}/>

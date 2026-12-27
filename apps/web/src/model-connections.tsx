@@ -13,6 +13,9 @@ import {AddProviderFlow,type AddRequest} from './provider-add-flow.tsx';
 import {StateBadge} from './connection-guide-parts.tsx';
 import {SecretInput} from './secret-input.tsx';
 import {ResetPassDefaults} from './reset-passes.tsx';
+import {FirstHint,FirstOrphans} from './account-first.tsx';
+import {quotaControlKey} from './quota-control-query.ts';
+import {WindowOpenSection} from './window-open.tsx';
 import {connectionFamilies,connectionFamilyId,splitFamilies,tileColumns,tileTarget,type ConnectionFamily} from './model-connection-families.ts';
 import {accountKind,connectRoute,optionUsable,providerAccountOptions,type AccountKindId} from './provider-account-kinds.ts';
 import {AccountsTable,connectionKind,connectionProblems,type ConnectionAction} from './provider-accounts-table.tsx';
@@ -198,9 +201,12 @@ export function ModelConnectionsSettings() {
  const active=registered.find(family=>family.id===selected)??registered.find(family=>family.id===adding)??registered[0];
  const addFamily=families.find(family=>family.id===adding);
  useEffect(()=>{const id=active?.id;if(id)setVisited(current=>current.has(id)?current:new Set(current).add(id));},[active?.id]);
+ // 먼저 쓰기 and 미리 열기 are about these accounts and their quota: read again when an account comes or goes (run() does after an action).
+ const accountIds=configured.map(item=>item.id).sort().join(' ');
+ useEffect(()=>{if(accountIds)void cache.invalidateQueries({queryKey:quotaControlKey});},[cache,accountIds]);
  useEffect(()=>{if(flowId)requestAnimationFrame(()=>flowPanel.current?.scrollIntoView({behavior:'smooth',block:'nearest'}));},[flowId]);
  const busy=requestBusy||flowPending;
- async function run(operation:()=>Promise<unknown>){setBusy(true);setError('');setNotice('');try{await operation();await cache.invalidateQueries({queryKey:['model-connections']});}catch(reason){setError(reason instanceof Error?reason.message:'프로바이더 연결 실패');}finally{setBusy(false);}}
+ async function run(operation:()=>Promise<unknown>){setBusy(true);setError('');setNotice('');try{await operation();await cache.invalidateQueries({queryKey:['model-connections']});void cache.invalidateQueries({queryKey:quotaControlKey});}catch(reason){setError(reason instanceof Error?reason.message:'프로바이더 연결 실패');}finally{setBusy(false);}}
  async function startFlow(request:ConnectRequest){
   if(busy)return;
   await run(async()=>{const result=await api<{flowId:string}>('/api/model-connections',{providerId:request.providerId,methodId:request.methodId,...(request.name?{name:request.name}:{}),config:request.config});setFlowSecret(request.secret);setFlowPending(true);setFlowId(result.flowId);});
@@ -228,18 +234,21 @@ export function ModelConnectionsSettings() {
   <h3>등록된 프로바이더</h3>
   {registered.length?<RegisteredTiles families={registered} selected={active?.id} prefix={tabPrefix} providers={catalog.data?.items} onSelect={setSelected}/>
    :<p className="muted provider-empty" role="status">{connections.isPending?'연결 확인 중…':connections.isError?'연결 목록을 읽지 못했습니다.':'아직 연결한 프로바이더가 없습니다.'}</p>}
+  {connections.isSuccess&&<FirstOrphans connectionIds={configured.map(item=>item.id)}/>}
   {registered.map(family=>{
    const shown=family===active,id=tabPrefix+'-'+family.id;
    return <section key={family.id} className="provider-panel" role="tabpanel" id={id+'-panel'} aria-labelledby={id+'-tab'} tabIndex={0} hidden={!shown}>
     {(shown||visited.has(family.id))&&<>
      <div className="provider-panel-head"><h4>{family.label} 계정</h4>{family.providers.length>0&&<button type="button" className="secondary" disabled={busy} onClick={()=>openAdd(family.id)}>계정 추가</button>}</div>
      <AccountsTable label={family.label} connections={family.connections} providers={catalog.data?.items} day={day} week={week} {...actions}/>
+     <FirstHint connectionIds={family.connections.map(item=>item.id)}/>
      {shown&&<ProviderReports familyId={family.id}/>}
      {shown&&ollamaPanel(family)}
     </>}
    </section>;
   })}
   {flowId&&<div ref={flowPanel}><ConnectionFlow key={flowId} id={flowId} initialSecret={flowSecret} onComplete={flowDone}/></div>}
+  <WindowOpenSection/>
   <ResetPassDefaults disabled={busy}/>
   <section className="provider-add-section" aria-labelledby={tabPrefix+'-add'}>
    <h3 id={tabPrefix+'-add'}>프로바이더 추가</h3>

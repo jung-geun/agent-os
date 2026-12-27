@@ -60,6 +60,8 @@ export const providerReasonCodes: readonly { code: string; type: ProviderErrorTy
   { code: 'SERVICE_DISABLED', type: 'permission_error', reason: 'API disabled for this project', ko: '이 프로젝트에서 API가 사용 설정되어 있지 않습니다', bare: true },
   { code: 'invalid_api_key', type: 'authentication_error', reason: 'API key invalid', ko: 'API 키가 올바르지 않습니다', bare: true },
   { code: 'insufficient_quota', type: 'billing_error', reason: 'insufficient quota', ko: '크레딧·쿼터가 부족합니다', bare: true },
+  // Anthropic's 429 for a reached spend cap (platform.claude.com/docs/en/api/rate-limits): no retry works until access resumes.
+  { code: 'enforced_spend_limit_reached', type: 'billing_error', reason: 'spend limit reached', ko: '월 지출 한도에 도달했습니다', bare: true },
   { code: 'model_not_found', type: 'not_found_error', reason: 'model not found', ko: '이 계정에서 모델을 찾을 수 없습니다', bare: true },
   // The account's plan does not include the model (a ChatGPT/Codex subscription asked for a model above its plan): one model's
   // fault, not the request's, so the connection keeps working and failover moves to the next model (provider-health `faultOf`).
@@ -116,6 +118,8 @@ export function classifyProviderError(input: { errorMessage?: unknown; errorCode
   type ??= anthropicTypes[declared];
   // Anthropic reports a depleted API balance as a generic HTTP 400, not as a billing error.
   if ((!type || type === 'invalid_request_error') && status === 400 && /\bcredit balance (?:is )?too low to access the Anthropic API\b/i.test(all)) type = 'billing_error';
+  // A spend limit the owner set answers 400 with these fixed words (same page).
+  if ((!type || type === 'invalid_request_error') && status === 400 && /\bYou have reached your specified (?:workspace )?API usage limits\b/i.test(all)) type = 'billing_error';
   const refusedModel = (!type || type === 'invalid_request_error' || type === 'permission_error' || type === 'not_found_error') && (!coded?.bare || coded.type === 'not_found_error') && modelRefusal.test(all);
   if (refusedModel) type = 'not_found_error';
   // The provider's own error type in a JSON body or SSE `error` event: {"type":"error","error":{"type":"overloaded_error",…}}.
@@ -174,6 +178,7 @@ function reasonOf(type: ProviderErrorType, all: string, providerCode?: string): 
   if (type === 'rate_limit_error' && (match = /Retry-After:?\s*(\d+)\s*s/i.exec(all))) return `rate limited (retry after ${match[1]}s)`;
   if (type === 'authentication_error' && /oauth token (?:has )?expired|token expired/i.test(all)) return 'OAuth token expired';
   if (type === 'billing_error' && /credit balance/i.test(all)) return 'credit balance too low';
+  if (type === 'billing_error' && /specified (?:workspace )?API usage limits/i.test(all)) return 'spend limit reached';
   // An Ollama server's own words for a cause the owner can fix (out of memory, a model without tool calling): ollama-errors.ts.
   const ollama = ollamaErrorReason(all);
   if (ollama) return ollama.reason;

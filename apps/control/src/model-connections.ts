@@ -1,4 +1,6 @@
 import {gatedModel,isOpenAIChatGPT,modelAccessText,modelAccessUnchanged} from '@agent-os/contracts/openai-model-access';
+import {RateLimitFacts} from '@agent-os/contracts/rate-limit';
+import {classifyRateLimit,limitSentence} from './rate-limits.ts';
 import {randomUUID,createHash} from 'node:crypto';
 import {constants} from 'node:fs';
 import {lstat,mkdir,open,rmdir} from 'node:fs/promises';
@@ -212,13 +214,15 @@ export class ModelConnectionService {
   }catch(error){throw providerError(error);}
  }
  /** Records a failed provider request against the connection (or one of its models) when it is the connection's fault. Never throws. */
- private noteFailure(connectionId:string,providerId:string|undefined,modelId:string|undefined,code:string|null|undefined,message:string|null|undefined){
+ private noteFailure(connectionId:string,providerId:string|undefined,modelId:string|undefined,code:string|null|undefined,message:string|null|undefined,refusal?:unknown){
   try{
    // A failed model reply carries the worker's classification; the reason shown is the Korean description of it.
    // The runtime's code of a failed reply is often only the HTTP status or the provider's status (Gemini answers a refused key
    // with INVALID_ARGUMENT); the worker's classification decides (its type says auth or not found) and gives the code shown.
    const failure=isWorkerFailure(message)?parseProviderFailure(message):undefined;
-   const reason=failure?describeProviderFailure(failure,providerLabel(providerId)):message;
+   // What kind of limit a 429 was (rate-limits.ts): a burst is not shown as a used-up allowance.
+   const facts=RateLimitFacts.safeParse(refusal);
+   const reason=facts.success&&failure?.type!=='billing_error'?'모델 공급자 오류: '+limitSentence(classifyRateLimit(facts.data,{provider:providerId,model:modelId}),{provider:providerLabel(providerId),model:modelId,now:Date.now()}):failure?describeProviderFailure(failure,providerLabel(providerId)):message;
    const shownCode=failure?.code&&failure.code!=='provider_error'?failure.code:code;
    const entry=this.activity.get(connectionId)??{};entry.lastFailure={at:Date.now(),code:(shownCode||'provider_error').slice(0,100),reason:String(reason||message||shownCode||'연결 문제').replace(/\s+/g,' ').trim().slice(0,300)};this.activity.set(connectionId,entry);
    const level=this.health.fail(connectionId,{code:shownCode,message,reason,modelId});
@@ -230,7 +234,7 @@ export class ModelConnectionService {
   try{
    for await(const event of stream){
     if(event.type==='done'){this.health.ok(connectionId,modelId);this.noteOk(connectionId);}
-    else if(event.type==='error'&&event.reason==='error'){const failed=event.error as {errorCode?:string;errorMessage?:string};this.noteFailure(connectionId,providerId,modelId,failed.errorCode,failed.errorMessage);}
+    else if(event.type==='error'&&event.reason==='error'){const failed=event.error as {errorCode?:string;errorMessage?:string;rateLimit?:unknown};this.noteFailure(connectionId,providerId,modelId,failed.errorCode,failed.errorMessage,failed.rateLimit);}
     yield event;
    }
   }catch(error){
