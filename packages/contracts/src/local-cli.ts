@@ -19,6 +19,7 @@ export const CliOverview=z.object({
  discord:z.object({enabled:z.boolean(),tokenSet:z.boolean(),state:z.string(),botName:z.string().nullable(),error:z.string().nullable(),warning:z.string().nullable()}).nullable(),
  models:z.array(z.object({id:z.string(),label:z.string(),providerId:z.string(),status:z.string(),models:z.number().int()})),
  /** Which sandbox the agent's exec runs under (native-exec-sandbox.ts); missing from older Controls. */
+ diskScan:z.object({configured:z.enum(['ts','rust']),warning:z.boolean(),summary:z.string()}).optional(),
  execSandbox:z.object({mode:z.string(),active:z.string(),summary:z.string(),hint:z.string().nullable()}).nullable().optional(),
  /** Which AgentOS edition Control runs as (edition.ts) and its one-line label; missing from older Controls. */
  edition:EditionInfo.extend({label:z.string()}).optional(),

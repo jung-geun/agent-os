@@ -153,6 +153,7 @@ if [ "$helpers" = 1 ] && [ "$build" = 1 ]; then
       for helper in build-exec-sandbox build-host-pty build-job-runner build-supervisor build-host-bridge; do
         "$node" --import "$root/node_modules/tsx/dist/loader.mjs" "$root/scripts/$helper.ts" || say "$helper failed$([ "$helper" = build-host-bridge ] || echo ' (the helper is optional; continuing)')"
       done
+      CARGO="$cargo_bin" bash "$root/scripts/build-disk-scan.sh" || say "build-disk-scan failed (the helper is optional; continuing)"
     fi
   fi
 fi

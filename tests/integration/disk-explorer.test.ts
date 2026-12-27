@@ -54,7 +54,7 @@ afterAll(async()=>{await chmod(join(root,'locked'),0o755).catch(()=>{});await rm
 
 describe('disk scan',()=>{
  it('sums allocated sizes like du, never follows symlinks, counts hard links once and skips unreadable folders',async()=>{
-  const scan=await finished(new DiskScan(root,{protectedRoots:[join(root,'private')],threads:3}));
+  const scan=await finished(new DiskScan(root,{protectedRoots:[join(root,'private')],threads:3,impl:'ts'}));
   expect(scan.state).toBe('done');
   const reference=du(root);
   // du -sk also skips the unreadable folder's contents; both count blocks (512-byte units), one rounds to KB.
@@ -82,7 +82,7 @@ describe('disk scan',()=>{
  },60_000);
 
  it('keeps the top of the tree for opening folders, lists many files as one group and finds big files',async()=>{
-  const scan=await finished(new DiskScan(root,{protectedRoots:[join(root,'private')],threads:2,listDepth:3}));
+  const scan=await finished(new DiskScan(root,{protectedRoots:[join(root,'private')],threads:2,listDepth:3,impl:'ts'}));
   const c=scan.snapshot(join(root,'c'));
   expect(c.items.length).toBe(400);
   expect(c.otherFiles.count).toBe(50);
@@ -127,9 +127,9 @@ describe('disk scan',()=>{
  it('stops on cancel, on the entry limit and on the time limit',async()=>{
   const cancelled=new DiskScan(root,{protectedRoots:[],threads:2});cancelled.stop('cancelled','취소함');
   await cancelled.finished;expect(cancelled.state).toBe('cancelled');
-  const entries=await finished(new DiskScan(root,{protectedRoots:[],threads:2,maxEntries:20}));
+  const entries=await finished(new DiskScan(root,{protectedRoots:[],threads:2,maxEntries:20,impl:'ts'}));
   expect(entries.state).toBe('limited');expect(entries.reason).toMatch(/항목 상한/);
-  const time=await finished(new DiskScan(root,{protectedRoots:[],threads:2,timeMs:1}));
+  const time=await finished(new DiskScan(root,{protectedRoots:[],threads:2,timeMs:1,impl:'ts'}));
   expect(time.state).toBe('limited');expect(time.reason).toMatch(/시간 상한/);
   const scans=new DiskScans({protectedRoots:[join(root,'private')]});
   try{
@@ -146,7 +146,7 @@ describe('disk scan',()=>{
 
  it('runs with 1 to 8 threads to the same total',async()=>{
   const totals=new Set<number>();
-  for(const threads of [1,2,6,8]){const scan=await finished(new DiskScan(root,{protectedRoots:[],threads,listDepth:2}));expect(scan.state).toBe('done');totals.add(scan.totals.bytes+scan.totals.entries);}
+  for(const threads of [1,2,6,8]){const scan=await finished(new DiskScan(root,{protectedRoots:[],threads,listDepth:2,impl:'ts'}));expect(scan.state).toBe('done');totals.add(scan.totals.bytes+scan.totals.entries);}
   expect(totals.size).toBe(1);
  },60_000);
 });

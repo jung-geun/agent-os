@@ -53,6 +53,7 @@ case "$1 $2" in
  "run build:web") mkdir -p apps/web/dist && echo built > apps/web/dist/index.html;;
  "run host-bridge:build") mkdir -p .build/host-bridge && echo bridge > .build/host-bridge/host-bridge;;
  "run job-runner:build") mkdir -p .build/job-runner && echo job > .build/job-runner/job-runner;;
+ "run disk-scan:build") mkdir -p .build/disk-scan && echo scan > .build/disk-scan/agentos-diskscan;;
  "run supervisor:build") mkdir -p .build/supervisor && echo supervisor > .build/supervisor/supervisor;;
  "run host-pty:build") mkdir -p .build/host-pty && echo pty > .build/host-pty/host-pty;;
  "run metrics:build") mkdir -p .build/metrics && echo m > .build/metrics/host-sensors;;

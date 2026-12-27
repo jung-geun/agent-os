@@ -194,7 +194,7 @@ function agentTool(host:McpToolHost,server:McpServerStored,tool:Tool,name:string
     const secrets=server.transport==='stdio'?Object.values(server.env):Object.values(server.headers);
     let who:McpApprovalWho|undefined;try{who=run.requester?.();}catch{who=undefined;}
     // The card shows the arguments as the model wrote them: hidden secrets (llm-redaction.ts) stay placeholders there.
-    const outcome=await host.approvals.request({runId:run.runId,sessionId:run.sessionId,server:server.name,tool:tool.name,args:shownArgs(args)??{},secrets,...who?{origin:who}:{},signal});
+    const outcome=await host.approvals.request({runId:run.runId,sessionId:run.sessionId,server:server.name,tool:tool.name,args:shownArgs(toolCallId,args)??{},secrets,...who?{origin:who}:{},signal});
     signal?.throwIfAborted();
     if(!outcome.approved){
      await host.audit('native_agent.mcp_refused',{...details,runId:run.runId,reason:outcome.reason});

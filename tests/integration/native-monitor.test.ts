@@ -1,13 +1,14 @@
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
+import type {ModelStreamRequest} from '@agent-os/contracts';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {lineFilter,MonitorFeed,type MonitorBatch,type MonitorDelivery,type MonitorInput,type MonitorTimes,type MonitorView} from '../../apps/control/src/native-monitor.ts';
 import {LifecycleHooks} from '../../apps/control/src/lifecycle-hooks.ts';
 import {isQuietWake,wakeLine,wakeOf,wakeReport} from '@agent-os/contracts/native-wake';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
-import {connectionId,nativeSpec,scriptedModel,toolResults,userTexts,type Turn} from './native-model.ts';
+import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolResults,userTexts,type Turn} from './native-model.ts';
 
 // exec with `monitor` (docs/background-work.md): new output lines delivered to the conversation, bounded, and why a conversation woke.
 describe('monitor feed',()=>{
@@ -107,6 +108,24 @@ describe('monitors of a conversation',()=>{
  const until=async(check:()=>boolean|Promise<boolean>,what:string)=>{for(let index=0;index<600;index++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,25));}throw new Error('timed out waiting for '+what);};
  const idle=async(service:NativeAgentService,id:string)=>until(async()=>(await service.detail(id)).runs.every(run=>run.state!=='queued'&&run.state!=='running'),'the conversation to rest');
  const jobId=(text:string)=>/monitor (j-[0-9a-f]{6})/.exec(text)?.[1]??'';
+ const watchCommand='while [ ! -f wake ]; do sleep 0.05; done; echo WATCHED; while [ ! -f finish ]; do sleep 0.05; done';
+ const startWatch=():Turn=>({tools:[{name:'exec',args:{command:watchCommand,monitor:{minutes:30}}}]});
+ const openWatch=async(service:NativeAgentService,id:string)=>{
+  const result=await service.completion((await send(service,id,'start monitor')).runId,AbortSignal.timeout(20_000));
+  expect(result.state).toBe('succeeded');await idle(service,id);
+  await writeFile(join(workspace,'wake'),'');
+ };
+ const closeWatch=async(service:NativeAgentService,id:string,count=1)=>{
+  await writeFile(join(workspace,'finish'),'');
+  await until(async()=>(await service.detail(id)).runs.filter(run=>run.prompt.includes('명령이 끝나 모니터도 끝났습니다')).length===count,'the monitor end notices');
+  await idle(service,id);
+  return service.detail(id);
+ };
+ const monitorNotices=({runs,events}:Awaited<ReturnType<NativeAgentService['detail']>>)=>[
+  ...runs.filter(run=>run.wake?.kind==='monitor').map(run=>run.prompt),
+  ...events.filter(event=>event.type==='run.steered'&&(event.payload.wake as {kind?:string}|undefined)?.kind==='monitor').map(event=>String(event.payload.text)),
+ ];
+
 
  it('gives lines to the working run between its steps, inside the untrusted boundary; stderr is not watched',async()=>{
   const {service,session,model}=await make((request,call):Turn=>{
@@ -144,6 +163,109 @@ describe('monitors of a conversation',()=>{
   expect(model.requests).toHaveLength(5);
  },60_000);
 
+ it.each(['same','other'])('tarsus-monitor does not tap a foreground exec in the %s conversation after a wake',async(which)=>{
+  const held=Promise.withResolvers<void>();
+  const foreign='FOREIGN_FOREGROUND';
+  const {service,session,model}=await make((request,call):Turn=>{
+   const last=userTexts(request).at(-1)??'';
+   if(call===0)return startWatch();
+   if((last==='other conversation'&&!toolResults(request).length)||(which==='same'&&call===2))return {tools:[{name:'exec',args:{command:'printf "FOREIGN_%s\\n" FOREGROUND'}}]};
+   if(which==='other'&&call===2)return {text:'monitor received',hold:held.promise};
+   return {text:'ok'};
+  });
+  await f.store.set('native-agent-limits.json',JSON.stringify({concurrentMainRuns:1}));
+  await service.reloadLimits();
+  const other=await service.createSession({});
+  await openWatch(service,session.id);
+  await until(()=>model.requests.length>=3,'the monitor-woken request');
+  if(which==='other'){
+   const queued=await send(service,other.id,'other conversation');
+   expect((await service.detail(other.id)).runs[0]?.state).toBe('queued');
+   held.resolve();
+   await service.completion(queued.runId,AbortSignal.timeout(20_000));
+  }
+  await idle(service,session.id);
+  expect(model.requests.some(request=>toolResults(request).some(result=>result.text.includes('\n'+foreign+'\n')))).toBe(true);
+  const detail=await closeWatch(service,session.id),deliveries=monitorNotices(detail);
+  expect(deliveries.join('\n')).not.toContain(foreign);
+  const end=detail.events.filter(event=>event.type==='run.job'&&event.payload.monitor).at(-1)?.payload;
+  expect(end).toMatchObject({state:'succeeded',monitor:{lines:1,delivered:1}});
+  expect(deliveries).toHaveLength(2);
+  expect(deliveries[0]).toContain('\nWATCHED\n');
+  expect(deliveries[1]).toContain('명령이 끝나 모니터도 끝났습니다 · 맞은 줄 1 · 전달 1');
+ },60_000);
+
+ it('tarsus-monitor keeps two monitors and an ordinary background exec separate',async()=>{
+  const {service,session,model}=await make((request,call):Turn=>{
+   if(call===0)return startWatch();
+   if(call===2)return {tools:[
+    {name:'exec',args:{command:'echo IGNORED; echo SECOND_MATCH; while [ ! -f finish-second ]; do sleep 0.05; done',monitor:{filter:'^SECOND_'}}},
+    {name:'exec',args:{command:'printf "SECOND_%s\\n" BACKGROUND',background:true}},
+   ]};
+   const results=toolResults(request);
+   const started=results.find(result=>result.text.startsWith('Started background job'));
+   if(started&&!results.some(result=>result.name==='jobs'))return {tools:[{name:'jobs',args:{action:'wait',id:/Started background job (j-[0-9a-f]{6})/.exec(started.text)![1]}}]};
+   return {text:'ok'};
+  });
+  // These synthetic shell calls are known in advance; do not wait on a confirmation card.
+  await service.setSessionPermissionMode(session.id,{mode:'full'});
+  await openWatch(service,session.id);
+  await until(()=>model.requests.some(request=>toolResults(request).some(result=>result.name==='jobs'&&result.text.includes('\nSECOND_BACKGROUND\n'))),'the ordinary background result');
+  await until(()=>model.requests.some(request=>userTexts(request).some(text=>text.includes('\nSECOND_MATCH\n'))),'the second monitor delivery');
+  await idle(service,session.id);
+  // Finish the monitors separately so their end notices cannot merge into one queued prompt.
+  await writeFile(join(workspace,'finish-second'),'');
+  await until(async()=>(await service.detail(session.id)).runs.some(run=>run.prompt.includes('명령이 끝나 모니터도 끝났습니다')),'the second monitor end');
+  await idle(service,session.id);
+  const detail=await closeWatch(service,session.id,2);
+  const starts=detail.events.filter(event=>event.type==='run.job'&&event.payload.monitor).map(event=>event.payload);
+  const ends=starts.filter(job=>job.state==='succeeded');
+  expect(ends).toHaveLength(2);
+  expect(ends.map(job=>job.monitor)).toEqual([expect.objectContaining({lines:1,delivered:1}),expect.objectContaining({lines:1,delivered:1})]);
+  const firstId=starts[0]!.jobId,secondId=starts.find(job=>(job.monitor as MonitorView).filter)?.jobId;
+  const notices=monitorNotices(detail).join('\n'),batches=model.requests.flatMap(userTexts).filter(text=>text.startsWith('[AgentOS] 모니터')).join('\n');
+  expect(batches).toMatch(new RegExp('모니터 '+firstId+'의 새 출력 1줄[^\\n]*\\n[^\\n]*\\nWATCHED\\n'));
+  expect(batches).toMatch(new RegExp('모니터 '+secondId+'의 새 출력 1줄[^\\n]*\\n[^\\n]*\\nSECOND_MATCH\\n'));
+  expect(notices+batches).not.toMatch(/SECOND_BACKGROUND|\nIGNORED\n/);
+  expect(notices.match(/명령이 끝나 모니터도 끝났습니다 · 맞은 줄 1 · 전달 1/g)).toHaveLength(2);
+ },60_000);
+
+ it('tarsus-monitor does not take output before or after an exec handoff',async()=>{
+  const {service,session,model}=await make((request,call):Turn=>{
+   if(call===0)return startWatch();
+   if(call===2)return {tools:[{name:'exec',args:{command:'printf "HANDOFF_%s\\n" BEFORE; touch running; while [ ! -f handed ]; do sleep 0.05; done; printf "HANDOFF_%s\\n" AFTER'}}]};
+   const results=toolResults(request),handoff=results.find(result=>result.name==='exec'&&result.text.includes('백그라운드 job'));
+   if(handoff&&!results.some(result=>result.name==='jobs'))return {tools:[{name:'jobs',args:{action:'wait',id:/백그라운드 job (j-[0-9a-f]{6})/.exec(handoff.text)![1]}}]};
+   return {text:'ok'};
+  });
+  // These synthetic shell calls are known in advance; do not wait on a confirmation card.
+  await service.setSessionPermissionMode(session.id,{mode:'full'});
+  await openWatch(service,session.id);
+  await until(async()=>!!await readFile(join(workspace,'running')).catch(()=>null),'the foreground child process');
+  expect((await send(service,session.id,'move it to the background')).steered).toBe(true);
+  await until(async()=>(await service.detail(session.id)).events.some(event=>event.type==='run.job'&&event.payload.handedOff===true),'the handoff');
+  await writeFile(join(workspace,'handed'),'');await idle(service,session.id);
+  expect(model.requests.some(request=>toolResults(request).some(result=>result.name==='jobs'&&result.text.includes('\nHANDOFF_BEFORE\nHANDOFF_AFTER\n')))).toBe(true);
+  expect(monitorNotices(await closeWatch(service,session.id)).join('\n')).not.toMatch(/HANDOFF_BEFORE|HANDOFF_AFTER/);
+ },60_000);
+
+ it('tarsus-monitor does not take the exec output of a sub-agent started after a wake',async()=>{
+  const isMain=(request:ModelStreamRequest)=>systemPromptOf(request).startsWith('You are AgentOS Agent');
+  const {service,session,model}=await make((request,call):Turn=>{
+   if(call===0)return startWatch();
+   const results=toolResults(request);
+   if(!isMain(request))return results.length?{text:'child done'}:{tools:[{name:'exec',args:{command:'printf "CHILD_%s\\n" STDOUT'}}]};
+   if(call===2)return {tools:[{name:'spawn_agent',args:{role:'coding',isolation:'none',task:'Run the fixture command'}}]};
+   const spawned=results.find(result=>result.name==='spawn_agent');
+   if(spawned&&!results.some(result=>result.name==='wait_agent'))return {tools:[{name:'wait_agent',args:{runId:/agent ([0-9a-f-]{36})/.exec(spawned.text)![1]}}]};
+   return {text:'ok'};
+  });
+  await openWatch(service,session.id);
+  await until(()=>model.requests.some(request=>!isMain(request)&&toolResults(request).some(result=>result.name==='exec'&&result.text.includes('\nCHILD_STDOUT\n'))),'the sub-agent exec result');
+  await idle(service,session.id);
+  expect(monitorNotices(await closeWatch(service,session.id)).join('\n')).not.toContain('CHILD_STDOUT');
+ },60_000);
+
  it('stops waking after the conversation\'s limit, once said, until a person writes again',async()=>{
   const {service,session}=await make((_request,call):Turn=>call===0?{tools:[{name:'exec',args:{command:'for i in 1 2 3 4 5 6; do sleep 0.7; echo line $i; done; sleep 20',monitor:{}}}]}:{text:'ok'},{batchMs:100,sessionWakes:2});
   await service.completion((await send(service,session.id,'지켜봐')).runId,AbortSignal.timeout(20_000));
@@ -179,14 +301,14 @@ describe('monitors of a conversation',()=>{
  it('tells a Stop hook what still runs, and which schedules start the conversation',async()=>{
   const heard=join(f.config.home,'stop.json'),hooks=new LifecycleHooks({home:f.config.home,privateDir:f.config.privateDir});
   await writeFile(hooks.globalPath,JSON.stringify({hooks:{Stop:[{hooks:[{type:'command',command:'cat > '+JSON.stringify(heard)}]}]}}),{mode:0o600});
-  const {service,session}=await make((_request,call):Turn=>call===0?{tools:[{name:'exec',args:{command:'sleep 20',background:true}},{name:'exec',args:{command:'tail -f x',monitor:{}}}]}:{text:'ok'});
+  const command='while [ ! -f stop-hook-done ]; do sleep 0.05; done';
+  const {service,session}=await make((_request,call):Turn=>call===0?{tools:[{name:'exec',args:{command,background:true}},{name:'exec',args:{command,monitor:{}}}]}:{text:'ok'});
   service.automationInfo={nameOf:()=>undefined,sessionCrons:id=>id===session.id?[{id:'c1',schedule:'0 9 * * 1-5',recurring:true,prompt:'p'.repeat(1200)}]:[]};
-  await writeFile(join(workspace,'x'),'');
   await service.completion((await send(service,session.id,'시작')).runId,AbortSignal.timeout(20_000));
   const input=JSON.parse(await readFile(heard,'utf8')) as {background_tasks:Record<string,unknown>[];session_crons:Record<string,unknown>[]};
   expect(input.background_tasks).toEqual([
-   {id:expect.stringMatching(/^j-/),type:'shell',status:'running',description:'exec "sleep 20"',command:'sleep 20'},
-   {id:expect.stringMatching(/^j-/),type:'monitor',status:'running',description:'monitor "tail -f x"',command:'tail -f x'}]);
+   {id:expect.stringMatching(/^j-/),type:'shell',status:'running',description:'exec '+JSON.stringify(command),command},
+   {id:expect.stringMatching(/^j-/),type:'monitor',status:'running',description:'monitor '+JSON.stringify(command),command}]);
   expect(input.session_crons).toEqual([{id:'c1',schedule:'0 9 * * 1-5',recurring:true,prompt:'p'.repeat(1000)+'… [+200 chars]'}]);
  },60_000);
 

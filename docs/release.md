@@ -201,8 +201,8 @@ macOS 네이티브·Linux 네이티브 에디션의 배포 단위는 npm 패키�
 | 패키지 | 내용 | 설치 |
 |---|---|---|
 | `@agentos-ai/agentos` (메인) | 실행 소스(.ts) + tsx 로더, 미리 빌드한 웹 콘솔, `bin/agentos.mjs`, `manifest.json`, `vendor/openshell-sdk` | `npm i -g` |
-| `@agentos-ai/agentos-darwin-arm64` | host-bridge, host-pty, host-sensors, cache-cleanup, vz-sandbox-runner, vz-linux-runner (VZ는 ad-hoc 서명 + virtualization entitlement) | 메인의 optionalDependencies (`os`/`cpu`로 해당 기계만) |
-| `@agentos-ai/agentos-linux-arm64` | host-bridge, host-pty, native-exec-sandbox (glibc, rust:1-bookworm=Debian 12에서 빌드) | 〃 |
+| `@agentos-ai/agentos-darwin-arm64` | host-bridge, host-pty, host-sensors, cache-cleanup, agentos-diskscan, vz-sandbox-runner, vz-linux-runner (VZ는 ad-hoc 서명 + virtualization entitlement) | 메인의 optionalDependencies (`os`/`cpu`로 해당 기계만) |
+| `@agentos-ai/agentos-linux-arm64` | host-bridge, host-pty, native-exec-sandbox, agentos-diskscan (glibc, rust:1-bookworm=Debian 12에서 빌드) | 〃 |
 | `@agentos-ai/agentos-linux-x64` | 〃 (x86_64) | 〃 |
 
 이름은 `packages/contracts/src/npm-package.ts`의 `PACKAGE_NAME` 상수 하나입니다. 플랫폼 패키지 이름은 `<PACKAGE_NAME>-<os>-<arch>`.
@@ -313,7 +313,7 @@ README "바로 설치"가 쓰는 배포 단위입니다. npm 레지스트리에 
 
 | 자산 | 만드는 곳 |
 |---|---|
-| `agentos-<버전>-darwin-arm64.tar.gz` | `macos-15` (arm64) 러너: cargo(host-bridge, host-pty, host-sensors, cache-cleanup) + swiftc·ad-hoc codesign(VZ 실행기) |
+| `agentos-<버전>-darwin-arm64.tar.gz` | `macos-15` (arm64) 러너: cargo(host-bridge, host-pty, host-sensors, cache-cleanup, agentos-diskscan) + swiftc·ad-hoc codesign(VZ 실행기) |
 | `agentos-<버전>-linux-x64.tar.gz` | `ubuntu-24.04`: 네이티브 도우미는 `rust:1-bookworm` 컨테이너(glibc 2.36) |
 | `agentos-<버전>-linux-arm64.tar.gz` | `ubuntu-24.04-arm`: 〃 (에뮬레이션 없음) |
 | `SHA256SUMS` | 위 세 파일과 `install.sh`의 sha256 (`sha256sum` 형식) |

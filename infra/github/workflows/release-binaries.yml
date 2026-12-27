@@ -122,6 +122,9 @@ jobs:
           HOME="$scratch/user" "$scratch/bin/agentos" --version
           HOME="$scratch/user" "$scratch/bin/agentos" package verify --json | tee "$scratch/verify.json"
           grep -q '"ok": true' "$scratch/verify.json"
+          scanner=$(find "$scratch/home/releases" -path "*/.build/disk-scan/agentos-diskscan" -type f)
+          test -x "$scanner"
+          printf '' | "$scanner" --root "$scratch/user" --threads 1 --max-items 10 --max-seconds 1 --depth 1 >/dev/null
           rm -rf "$scratch"
 
       - uses: actions/upload-artifact@v7

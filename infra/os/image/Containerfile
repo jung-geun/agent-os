@@ -41,14 +41,15 @@ RUN set -eux; \
     pnpm build:web; \
     node --import ./node_modules/tsx/dist/loader.mjs scripts/build-host-bridge.ts; \
     node --import ./node_modules/tsx/dist/loader.mjs scripts/build-exec-sandbox.ts; \
+    bash scripts/build-disk-scan.sh; \
     # Only the binaries are kept: cargo targets, the pnpm store and caches stay behind in this stage.
-    rm -rf infra/host-tools/target infra/native-exec-sandbox/target vendor/*.tgz.tmp* /root/.cache /root/.local/share/pnpm; \
+    rm -rf .build/disk-scan-target infra/host-tools/target infra/native-exec-sandbox/target vendor/*.tgz.tmp* /root/.cache /root/.local/share/pnpm; \
     find . -name '.DS_Store' -delete; \
     # The build scripts create .build/* owner-only (0700). Open the directories here, in the layer that creates them:
     # A chmod of these directories in a later layer worked under Docker but was not applied on the bootc-installed system
     # (ostree import; seen on the VM: the agentos user could not reach its host bridge), so it happens in this layer.
-    chmod 0755 .build .build/host-bridge .build/native-exec-sandbox .build/native-exec-sandbox/native-exec-sandbox; \
-    test -f apps/web/dist/index.html; test -x .build/host-bridge/host-bridge; test -x .build/native-exec-sandbox/native-exec-sandbox
+    chmod 0755 .build .build/disk-scan .build/disk-scan/agentos-diskscan .build/host-bridge .build/native-exec-sandbox .build/native-exec-sandbox/native-exec-sandbox; \
+    test -f apps/web/dist/index.html; test -x .build/disk-scan/agentos-diskscan; test -x .build/host-bridge/host-bridge; test -x .build/native-exec-sandbox/native-exec-sandbox
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Stage 2: the OS image.
@@ -94,7 +95,8 @@ RUN set -eux; \
     chown "${AGENTOS_UID}:${AGENTOS_UID}" /usr/lib/agentos/app/.build/host-bridge/host-bridge; \
     chmod 0500 /usr/lib/agentos/app/.build/host-bridge/host-bridge; \
     # Fails the build if a directory on the way is not traversable by the service user (see the chmod in app-build).
-    setpriv --reuid=${AGENTOS_UID} --regid=${AGENTOS_UID} --clear-groups test -x /usr/lib/agentos/app/.build/host-bridge/host-bridge
+    setpriv --reuid=${AGENTOS_UID} --regid=${AGENTOS_UID} --clear-groups test -x /usr/lib/agentos/app/.build/host-bridge/host-bridge; \
+    setpriv --reuid=${AGENTOS_UID} --regid=${AGENTOS_UID} --clear-groups test -x /usr/lib/agentos/app/.build/disk-scan/agentos-diskscan
 
 # One line written to /usr/lib/agentos/image-version and os-release IMAGE_VERSION (scripts/build-os-image.ts: <version>-<UTC date>).
 # Declared this late on purpose: a new version rebuilds only the small layers below, so an update pulls a few MB, not the

@@ -155,6 +155,7 @@ export function SettingRow({item,state,label,description,control,wide,note,optio
   <div className="mac-row-text">
    <div className="mac-row-label aos-item-head">{words?<span>{words}</span>:<code>{item.key}</code>}<ChangedDot item={item}/>{item.needsConfirm&&<span className="badge" title="값에 따라 저장 전에 확인을 받습니다">확인 필요</span>}</div>
    <Description text={description??item.description}/>
+   {item.key==='impl.diskScan'&&typeof item.detail==='string'&&<div className="mac-row-description aos-values">{item.detail}</div>}
    {!compact&&(words||allowed||item.appliesAt||defaulted)&&<div className="mac-row-description aos-values">
     {words&&<code>{item.key}</code>}
     {allowed&&<span>허용 값: {item.values}</span>}

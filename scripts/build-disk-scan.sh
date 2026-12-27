@@ -3,7 +3,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root/infra/disk-scan"
-cargo="$HOME/.cargo/bin/cargo"
+cargo=${CARGO:-"$HOME/.cargo/bin/cargo"}
 if [[ ! -x "$cargo" && $(uname -s) == Linux ]]; then cargo=/usr/bin/cargo; fi
 target_dir=${CARGO_TARGET_DIR:-"$root/.build/disk-scan-target"}
 args=(); subdir=; output="$root/.build/disk-scan"
