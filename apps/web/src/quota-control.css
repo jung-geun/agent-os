@@ -1,0 +1,49 @@
+/* 먼저 쓰기 and 5시간 창 미리 열기 (account-first.tsx, window-open.tsx, agent-chat-first.tsx). Widths: the steps of docs/ui-tokens.md. */
+.account-first{display:grid;gap:10px;min-width:0;padding-bottom:4px}
+.account-extra[data-extra="first"] .account-first:not(:has(.account-first-form,.account-first-waiting,p)){display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+.account-first p{margin:0;font-size:13px}
+.account-first.is-orphan,.account-first-failed{margin:12px 0 0;padding:12px 14px;border:1px solid var(--border);border-radius:var(--card-r);overflow-wrap:anywhere}
+.account-first-failed{font-size:13px;color:var(--error)}.account-first-failed .link{font-size:13px;width:auto}
+.account-first-badge{justify-self:start;display:inline-block;max-width:100%;box-sizing:border-box;padding:3px 10px;border:1px solid var(--accent-text);border-radius:999px;background:var(--accent-soft);color:var(--accent-text);font-size:13px;font-weight:600;overflow-wrap:anywhere;word-break:keep-all}
+.account-first-badge[data-state="waiting"]{border-color:var(--warning);background:var(--warning-soft);color:var(--warning)}
+.account-first-waiting{display:grid;gap:8px;min-width:0}
+.account-first-waiting dl{display:grid;gap:4px;margin:0;font-size:13px}.account-first-waiting dl>div{display:grid;grid-template-columns:104px minmax(0,1fr);gap:2px 10px}
+.account-first-waiting dt{color:var(--muted)}.account-first-waiting dd{margin:0;overflow-wrap:anywhere}
+.account-first-form{display:grid;gap:12px;min-width:0;max-width:640px;margin:0;padding:12px 14px;border:1px solid var(--border);border-radius:var(--card-r);background:var(--surface-2)}
+.account-first-form fieldset,.window-open-hours fieldset{display:grid;gap:4px;min-width:0;margin:0;padding:0;border:0}
+.account-first-form legend,.window-open-hours legend{margin-bottom:6px;padding:0;font-size:14px;font-weight:600}.window-open-hours legend small{font-weight:400;color:var(--muted)}
+.account-first-option{display:flex;gap:9px;align-items:flex-start;min-height:28px;padding:3px 0;box-sizing:border-box;font-size:14px;font-weight:400;cursor:pointer}
+.account-first-option input{flex:none;width:16px;height:16px;margin:3px 0 0;padding:0}.account-first-option>span{min-width:0;overflow-wrap:anywhere}
+.account-first-option[data-disabled]{cursor:not-allowed;color:var(--muted)}
+.account-first-form small{display:block;font-size:12px;line-height:1.5}
+.account-first-until{display:grid;gap:6px;max-width:280px;margin:4px 0 0 25px;font-size:13px}.account-first-until input{width:100%;min-width:0;box-sizing:border-box}
+.account-first-replace{padding:8px 12px;border-left:3px solid var(--warning);background:var(--warning-soft);color:var(--text);overflow-wrap:anywhere}
+.account-first-notice{margin:0;font-size:13px;color:var(--success)}
+
+.window-open{display:grid;gap:12px;min-width:0;max-width:900px;margin-top:28px}.providers .window-open>h3{margin:0;font-size:16px}.window-open p{margin:0;font-size:13px}
+.window-open ul{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.window-open>ul>li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px 16px;align-items:start;min-width:0;padding:12px 14px;border:1px solid var(--border);border-radius:var(--card-r)}
+.window-open>ul>li[data-on]{border-color:var(--accent-text)}.window-open>ul>li>:is(.window-open-confirm,p){grid-column:1/-1}
+.window-open-what{display:grid;gap:3px;min-width:0;font-size:13px;overflow-wrap:anywhere;word-break:keep-all}.window-open-what strong{font-size:14px;font-weight:600}.window-open small{font-size:12px;color:var(--muted)}.window-open small.error{color:var(--error)}
+.providers .window-open button{width:auto;min-height:var(--control-h-sm);padding:4px 12px;font-size:13px;white-space:nowrap}
+.window-open-confirm{display:grid;gap:10px;max-width:760px;padding:12px 14px;border-left:3px solid var(--warning);background:var(--warning-soft);line-height:1.6}.window-open-confirm:focus{outline:none}.window-open-confirm:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.window-open-hours{display:grid;gap:10px;justify-items:start;min-width:0;margin:0}.window-open-times{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:end;margin:4px 0 0 25px}
+.window-open-times label{display:grid;gap:5px;font-size:13px}.window-open-times input{min-width:0;width:140px;box-sizing:border-box}.window-open-times small{flex-basis:100%}
+.window-open details summary{cursor:pointer;font-size:13px;color:var(--muted)}.window-open details ul{margin-top:8px;font-size:13px}.window-open details li{display:grid;gap:2px;overflow-wrap:anywhere}
+
+/* /usages in the chat: one choice per provider under its name. */
+.chat-usages-first{display:grid;gap:4px;min-width:0;font-size:12px}.chat-usages-first>div{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;min-width:0}
+.chat-usages-first label{display:flex;flex:1 1 200px;gap:6px;align-items:center;min-width:0;max-width:340px;font-size:12px;font-weight:600}.chat-usages-first label span{flex:none}
+.chat-usages-first select{flex:1 1 0;min-width:0;width:0;min-height:28px;padding:3px 8px;box-sizing:border-box;font-size:12px;text-overflow:ellipsis}
+.chat-usages-first p{margin:0;overflow-wrap:anywhere;word-break:keep-all}.chat-usages-first p[data-state="active"]{color:var(--accent-text)}.chat-usages-first p[data-state="waiting"]{color:var(--warning)}
+.chat-usages-first a{display:inline-flex;align-items:center;min-height:24px;color:var(--accent-text);text-decoration:underline;text-underline-offset:2px;white-space:nowrap}
+
+@container providers (max-width:479px){
+ .window-open>ul>li{grid-template-columns:minmax(0,1fr)}
+ .account-first-until,.window-open-times{margin-left:0}
+}
+@container providers (max-width:359px){
+ .account-first-waiting dl>div{grid-template-columns:minmax(0,1fr)}
+ .account-first .account-actions,.window-open .account-actions{display:grid;grid-template-columns:minmax(0,1fr)}
+}
+@media(pointer:coarse){.account-first-option{min-height:36px;align-items:center}.account-first-option input{margin-top:0}.chat-usages-first :is(select,a){min-height:36px}.providers :is(.account-first,.window-open) .account-actions button,.window-open-hours button{min-height:36px}}

@@ -20,6 +20,7 @@ import {SshConnections,sshConnectionsQuery} from './ssh-connections.tsx';
 import {CliAccounts,cliAccountsQuery} from './cli-accounts.tsx';
 import {GitSourcesSettings,gitSourcesQuery} from './git-sources.tsx';
 import {LoginSecuritySettings} from './login-security.tsx';
+import {SecurityCheckSettings,securityQuery} from './security-check.tsx';
 import {ApiTokensSettings} from './api-tokens.tsx';
 import {McpAgentSettings} from './mcp-agent-settings.tsx';
 import {HousekeepingSettings} from './housekeeping-settings.tsx';
@@ -78,6 +79,8 @@ const useUpdate:LiveStatus=()=>status<PluginListResponse>(useQuery(pluginListQue
 const useDevHosts:LiveStatus=()=>status(useQuery(sshConnectionsQuery),data=>{const on=data.items.filter(item=>item.enabled).length;return on?'켜짐 '+on+'개':'켜진 연결 없음';});
 /** 설정 › CLI 계정: how many accounts are switched on. */
 const useCliAccounts:LiveStatus=()=>status(useQuery(cliAccountsQuery),data=>{const on=data.accounts.filter(item=>item.active).length;return on?'켜짐 '+on+'개':data.accounts.length?'켜진 계정 없음':'등록 없음';});
+/** 설정 › 보안 점검: open findings of every picked folder. */
+const useSecurity:LiveStatus=()=>status(useQuery(securityQuery),data=>data.items.length?'열린 항목 '+data.items.reduce((sum,item)=>sum+item.openTotal,0)+'개':'대상 없음');
 /** 설정 › Git 소스: how many registered hosts agents' git can use. */
 const useGitSources:LiveStatus=()=>status(useQuery(gitSourcesQuery),data=>{const on=data.items.filter(item=>item.usable).length;return on?on+'곳 사용 가능':data.items.length?'준비 안 됨':'등록 없음';});
 const useAgent:LiveStatus=()=>status<NativeStatus>(useQuery({queryKey:['native-agent','status',null],queryFn:async()=>NativeStatus.parse(await api('/api/native-agent')),retry:false,refetchOnWindowFocus:false}),data=>!data.config.enabled?'꺼짐':data.blocker?'설정 필요':data.config.model??'모델 선택 안 됨');
@@ -100,6 +103,7 @@ export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'agentos-settings',title:'고급 설정',icon:'gauge',group:'AgentOS',section:'시스템',alsoIn:'에이전트',summary:'모든 설정 키를 분류 탭(에이전트·메신저·보안·자동화·연결·시스템)으로 나눠 검색·편집(턴 제한 포함) · 기본값에서 바뀐 값 표시·기본값으로 · AgentOS 다시 시작 · 전용 화면이 있는 항목은 그 화면을 권장',path:'/agent-settings/agentos-settings',component:AgentOSSettingsPage},
  {id:'account',title:'소유자 계정',icon:'user',group:'AgentOS',section:'계정·보안',summary:'로그인 비밀번호 변경 · 다른 세션 종료',path:'/agent-settings/account',component:OwnerAccountSettings},
  {id:'login-security',title:'로그인 보안',icon:'user',group:'AgentOS',section:'계정·보안',summary:'2차 인증(OTP·패스키) · 패스키 전용 · 로그인 토큰 · 신뢰 기기·세션',path:'/agent-settings/login-security',component:LoginSecuritySettings},
+ {id:'security-check',title:'보안 점검',icon:'lock',group:'AgentOS',section:'계정·보안',summary:'내 코드의 알려진 취약 패키지 · GitHub Actions 위험 설정 · 새로 생긴 문제만 보기',path:'/agent-settings/security-check',component:SecurityCheckSettings,useStatus:useSecurity},
  {id:'api-tokens',title:'API 토큰',icon:'link',group:'AgentOS',section:'계정·보안',summary:'OpenAI 호환 API(/v1) · 범위 지정 토큰 발급·폐기 · 접속 허용 범위',path:'/agent-settings/api-tokens',component:ApiTokensSettings},
  {id:'mcp-agent',title:'외부 에이전트 연결',icon:'link',group:'AgentOS',section:'계정·보안',summary:'다른 에이전트가 MCP나 A2A로 작업을 맡기기 · 연결마다 스위치·접속 범위·토큰·연결 시험',path:'/agent-settings/mcp-agent',component:McpAgentSettings},
  {id:'host-tools',title:'macOS 호스트 도구',icon:'wrench',group:'AgentOS',section:'계정·보안',summary:'호스트 도구·리소스 등록과 사전 허용',path:'/agent-settings/host-tools',component:HostSettings,useStatus:useHostResources},

@@ -21,6 +21,8 @@ const Connections=z.object({items:z.array(z.looseObject({
  account:z.looseObject({usage:z.looseObject({checkedAt:z.string(),fiveHour:Window.optional(),sevenDay:Window.optional(),status:z.string().optional()}).optional()}).optional().catch(undefined),
  models:z.array(z.looseObject({id:z.string(),name:z.string().optional(),contextWindow:z.number().optional(),reasoning:z.boolean().optional(),efforts:z.array(z.string()).optional().catch(undefined),defaultEffort:z.string().optional().catch(undefined),antigravityEffortAliases:AntigravityEffortAliases.optional()})),
 }))});
+/** The model connections, read once for the model picker and the choice of a CLI agent's model (agent-chat-harness.tsx). */
+export const connectionsQuery={queryKey:['native-agent','connections'],queryFn:async()=>Connections.parse(await api('/api/model-connections')),retry:false,refetchOnWindowFocus:false} as const;
 type Connection=z.infer<typeof Connections>['items'][number];
 type Group=ProviderGroup<Connection>;
 type Presets=Record<string,{model?:string;effort?:NativeEffort;permissionMode?:string}>;
@@ -65,7 +67,8 @@ export function shortModel(item:{id:string;name?:string}|undefined,id:string|nul
 export const opening=(event:{newState?:string;nativeEvent?:Event}):boolean=>((event.nativeEvent as {newState?:string}|undefined)?.newState??event.newState)==='open';
 
 /**
- * Opens a popover above the button that toggles it, in the top layer so the chat's clipping never cuts it off. It stays attached to
+ * Opens a popover above the button that toggles it, in the top layer so the chat's clipping never cuts it off; below it when it does not
+ * fit above and there is more room below (the composer in the middle of the start screen). `--popover-room` is the content height that fits there. It stays attached to
  * the button: `right` (default) ends at the button's right edge, `left` starts at its left edge; always kept inside the window.
  */
 export function placeAbove(event:ToggleEvent<HTMLElement>,buttonId:string,align:'left'|'right'='right'){
@@ -73,10 +76,13 @@ export function placeAbove(event:ToggleEvent<HTMLElement>,buttonId:string,align:
  // Hidden (by CSS, `[data-placed]`) from opening until it has its place, so it never shows in a corner first.
  if(!opening(event)){delete el.dataset.placed;return;}
  if(!button){el.dataset.placed='';return;}
- const box=button.getBoundingClientRect();
+ el.style.removeProperty('--popover-room');
+ const box=button.getBoundingClientRect(),above=box.top-16,below=innerHeight-box.bottom-16,up=above>=el.offsetHeight||above>=below;
+ el.style.setProperty('--popover-room',Math.max(120,(up?above:below)-14)+'px');
  const left=align==='left'?box.left:box.right-el.offsetWidth;
  el.style.left=Math.max(8,Math.min(left,innerWidth-el.offsetWidth-8))+'px';
- el.style.bottom=(innerHeight-box.top+8)+'px';
+ el.style.bottom=up?(innerHeight-box.top+8)+'px':'auto';
+ el.style.top=up?'auto':(box.bottom+8)+'px';
  el.dataset.placed='';
 }
 
@@ -97,12 +103,12 @@ export interface SessionModel {sessionId:string;connectionId:string|null;model:s
  * Accounts of one provider are one group in the picker: a model is chosen for the provider, and each run goes to the account
  * whose quota resets soonest. `opener` gets a function that opens the picker (for `/model`); it returns false when it cannot.
  */
-export function ComposerControls({status,session,usage,run=null,working,opener,contextOpen=false,onContext,modeSlot,subsSlot}:{status:NativeStatus|undefined;session:SessionModel|null;usage:{contextTokens:number;contextWindow:number}|null;/** The newest main run: turns, tokens, quota and a stand-in model. */run?:RunUsage|null;working:boolean;opener?:MutableRefObject<(()=>boolean)|null>;/** Whether the side panel shows the 컨텍스트 view now. */contextOpen?:boolean;/** Opens (or closes) the side panel's 컨텍스트 view. */onContext?:()=>void;/** The permission mode chip, between the model and the ring. */modeSlot?:ReactNode;/** The sub-agents chip, at the left end of the row. */subsSlot?:ReactNode}){
+export function ComposerControls({status,session,usage,run=null,working,opener,contextOpen=false,onContext,modeSlot,subsSlot,harnessSlot,ownModel=true}:{/** Who works (agent-chat-harness.tsx), before the model. */harnessSlot?:ReactNode;/** False while a CLI agent works, which brings its own model. */ownModel?:boolean;status:NativeStatus|undefined;session:SessionModel|null;usage:{contextTokens:number;contextWindow:number}|null;/** The newest main run: turns, tokens, quota and a stand-in model. */run?:RunUsage|null;working:boolean;opener?:MutableRefObject<(()=>boolean)|null>;/** Whether the side panel shows the 컨텍스트 view now. */contextOpen?:boolean;/** Opens (or closes) the side panel's 컨텍스트 view. */onContext?:()=>void;/** The permission mode chip, between the model and the ring. */modeSlot?:ReactNode;/** The sub-agents chip, at the left end of the row. */subsSlot?:ReactNode}){
  const cache=useQueryClient(),base=useId(),picker=useRef<HTMLDivElement>(null);
  const [error,setError]=useState(''),[saving,setSaving]=useState(false);
  // The picker's step: null lists the providers, a provider key lists that provider's models. `open` follows the popover.
  const [step,setStep]=useState<string|null>(null),[open,setOpen]=useState(false),cameFrom=useRef<string|null>(null);
- const connections=useQuery({queryKey:['native-agent','connections'],queryFn:async()=>Connections.parse(await api('/api/model-connections')),retry:false,refetchOnWindowFocus:false});
+ const connections=useQuery(connectionsQuery);
  const presetsQuery=useQuery({queryKey:['native-agent','presets'],queryFn:async()=>await api('/api/native-agent/presets') as Presets,retry:false,refetchOnWindowFocus:false});
  const presets=presetsQuery.data??{};
  const config=status?.config,all=connections.data?.items??[],ready=all.filter(item=>item.status==='configured');
@@ -189,7 +195,8 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
  return <>
   {subsSlot}
   {error&&<span role="alert" className="chat-controls-error" title={error}>{error}</span>}
-  <button type="button" id={base+'model'} className="chat-model-button" popoverTarget={base+'picker'} aria-haspopup="dialog" disabled={!status} aria-label={'모델 '+label(model,active?.model)+(effortDetail?' · '+effortDetail:'')+(run?.standIn?' · 지금은 '+run.standIn.name+'이(가) 대신 답합니다':'')+(run?.pending?' · 다음 턴: '+run.pending.name:'')+(neonOn?' · 계획: Neon 오케스트레이터':'')+' · 모델·추론 강도 선택'}
+  {harnessSlot}
+  {ownModel&&<button type="button" id={base+'model'} className="chat-model-button" popoverTarget={base+'picker'} aria-haspopup="dialog" disabled={!status} aria-label={'모델 '+label(model,active?.model)+(effortDetail?' · '+effortDetail:'')+(run?.standIn?' · 지금은 '+run.standIn.name+'이(가) 대신 답합니다':'')+(run?.pending?' · 다음 턴: '+run.pending.name:'')+(neonOn?' · 계획: Neon 오케스트레이터':'')+' · 모델·추론 강도 선택'}
    title={open?undefined:label(model,active?.model)+' · '+(geminiTransportName(activeConnection?.providerId)??activeGroup?.label??'')+(own?' · 이 대화 전용 모델':' · 기본 모델')+(effortDetail?'\n'+effortDetail+' (모든 대화 공통)':'')+(run?.standIn?'\n⚠️ '+run.standIn.name+' 사용 중 ('+run.standIn.replaced+' 대신)':'')}>
    {status?.blocker&&<span className="chat-model-warn" aria-hidden="true">!</span>}
    {run?.standIn&&<span className="chat-model-standin" aria-hidden="true">⚠️</span>}
@@ -197,7 +204,7 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
    {effort&&<span className="chat-model-effort">{effort}</span>}
    {neonOn&&<span className="chat-neon-mark">+Neon</span>}
    <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>
-  </button>
+  </button>}
   {session&&run?.pending&&<span className="chat-model-pending" role="status" title={'진행 중인 턴은 지금 모델로 마치고, 다음 턴부터 '+run.pending.name+'(으)로 바뀝니다'}>
    다음 턴: {run.pending.name}
    <button type="button" disabled={saving} aria-label="다음 턴 모델 변경 취소" title="취소" onClick={()=>void save('/api/native-agent/sessions/'+encodeURIComponent(session.sessionId)+'/model/cancel',{},false)}>×</button>

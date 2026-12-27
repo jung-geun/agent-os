@@ -169,7 +169,7 @@ export function findModel(connections:readonly RouterConnection[],of:RouterConne
 
 /** Above this share of a live window an account counts as out of quota. */
 export const exhaustedAt=98;
-const quotaFamily=(text:string)=>/(opus|sonnet|haiku|fable|mythos|sol|terra|luna|astra)/i.exec(text)?.[1]?.toLowerCase();
+export const quotaFamily=(text:string)=>/(opus|sonnet|haiku|fable|mythos|sol|terra|luna|astra)/i.exec(text)?.[1]?.toLowerCase();
 export const isFable=(model:string)=>quotaFamily(model)==='fable';
 export function quotaWindows(connection:RouterConnection,model?:string):(RouterWindow&{key:string;seconds:number})[]{
  const usage=connection.account?.usage;

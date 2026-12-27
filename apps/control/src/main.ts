@@ -92,6 +92,7 @@ import {MemoryFacade} from './memory-facade.ts';
 import {agentVaultHandles,configureAgentVaultPlugin,liveAgentVaultTools} from './plugins/agent-vault/deps.ts';
 import {legacySources} from './agent-vault-import.ts';
 import {registerNativeAgentRoutes} from './native-agent-routes.ts';
+import {ChatStartService,registerChatStartRoutes} from './chat-start.ts';
 import {registerWebSearchRoutes} from './web-search-routes.ts';
 import {connectionAnswerKeys,setAnswerKeys} from './native-web-answer.ts';
 import {connectionKeys,NativeVoice,openAiApiConnections} from './native-voice.ts';
@@ -162,6 +163,8 @@ import {installProjects} from './project-tools.ts';
 import {ensureWorkspaceProjectWorktree} from './native-worktree.ts';
 import {ProjectSidebarGroups} from './project-sidebar.ts';
 import {registerProjectRoutes} from './projects-routes.ts';
+import {ProjectImportService,importProjectFolder} from './project-imports.ts';
+import {registerProjectImportRoutes} from './project-import-routes.ts';
 import {ProjectDiscordLinks} from './project-discord.ts';
 import {DiscordPlaceNames} from './chat-place-names.ts';
 import {ProjectChecks} from './project-check.ts';
@@ -195,10 +198,17 @@ import {installOpenClawRunTools,readMessageSettings} from './native-tools-opencl
 import {reportRoutes} from './report-routes.ts';
 import {DevHostService} from './dev-hosts.ts';
 import {registerGitRepoRoutes} from './git-repos-routes.ts';
+import {RemoteGitWorkspaces,remoteGitProjects} from './remote-git-workspace.ts';
+import {registerRemoteGitRoutes} from './remote-git-routes.ts';
 import {registerDevHostRoutes} from './dev-hosts-routes.ts';
 import {SshConnectionService,registerSshConnectionRoutes} from './ssh-connections.ts';
 import {registerGitSourceRoutes} from './git-sources-routes.ts';
 import {GitSourceService} from './git-sources.ts';
+import {SecurityCheck} from './security-check.ts';
+import {relaySession,SecurityFixes} from './security-fix.ts';
+import {SecurityReviews} from './security-review.ts';
+import {SecuritySchedule} from './security-schedule.ts';
+import {registerSecurityRoutes,securityFixTool,securityTool} from './security-routes.ts';
 import {installGitSources} from './git-sources-tool.ts';
 import {installDevHosts} from './dev-hosts-tool.ts';
 import {StudioStore} from './studio-store.ts';
@@ -503,7 +513,9 @@ installChatHistory(nativeAgent,{sources:historySources,automationContext:(runId,
 const skillWorkshop=new SkillWorkshop({db,store:hostPrivate,agent:nativeAgent,library:workshopLibrary,home:homedir(),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Skill workshop reported a problem')});
 installSkillWorkshop(nativeAgent,skillWorkshop);registerSkillWorkshopRoutes(app,{workshop:skillWorkshop,auth:ownerAuth});await skillWorkshop.start();
 // Next-input suggestions (next-input.ts): a small model proposes three short follow-ups for the owner's web conversation.
-registerNextInputRoutes(app,{service:new NextInputService({agent:nativeAgent,store:hostPrivate,home:homedir()}),auth:ownerAuth});
+const nextInput=new NextInputService({agent:nativeAgent,store:hostPrivate,home:homedir()});registerNextInputRoutes(app,{service:nextInput,auth:ownerAuth});
+// The chat's start screen (chat-start.ts): a conversation's harness, and recommendations while agent.suggestions is on.
+registerChatStartRoutes(app,{service:new ChatStartService({db,agent:nativeAgent,cliAgents,store:hostPrivate,suggestions:()=>nextInput.enabled(),knownSecrets:()=>safety.knownSecrets()}),auth:ownerAuth});
 // Agent terminals (agent-terminals.ts): herdr-core terminals the owner watches in the 에이전트 터미널 app and agents drive with the terminal tool.
 const agentTerminals=new AgentTerminals({root:liveRoot});registerAgentTerminalRoutes(app,{terminals:agentTerminals,auth:ownerAuth});installAgentTerminals(nativeAgent,agentTerminals,hostPrivate);installScreenOverlay(nativeAgent,screenOverlay);
 // Projects (projects.ts, docs/orchestrators.md O1): resident task orchestrators, the main agent's project tool, the 프로젝트 app's routes.
@@ -521,6 +533,11 @@ automations.connectProjects({find:ref=>projects.reportOf(ref)});
 const projectDiscord=new ProjectDiscordLinks({db,projects,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Project Discord channels reported a problem')});
 await projectDiscord.start();discord.connectProjects(projectDiscord);
 installProjects(nativeAgent,projects,projectDiscord);registerProjectRoutes(app,{projects,auth:ownerAuth,discord:projectDiscord,sidebar:new ProjectSidebarGroups(db),workspaces:workspaceProjects});
+// Folders the owner sends from their own computer (project-imports.ts, docs/project-import.md); staging and journal are private to Control. A problem here leaves the feature off (503), not Control.
+const projectImports=new ProjectImportService({targetRoot:join(agentWorkspace,'project-imports'),stagingRoot:join(config.privateDir,'project-imports','staging'),journalDir:join(config.privateDir,'project-imports','journal'),
+ protectedRoots:[config.privateDir],project:importProjectFolder(db),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Project import reported a problem')});
+await projectImports.start().catch(error=>app.log.error({reason:error instanceof Error?error.message:'unknown'},'Project import is off'));
+registerProjectImportRoutes(app,{imports:projectImports,auth:ownerAuth});app.addHook('preClose',async()=>{await projectImports.close();});
 // Periodic checks and the daily cost notice (project-check.ts, docs/orchestrators.md §15, steps O3/O4): scheduled on the leader generation only.
 const projectChecks=new ProjectChecks({db,projects,agent:nativeAgent,notifyOwner:text=>automations.notifyOwner(text),notifyProject:(projectId,text)=>automations.notifyProject(projectId,text),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Project checks reported a problem')});
 projectChecks.start();
@@ -541,7 +558,15 @@ if(sshConnections)registerSshConnectionRoutes(app,{connections:sshConnections,au
 installDevHosts(nativeAgent,devHosts,sshConnections?.guard);if(sshConnections)automations.refuseCommand=command=>sshConnections.guard.refuse(command);
 // Git 소스 (git-sources*.ts, git-relay.ts, docs/git-sources.md): the owner's GitHub/GitLab/Gitea… credentials; agents' git authenticates through the relay.
 const gitSources=await new GitSourceService({store:hostPrivate,privateDir:config.privateDir,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Git sources reported a problem')}).load();
+// 보안 점검 (security-check.ts, docs/security-check.md): nothing is checked until the owner picks a folder; read-only.
+const security=new SecurityCheck({db,home:homedir(),protectedRoots:[await realpath(config.privateDir)],checkFolder:folder=>nativeAgent.checkProjectSessionFolder(folder),projects:async()=>(await projects.list()).items.map(item=>({id:item.id,name:item.name,workDir:item.workDir})),
+ repositoryApi:remote=>gitSources.repositoryApi(remote),notifyOwner:text=>automations.notifyOwner(text),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message.slice(0,200):'unknown'},'Security check reported a problem')});
+const securityReviews=new SecurityReviews(security,nativeAgent),securityFixes=new SecurityFixes(security,nativeAgent,{worktreeRoot:join(config.home,'worktrees','security'),repositoryApi:remote=>gitSources.repositoryApi(remote),gitSession:()=>relaySession(gitSources)}),securitySchedule=new SecuritySchedule(security,securityFixes,{automations,home:config.home,notifyOwner:text=>automations.notifyOwner(text)});
+registerSecurityRoutes(app,{security,reviews:securityReviews,fixes:securityFixes,schedule:securitySchedule,auth});{const before=nativeAgent.runTools;nativeAgent.runTools=run=>[...before(run),...run.role==='main'?[securityTool(security,run),securityFixTool(securityFixes,run)]:[...securityReviews.tools(run),...securityFixes.tools(run)]];}
 registerGitSourceRoutes(app,{gitSources,auth:ownerAuth});installGitSources(nativeAgent,gitSources,devHosts);
+// 저장소를 프로젝트로 열기 (remote-git-*.ts, docs/git-sources.md): clones of the owner's GitHub/GitLab repositories as projects, and their PR/MR.
+const remoteGit=await new RemoteGitWorkspaces({sources:gitSources,workspaceRoot:agentWorkspace,scratchRoot:join(config.privateDir,'remote-git'),projects:remoteGitProjects(db,projects,workspaceProjects),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}}).start();
+registerRemoteGitRoutes(app,{remoteGit,auth:ownerAuth});
 // 초기화권 (reset-passes.ts, docs/reset-passes.md): the subscriptions' limit reset passes — shown, told about, and used by the owner's mode.
 const resetPasses=new ResetPassService({store:hostPrivate,models,notifyOwner:text=>automations.notifyOwner(text),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Reset passes reported a problem')}).start();
 const cliAccounts=new CliAccountRegistry(hostPrivate);
@@ -640,7 +665,7 @@ const externalOwners={mcp:externalAgentOwner(mcpClients,externalAccess,externalT
 const nativeExec=new NativeExecService({agent:nativeAgent,store:hostPrivate,tokens:{ownsSession:(id,sessionId)=>apiTokens.ownsSession(id,sessionId),rememberSession:(id,sessionId)=>apiTokens.rememberSession(id,sessionId)},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'agentos exec reported a problem')});
 const ownVersion=generationIdentity?.version??sourceVersion;
 const kubernetes=new KubernetesService();
-await registerCliRoutes(app,{mcpServers,mcpCallbackOrigin:config.origin,kubernetes,quotaControl,gitSources:()=>gitSources,exec:nativeExec,external:externalOwners,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,workspaces:{workspaces:workspaceProjects,hostId:controlHostId},
+await registerCliRoutes(app,{mcpServers,mcpCallbackOrigin:config.origin,kubernetes,quotaControl,gitSources:()=>gitSources,security:()=>({security,reviews:securityReviews,fixes:securityFixes,schedule:securitySchedule}),exec:nativeExec,external:externalOwners,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,workspaces:{workspaces:workspaceProjects,hostId:controlHostId},
  ollama,
  fast:{explorer,protectedRoots,metrics:()=>metrics.status(),status:async()=>{
   const [state,release,stored,runs]=await Promise.all([readUpdateState(config.home),releases?.status(),hostPrivate.get('native-agent.json'),db.sql`SELECT count(*) AS n FROM native_runs WHERE state='running'`]);

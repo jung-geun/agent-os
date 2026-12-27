@@ -1277,7 +1277,7 @@ export class AutomationService {
  refuseCommand:((command:string)=>Promise<string|null>)|undefined=undefined;
  private async runCommand(action:Extract<AutomationAction,{type:'command'}>,item:Automation,event?:AutomationBusEvent):Promise<Outcome>{
   const refused=await this.refuseCommand?.(action.command);
-  const env:Record<string,string>={PATH:process.env.PATH||'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',HOME:process.env.HOME||homedir(),LANG:process.env.LANG||'en_US.UTF-8',AGENTOS_AUTOMATION_ID:item.id,AGENTOS_AUTOMATION_NAME:item.name,AGENTOS_EVENT:event?eventJson(event):''};
+  const env:Record<string,string>={PATH:process.env.PATH||'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',HOME:process.env.HOME||homedir(),LANG:process.env.LANG||'en_US.UTF-8',AGENTOS_LIVE_ROOT:this.options.liveRoot,AGENTOS_AUTOMATION_ID:item.id,AGENTOS_AUTOMATION_NAME:item.name,AGENTOS_EVENT:event?eventJson(event):''};
   for(const name of ['USER','LOGNAME','TMPDIR','SSH_AUTH_SOCK','SHELL'])if(process.env[name])env[name]=process.env[name]!;
   for(const [name,value] of Object.entries(action.env??{}))env[name]=this.render(value,item,event);
   const controller=new AbortController();this.controllers.add(controller);

@@ -159,7 +159,7 @@ Claude 구독          구독 · anthropic    정상      연결됨 · 쓸 수 �
 |---|---|---|---|
 | `insufficient_quota`, `credit balance too low`, 402 (`provider_billing`) | API 키 | API 계정 크레딧 0 또는 월 사용 한도 | 결제 페이지에서 충전/결제 수단 등록 → 연결 시험. **구독이 있으면 구독 로그인 연결을 추가**(구독이 먼저 쓰임) |
 | 같은 코드 | 구독 | 요금제의 5시간·7일 한도 소진 | 카드의 초기화 시각까지 대기, 다른 구독 계정 추가, 급하면 API 키 추가(대체로만 쓰임) |
-| 429 rate limit (`provider_rate_limited`) | 모두 | 짧은 시간 요청 집중 / 구독 창 한도 | 잠시 뒤 자동으로 다른 계정으로 넘어감. 자주 나면 등급(tier) 올리기 |
+| 429 rate limit (`provider_rate_limited`) | 모두 | 짧은 시간 요청 집중 / 구독 창 한도 | 종류에 따라 기다렸다 다시 보내거나 다른 계정으로 넘어감([rate-limits.md](rate-limits.md)). 자주 나면 등급(tier) 올리기 |
 | 401·403, `invalid_api_key`, `API_KEY_INVALID` (`provider_auth`) | API 키 | 키가 틀림·삭제·만료, 권한 제한 | 발급 페이지에서 확인 → 카드의 "새 키로 교체" |
 | OAuth token expired, 다시 로그인 필요 | 구독 | 로그인 만료·비밀번호 변경·다른 기기에서 같은 토큰 갱신 | 카드의 "다시 로그인"(연결 id·설정 유지) |
 | `model_not_found`, 404 (`provider_not_found`) | 모두 | 요금제에 없는 모델·이름 변경 | "모델 목록 갱신" → 목록에 있는 모델로 다시 고르기 |

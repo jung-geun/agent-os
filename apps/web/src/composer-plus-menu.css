@@ -1,5 +1,5 @@
 /* The composer's + menu (composer-plus-menu.tsx). The frame is .chat-popover; rows, padding and type match the model picker (.chat-model-picker). */
-.chat-plus-menu{width:min(280px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow-y:auto;box-sizing:border-box}
+.chat-plus-menu{width:min(280px,calc(100vw - 16px));max-height:min(calc(100vh - 16px),var(--popover-room,100vh));overflow-y:auto;box-sizing:border-box}
 .chat-plus-menu ul{margin:0;padding:0;list-style:none}
 .chat-plus-menu section{margin-top:2px;padding:2px 0;border-top:1px solid #f0f2f4;border-top:1px solid light-dark(#f0f2f4,#2f3339)}
 .chat-plus-menu h3{margin:8px 8px 2px;font-size:11.5px;font-weight:600;color:#4a5664;color:light-dark(#4a5664,#b6bcc3)}

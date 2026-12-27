@@ -9,6 +9,9 @@ import {failoverLine,maxFallbacks,type NativeChainModel,type NativeFailoverChain
 import type {NativeEventType,NativeRole,NativeTier} from '@agent-os/contracts/native-agent';
 import {autoEligible} from './model-allowlist.ts';
 import {billingFailureCode,family,isFable,legacyTier,modelRefused,needsPayment,payPerUse,confirmedSpentWindows,pickLegacyTierModel,rankAccounts,serving,tierOf,type Choice,type RouterConnection} from './native-model-router.ts';
+import type {RateLimitFacts} from '@agent-os/contracts/rate-limit';
+import type {LimitOutcome,LimitReport} from './native-account-balancer.ts';
+import {burstWaitLimitMs} from './rate-limits.ts';
 import {faultOf,quarantined,reauthenticationCode,reauthenticationRequired,type FaultLevel} from './provider-health.ts';
 
 /*
@@ -17,10 +20,12 @@ import {faultOf,quarantined,reauthenticationCode,reauthenticationRequired,type F
  * - transient errors ("Provider returned an error", 5xx, overloaded, timeouts, a broken connection): the same model again after a
  *   backoff, up to `retries` times; then the next model of the fallback chain (also another provider).
  * - quota / rate limit: another account of the same provider when one can serve (no wait, within the same run, the transcript
- *   carried over), else the next model of the chain whose provider still has an account that can serve; the account rests for as
- *   long as the error's Retry-After asks (native-account-balancer.ts). Rate limits belong to the account, so other models of the
- *   same provider on the same blocked accounts are skipped. With nothing left the failure says so (no other account, or all spent,
- *   with the soonest recovery).
+ *   carried over), else the next model of the chain whose provider still has an account that can serve. What rests, and how long,
+ *   follows from the kind of limit (rate-limits.ts, docs/rate-limits.md): the account, one model family, or one model. With nothing
+ *   left the failure says so (no other account, or all spent, with the soonest recovery).
+ * - a burst limit (too much in a short time, no allowance used up): the same request again on the same model and account after the
+ *   provider's wait, up to `burst.retries` times and without using up a retry, a recovery or a step of a child's ladder; then
+ *   another sign-in of the provider; then on waiting, up to `burst.total`; only then another model. Never a pay-per-use key.
  * - context too long: compaction first (main runs), then the same model once more.
  * - a broken connection (provider-health.ts: a refused key, 401/403, settings or a stored file that do not parse, a model the
  *   connection does not offer, a provider operation failed without a known cause): another healthy account of the provider that
@@ -47,7 +52,9 @@ import {faultOf,quarantined,reauthenticationCode,reauthenticationRequired,type F
 export type Binding=Choice;
 /** Account balancing as failover uses it (native-account-balancer.ts AccountBalancer). */
 export interface FailoverAccounts {
- /** Rests an account after a quota error (Retry-After, else `fallbackMs`); returns until when. */
+ /** Classifies a refused request and rests what it is about (rate-limits.ts). */
+ limited?(connectionId:string,report:LimitReport):LimitOutcome;
+ /** Rests an account after a quota error known only by its text; returns until when. */
  cool(connectionId:string,message:string|null|undefined,fallbackMs:number,model?:string,code?:string|null):number;
  quotaConfirmed?(connection:RouterConnection,model:string):boolean;
  clearCooling?(connectionId:string):void;
@@ -63,10 +70,12 @@ export interface FailoverOptions {
  /** Retries on the same model before switching (transient errors). */retries:number;
  /** Wait before each retry on the same model, by retry number (the last value repeats). */backoffMs:readonly number[];
  breaker:{failures:number;windowMs:number;openMs:number};
+ /** A burst limit: waits on the same account before another one is looked for, waits in all, and the longest one taken before moving. */
+ burst:{retries:number;total:number;maxWaitMs:number};
  /** Recoveries (retries and switches) one run may make in all. */maxRecoveries:number;
  now?:()=>number;
 }
-export const failoverDefaults:FailoverOptions={retries:2,backoffMs:[2000,8000],breaker:{failures:3,windowMs:5*60_000,openMs:5*60_000},maxRecoveries:10};
+export const failoverDefaults:FailoverOptions={retries:2,backoffMs:[2000,8000],breaker:{failures:3,windowMs:5*60_000,openMs:5*60_000},burst:{retries:3,total:8,maxWaitMs:2*60_000},maxRecoveries:10};
 /** Moves to another account one run may make after quota errors (they do not count against `maxRecoveries`). */
 export const maxAccountSwitches=10;
 
@@ -102,7 +111,7 @@ export interface FailoverRun {
  controller:AbortController;closing:boolean;cancelled:boolean;shuttingDown:boolean;agent?:unknown;
 }
 /** The end of one attempt, as the service reports it. */
-export interface FailoverOutcome {state:string;errorCode:string|null;errorMessage:string|null;progressed?:boolean|undefined}
+export interface FailoverOutcome {state:string;errorCode:string|null;errorMessage:string|null;progressed?:boolean|undefined;/** What the provider sent with a 429 or 529. */rateLimit?:RateLimitFacts|undefined}
 /** The transcript the next attempt starts from: `resume` continues it as it is (it ends with a user or tool message), else `note` is sent. */
 export interface Carried {messages:AgentMessage[];resume:boolean;note:string}
 
@@ -138,7 +147,8 @@ export function classifyFailure(code:string|null|undefined,message:string|null|u
  if(coded)return contextText.test(text)?'context':coded;
  // Any other explicit code is a failure failover does not know, and it is left alone. Without one (or with the generic code of a
  // failed model reply), the text decides: in production the worker's category is the only code a provider failure carries.
- if(key&&key!=='service_unavailable')return 'unknown';
+ // An HTTP status alone (some SDKs give it as the code) says no more than the text does.
+ if(key&&!/^\d{3}$/.test(key)&&key!=='service_unavailable')return 'unknown';
  const named=providerKind(/\[(provider_[a-z_]+) ·/.exec(text)?.[1]??'');
  if(named)return contextText.test(text)?'context':named;
  if(contextText.test(text))return 'context';
@@ -146,6 +156,12 @@ export function classifyFailure(code:string|null|undefined,message:string|null|u
  if(fatalText.test(text))return 'fatal';
  if(transientText.test(text))return 'transient';
  return 'unknown';
+}
+
+/** `classifyFailure` for the end of an attempt: the provider's own facts of a refusal decide before its code and text do. */
+export function failureKind(outcome:Pick<FailoverOutcome,'errorCode'|'errorMessage'|'rateLimit'>):NativeFailureKind{
+ if(!outcome.rateLimit)return classifyFailure(outcome.errorCode,outcome.errorMessage);
+ return outcome.rateLimit.status===529||outcome.rateLimit.errorType==='overloaded_error'?'transient':'quota';
 }
 
 // ---- the chain ----
@@ -329,6 +345,8 @@ interface RunState {
  /** The model the run started on (before any switch): the conversation's own choice is compared with it. */origin?:Binding;
  /** Retries on the current model so far. */retries:number;recoveries:number;compacted:boolean;
  /** Moves to another account after quota errors. */accountSwitches:number;
+ /** Waits for a burst limit: on this account, and since the run last got somewhere. */bursts?:number;burstTotal?:number;
+ /** Waits for a refusal without a known reason when nothing else was left. */unknownWaits?:number;
  /** Times the reset-pass service was asked for this run (at most three; a reset that worked is not asked for again). */passAsks?:number;
  /** Models already left behind. */tried:Set<string>;
  /** The transcript the last attempt ended with, and the one promoted for the next attempt. */
@@ -363,7 +381,7 @@ export class NativeFailover {
  readonly breaker:CircuitBreaker;
  private readonly runs=new WeakMap<object,RunState>();
  constructor(private readonly host:FailoverHost,options:Partial<FailoverOptions>={}){
-  this.options={...failoverDefaults,...options,breaker:{...failoverDefaults.breaker,...options.breaker}};
+  this.options={...failoverDefaults,...options,breaker:{...failoverDefaults.breaker,...options.breaker},burst:{...failoverDefaults.burst,...options.burst}};
   this.breaker=new CircuitBreaker(this.options.breaker,this.options.now);
  }
  private state(run:object):RunState{let state=this.runs.get(run);if(!state){state={retries:0,recoveries:0,compacted:false,accountSwitches:0,tried:new Set()};this.runs.set(run,state);}return state;}
@@ -492,7 +510,7 @@ export class NativeFailover {
   if(!unservable(list,binding))return null;
   return this.standInFor(list,{role} as FailoverRun,{retries:0,recoveries:0,compacted:false,accountSwitches:0,tried:new Set()},binding);
  }
- private async switchTo(run:FailoverRun,state:RunState,list:readonly RouterConnection[],from:Binding,to:Binding,kind:'transient'|'quota'|'circuit'|'connection',reason:string){
+ private async switchTo(run:FailoverRun,state:RunState,list:readonly RouterConnection[],from:Binding,to:Binding,kind:'transient'|'quota'|'burst'|'circuit'|'connection',reason:string){
   state.origin??=from;state.tried.add(modelKey(list,from));state.retries=0;
   run.requested=to;
   const fromName=this.names(list,from),toName=this.names(list,to);
@@ -541,6 +559,43 @@ export class NativeFailover {
  }
  /** Starts the agent of a continued attempt: from the carried transcript as it is, or with a short note when it ends with a reply. */
  resume(agent:{continue():Promise<void>;prompt(text:string):Promise<void>},carried:Carried){return carried.resume?agent.continue():agent.prompt(carried.note);}
+ /** What the refused request of `outcome` ran into; it rests once, however often it is asked. */
+ private readonly limits=new WeakMap<FailoverOutcome,LimitOutcome>();
+ private limitOf(list:readonly RouterConnection[],run:FailoverRun,outcome:FailoverOutcome):LimitOutcome|undefined{
+  const known=this.limits.get(outcome);
+  if(known||!this.host.accounts?.limited||!run.requested)return known;
+  const connectionId=(run.binding??run.requested).connectionId,own=list.find(item=>item.id===connectionId);
+  const limit=this.host.accounts.limited(connectionId,{...outcome.rateLimit?{facts:outcome.rateLimit}:{},message:outcome.errorMessage,code:outcome.errorCode,model:run.requested.model,provider:own?.providerId,...own?{login:!payPerUse(own)}:{},fallbackMs:this.host.coolingMs});
+  this.limits.set(outcome,limit);
+  return limit;
+ }
+ /** Waits and lets the run send the same request again on the same model and account. False when the run ended meanwhile. */
+ private async hold(run:FailoverRun,limit:LimitOutcome,kind:'burst'|'quota',attempt:{attempt:number;of:number},last:RunState['last']):Promise<boolean>{
+  const seconds=Math.ceil(limit.waitMs/1000);
+  await this.host.emit(run,'run.retry',{...attempt,reason:(kind==='burst'?'순간 요청 제한 (사용량 소진 아님)':'요청 제한 (원인 미상)')+' · '+seconds+'초 뒤 같은 요청을 다시 보냅니다',model:run.requested!.model,change:'retry',kind,delayMs:limit.waitMs,...run.tier?{tier:run.tier}:{}});
+  try{if(limit.waitMs>0)await delay(limit.waitMs,undefined,{signal:run.controller.signal});}catch{return false;}
+  if(run.cancelled||run.shuttingDown)return false;
+  this.state(run).carry=last;
+  run.closing=false;delete run.agent;
+  return true;
+ }
+ /**
+  * A run whose model and account are fixed (an owner-ordered tier) after a refused request: true when it was a burst and the same
+  * request goes out again; false leaves the choice of the next model to the caller. The limit is rested either way.
+  */
+ async waitOutBurst(run:FailoverRun,outcome:FailoverOutcome):Promise<boolean>{
+  const state=this.state(run),limit=this.limitOf(await this.host.connections(),run,outcome);
+  return limit?.kind==='burst'&&await this.holdBurst(run,state,outcome,limit,state.last)===true;
+ }
+ /** The wait on the same account, within its bounds; null when they are used up. `patient`: nothing else is left, so all of `total` counts. */
+ private async holdBurst(run:FailoverRun,state:RunState,outcome:FailoverOutcome,limit:LimitOutcome,last:RunState['last'],patient=false):Promise<boolean|null>{
+  const {retries,total,maxWaitMs}=this.options.burst;
+  if(outcome.progressed&&!patient){state.bursts=0;state.burstTotal=0;}
+  const done=patient?state.burstTotal??0:state.bursts??0,of=patient?total:retries;
+  if(done>=of||(state.burstTotal??0)>=total||limit.waitMs>(patient?burstWaitLimitMs:maxWaitMs))return null;
+  state.bursts=(state.bursts??0)+1;state.burstTotal=(state.burstTotal??0)+1;
+  return this.hold(run,limit,'burst',{attempt:done+2,of:of+1},last);
+ }
  /**
   * After a failed attempt: true when the run goes on (the same model after a backoff, another account, or the next model of its
   * chain, continuing from the transcript); false leaves the failure to the caller (the existing child retries, or the end of the run).
@@ -553,10 +608,13 @@ export class NativeFailover {
   const requested=run.requested, connectionId=(run.binding??requested).connectionId;
   const connections=await this.host.connections();
   const origin=connections.find(item=>item.id===connectionId);
+  // A burst limit is waited out where it happened, also by a run pinned to its account.
+  const limit=failureKind(outcome)==='quota'?this.limitOf(connections,run,outcome):undefined,burst=limit?.kind==='burst'?limit:undefined;
+  if(burst){const held=await this.holdBurst(run,state,outcome,burst,last);if(held!==null)return held;}
   if(run.requested.pinned||astraAccessReason(origin,run.requested.model))return false;
   const fault=connectionFault(connections,run.binding??run.requested,outcome);
   if(fault)return this.recoverConnection(run,state,outcome,last);
-  const kind=classifyFailure(outcome.errorCode,outcome.errorMessage);
+  const kind=limit?.kind==='overload'?'transient':failureKind(outcome);
   if(kind!=='transient'&&kind!=='quota'&&kind!=='context')return false;
   // A move to another account after a quota error has its own bound; every other recovery counts against maxRecoveries.
   if(kind!=='quota'&&state.recoveries>=this.options.maxRecoveries)return false;
@@ -569,13 +627,14 @@ export class NativeFailover {
    await this.host.emit(run,'run.retry',{attempt:state.recoveries+2,reason,model:from.model,change:'compact',kind,...run.tier?{tier:run.tier}:{}});
   }else{
    if(kind==='quota'){
-    // A rate limit is the account's, not the model's: the breaker is left alone, and the account rests for its Retry-After.
+    // A limit is no fault of the model: the breaker is left alone. What the limit is about rests already (limitOf).
     const spent=(run.binding??from).connectionId,accounts=this.host.accounts;
-    if(spent){if(accounts)accounts.cool(spent,outcome.errorMessage,this.host.coolingMs,from.model,outcome.errorCode);else this.host.cooling.set(spent,Date.now()+this.host.coolingMs);}
-    const other=state.accountSwitches>=maxAccountSwitches?null:accounts?await accounts.other(list,from,spent):rankAccounts(list,from,{cooling:this.host.cooling}).find(item=>item.id!==spent&&!((this.host.cooling.get(item.id)??0)>Date.now()))??null;
+    if(spent&&!limit){if(accounts)accounts.cool(spent,outcome.errorMessage,this.host.coolingMs,from.model,outcome.errorCode);else this.host.cooling.set(spent,Date.now()+this.host.coolingMs);}
+    const other=state.accountSwitches>=maxAccountSwitches?null:accounts?await accounts.other(burst&&!payPerUse(origin??{id:'',status:'',models:[]})?list.filter(item=>!payPerUse(item)):list,from,spent):rankAccounts(list,from,{cooling:this.host.cooling}).find(item=>item.id!==spent&&!((this.host.cooling.get(item.id)??0)>Date.now()))??null;
     // A reset pass (mode auto-on-exhausted) comes after another subscription and before a pay-per-use key, another model or
     // giving up: the service refuses while `other` is a subscription. Reset: this account continues the run's transcript.
-    if(spent&&(state.passAsks??0)<3&&this.host.resetPass){
+    // Only a used-up allowance can be reset: a pass is not spent on a burst or an unexplained refusal.
+    if(spent&&(!limit||limit.kind==='window'||limit.kind==='model')&&(state.passAsks??0)<3&&this.host.resetPass){
      state.passAsks=(state.passAsks??0)+1;
      if(await this.host.resetPass(spent,other?.id??null).catch(()=>false)){
       state.passAsks=3;
@@ -586,26 +645,32 @@ export class NativeFailover {
      }
     }
     if(other){
-     state.accountSwitches++;
+     state.accountSwitches++;state.bursts=0;
      // The next attempt keeps this account (the router's sticky choice) and continues the transcript in the same run.
      run.binding={connectionId:other.id,model:from.model};
      const fromLabel=spent?list.find(item=>item.id===spent)?.label??spent.slice(0,8):undefined;
-     await this.host.emit(run,'run.retry',{attempt:state.recoveries+state.accountSwitches+1,reason,model:from.model,change:'account',kind,connectionLabel:other.label??other.id.slice(0,8),...fromLabel?{fromConnectionLabel:fromLabel}:{},...run.tier?{tier:run.tier}:{}});
+     await this.host.emit(run,'run.retry',{attempt:state.recoveries+state.accountSwitches+1,reason,model:from.model,change:'account',kind:burst?'burst':kind,connectionLabel:other.label??other.id.slice(0,8),...fromLabel?{fromConnectionLabel:fromLabel}:{},...run.tier?{tier:run.tier}:{}});
      run.closing=false;delete run.agent;state.carry=last;
      return true;
     }
+    // Every sign-in is short of breath: waiting on is better than a weaker model or giving up, and nothing is paid for.
+    if(burst){const held=await this.holdBurst(run,state,outcome,burst,last,true);if(held!==null)return held;}
     if(state.recoveries>=this.options.maxRecoveries)return false;
-    // Other models of the same provider share the blocked accounts' limits: only a model some account can serve now is tried.
+    // Only a model some account can serve now is tried: a used-up account blocks all of its models, a model's own limit only that one.
     const to=await this.fableStandIn(list,from)??await this.paidAlternate(list,run,from,state)??await this.next(list,run,state,from,accounts?binding=>accounts.servable(list,binding):undefined,true);
     if(!to){
-     if(accounts)outcome.errorMessage=(outcome.errorMessage??'모델 사용량 한도에 걸렸습니다.')+' — '+await accounts.exhaustedNote(list,from).catch(()=>'다른 계정으로 넘어가지 못했습니다.');
+     // A refusal nobody explained, and nowhere else to go: its short rest is waited out before giving up.
+     if(limit?.kind==='unknown'&&(state.unknownWaits??0)<2&&limit.waitMs<=60_000){state.unknownWaits=(state.unknownWaits??0)+1;return this.hold(run,limit,'quota',{attempt:state.unknownWaits+1,of:3},last);}
+     if(accounts&&burst)outcome.errorMessage=(outcome.errorMessage??'순간 요청 제한에 걸렸습니다.')+' — 여러 번 기다려도 풀리지 않았습니다. 사용량을 다 쓴 것은 아니니 잠시 뒤 다시 시도하세요.';
+     else if(accounts)outcome.errorMessage=(outcome.errorMessage??'모델 사용량 한도에 걸렸습니다.')+' — '+await accounts.exhaustedNote(list,from).catch(()=>'다른 계정으로 넘어가지 못했습니다.');
      return false;
     }
-    await this.switchTo(run,state,list,from,to,'quota',reason);
+    await this.switchTo(run,state,list,from,to,burst?'burst':'quota',reason);
    }else{
     this.breaker.fail(key);
     if(state.retries<this.options.retries&&!this.breaker.isOpen(key)){
-     const wait=this.options.backoffMs[Math.min(state.retries,this.options.backoffMs.length-1)]??0;
+     // An overloaded provider may name its own wait.
+     const wait=Math.max(this.options.backoffMs[Math.min(state.retries,this.options.backoffMs.length-1)]??0,Math.min(60_000,outcome.rateLimit?.retryAfterMs??0));
      state.retries++;
      await this.host.emit(run,'run.retry',{attempt:state.retries+1,of:this.options.retries+1,reason,model:from.model,change:'retry',kind,delayMs:wait,...run.tier?{tier:run.tier}:{}});
      try{if(wait>0)await delay(wait,undefined,{signal:run.controller.signal});}catch{return false;}

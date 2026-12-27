@@ -5,7 +5,7 @@ import type {ModelSpec,ModelStreamRequest} from '@agent-os/contracts';
 import type {z} from 'zod';
 import {appendEvent} from '@agent-os/db';
 import {NativeAgentService,type NativeModels} from '../../apps/control/src/native-agent.ts';
-import {AccountBalancer,accountWeights,allBlockedNotice,balancerFile,balancerSettingRows,coolingUntil,maxCoolingMs,minCoolingMs,planMultiplier,retryAfterSeconds,smoothPick} from '../../apps/control/src/native-account-balancer.ts';
+import {AccountBalancer,accountWeights,allBlockedNotice,balancerFile,balancerSettingRows,planMultiplier,retryAfterSeconds,smoothPick} from '../../apps/control/src/native-account-balancer.ts';
 import {quotaFailure,type RouterConnection} from '../../apps/control/src/native-model-router.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {nativeSpec,scriptedModel,systemPromptOf,toolResults,type Turn} from './native-model.ts';
@@ -22,7 +22,7 @@ const account=(id:string,label:string,{five=10,seven=10,fiveReset=2,sevenReset=7
 });
 const opus={connectionId:A,model:'claude-opus-5-5'};
 /** The worker's form of Anthropic's 429 (provider-errors.ts formatProviderFailure), with the category as the code. */
-const rateLimited=(seconds=4021):Turn=>({fail:{message:'rate_limit_error (429): rate limited (retry after '+seconds+'s)',code:'rate_limited'}});
+const rateLimited=(seconds=4021,text='rate limited'):Turn=>({fail:{message:'rate_limit_error (429): '+text+' (retry after '+seconds+'s)',code:'rate_limited'}});
 
 describe('account balancer: weights',()=>{
  it('weighs each account by plan, quota left, reset time, the owner\'s weight, errors and load',()=>{
@@ -69,7 +69,7 @@ describe('account balancer: choosing',()=>{
   expect(order.join(' ')).toBe('a a b a c a a');
   expect(smoothPick(new Map(),[{id:'a',weight:0}])).toBeNull();
   // Through the balancer: a Max 20x and a Team 5x account with the same usage get 80% and 20% of 1000 new runs.
-  const balancer=new AccountBalancer({now:()=>now});
+  const balancer=new AccountBalancer({now:()=>now,settings:{mode:'weighted'}});
   const list=[account(A,'Max 20x'),account(B,'Team 5x')],counts=new Map<string,number>();
   const first:string[]=[];
   for(let index=0;index<1000;index++){const picked=(await balancer.pick(list,opus))!;counts.set(picked.connection.id,(counts.get(picked.connection.id)??0)+1);if(index<5)first.push(picked.connection.label!);}
@@ -97,15 +97,11 @@ describe('account balancer: choosing',()=>{
   for(let index=0;index<4;index++)expect((await off.pick([account(A,'A'),account(B,'B')],opus))!.connection.id).toBe(B);
  });
 
- it('rests a rate-limited account for its Retry-After (30 s … 6 h), else the default',()=>{
+ it('rests a rate-limited account for its Retry-After, and never shortens a rest',()=>{
   const message='모델 공급자 오류: Anthropic 사용량·속도 제한(429, rate_limit_error) — 4021초 뒤 다시 시도하거나 다른 계정을 쓰세요. [provider_rate_limited · rate limited (retry after 4021s)]';
   expect(retryAfterSeconds(message)).toBe(4021);
   expect(retryAfterSeconds('Retry-After: 30')).toBe(30);
   expect(retryAfterSeconds('429 Too Many Requests')).toBeNull();
-  expect(coolingUntil(message,now,15*60_000)).toBe(now+4021_000);
-  expect(coolingUntil('rate limited (retry after 99999s)',now,15*60_000)).toBe(now+maxCoolingMs);
-  expect(coolingUntil('rate limited (retry after 2s)',now,15*60_000)).toBe(now+minCoolingMs);
-  expect(coolingUntil('429',now,15*60_000)).toBe(now+15*60_000);
   const balancer=new AccountBalancer({now:()=>now});
   balancer.cool(A,message,15*60_000);
   // A later, shorter rest never shortens the one already set.
@@ -117,7 +113,7 @@ describe('account balancer: choosing',()=>{
  });
 
  it('spreads runs that work at the same time and keeps a running run on its account',async()=>{
-  const balancer=new AccountBalancer({now:()=>now}),alive=new Set<string>();
+  const balancer=new AccountBalancer({now:()=>now,settings:{mode:'weighted'}}),alive=new Set<string>();
   const list=[account(A,'A'),account(B,'B'),account(C,'C')];
   const pick=async(runId:string,sticky?:string)=>{alive.add(runId);return (await balancer.pick(list,opus,{runId,sticky,alive:id=>alive.has(id)}))!.connection.id;};
   // Three runs at once on three equal accounts: one each.
@@ -129,7 +125,7 @@ describe('account balancer: choosing',()=>{
   balancer.cooling.set(three[0]!,now+60_000);
   expect(await pick('r1',three[0])).not.toBe(three[0]);
   // A conversation's next run keeps its last account while its weight is at least half the best one's.
-  const affine=new AccountBalancer({now:()=>now}),pair=[account(A,'A'),account(B,'B',{five:60})];
+  const affine=new AccountBalancer({now:()=>now,settings:{mode:'weighted'}}),pair=[account(A,'A'),account(B,'B',{five:60})];
   expect((await affine.pick(pair,opus,{session:'s1'}))!.connection.id).toBe(A);
   affine.cooling.set(A,now+1000);
   expect((await affine.pick(pair,opus,{session:'s1'}))!.connection.id).toBe(B);
@@ -148,7 +144,7 @@ describe('account balancer: choosing',()=>{
  it('keeps the older priority order as a setting, and stores the mode and weights',async()=>{
   const store=new Map<string,string>(),backend={get:async(name:string)=>store.get(name),set:async(name:string,value:string)=>{store.set(name,value);}};
   const balancer=new AccountBalancer({store:backend,now:()=>now});
-  expect(await balancer.settings()).toEqual({mode:'weighted',weights:{},accounts:{}});
+  expect(await balancer.settings()).toEqual({mode:'drain',weights:{},accounts:{}});
   const list=[account(A,'Max 20x · a@example.com',{sevenReset:100}),account(B,'Team 5x · b@example.com',{sevenReset:20})];
   const models={connections:async()=>({items:list})};
   const [mode,weights]=balancerSettingRows(balancer,models);
@@ -215,8 +211,9 @@ describe('account balancer: runs',()=>{
   expect(runs).toHaveLength(1);
   expect(await eventsOf(service,session.id,'tool.start')).toHaveLength(1);
   expect(await eventsOf(service,session.id,'run.retry')).toMatchObject([{change:'account',kind:'quota',connectionLabel:'Claude Team 5x · b@example.com',fromConnectionLabel:'Claude Max 20x · a@example.com'}]);
-  // A rests for the Retry-After (≈ 4021 s), not the old fixed 15 minutes.
-  const until=service.balancer.cooling.get(A)!;
+  // Opus rests on A for the Retry-After (≈ 4021 s); a refusal that does not say why is not held against A's other models.
+  const until=service.balancer.restingUntil(A,'claude-opus-5-5');
+  expect(service.balancer.restingUntil(A,'claude-sonnet-5-5')).toBe(0);
   expect(until).toBeGreaterThanOrEqual(started+4021_000);
   expect(until).toBeLessThan(Date.now()+4021_000+1000);
   // The next run goes to B straight away (A is cooling).
@@ -225,7 +222,7 @@ describe('account balancer: runs',()=>{
  },30000);
 
  it('fails only when no account is left, and says so with the soonest recovery',async()=>{
-  const {service,served}=await make((request,current)=>toolResults(request).length||current.connectionId===B?rateLimited(current.connectionId===A?4021:7200):{tools:[{name:'list_dir',args:{path:'.'}}]},
+  const {service,served}=await make((request,current)=>toolResults(request).length||current.connectionId===B?rateLimited(current.connectionId===A?4021:7200,'usage limit reached'):{tools:[{name:'list_dir',args:{path:'.'}}]},
    [account(A,'Claude Max 20x · a@example.com'),account(B,'Claude Team 5x · b@example.com')]);
   const session=await service.createSession({});
   const result=await ask(service,session.id,'목록');
@@ -243,8 +240,20 @@ describe('account balancer: runs',()=>{
   expect(await eventsOf(service,session.id,'run.failover')).toMatchObject([{kind:'quota',text:expect.stringContaining('Claude Max 20x')}]);
  },30000);
 
+ it('tries the nearest other model when a refusal does not say the account is used up',async()=>{
+  const {service,served}=await make((_request,current)=>current.model==='claude-opus-5-5'?rateLimited():{text:'Sonnet이 이어서 끝냄'},
+   [account(A,'Claude Max 20x · a@example.com'),account(B,'Claude Team 5x · b@example.com')]);
+  const session=await service.createSession({});
+  expect(await ask(service,session.id,'목록')).toMatchObject({state:'succeeded',finalText:'Sonnet이 이어서 끝냄'});
+  // Both accounts refuse Opus first; only then a weaker model.
+  expect(served.slice(0,2).map(item=>item.model)).toEqual(['claude-opus-5-5','claude-opus-5-5']);
+  expect(new Set(served.slice(0,2).map(item=>item.connectionId))).toEqual(new Set([A,B]));
+  expect(served.slice(2).map(item=>item.model)).toEqual(['claude-sonnet-5-5']);
+ },30000);
+
  it('spreads new runs over the accounts by weight',async()=>{
   const {service,served}=await make(()=>({text:'ok'}),[account(A,'Claude Max 20x · a@example.com'),account(B,'Claude Team 5x · b@example.com')]);
+  await service.balancer.update({mode:'weighted'});
   // Ten new conversations (no prompt cache to keep): 8 to Max 20x, 2 to Team 5x.
   for(let index=0;index<10;index++)await ask(service,(await service.createSession({})).id,'질문 '+index);
   const counts=[A,B].map(id=>served.filter(item=>item.connectionId===id).length);
@@ -280,6 +289,7 @@ describe('account balancer: runs',()=>{
    }
    return {text:'all done'};
   },[account(A,'Claude Max 20x · a@example.com'),account(B,'Claude Max 20x · b@example.com')]);
+  await service.balancer.update({mode:'weighted'});
   const session=await service.createSession({});
   expect((await ask(service,session.id,'나눠서 해')).state).toBe('succeeded');
   const main=served.find(item=>!item.child)!.connectionId,children=served.filter(item=>item.child).map(item=>item.connectionId);

@@ -61,7 +61,7 @@ export const builtinToolRisk:Readonly<Record<string,PluginRisk>>={
  read_file:'read',list_dir:'read',read_pdf:'read',read_document:'read',web_search:'read',web_fetch:'read',
  memory_search:'read',session_search:'read',vault_read:'read',skill_read:'read',chat_history:'read',activity:'read',
  todo_write:'read',ask_user:'read',ask_wait:'read',exit_plan_mode:'read',context_compact:'read',jobs:'read',tool_search:'read',enable_tools:'read',mcp_tool_search:'read',screen_overlay:'read',
- list_agents:'read',wait_agent:'read',pane:'write',housekeeping:'read',automation_list:'read',agentos_status:'read',kubernetes:'read',dev_hosts:'read',git_sources:'read',
+ list_agents:'read',wait_agent:'read',pane:'write',housekeeping:'read',automation_list:'read',agentos_status:'read',kubernetes:'read',dev_hosts:'read',git_sources:'read',security_check:'read',security_report:'read',security_fix_report:'read',
  artifact_read:'read',artifact_list:'read',artifact_create:'write-own',artifact_update:'write-own',
  board:'write-own',memory_remember:'write-own',rename_conversation:'write-own',project:'write-own',project_report:'write-own',project_todo:'write-own',
  write_file:'write',edit_file:'write',spawn_agent:'write',resume_agent:'write',task_graph:'write',cancel_agent:'write',worktree:'write',sandbox:'write',dev_sync:'write',
@@ -69,13 +69,13 @@ export const builtinToolRisk:Readonly<Record<string,PluginRisk>>={
  browser:'network',mcp_resources:'network',
  // Sends the main agent's words to the owner's Gemini account; offered only while the conversation's Neon switch is on (neon-plans.ts).
  neon_plan:'network',a2a_send:'network',
- agentos_settings:'admin',agentos_upgrade:'admin',remote_agent:'admin',remote_vm:'admin',automation_save:'admin',
+ agentos_settings:'admin',agentos_upgrade:'admin',remote_agent:'admin',remote_vm:'admin',automation_save:'admin',security_fix:'admin',
  // OpenClaw parity (native-tools-openclaw/, off until the owner turns them on). Who may use the owner-data ones: ownerTools below.
  apply_patch:'write',view_image:'read',code_execution:'exec',progress_card:'read',theme:'write-own',secrets:'write-own',
  sessions_list:'read',sessions_history:'read',sessions_send:'admin',message:'network',tts:'network',image_generate:'network',
 };
 /** The owner's own data or channels (other conversations, the console theme, secrets, messages out) and the owner's other computers (dev_hosts, dev_sync; exec host is refused in guardCall) and Git hosts (git_sources) and artifacts (artifact_*) and the owner's planning quota (neon_plan): owner and managers only. */
-const ownerTools=new Set(['housekeeping','sessions_list','sessions_history','sessions_send','theme','secrets','message','dev_hosts','dev_sync','sandbox','git_sources','artifact_create','artifact_update','artifact_read','artifact_list','neon_plan','board']);
+const ownerTools=new Set(['housekeeping','sessions_list','sessions_history','sessions_send','theme','secrets','message','dev_hosts','dev_sync','sandbox','git_sources','security_check','artifact_create','artifact_update','artifact_read','artifact_list','neon_plan','board']);
 /** Paid provider calls: not for members and guests. */
 const paidTools=new Set(['tts','image_generate']);
 const subAgentTools=new Set(['spawn_agent','resume_agent','task_graph','cancel_agent','wait_agent','list_agents','worktree','pane']);

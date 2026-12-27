@@ -9,11 +9,13 @@ import {SecretStatus} from './secret-input.tsx';
 import {ResetPassRow} from './reset-passes.tsx';
 import {QuotaRow,localTime,quotaMeters} from './provider-quota.tsx';
 import {UsageCell,UsageDetail,accountUsage,type UsageReading} from './provider-token-usage.tsx';
+import {AccountFirstRow} from './account-first.tsx';
 import type {ModelConnection} from './model-connections.tsx';
 
 /*
  * The connected accounts of one provider as a table: account, kind and plan, state, quota, tokens and cost, last check, actions. A row
  * opens ("상세") into everything else the account has: sign in again, model list, rename, disconnect, reset passes, charts, models.
+ * Under an account of a provider with several sign-ins stands 먼저 쓰기 (account-first.tsx), always in sight.
  * What needs attention (a broken connection, a failed test, a sign-in under way) shows in a line under the account without opening it.
  */
 export type ConnectionAction='connect'|'discover'|'disconnect'|'inspect'|'usage';
@@ -112,6 +114,7 @@ function AccountRow({connection,providers,sameAccount,day,week,busy,onAction,onR
     <button type="button" className="secondary" aria-expanded={open} aria-controls={open?detailId:undefined} aria-label={connection.label+' 상세'} onClick={()=>setOpen(!open)}>상세 <span aria-hidden="true">{open?'▴':'▾'}</span></button>
    </div></td>
   </tr>
+  <AccountFirstRow connectionId={connection.id} name={connection.label} columns={columns}/>
   {attention&&<tr className="account-extra" data-extra="attention"><td colSpan={columns}><div className="account-attention">
    {unpaid&&<p role="status"><strong>결제 필요</strong> — 마지막 요청이 크레딧 부족으로 실패했습니다. 충전한 뒤 "연결 시험"이 성공할 때까지 하위 에이전트 자동 선택·대체 후보에서 뺍니다.</p>}
    {problems.length>0&&<ul className="provider-problems" role="status" aria-label="연결 문제">{problems.map((line,index)=><li key={index}>{line}</li>)}</ul>}

@@ -26,7 +26,7 @@ const home='/agent-settings';
 const tones:Readonly<Record<string,MacTone>>={
  'model-connections':'purple','model-tiers':'indigo','cli-accounts':'graphite',agent:'blue',execution:'orange','agentos-settings':'graphite',environment:'gray',update:'blue',plugins:'indigo','mcp-servers':'teal',
  'tools-skills':'orange','web-search':'blue',metrics:'green',messengers:'green','api-tokens':'graphite','mcp-agent':'teal',feeds:'orange',webhooks:'pink',
- 'login-security':'red','macos-vm':'gray','remote-vm':'teal',vault:'purple',mcp:'indigo',account:'blue','remote-access':'blue','host-tools':'graphite',
+ 'login-security':'red','security-check':'red','macos-vm':'gray','remote-vm':'teal',vault:'purple',mcp:'indigo',account:'blue','remote-access':'blue','host-tools':'graphite',
  appearance:'graphite','source-dev':'brown',
 };
 /** Icon per item where a more specific glyph than the registry's exists. */
@@ -36,7 +36,7 @@ const icons:Readonly<Partial<Record<string,ControlPanelItem['icon']>>>={
 };
 /** Setting keys and other words an item answers to in the search field, besides its name and summary. */
 const keywords:Readonly<Record<string,string>>={
- 'model-connections':'claude chatgpt codex anthropic openai gemini openrouter api key 구독 로그인 모델 연결 providers',
+ 'model-connections':'claude chatgpt codex anthropic openai gemini openrouter api key 구독 로그인 모델 연결 providers models.accountFirst models.windowOpen models.windowOpenHours 먼저 쓰기 우선 계정 5시간 창 미리 열기',
  'model-tiers':'agent.modelTiers agent.modelTierEfforts agent.modelEscalation agent.backgroundModel agent.subagentModels tier light standard heavy frontier haiku sonnet opus fable luna terra sol astra gemini 등급표 허용 목록 자동 선택 승계 사다리 상향 escalation effort 난이도 중요도 하위 에이전트 모델 백그라운드 소형 모델',
  'cli-accounts':'claude code codex cli 계정 다중 멀티 프로필 로그인 CLAUDE_CONFIG_DIR CODEX_HOME 작업 패널 터미널 hc',
  agent:'agent agent.enabled agent.defaultModel agent.effort agent.fast agent.compactAt agent.permissionMode agent.queueMode agent.subagentModels agent.fallbacks agent.restrictToWorkspace 기본 모델 추론 effort 빠른 모드 fast 압축 compact 권한 모드 대기열 큐 queue 하위 에이전트 서브 에이전트 모델 failover 작업 폴더 제한 음성 voice stt tts 에이전트 설정 채팅 설정',
@@ -55,6 +55,7 @@ const keywords:Readonly<Record<string,string>>={
  webhooks:'hooks hooks.enabled hooks.* openclaw wake 웹훅 매핑',
  hooks:'hooks 훅 pretooluse posttooluse claude code',
  subagents:'subagents 하위 에이전트 agents 정의',
+ 'security-check':'cve 취약점 osv 패키지 라이브러리 github actions 워크플로 보안 검사 security vulnerability',
  'login-security':'otp passkey 패스키 2fa 2차 인증 세션 기기',
  'macos-vm':'vm 가상 컴퓨터 이미지 에이전트 컴퓨터',
  'remote-vm':'remoteVm aws gcp openstack ssh 클라우드',

@@ -107,7 +107,7 @@ describe('skill workshop over real runs of the native agent',()=>{
   // Pending: the agent sees nothing of it. A task run sees no skills at all; a main run sees only the built-in AgentOS skills.
   const taskRun=():NativeRunContext=>({...run(),role:'task'});
   expect(workshop.tools(taskRun()).map(tool=>tool.name)).toEqual(['skill_read']); // only the shipped agentos-panes skill: every role reads it
-  expect(workshop.skills('task').map(item=>item.name)).toEqual(['agentos-panes']); // shipped for every role; no approved or pending skill
+  expect(workshop.skills('task').map(item=>item.name)).toEqual(['security-review','agentos-panes']); // shipped for every role; no approved or pending skill
   expect(service.runTools(taskRun()).map(tool=>tool.name)).toContain('skill_read'); // the shipped agentos-panes skill
   // No list in the prompt any more (tool_search finds them): the guide line is empty, the index has the built-in skills.
   expect(workshop.guide('main')).toBe('');

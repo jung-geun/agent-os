@@ -206,13 +206,10 @@ describe('native agent routing',()=>{
   expect(answer.usages?.providers.map(provider=>provider.name)).toEqual(['Claude · 계정 2개','Codex']);
   expect(answer.usages?.providers[0]!.accounts.map(account=>[account.label,account.windows.map(window=>window.label).join(','),account.preferred])).toEqual([['a@example.com','5h,7d',false],['b@example.com','5h,7d',true]]);
   expect(answer.usages?.providers[1]!.accounts[0]).toMatchObject({label:'Codex Pro',state:'unknown',windows:[]});
-  // Each account shows its share of new runs (weighted balancing): the Max 20x account with more quota left takes most of them.
-  const [team,max]=answer.usages!.providers[0]!.accounts;
-  expect(answer.usages?.balancer).toBe('weighted');
-  expect(max!.share!).toBeGreaterThan(team!.share!);
-  expect(team!.share!+max!.share!).toBeCloseTo(100,0);
-  expect(answer.text).toMatch(/b@example\.com.*· 분배 \d+(\.\d)?%/);
-  expect(answer.text).not.toContain('← 다음 실행');
+  // Ranked selection (drain, the default) uses one account first: there are no shares to show.
+  expect(answer.usages!.balancer).toBeUndefined();
+  expect(answer.usages!.providers[0]!.accounts.map(account=>account.share)).toEqual([undefined,undefined]);
+  expect(answer.text).not.toContain('· 분배');
   expect(answer.text).toContain('% 남음');
   // Readings older than ten minutes (and the missing one) were asked for again first; nothing was recorded in the conversation.
   expect(refreshed.sort()).toEqual([A,B,C].sort());
@@ -220,6 +217,14 @@ describe('native agent routing',()=>{
   // Typed as a message it still answers (as a recorded command) with the same text.
   const typed=await service.completion((await service.submit(session.id,{message:'/usages',idempotencyKey:'u1'})).runId,AbortSignal.timeout(20_000));
   expect(typed.finalText).toContain('연결된 프로바이더 사용량');
+  // Weighted balancing shows each account's share of new runs: the Max 20x account with more quota left takes most of them.
+  await service.balancer.update({mode:'weighted'});
+  const shared=NativeSideAnswer.parse(await service.sideCommand({message:'/usages',sessionId:session.id})),[team,max]=shared.usages!.providers[0]!.accounts;
+  expect(shared.usages!.balancer).toBe('weighted');
+  expect(max!.share!).toBeGreaterThan(team!.share!);
+  expect(team!.share!+max!.share!).toBeCloseTo(100,0);
+  expect(shared.text).toMatch(/b@example\.com.*· 분배 \d+(\.\d)?%/);
+  expect(shared.text).not.toContain('← 다음 실행');
  });
 
  it('answers side commands beside the conversation without recording them',async()=>{

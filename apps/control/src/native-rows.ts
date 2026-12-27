@@ -155,7 +155,8 @@ export class NativeRunRows {
  /** A run's identity. */
  identity(id:unknown){return this.db.sql`SELECT id,session_id,parent_run_id,role FROM native_runs WHERE id=${id}`;}
  /** Whether a conversation has a succeeded main run that made a model call. */
- hasAnsweredMain(sessionId:unknown){return this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state='succeeded' AND turns>0 LIMIT 1`;}
+ hasAnsweredMain(sessionId:unknown){return this.db.sql`SELECT id FROM native_runs r WHERE session_id=${sessionId} AND role='main' AND state='succeeded' AND turns>0
+  AND NOT EXISTS (SELECT 1 FROM native_events e WHERE e.run_id=r.id AND e.type='run.started' AND json_extract(e.payload,'$.engine') IS NOT NULL) LIMIT 1`;}
  // Keep wait_agent/list_agents projections stable while a newer Control adds columns.
  /** A child run of `parentId`, or of a sub-session of its session. */
  childInTree(id:unknown,parentId:unknown,parentSessionId:unknown){return this.db.sql`SELECT r.id,r.session_id,r.parent_run_id,r.role,r.prompt,r.state,r.final_text,r.error_code,r.error_message,r.model,r.total_tokens,r.turns,r.created_at,r.started_at,r.finished_at,r.rewound_at,r.rewind_id,r.idempotency_key,r.prompt_hash,r.owner_generation FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.id=${id} AND r.parent_run_id IS NOT NULL AND (r.parent_run_id=${parentId} OR s.parent_session_id=${parentSessionId})`;}

@@ -65,10 +65,12 @@ load 요소 때문에 메인이 쓰는 계정은 그만큼 가벼워진다. 그�
 
 ## 429 처리
 
+> 0.1.59부터 429의 종류(순간 제한, 모델 한도, 계정 한도, 팀 한도, 지출 한도, 과부하, 원인 미상)를 나눠 다르게 처리합니다. 규칙은 [rate-limits.md](rate-limits.md)에 있습니다. 아래에서 그 문서와 다른 내용은 그 문서가 우선합니다.
+
 1. `quotaFailure`가 실제 코드(`provider_rate_limited`, `provider_billing`, worker 분류 `rate_limited`/`quota_exceeded`)와
    실행 오류 텍스트 `[provider_rate_limited · …]`를 인식한다. failover의 `classifyFailure`는 원래부터 quota로 분류했다.
-2. Retry-After(`retry after 4021s`, `Retry-After: 30`, `4021초 뒤`)가 있으면 그 시간만큼 쉰다. 범위는 30초~6시간이고,
-   없으면 기존대로 15분이다. 이미 더 길게 쉬는 중이면 줄이지 않는다.
+2. Retry-After가 있으면 그 시간만큼 정확히 쉰다. 없으면 종류에 따라 다르다(순간 제한은 몇 초, 원인 미상은 30초부터).
+   15분은 한도를 다 썼다고 했는데 초기화 시각을 모를 때만 쓴다. 이미 더 길게 쉬는 중이면 줄이지 않는다.
 3. 실행 중간 턴에서 429가 나면 `NativeFailover.recover`가 계정을 식히고, 쓸 수 있는 다른 계정이 있으면 `run.binding`을
    그 계정으로 정하고 같은 실행을 이어간다(`run.retry` change:`account`, `connectionLabel`/`fromConnectionLabel`).
    계정 전환은 `maxRecoveries`(10)에 세지 않고 실행당 10번까지 따로 센다. 서킷 브레이커도 올리지 않는다(모델 고장이 아님).
