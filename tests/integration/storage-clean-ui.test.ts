@@ -17,12 +17,16 @@ afterAll(async()=>{await browser?.close();await server?.close();});
 it.each([390,1100])('%dpx: preview, explicit selection, cancellation, result and restoration',async width=>{
  const {view,preview,entry}=storageFixtures(Date.now()),p=await browser.newPage({viewport:{width,height:900}});
  view.budget={at:Date.now(),used:12*1024**3,limit:10*1024**3,exceeded:true,areas:[{name:'worktrees',bytes:8*1024**3,ageDays:3,policy:'완료된 워크트리 정리'}]};
+ const worktrees={limit:8,repos:[{repo:'/owner/project',busy:2,free:1,kept:[{path:'/home/worktrees/project/1a2b',branch:'agentos/x',why:'git이 모르는, 다시 만들 수 없는 파일이 있습니다.',files:['.env']}],unmanaged:[{path:'/private/tmp/ag-old',branch:'old'}]}]};
  const applying=Promise.withResolvers<void>(),cancelled=Promise.withResolvers<void>(),calls:string[]=[];
  await p.route(u=>u.pathname==='/audit.html',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script>'}));
  await p.route(u=>u.pathname.startsWith('/api/'),async r=>{
   const req=r.request(),u=new URL(req.url());let data:unknown;
   if(u.pathname===url)data=view;
-  else if(u.pathname===url+'/preview'){expect(req.postDataJSON().areas).toContain('worktree');calls.push('preview');data=preview;}
+  else if(u.pathname===url+'/worktrees'){
+   if(req.method()==='PUT'){expect(req.postDataJSON()).toEqual({limit:4});calls.push('limit');worktrees.limit=4;}
+   data=worktrees;
+  }else if(u.pathname===url+'/preview'){expect(req.postDataJSON().areas).toContain('worktree');calls.push('preview');data=preview;}
   else if(u.pathname===url+'/apply'){
    expect(req.postDataJSON()).toEqual({previewId:preview.id,ids:['worktree-1']});calls.push('apply');
    view.progress={state:'cleaning',done:0,total:1,bytes:0,current:'워크트리'};applying.resolve();await cancelled.promise;
@@ -42,6 +46,13 @@ it.each([390,1100])('%dpx: preview, explicit selection, cancellation, result and
   const row=pane.getByRole('row').filter({hasText:'worktrees'});
   await row.getByText('8.00 GiB').waitFor();await row.getByText('3일').waitFor();await row.getByText('완료된 워크트리 정리').waitFor();
   await pane.getByText('영역별 사용량',{exact:true}).click();
+  await pane.getByText('작업 폴더 · 사용 중 2 · 비어 있음 1 · 남김 1 · 직접 만든 것 1').click();
+  await pane.getByText('남긴 폴더 (1)').click();await pane.getByText('다시 만들 수 없는 파일이 있습니다. .env',{exact:false}).waitFor();
+  await pane.getByText('직접 만든 폴더 (1)').click();await pane.getByText('/private/tmp/ag-old · old').waitFor();
+  await pane.getByLabel('저장소마다 남겨 둘 폴더 수').fill('4');await pane.getByRole('button',{name:'폴더 수 저장'}).click();
+  await expect.poll(()=>calls.splice(0)).toEqual(['limit']);
+  expect(await pane.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  if(process.env.STORAGE_SHOTS)await pane.screenshot({path:join(process.env.STORAGE_SHOTS,'worktrees-'+width+'.png')});
   await pane.getByRole('button',{name:'정리 미리보기'}).click();
   await pane.getByText('추정 상한 3.00 GiB',{exact:false}).waitFor();
   await pane.getByText('보호 항목 (1)',{exact:true}).click();await pane.getByText('볼트와 대화 첨부는 보호합니다.').waitFor();

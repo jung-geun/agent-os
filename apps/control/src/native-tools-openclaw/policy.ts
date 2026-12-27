@@ -7,7 +7,7 @@ import {currentAgentAuthority} from '../agent-principal.ts';
 import type {AuthService} from '../auth.ts';
 import {requestHeaders} from '../settings.ts';
 import {rowInvalid,rowList,type SettingRow} from '../settings-rows-common.ts';
-import {allowCovers,entryCovers,openClawNewTools,openClawTools,profileIncludes,toolProfiles,validEntry,type ToolProfile} from './catalog.ts';
+import {allowCovers,entryCovers,openClawNewTools,openClawTools,ownerMainTools,profileIncludes,toolProfiles,validEntry,type ToolProfile} from './catalog.ts';
 
 /*
  * Which tools a new run is offered, OpenClaw style (docs/openclaw-tool-parity.md §설정): one rule over every tool of the run, applied
@@ -17,6 +17,8 @@ import {allowCovers,entryCovers,openClawNewTools,openClawTools,profileIncludes,t
  *               ∨ agent.toolsDeny covers it                      (deny wins, as in OpenClaw)
  *               ∨ ¬(agent.toolProfile includes it ∨ agent.toolsAllow covers it)
  *               ∨ it needs a provider that is not connected     (tts, image_generate)
+ *
+ * One exception to the third line: a run the owner started in their fixed "메인" conversation gets ownerMainTools with the default profile.
  *
  * The default profile `agentos` is the behaviour before this file: every AgentOS tool, and the tools added for OpenClaw parity
  * (catalog.ts openClawNewTools) off until allowed. A tool that is on and optional (native-prompt.ts optionalTools) still waits behind
@@ -31,12 +33,12 @@ const Stored=z.object({profile:z.enum(toolProfiles).catch('agentos').default('ag
 export type ToolRules=z.infer<typeof Stored>;
 const neverHidden=new Set<string>(agentToolsProtected);
 
-/** The pure rule (no state): whether `name` is left out of a run under `rules`; `unavailable`: tools whose provider is missing. */
-export function ruleHides(rules:ToolRules,name:string,unavailable:ReadonlySet<string>=new Set()):boolean{
+/** The pure rule (no state): whether `name` is left out of a run under `rules`; `unavailable`: tools whose provider is missing; `ownerMain`: the owner's own run in \"메인\". */
+export function ruleHides(rules:ToolRules,name:string,unavailable:ReadonlySet<string>=new Set(),ownerMain=false):boolean{
  if(neverHidden.has(name))return false;
  if(unavailable.has(name))return true;
  if(rules.deny.some(entry=>entryCovers(entry,name)))return true;
- return !(profileIncludes(rules.profile,name)||rules.allow.some(entry=>allowCovers(entry,name)));
+ return !(profileIncludes(rules.profile,name)||rules.allow.some(entry=>allowCovers(entry,name))||ownerMain&&rules.profile==='agentos'&&ownerMainTools.has(name));
 }
 /** Why a tool is hidden, in Korean (도구·스킬 app), or null when it is offered. */
 export function hiddenReason(rules:ToolRules,name:string,unavailable:ReadonlyMap<string,string>=new Map()):string|null{
@@ -45,7 +47,7 @@ export function hiddenReason(rules:ToolRules,name:string,unavailable:ReadonlyMap
  const deny=rules.deny.find(entry=>entryCovers(entry,name));
  if(deny)return 'agent.toolsDeny "'+deny+'"로 꺼짐';
  if(profileIncludes(rules.profile,name)||rules.allow.some(entry=>allowCovers(entry,name)))return null;
- return rules.profile==='agentos'&&openClawNewTools.includes(name)?'기본 꺼짐 (OpenClaw 호환 도구)':'도구 프로필 '+rules.profile+'에 없음';
+ return rules.profile==='agentos'&&openClawNewTools.includes(name)?(ownerMainTools.has(name)?'기본 꺼짐 · 메인 대화에서만 켜짐':'기본 꺼짐 (OpenClaw 호환 도구)'):'도구 프로필 '+rules.profile+'에 없음';
 }
 
 /** The rules of one store, read once and kept up to date by the writes below (settings rows, the 도구·스킬 app). */
@@ -61,7 +63,7 @@ export class ToolRuleState {
    try{const text=await this.store.get(toolRulesFile);if(text)this.rules=Stored.parse(JSON.parse(text));}catch{/* unreadable: the default rules */}
   })();
  }
- hides(name:string):boolean{return ruleHides(this.rules,name,new Set(this.unavailable.keys()));}
+ hides(name:string,ownerMain=false):boolean{return ruleHides(this.rules,name,new Set(this.unavailable.keys()),ownerMain);}
  async update(patch:Partial<ToolRules>):Promise<ToolRules>{
   await this.load();
   const next=Stored.parse({...this.rules,...patch});
@@ -153,10 +155,10 @@ export function registerToolProfileRoutes(app:FastifyInstance,{auth,state,names}
 }
 
 /** Wires the rule into the agent (main.ts, after the tools that may be hidden are installed). */
-export async function installToolRules(agent:{toolHidden:(name:string)=>boolean;toolCatalog():{name:string}[]},{app,auth,store}:{app?:FastifyInstance;auth?:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;store:Store}):Promise<ToolRuleState>{
+export async function installToolRules(agent:{toolHidden:(name:string,ownerMain?:boolean)=>boolean;toolCatalog():{name:string}[]},{app,auth,store}:{app?:FastifyInstance;auth?:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;store:Store}):Promise<ToolRuleState>{
  const state=toolRulesFor(store);
  await state.load();
- agent.toolHidden=name=>state.hides(name);
+ agent.toolHidden=(name,ownerMain)=>state.hides(name,ownerMain);
  if(app&&auth)registerToolProfileRoutes(app,{auth,state,names:()=>agent.toolCatalog().map(tool=>tool.name)});
  return state;
 }

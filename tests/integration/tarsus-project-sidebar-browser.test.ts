@@ -1,3 +1,4 @@
+import {projectList} from './projects-ui-fixtures.ts';
 import {mkdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -12,6 +13,9 @@ const shots=process.env.TARSUS_PROJECT_SHOTS??join(root,'.agentos','shots');
 const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>chromium.launch({headless:true})).catch(()=>null);
 const group1=tarsusProjects[0]!,group2=tarsusProjects[1]!,discord='#release-planning';
 
+const longCategory='ReleaseEngineeringWithNoBreaks'.repeat(5),longPath='/work/'+('very-long-source-path'.repeat(25)),planVersion='a'.repeat(64);
+const testProject=projectList.items[0]!;
+
 describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
  let browser:Browser,server:ViteDevServer,base:string;
  beforeAll(async()=>{
@@ -23,11 +27,19 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();});
 
- async function open(width:number,scheme:'light'|'dark',mobile=false,failFirstStart=false){
+ async function open(width:number,scheme:'light'|'dark',mobile=false,failFirstStart=false,path='/task-console'){
   const page=await browser.newPage({viewport:{width:mobile?width:Math.max(1280,width),height:mobile?844:960},isMobile:mobile,hasTouch:mobile,colorScheme:scheme,locale:'ko-KR',reducedMotion:'reduce'});
   await page.addInitScript(theme=>localStorage.setItem('agent-os.color-scheme.v1',theme),scheme);
   const list:{items:(typeof tarsusProjectList.items[number]|typeof tarsusNewChat)[];sidebar:typeof tarsusProjectList.sidebar}=structuredClone(tarsusProjectList);
   const changes:{method:string;path:string;payload:unknown}[]=[],errors:string[]=[];
+  const testProjects={...projectList,items:projectList.items.map((project,index)=>({...project,category:longCategory,categoryKey:'category-'+index}))};
+  const suggestions={workDir:longPath,repository:'https://example.invalid/'+longPath};
+  let settings:Record<string,unknown>={name:testProject.name,defaults:{environment:{kind:'local'},preferredHarness:'antigravity'},suggestions};
+  let pending=true;
+  const messenger={key:'discord:bot:guild:channel',platform:'discord',name:'release-alpha',category:longCategory,teamId:'guild',channelId:'channel',present:true,optedOut:false,conflict:null,projectId:null};
+  const discovery=()=>({state:pending?'pending':'active',undoable:!pending,channels:[{...messenger,projectId:pending?null:testProject.id}],preview:pending?{
+   version:planVersion,items:[{...messenger,action:'create',projectName:messenger.name,workDir:longPath,sessions:[{id:testProject.sessionId,title:'History already in this channel'}]}],
+  }:null});
   const ids=list.sidebar.groups as Record<string,string>;
   page.on('pageerror',error=>errors.push(error.message));
   await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>'}));
@@ -35,10 +47,19 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
    const request=route.request(),{pathname,searchParams}=new URL(request.url()),method=request.method();
    if((await request.headerValue('accept'))?.includes('text/event-stream'))return route.fulfill({contentType:'text/event-stream',body:'retry: 600000\n\n'});
    let result=tarsusProjectAnswer(method,pathname,searchParams);
+   if(path==='/projects'){
+    if(pathname==='/api/projects')result={body:testProjects};
+    else if(pathname==='/api/projects/messenger')result={body:discovery()};
+    else if(pathname.endsWith('/run-settings'))result={body:settings};
+   }
    if(pathname==='/api/native-agent/sessions'&&searchParams.has('projects'))result={body:list};
    if(method!=='GET'){
     const payload=request.postDataJSON();changes.push({method,path:pathname,payload});
-    if(method==='PUT'&&pathname.startsWith('/api/projects/sidebar/sessions/')){
+    if(path==='/projects'&&pathname==='/api/projects/messenger/approve'){
+     pending=false;result={body:discovery()};
+    }else if(path==='/projects'&&pathname.endsWith('/run-settings')){
+     settings={...payload,suggestions};result={body:settings};
+    }else if(method==='PUT'&&pathname.startsWith('/api/projects/sidebar/sessions/')){
      const id=pathname.split('/').at(-1)!;
      if(payload.projectId)ids[id]=payload.projectId;else delete ids[id];
      result={body:payload};
@@ -60,8 +81,8 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
    result??=answer(method,pathname,searchParams);
    return route.fulfill({status:result?.status??(result?200:404),contentType:'application/json',body:JSON.stringify(result?.body??{error:{code:'not_found',message:'tarsus-fixture'}})});
   });
-  await page.goto(`${base}/audit.html?path=%2Ftask-console&width=${width}&height=820${mobile?'&mobile=1':''}`);
-  await tarsusShowList(page);
+  await page.goto(`${base}/audit.html?path=${encodeURIComponent(path)}&width=${width}&height=820${mobile?'&mobile=1':''}`);
+  if(path==='/task-console')await tarsusShowList(page);
   return {page,changes,errors};
  }
  const fold=(page:Page)=>page.locator('.chat-project-fold').filter({hasText:group1.name});
@@ -135,4 +156,32 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
    await dialog.waitFor({state:'detached',timeout:5000});expect(errors).toEqual([]);
   }finally{await page.close();}
  },60_000);
+ it.each(([320,360,480,720,1000,1600] as const).flatMap(width=>(['light','dark'] as const).map(theme=>[width,theme] as const)))('tarsus-project settings and first confirmation fit %ipx in %s',async(width,theme)=>{
+  const {page,changes,errors}=await open(width,theme,width<=480,false,'/projects');
+  try{
+   const projects=page.locator('.projects'),preview=projects.locator('.project-messenger'),summary=preview.locator(':scope > summary');
+   const headings=projects.locator('.projects-category > h2');await headings.first().waitFor();
+   expect(await headings.count()).toBeGreaterThanOrEqual(2); // Equal labels are separate provider IDs.
+   await summary.press('Enter');await preview.getByText('History already in this channel',{exact:true}).waitFor();
+   expect(changes).toEqual([]);
+   const panel=projects.locator('.project-run-panel').first(),form=panel.locator('form');
+   await panel.locator('summary').press('Enter');await form.waitFor();
+   await panel.locator('summary').focus();await page.keyboard.press('Tab');
+   expect(await page.evaluate(()=>document.activeElement?.getAttribute('name'))).toBe('name');
+   expect(await page.locator('html').getAttribute('data-color-scheme')).toBe(theme);
+   for(const node of [projects,preview,panel,form])expect(await node.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+   await preview.locator('section button').press('Enter');
+   await expect.poll(()=>changes.find(change=>change.path.endsWith('/approve'))?.payload).toEqual({version:planVersion});
+   await form.locator('[name="environment"]').selectOption('dev-host');
+   await form.locator('[name="host"]').fill('fake-dev');
+   await form.locator('[name="workDir"]').fill('/remote/work directory');
+   await form.locator('[name="repository"]').fill('https://example.invalid/team/repo.git');
+   await form.locator('[name="branch"]').fill('main');
+   await form.locator('button[type="submit"]').press('Enter');
+   await form.locator('[role="status"]').waitFor();
+   expect(changes.find(change=>change.path.endsWith('/run-settings'))?.payload).toMatchObject({defaults:{environment:{kind:'dev-host',host:'fake-dev'},workDir:'/remote/work directory',repository:'https://example.invalid/team/repo.git',branch:'main'}});
+   expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },60_000);
+
 });

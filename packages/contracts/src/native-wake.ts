@@ -18,6 +18,13 @@ export function isQuietWake(wake:NativeWake|null|undefined):boolean{
 
 /** The whole reply (whitespace aside), never a chat message. */
 export const quietReply='NO_REPLY';
+/** Without the control word on a last line of its own, after other words: those stay, the word is never shown. Mentions inside a line stay. */
+export const dropQuietLine=(text:string)=>text.replace(/\s*\n[ \t]*NO_REPLY\s*$/,'');
+/** How much of a streamed text can be shown now: a last line that may still become the control word waits. */
+export function quietLineStart(text:string):number{
+ const tail=/\n\s*([A-Z_]*)\s*$/.exec(text);
+ return tail&&quietReply.startsWith(tail[1]!)?tail.index:text.length;
+}
 export const quietWakeInstruction='필요한 일이 있으면 하세요. 이 이벤트로 시작한 실행에서 소유자가 새로 알아야 하거나 결정해야 할 일이 없으면 NO_REPLY만 답하세요. 그 외에는 새로 알릴 내용만 쓰고 이전 보고는 반복하지 마세요.';
 
 /** Empty text is reserved for a successful silent wake; null is an ordinary missing answer. */

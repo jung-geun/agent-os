@@ -1,3 +1,14 @@
+import {meetRealtimeFor} from './meet-realtime.ts';
+import {meetTools} from './meet-tools.ts';
+import {MeetRetention} from './meet-retention.ts';
+import {MeetMinutes} from './meet-minutes.ts';
+import {registerMeetHistoryRoutes} from './meet-history-routes.ts';
+import {MeetQuestions} from './meet-questions.ts';
+import {MeetListening} from './meet-listen.ts';
+import {registerMeetListenRoutes} from './meet-listen-routes.ts';
+import {MeetCalendar} from './meet-calendar.ts';
+import {registerMeetRoutes} from './meet-routes.ts';
+import {MessengerProjects} from './messenger-projects.ts';
 import {ChannelDelivery} from './channel-delivery.ts';
 import {readHostMemory} from './host-memory-admission.ts';
 import {registerControlLatency} from './control-latency.ts';
@@ -161,6 +172,7 @@ import {installRemoteVm} from './remote-vm-tool.ts';
 import {ProjectService} from './projects.ts';
 import {installProjects} from './project-tools.ts';
 import {ensureWorkspaceProjectWorktree} from './native-worktree.ts';
+import {readWorktreePool,writeWorktreePool} from './native-worktree-tool.ts';
 import {ProjectSidebarGroups} from './project-sidebar.ts';
 import {registerProjectRoutes} from './projects-routes.ts';
 import {ProjectImportService,importProjectFolder} from './project-imports.ts';
@@ -195,9 +207,10 @@ import {installToolRules} from './native-tools-openclaw/policy.ts';
 import {contentDestinations} from './content-destinations.ts';
 import {checkAutomationContext} from './chat-history.ts';
 import {installOpenClawRunTools,readMessageSettings} from './native-tools-openclaw/run-tools.ts';
+import {sweepVoiceFolders} from './native-voice-local.ts';
 import {reportRoutes} from './report-routes.ts';
 import {DevHostService} from './dev-hosts.ts';
-import {registerGitRepoRoutes} from './git-repos-routes.ts';
+import {gitRepoSources,registerGitRepoRoutes} from './git-repos-routes.ts';
 import {RemoteGitWorkspaces,remoteGitProjects} from './remote-git-workspace.ts';
 import {registerRemoteGitRoutes} from './remote-git-routes.ts';
 import {registerDevHostRoutes} from './dev-hosts-routes.ts';
@@ -424,7 +437,7 @@ nativeAgent.delivery=new ChannelDelivery(db,()=>app.log.warn('Chat final deliver
 // Plugins start once every service they get exists, before the agent takes runs (memory provider, plugin tools), so a run continued
 // after an upgrade restart already has agentos_upgrade. Their tools and prompt guides (agentos_upgrade in dev mode, agentos_update everywhere).
 await plugins.start();installPluginAgent(nativeAgent,plugins);
-await nativeAgent.start();registerNativeAgentRoutes(app,{agent:nativeAgent,auth:ownerAuth});const nativeVoice=new NativeVoice({store:settings.store,root:join(config.home,'native-agent','voice'),keys:connectionKeys(join(config.privateDir,'model-providers'),()=>settings.store.get('openai-api-key')),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Voice backend reported a problem')});nativeAgent.voice=nativeVoice;registerNativeVoiceRoutes(app,{voice:nativeVoice,db,auth:ownerAuth});const voiceLive=new VoiceLive({voice:nativeVoice,store:settings.store,privateRoot:join(config.privateDir,'model-providers')});registerVoiceLiveRoutes(app,{live:voiceLive,agent:nativeAgent,auth:ownerAuth});setAnswerKeys(connectionAnswerKeys(join(config.privateDir,'model-providers')));registerWebSearchRoutes(app,{auth:ownerAuth,store:hostPrivate});configureSecretRefs({protectedRoots:[config.privateDir]});registerSecretRefRoutes(app,{auth:ownerAuth});operator.add(nativeAgent);
+await nativeAgent.start();registerNativeAgentRoutes(app,{agent:nativeAgent,auth:ownerAuth});void sweepVoiceFolders();const nativeVoice=new NativeVoice({store:settings.store,root:join(config.home,'native-agent','voice'),keys:connectionKeys(join(config.privateDir,'model-providers'),()=>settings.store.get('openai-api-key')),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Voice backend reported a problem')});nativeAgent.voice=nativeVoice;registerNativeVoiceRoutes(app,{voice:nativeVoice,db,auth:ownerAuth});const voiceLive=new VoiceLive({voice:nativeVoice,store:settings.store,privateRoot:join(config.privateDir,'model-providers')});registerVoiceLiveRoutes(app,{live:voiceLive,agent:nativeAgent,auth:ownerAuth});setAnswerKeys(connectionAnswerKeys(join(config.privateDir,'model-providers')));registerWebSearchRoutes(app,{auth:ownerAuth,store:hostPrivate});configureSecretRefs({protectedRoots:[config.privateDir]});registerSecretRefRoutes(app,{auth:ownerAuth});operator.add(nativeAgent);
 // Voice calls (docs/voice-calls.md): off until the owner switches them on; the paid Realtime engine only with a connection the owner chose.
 const voiceCalls=new VoiceCalls({store:settings.store,voice:nativeVoice,connections:openAiApiConnections(join(config.privateDir,'model-providers')),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Voice calls reported a problem')});registerVoiceCallRoutes(app,{calls:voiceCalls,auth});
 const channelPairing=new ChannelPairing(hostPrivate,{onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Channel pairing reported a problem')});
@@ -483,6 +496,17 @@ app.addHook('preClose',async()=>{clearInterval(arenaTimer);await arena.abort();}
 
 // MCP servers the owner connects (mcp-servers.ts): owner-only routes, and their tools in every native run.
 const mcpServers=await installMcpServers(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,origin:config.origin,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'MCP servers reported a problem')});
+const meetConnectors=mcpServers.connectors!;
+const meetCalendar=new MeetCalendar({command:()=>meetConnectors.meetGog(),run:(file,args,options)=>meetConnectors.meetGogRun(file,args,options),connectors:()=>meetConnectors.meetCalendarConnections(),approvals:mcpServers.approvals!,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}});
+registerMeetRoutes(app,{auth,calendar:meetCalendar});
+const connectedTools=nativeAgent.mcpTools;
+nativeAgent.mcpTools=async run=>{const current=await connectedTools(run);return {...current,tools:[...current.tools,...meetTools(meetCalendar,run)]};};
+const meetHistory=new MeetRetention({get:key=>hostPrivate.get(key),set:(key,value)=>hostPrivate.setAtomic(key,value)});
+await meetHistory.sweep().catch(()=>app.log.warn('Meet transcript retention could not be applied'));
+const meetListening=new MeetListening({retention:meetHistory,voice:nativeVoice,realtime:()=>meetRealtimeFor(voiceLive),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}});
+registerMeetListenRoutes(app,{auth,listening:meetListening,questions:new MeetQuestions(nativeAgent)});
+registerMeetHistoryRoutes(app,{auth,history:meetHistory,minutes:new MeetMinutes(nativeAgent),calendar:meetCalendar});
+app.addHook('onClose',async()=>meetHistory.close());
 // 'Approval required' MCP calls: cards with buttons in the Discord/Telegram conversation the run came from (else the managers' DM).
 if(mcpServers.approvals){
  const stopInbox=mcpServers.approvals.onChange(()=>nativeAgent.inboxChanged());
@@ -518,24 +542,28 @@ installSkillWorkshop(nativeAgent,skillWorkshop);registerSkillWorkshopRoutes(app,
 // Next-input suggestions (next-input.ts): a small model proposes three short follow-ups for the owner's web conversation.
 const nextInput=new NextInputService({agent:nativeAgent,store:hostPrivate,home:homedir()});registerNextInputRoutes(app,{service:nextInput,auth:ownerAuth});
 // The chat's start screen (chat-start.ts): a conversation's harness, and recommendations while agent.suggestions is on.
-registerChatStartRoutes(app,{service:new ChatStartService({db,agent:nativeAgent,cliAgents,store:hostPrivate,suggestions:()=>nextInput.enabled(),knownSecrets:()=>safety.knownSecrets()}),auth:ownerAuth});
+registerChatStartRoutes(app,{service:new ChatStartService({db,agent:nativeAgent,cliAgents,store:hostPrivate,projectDefaults:id=>nativeAgent.projectRunDefaults?.(id),suggestions:()=>nextInput.enabled(),knownSecrets:()=>safety.knownSecrets()}),auth:ownerAuth});
 // Agent terminals (agent-terminals.ts): herdr-core terminals the owner watches in the 에이전트 터미널 app and agents drive with the terminal tool.
 const agentTerminals=new AgentTerminals({root:liveRoot});registerAgentTerminalRoutes(app,{terminals:agentTerminals,auth:ownerAuth});installAgentTerminals(nativeAgent,agentTerminals,hostPrivate);installScreenOverlay(nativeAgent,screenOverlay);
 // Projects (projects.ts, docs/orchestrators.md O1): resident task orchestrators, the main agent's project tool, the 프로젝트 app's routes.
 const projects=new ProjectService({db,agent:nativeAgent,store:hostPrivate,workspace:async()=>{const status=await nativeAgent.status();return {root:status.environment.workspaceRoot,restricted:status.config.restrictToWorkspace};},protectedRoots:[await realpath(config.privateDir)],
  audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},notifyOwner:text=>automations.notifyOwner(text),checkReportRoute:route=>automations.checkRoute(route),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Projects reported a problem')});
 await projects.start();
+nativeAgent.projectRunDefaults=id=>projects.runDefaultsFor(id);
 // Workspace project spine (workspace-projects.ts, docs/workspace-projects.md): which project a folder or chat channel is, a project's conversations.
 const controlHostId=()=>localHostId();
 const workspaceProjects=new WorkspaceProjectService({db,hostId:controlHostId,home:canonicalHome,projects:{create:input=>projects.create(input,{requester:{kind:'owner'},role:'owner'})},
  protectedRoots:[await realpath(config.privateDir)],worktreeRoot:join(config.home,'worktrees','projects'),webGit:{ensureWorktree:async plan=>{await nativeAgent.checkProjectSessionFolder(plan.path,false);return ensureWorkspaceProjectWorktree(plan);}},checkWebFolder:folder=>nativeAgent.checkProjectSessionFolder(folder),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}});
 nativeAgent.projectSessionFolder=id=>workspaceProjects.webSessionFolder(id);
+const messengerProjects=new MessengerProjects(db,projects);
+nativeAgent.messengerProjects=messengerProjects;
+discord.connectMessengerProjects(messengerProjects);slack.connectMessengerProjects(messengerProjects);telegram.connectMessengerProjects(messengerProjects);
 // A project's report route is the default of the automations that belong to it (automation.ts routeOf).
 automations.connectProjects({find:ref=>projects.reportOf(ref)});
 // A project's Discord text channel and its "<channel>-task" forum (project-discord.ts, discord-projects.ts; docs/orchestrators.md §11 D4, O5).
 const projectDiscord=new ProjectDiscordLinks({db,projects,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Project Discord channels reported a problem')});
 await projectDiscord.start();discord.connectProjects(projectDiscord);
-installProjects(nativeAgent,projects,projectDiscord);registerProjectRoutes(app,{projects,auth:ownerAuth,discord:projectDiscord,sidebar:new ProjectSidebarGroups(db),workspaces:workspaceProjects});
+installProjects(nativeAgent,projects,projectDiscord);registerProjectRoutes(app,{projects,auth:ownerAuth,discord:projectDiscord,sidebar:new ProjectSidebarGroups(db),workspaces:workspaceProjects,messenger:messengerProjects});
 // Folders the owner sends from their own computer (project-imports.ts, docs/project-import.md); staging and journal are private to Control. A problem here leaves the feature off (503), not Control.
 const projectImports=new ProjectImportService({targetRoot:join(agentWorkspace,'project-imports'),stagingRoot:join(config.privateDir,'project-imports','staging'),journalDir:join(config.privateDir,'project-imports','journal'),
  protectedRoots:[config.privateDir],project:importProjectFolder(db),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Project import reported a problem')});
@@ -637,6 +665,10 @@ const storageClean=new StorageCleaner({home:await realpath(config.home),
   const [last]=await db.sql`SELECT state FROM native_runs WHERE session_id=${record.sessionId} ORDER BY created_at DESC,rowid DESC LIMIT 1`;
   return last?.state!=='succeeded';
  },
+ worktrees:{
+  limit:()=>readWorktreePool(hostPrivate),setLimit:limit=>writeWorktreePool(hostPrivate,limit),sweep:low=>nativeAgent.sweepWorktrees(low),
+  overview:async()=>nativeAgent.worktrees.overview({near:(await gitRepoSources(nativeAgent).dirs()).map(source=>source.path),temp:[process.platform==='darwin'?'/private/tmp':'/tmp']}),
+ },
  notify:text=>automations.notifyOwner(text),
  onError:error=>app.log.warn({errorName:error instanceof Error?error.name:'UnknownError'},'Storage housekeeping failed')});
 registerStorageCleanRoutes(app,{service:storageClean,auth});
@@ -649,7 +681,7 @@ housekeeping.start();app.addHook('preClose',()=>housekeeping.close());
 // agent.toolsDeny, GET/PUT /api/tools/profile) and the run tools added for parity (message, sessions_*, progress_card, theme, secrets, tts, image_generate), off until allowed.
 const openClawRules=await installToolRules(nativeAgent,{app,auth:ownerAuth,store:hostPrivate});
 installOpenClawRunTools(nativeAgent,{store:hostPrivate,rules:openClawRules,workspaceRoot:agentWorkspace,reports:connectorReports,destinations,
- sessions:{list:async()=>(await nativeAgent.listSessions()).items,get:id=>nativeAgent.getSession(id),create:async title=>nativeAgent.createSession({title}),submit:(id,input,requester)=>nativeAgent.submit(id,input,requester,true),completion:(runId,signal)=>nativeAgent.completion(runId,signal),
+ sessions:{list:async()=>(await nativeAgent.listSessions()).items.map(item=>({...item,project:projects.projectOf(item.id)?.slug})),handoff:nativeAgent.mainHandoff,get:id=>nativeAgent.getSession(id),create:async title=>nativeAgent.createSession({title}),submit:(id,input,requester)=>nativeAgent.submit(id,input,requester,true),completion:(runId,signal)=>nativeAgent.completion(runId,signal),
   turns:async(id,limit)=>(await db.sql`SELECT prompt,final_text,state,created_at FROM native_runs WHERE session_id=${id} AND parent_run_id IS NULL ORDER BY created_at DESC,rowid DESC LIMIT ${limit}`).map(row=>({prompt:String(row.prompt??''),answer:typeof row.final_text==='string'?row.final_text:null,state:String(row.state),at:String(row.created_at)}))},
  placeholder:(sessionId,value)=>nativeAgent.secretPlaceholder(sessionId,value),voice:nativeVoice,openaiKey:()=>nativeVoice.options.keys.openai()});
 // The installation owner's local terminal client (`agentos` CLI/TUI): loopback-only routes behind a private-dir token (cli-routes.ts).
@@ -668,7 +700,7 @@ const externalOwners={mcp:externalAgentOwner(mcpClients,externalAccess,externalT
 const nativeExec=new NativeExecService({agent:nativeAgent,store:hostPrivate,tokens:{ownsSession:(id,sessionId)=>apiTokens.ownsSession(id,sessionId),rememberSession:(id,sessionId)=>apiTokens.rememberSession(id,sessionId)},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'agentos exec reported a problem')});
 const ownVersion=generationIdentity?.version??sourceVersion;
 const kubernetes=new KubernetesService();
-await registerCliRoutes(app,{diskScanStatus,mcpServers,mcpCallbackOrigin:config.origin,kubernetes,quotaControl,gitSources:()=>gitSources,security:()=>({security,reviews:securityReviews,fixes:securityFixes,schedule:securitySchedule}),exec:nativeExec,external:externalOwners,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,workspaces:{workspaces:workspaceProjects,hostId:controlHostId},
+await registerCliRoutes(app,{diskScanStatus,mcpServers,meetCalendar,mcpCallbackOrigin:config.origin,kubernetes,quotaControl,gitSources:()=>gitSources,security:()=>({security,reviews:securityReviews,fixes:securityFixes,schedule:securitySchedule}),exec:nativeExec,external:externalOwners,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,workspaces:{workspaces:workspaceProjects,hostId:controlHostId},
  ollama,
  fast:{explorer,protectedRoots,diskScan:diskScanRuntime,metrics:()=>metrics.status(),status:async()=>{
   const [state,release,stored,runs]=await Promise.all([readUpdateState(config.home),releases?.status(),hostPrivate.get('native-agent.json'),db.sql`SELECT count(*) AS n FROM native_runs WHERE state='running'`]);

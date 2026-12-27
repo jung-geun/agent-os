@@ -1,3 +1,6 @@
+import {groupProjects} from './project-groups.ts';
+import {ProjectRunSettingsPanel} from './project-run-settings.tsx';
+import {ProjectMessenger} from './project-messenger.tsx';
 import {useId,useState,type FormEvent} from 'react';
 import {useNavigate} from 'react-router';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
@@ -46,7 +49,7 @@ export function ProjectsPage(){
  const [filter,setFilter]=useState<ProjectFilter>('all'),[search,setSearch]=useState(''),[todoProject,setTodoProject]=useState<string|null>(null);
  const openTodos=(id:string)=>{setTodoProject(id);setFilter('todo');};
  const data=list.data,needle=search.trim().toLocaleLowerCase();
- const matches=(item:ProjectSummary)=>!needle||[item.name,item.slug,item.workDir].some(value=>value?.toLocaleLowerCase().includes(needle));
+ const matches=(item:ProjectSummary)=>!needle||[item.name,item.slug,item.workDir,item.category].some(value=>value?.toLocaleLowerCase().includes(needle));
  const count=(state:ProjectFilter)=>data?state==='todo'?data.items.reduce((sum,item)=>sum+item.openTodos,0):state==='all'?data.items.length:data.items.filter(item=>item.state===state).length:undefined;
  const shown=data?.items.filter(item=>(filter==='all'?item.state!=='archived':item.state===filter)&&matches(item))??[],archived=filter==='all'?data?.items.filter(item=>item.state==='archived'&&matches(item))??[]:[];
  const sidebar=<MacSourceList selected={filter} onSelect={key=>setFilter(key as ProjectFilter)} groups={[{id:'projects',title:'보기',items:listFilters.map(key=>({id:key,label:filterLabels[key],icon:<DesktopIcon name={filterIcons[key]} size={16}/>,badge:count(key)}))},
@@ -55,6 +58,7 @@ export function ProjectsPage(){
  return <MacWindow title="프로젝트" subtitle={filter==='all'?undefined:filterLabels[filter]} toolbar={toolbar} sidebar={sidebar} sidebarLabel="프로젝트 보기"><div className="projects">
   {filter!=='todo'&&<p className="projects-intro">프로젝트마다 상주하는 태스크 오케스트레이터가 목표를 이끌고 작업자(하위 에이전트)에게 일을 나눠 줍니다. 메인 대화에서 "프로젝트에 맡겨줘"라고 하면 메인 에이전트가 하달하고, 결과는 그 대화로 돌아옵니다. 비용은 API 환산 금액으로 표시만 합니다.</p>}
   {data&&filter!=='todo'&&<p className="projects-settings muted">{data.settings.enabled?'새 일 받는 중':'꺼짐 (projects.enabled)'} · 작업자 최대 {data.settings.maxWorkers}개 · 오케스트레이터 {data.settings.tier} 등급 · 메인 대화 {data.settings.mainTier==='heavy'?'heavy 등급':'기본 모델'} · 정기 점검 {data.settings.checkMinutes>0?intervalLabel(data.settings.checkMinutes)+'마다':'꺼짐'}{data.settings.costAlertUsd>0?' · 하루 '+usd(data.settings.costAlertUsd)+' 넘으면 알림':''}</p>}
+  {filter!=='todo'&&<ProjectMessenger projects={data?.items??[]}/>}
   {notice&&<p role="status" className="projects-notice">{notice}</p>}
   {error&&<p role="alert" className="error">{error}</p>}
   {filter==='todo'?(data?<ProjectTodoBoard projects={data.items} projectId={todoProject} onProject={setTodoProject}/>:list.error?<p role="alert" className="error">{errorText(list.error)}</p>:<p role="status">불러오는 중…</p>)
@@ -64,7 +68,10 @@ export function ProjectsPage(){
    :!data.items.length?<p className="empty">아직 프로젝트가 없습니다. 오래 이어질 일을 "새 프로젝트"로 만들거나 메인 대화에서 에이전트에게 만들어 달라고 하세요.</p>
    :!shown.length&&!archived.length?<MacEmptyState icon="projects" title={needle?'"'+search.trim()+'"와 맞는 프로젝트가 없습니다':filterLabels[filter]+' 프로젝트가 없습니다'}>{needle?'검색어를 바꾸거나 지워 보세요.':'왼쪽에서 다른 보기를 고르세요.'}</MacEmptyState>
    :<>
-    {shown.length>0&&<ul className="projects-list" aria-label="프로젝트 목록">{shown.map(item=><ProjectCard key={item.id} item={item} onTodos={openTodos} onNotice={value=>{setError('');setNotice(value);}} onError={value=>{setNotice('');setError(value);}}/>)}</ul>}
+    {groupProjects(shown).map(group=><section className="projects-category" key={group.key} aria-label={group.label??undefined}>
+     {group.label&&<h2 title={group.label}>{group.label}</h2>}
+     <ul className="projects-list" aria-label="프로젝트 목록">{group.projects.map(item=><ProjectCard key={item.id} item={item} onTodos={openTodos} onNotice={value=>{setError('');setNotice(value);}} onError={value=>{setNotice('');setError(value);}}/>)}</ul>
+    </section>)}
     {archived.length>0&&<details className="projects-archived"><summary>보관된 프로젝트 {archived.length}개</summary><ul className="projects-list">{archived.map(item=><ProjectCard key={item.id} item={item} onNotice={setNotice} onError={setError} onTodos={openTodos}/>)}</ul></details>}
    </>}
   </>}
@@ -86,6 +93,7 @@ function ProjectCard({item,onNotice,onError,onTodos}:{item:ProjectSummary;onNoti
    <span className={'badge projects-state is-'+item.state}>{stateLabel(item)}</span>
   </div>
   <p className="projects-slug muted"><code>{item.slug}</code> · <span className="projects-path">{item.workDir}</span></p>
+  {item.state!=='archived'&&<ProjectRunSettingsPanel projectId={item.id}/>}
   {item.state!=='archived'&&<ProjectGit projectId={item.id} name={item.name}/>}
   <p className="projects-status">{status||<span className="muted">아직 상태 보고가 없습니다.</span>}</p>
   <dl className="projects-facts">

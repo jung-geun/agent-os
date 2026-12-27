@@ -1,3 +1,4 @@
+import {meetApprovalServer,meetApprovalTool} from './meet-calendar.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
@@ -246,6 +247,7 @@ export class McpApprovals {
   if(!this.mayDecide(actor))throw new AppError('forbidden','MCP 도구 승인은 소유자 또는 관리자만 결정할 수 있습니다.',403);
   const record=this.#records.get(id);
   if(!record)throw new AppError('not_found','승인 요청을 찾을 수 없습니다.',404);
+  if(record.server===meetApprovalServer&&record.tool===meetApprovalTool&&actor.kind!=='owner')throw new AppError('forbidden','Meet 일정은 소유자만 승인할 수 있습니다.',403);
   if(record.status!=='pending')throw new AppError('conflict','이미 처리된 요청입니다 ('+record.status+').',409);
   if(input.decision==='deny'){await this.#finish(id,'denied',actor,{mode:'deny',...input.reason?{reason:input.reason}:{}});}
   else{

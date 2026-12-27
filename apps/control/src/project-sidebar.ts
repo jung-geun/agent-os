@@ -26,11 +26,25 @@ export const sidebarSuggestion=`(SELECT p.id FROM project_sessions ps
  WHERE ps.session_id=s.id AND NOT EXISTS(SELECT 1 FROM grouped g WHERE g.id=s.id)
  AND NOT EXISTS(SELECT 1 FROM projects other WHERE other.state<>'archived' AND other.id<>p.id AND other.work_dir=w.root))`;
 
+/** Owner display grouping only; the key uses the provider's category ID when it has one. */
+export async function projectCategories(db:Database){
+ const rows=await db.sql`SELECT coalesce(o.project_id,d.telegram_project_id) AS project_id,d.platform,d.connector_id,d.team_id,d.category,d.category_id
+  FROM project_channel_discovery d LEFT JOIN project_origins o ON o.id=d.origin_id AND o.revoked_at IS NULL
+  JOIN project_channel_rollout r ON r.id=1 AND r.state='active'
+  WHERE d.present=1 AND d.opted_out=0 AND coalesce(o.project_id,d.telegram_project_id) IS NOT NULL ORDER BY d.stable_key`;
+ const categories=new Map<string,{category:string;categoryKey:string}>();
+ for(const row of rows){
+  const id=String(row.project_id);
+  if(!categories.has(id))categories.set(id,{category:String(row.category),categoryKey:JSON.stringify([row.platform,row.connector_id,row.platform==='telegram'?null:row.team_id,row.category_id??null])});
+ }
+ return categories;
+}
+
 export class ProjectSidebarGroups {
  constructor(private readonly db:Database){}
  async projects(){
-  const rows=await this.db.sql`SELECT id,name,session_id FROM projects WHERE state<>'archived' ORDER BY name COLLATE NOCASE,id`;
-  return rows.map(row=>({id:String(row.id),name:String(row.name),orchestratorSessionId:String(row.session_id)}));
+  const [rows,categories]=await Promise.all([this.db.sql`SELECT id,name,session_id FROM projects WHERE state<>'archived' ORDER BY name COLLATE NOCASE,id`,projectCategories(this.db)]);
+  return rows.map(row=>({id:String(row.id),name:String(row.name),orchestratorSessionId:String(row.session_id),...categories.get(String(row.id))}));
  }
  async move(sessionId:string,input:unknown){
   const {projectId}=ProjectSidebarMove.parse(input);

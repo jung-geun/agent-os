@@ -24,6 +24,7 @@ import {UpgradeAction} from '@agent-os/contracts/upgrade';
 import type {NativeMemory} from './native-memory.ts';
 import {searchSessions,type SessionHit} from './native-session-search.ts';
 import {compactOutput,saveToolOutput,toolOutputLimits} from './native-tool-output.ts';
+import {worktreeHint} from './native-worktree-git.ts';
 import {documentLimits,documentReport,readDocument} from './native-documents.ts';
 import {batchText,imageHash,maxBatchActions,observeScreen,runActionBatch,speedProfile} from './computer-batch.ts';
 import {containerLauncher,execSandboxHint,execSandboxSentence,resolveExecIsolation,resolveExecSandboxHelper} from './native-exec-sandbox.ts';
@@ -345,7 +346,7 @@ async function execCommandWith(context:NativeToolContext,input:{command:string;c
  // Colour codes, redraws and repeated lines go; a long output keeps head and tail and is saved whole (native-tool-output.ts).
  const compacted=await compactOutput(out.text,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024,save:toolOutputSaver(context)});
  const truncated=out.truncated||compacted.cut;
- return {content:[{type:'text',text:'$ '+input.command.slice(0,300)+'\n'+compacted.text+(container?'':gitNotes(git))+workerAdvice(input.command,container?Math.min(2,execWorkers()):undefined)+'\n['+status+(truncated?'; output truncated':'')+(compacted.savedTo?'; full output: '+compacted.savedTo:'')+']'}],details:{cwd,exitCode,signal:exitSignal,timedOut,truncated,...container?{sandbox:container.label,container:container.name}:{},...compacted.savedTo?{savedTo:compacted.savedTo}:{}},isError:timedOut||exitCode!==0};
+ return {content:[{type:'text',text:'$ '+input.command.slice(0,300)+'\n'+compacted.text+(container?'':gitNotes(git))+workerAdvice(input.command,container?Math.min(2,execWorkers()):undefined)+(exitCode===0&&!container?worktreeHint(input.command):'')+'\n['+status+(truncated?'; output truncated':'')+(compacted.savedTo?'; full output: '+compacted.savedTo:'')+']'}],details:{cwd,exitCode,signal:exitSignal,timedOut,truncated,...container?{sandbox:container.label,container:container.name}:{},...compacted.savedTo?{savedTo:compacted.savedTo}:{}},isError:timedOut||exitCode!==0};
 }
 
 const ExecInput=z.object({command:z.string().min(1).max(20000),cwd:z.string().min(1).max(4096).optional(),timeoutMs:z.number().int().min(1000).max(900_000).optional(),host:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/).optional(),
@@ -426,7 +427,7 @@ export function workspaceTools(context:NativeToolContext):AgentTool[]{
  }
  // Where paths may point is said once, in the system prompt (native-prompt.ts whereLine); resolveNativePath enforces it.
  return [
-  nativeTool('exec','Run bash; returns output and exit status. '+(context.scope==='host'?'Protected AgentOS state is out of reach. ':'Only the workspace is reachable. ')+execSandboxSentence(context.scope,context.execIsolation,detectExecIsolation)+'. No stdin; timeout 120 s. Put temporary files and copies in $AGENTOS_SCRATCH when set, not /tmp.'+(context.devHosts?.available?' host: run it on a development computer over SSH'+(context.devHosts.defaultHost?' (default here: '+context.devHosts.defaultHost+')':'')+'.':''),ExecInput,(input,signal,raw)=>execCommand(context,input,signal,(raw as {[execWatch]?:ExecWatch})[execWatch]),z.toJSONSchema(context.devHosts?.available||context.devHosts?.defaultHost?ExecHostShown:ExecShown,{io:'input'})),
+  nativeTool('exec','Run bash; returns output and exit status. '+(context.scope==='host'?'Protected AgentOS state is out of reach. ':'Only the workspace is reachable. ')+execSandboxSentence(context.scope,context.execIsolation,detectExecIsolation)+'. No stdin; timeout 120 s. Put temporary files and copies in $AGENTOS_SCRATCH when set, not /tmp; a checkout of another git branch comes from the worktree tool, not git worktree add.'+(context.devHosts?.available?' host: run it on a development computer over SSH'+(context.devHosts.defaultHost?' (default here: '+context.devHosts.defaultHost+')':'')+'.':''),ExecInput,(input,signal,raw)=>execCommand(context,input,signal,(raw as {[execWatch]?:ExecWatch})[execWatch]),z.toJSONSchema(context.devHosts?.available||context.devHosts?.defaultHost?ExecHostShown:ExecShown,{io:'input'})),
   ...context.devHosts?.available?context.devHosts.tools({resolve:path=>resolveNativePath(context,path),root:context.root,audit:context.audit,limitMs:execLimits[context.scope].maxMs}):[],
   nativeTool('read_file','Read a UTF-8 text file with line numbers (default first 2000 lines, at most 256 KB; offset/limit for more).',ReadInput,async input=>{
    const path=await resolveNativePath(context,input.path),lines=(await readText(path)).split('\n'),from=(input.offset??1)-1,to=Math.min(lines.length,from+(input.limit??2000));

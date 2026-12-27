@@ -14,7 +14,7 @@
 .web-desktop[data-shell="mobile"] .desktop-topbar :is(.topbar-label,.dos-trigger-label,.desktop-account-trigger>span:not(.notification-badge)),
 .web-desktop[data-shell="mobile"] .desktop-topbar .dos-spotlight-trigger kbd,
 .web-desktop[data-shell="mobile"] .desktop-topbar .menubar-separator {display:none}
-.web-desktop[data-shell="mobile"] .desktop-topbar .menubar-status {gap:0}
+.web-desktop[data-shell="mobile"] .desktop-topbar .menubar-status {gap:0;flex:none}
 .web-desktop[data-shell="mobile"] .desktop-topbar .menubar-item-count {top:4px;right:2px}
 .web-desktop[data-shell="mobile"] .desktop-account-trigger .desktop-account-badge {top:4px;right:1px}
 .mobile-app-title {display:flex;align-items:center;gap:8px;flex:1 1 auto;min-width:0;padding:0 6px;color:#1f3347;color:light-dark(#1f3347,#c4cfda);font-size:15px;font-weight:650;letter-spacing:-.01em}

@@ -1,3 +1,4 @@
+import {MeetPage} from './meet-page.tsx';
 import type {ReactNode} from 'react';
 import {Navigate,Route,Routes,useLocation} from 'react-router';
 import {useQuery} from '@tanstack/react-query';
@@ -49,6 +50,7 @@ export function AppRoutes(){return <Routes>
  <Route path="/external-agents" element={<ExternalAgentsPage/>}/>
  <Route path="/agent-screen" element={<AgentScreenMonitor/>}/>
  <Route path="/task-console" element={<AgentChatPage/>}/>
+ <Route path="/meet" element={<MeetPage/>}/>
  <Route path="/model-connections" element={<ModelConnectionsPage/>}/>
  <Route path="/agents/routines" element={<AgentRoutinesPage/>}/>
  <Route path="/agents" element={<AgentsPage/>}/><Route path="/agents/:id" element={<AgentPage/>}/>
