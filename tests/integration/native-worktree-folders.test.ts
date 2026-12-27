@@ -1,3 +1,4 @@
+import {worktreeHint} from '../../apps/control/src/native-worktree-git.ts';
 import {execFileSync,spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {chmod,lstat,mkdir,mkdtemp,readFile,readdir,realpath,rename,rm,stat,statfs,symlink,writeFile} from 'node:fs/promises';
@@ -364,4 +365,12 @@ describe('worktree folders: given back, reused, cloned',()=>{
   expect(rows[1]).toMatchObject({busy:0,free:0,kept:[],unmanaged:[{path:join(temp,'other'),branch:'other'}]});
   expect(await exists(busy.dir)&&await exists(second.dir)&&await exists(loose)).toBe(true);
  });
+});
+
+it('tarsus-redos: the worktree hint reads hostile option lists at once and still knows the usual forms',()=>{
+ for(const command of ['git worktree add ../x','git -C "/a b" -c core.hooksPath=/dev/null worktree add x','cd r && git --no-pager -C . worktree add -b y x'])expect(worktreeHint(command),command).not.toBe('');
+ for(const command of ['echo "git worktree add"','git status'])expect(worktreeHint(command),command).toBe('');
+ const started=performance.now();
+ for(const part of [' -c -c',' --a',' -c "a"'," -C 'a'",' -x=1'])expect(worktreeHint('git'+part.repeat(5000)+' !')).toBe('');
+ expect(performance.now()-started).toBeLessThan(1000);
 });

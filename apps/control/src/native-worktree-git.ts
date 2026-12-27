@@ -79,6 +79,6 @@ export async function withRepoLock<T>(key:string,work:()=>Promise<T>):Promise<T>
 }
 
 /** `git worktree add` in a command (also after `git -C <dir>` or other options), not merely the words in a quoted text. */
-const worktreeAdd=/(?:^|[;&|(\n]\s*|\b(?:then|do|else|env|nice|command)\s+)(?:\w+=\S*\s+)*git(?:\s+-(?:[cC]\s+(?:"[^"]*"|'[^']*'|\S+)|-?[\w-]+(?:=\S+)?))*\s+worktree\s+add\b/;
+const worktreeAdd=/(?:^|[;&|(\n]\s*|\b(?:then|do|else|env|nice|command)\s+)(?:\w+=\S*\s+)*git(?:\s+-(?:[cC]\s+(?:"[^"]*"|'[^']*'|[^\s"']\S*)|(?![cC](?:\s|$))[\w-]+(?:=\S+)?))*\s+worktree\s+add\b/;
 /** The line exec adds after such a command worked: it may run, but nothing will ever remove its folder. */
 export const worktreeHint=(command:string)=>worktreeAdd.test(command)?'\n[AgentOS] Nothing removes this folder for you: git worktree remove it when done. Next time use the worktree tool (create, release).':'';
