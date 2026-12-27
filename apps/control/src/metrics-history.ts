@@ -156,17 +156,19 @@ export async function agentActivityFamilies(extras:HistoryExtras,memory:HistoryM
   counter('agentos_runs_state_total','Runs ever recorded, by their current state (started = the sum of all states).',states.map(row=>({labels:{state:safeLabel(row.state,20)},value:row.count})));
   counter('agentos_runs_started_total','Runs started or queued, all states summed.',[{labels:{},value:states.reduce((total,row)=>total+row.count,0)}]);
  }
- const cost:Sample[]=[],ttftSum:Sample[]=[],ttftCount:Sample[]=[],errors:Sample[]=[],byModel=new Map<string,{labels:Record<string,string>;cost:number;sum:number;count:number}>();
+ const cost:Sample[]=[],ttftSum:Sample[]=[],ttftCount:Sample[]=[],errors:Sample[]=[],limits:Sample[]=[],byModel=new Map<string,{labels:Record<string,string>;cost:number;sum:number;count:number}>();
  for(const entry of usage){
   const labels={provider:safeLabel(entry.provider,64),model:safeLabel(entry.model,100)},key=labels.provider+'\n'+labels.model,sums=byModel.get(key)??{labels,cost:0,sum:0,count:0};
   sums.cost+=entry.cost??0;sums.sum+=entry.ttftSum??0;sums.count+=entry.ttftCount??0;byModel.set(key,sums);
   for(const [kind,count] of Object.entries(entry.errorCodes??{}))errors.push({labels:{...labels,kind:safeLabel(kind,60)},value:count});
+  for(const [kind,count] of Object.entries(entry.rateLimits??{}))limits.push({labels:{...labels,kind:safeLabel(kind,20)},value:count});
  }
  for(const sums of byModel.values()){cost.push({labels:sums.labels,value:sums.cost});ttftSum.push({labels:sums.labels,value:sums.sum});ttftCount.push({labels:sums.labels,value:sums.count});}
  counter('agentos_model_cost_usd_total','API-equivalent cost in USD of model requests (list prices, not a bill).',cost);
  counter('agentos_model_ttft_seconds_sum','Sum of the time to first token of model requests.',ttftSum);
  counter('agentos_model_ttft_seconds_count','Model requests that reported a time to first token.',ttftCount);
  counter('agentos_model_errors_total','Failed model requests by provider, model and error kind.',errors);
+ counter('agentos_model_rate_limits_total','Refused model requests (429, 529) by provider, model and kind of limit (burst, model, window, team, spend, overload, unknown).',limits);
  const rows=extras.processes()?.rows??[];
  const control=rows.find(row=>row.pid===process.pid),bridge=rows.filter(row=>/host-?bridge/i.test(row.name));
  const proc=(label:string,list:typeof rows)=>{

@@ -461,12 +461,12 @@ export function registerOpenAiCompatRoutes(app:FastifyInstance,deps:OpenAiRouteD
    if(recorded)return;recorded=true;
    void recordRaw(token,raw,timer,message);
    deps.tokens.recordUsage(token.id,{provider:raw.providerId,input:usage.input,output:usage.output});
-   router.observe(raw.connectionId,timer,failure);
+   router.observe(raw.connectionId,timer,failure,raw.spec.id);
   };
   const translator=new Translator(request.stop);
   const failed=(event:ModelStreamEvent)=>{
    const failure=upstreamFailure(event),usage=translator.usage;
-   if(/rate_limited|quota_exceeded/.test(failure.category??'')||failure.status===429)router.cool(raw.connectionId,failure.message);
+   if(/rate_limited|quota_exceeded/.test(failure.category??'')||failure.status===429)router.cool(raw,failure.message,event.error);
    finishWith({...typeof event.error==='object'&&event.error?event.error:{},stopReason:'error',errorMessage:failure.message,provider:spec.provider,api:spec.api},{input:usage.input+usage.cacheRead+usage.cacheWrite,output:usage.output},{category:failure.category??'provider_error'});
    return new RouteError(502,'모델 공급자 오류 (응답 도중): '+failure.message,'server_error','upstream_error');
   };

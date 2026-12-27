@@ -337,10 +337,10 @@ const blockedWords:Record<string,string>={exhausted:'한도 소진',cooling:'요
  * subscription accounts is unblocked; an API candidate when one of the API accounts is (or is only held back for the
  * subscriptions of its own provider — 'reserve').
  */
-export function availability(rows:(choice:Choice)=>readonly {tier:Billing;blocked:string|null}[]){
+export function availability(rows:(choice:Choice)=>readonly {tier:Billing;blocked:string|null;/** Only a burst limit of seconds holds it back (native-account-balancer.ts): no reason for another model. */brief?:true}[]){
  const mine=(item:Candidate)=>rows(item).filter(row=>row.tier===item.billing);
  return {
-  open:(item:Candidate)=>mine(item).some(row=>row.blocked===null||item.billing==='api'&&row.blocked==='reserve'),
+  open:(item:Candidate)=>mine(item).some(row=>row.blocked===null||row.brief||item.billing==='api'&&row.blocked==='reserve'),
   why:(item:Candidate)=>{const reasons=[...new Set(mine(item).map(row=>row.blocked).filter((value):value is string=>!!value).map(value=>blockedWords[value]??value))];return reasons.length?reasons.join('·'):null;},
  };
 }

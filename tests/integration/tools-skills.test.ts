@@ -85,7 +85,7 @@ describe('skills the owner adds',()=>{
   // Off: kept but not offered; on again.
   await workshop.setEnabled(f.owner,skill.id,false);
   expect(workshop.tools({...run(),role:'task'}).map(tool=>tool.name)).toEqual(['skill_read']); // only the shipped agentos-panes skill: every role reads it
-  expect(workshop.skills('task').map(item=>item.name)).toEqual(['agentos-panes']); // shipped for every role; no approved or pending skill
+  expect(workshop.skills('task').map(item=>item.name)).toEqual(['security-review','agentos-panes']); // shipped for every role; no approved or pending skill
   await workshop.setEnabled(f.owner,skill.id,true);
   expect(workshop.tools(run())).toHaveLength(1);
 

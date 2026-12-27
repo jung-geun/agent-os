@@ -1,0 +1,124 @@
+import {useEffect,useId,useRef,useState,type FormEvent} from 'react';
+import {useInfiniteQuery,useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
+import {RemoteGitBranchList,RemoteGitClone,RemoteGitRepositoryList,RemoteGitSources,type RemoteGitProjectRef,type RemoteGitRepository} from '@agent-os/contracts/remote-git-workspace';
+import {api,noAutoRetry} from './api.ts';
+import {SettingsLink} from './agent-chat-panel.tsx';
+import {messageOf} from './agent-chat-settings.tsx';
+import './remote-git.css';
+
+/*
+ * 새 프로젝트 › "GitHub·GitLab에서 열기" (apps/control/src/remote-git-routes.ts, docs/git-sources.md): a registered host, one of the
+ * repositories the owner allowed, a branch, then the clone. Closing the dialog does not stop a clone: opened again, it shows it.
+ */
+const root='/api/git-workspaces/',key='git-workspaces';
+const phases:Record<RemoteGitClone['phase'],string>={check:'이미 받은 저장소인지 확인하는 중',receive:'저장소를 받는 중',files:'파일을 쓰는 중',link:'프로젝트를 만드는 중'};
+/** The value once typing has paused. */
+function useSettled(value:string){
+ const [settled,setSettled]=useState(value);
+ useEffect(()=>{const timer=setTimeout(()=>setSettled(value.trim()),300);return ()=>clearTimeout(timer);},[value]);
+ return settled;
+}
+const address=(path:string,values:Record<string,string|number>)=>root+path+'?'+new URLSearchParams(Object.entries(values).filter(([,value])=>value!=='').map(([name,value])=>[name,String(value)]));
+export type OpenProject=(project:RemoteGitProjectRef,notice:string)=>void;
+const openedNotice=(name:string)=>'이미 연 저장소입니다. 프로젝트 "'+name+'"를 엽니다.';
+
+export function RemoteGitOpen({onBack,onClose,onOpen}:{onBack:()=>void;onClose:()=>void;onOpen:OpenProject}){
+ const sources=useQuery({queryKey:[key,'sources'],queryFn:async()=>RemoteGitSources.parse(await api(root+'sources')),...noAutoRetry,gcTime:0});
+ const [picked,setPicked]=useState<string|null>(null),[repository,setRepository]=useState<RemoteGitRepository|null>(null),[clone,setClone]=useState<string|null>(null),[error,setError]=useState('');
+ const list=sources.data?.sources??[],source=list.find(item=>item.id===picked)??list.find(item=>!item.problem)??list[0];
+ const running=clone??sources.data?.running?.id??null,box=useRef<HTMLDivElement>(null),step=running?'clone':repository?'branch':sources.data?'list':'load';
+ // Each step replaces the last one: the keyboard goes on from its first control.
+ useEffect(()=>{box.current?.querySelector<HTMLElement>('[data-first]')?.focus();},[step]);
+ const ended=(message:string)=>{setError(message);void sources.refetch().finally(()=>setClone(null));};
+ if(running)return <div className="remote-git" ref={box}><Progress key={running} id={running} onOpen={onOpen} onEnd={ended}/></div>;
+ if(repository&&source)return <div className="remote-git" ref={box}>
+  <Branch source={source.id} repository={repository} error={error} onBack={()=>{setRepository(null);setError('');}} onOpen={onOpen} onStarted={id=>{setError('');setClone(id);}}/>
+ </div>;
+ return <div className="remote-git" ref={box}>
+  <button type="button" className="remote-git-link" data-first={step==='load'||!source||undefined} onClick={onBack}>← 폴더로 만들기</button>
+  {sources.error?<p className="session-menu-error" role="alert">{messageOf(sources.error)}</p>:!sources.data?<p role="status">불러오는 중…</p>
+  :!source?<p>등록한 GitHub·GitLab이 없습니다. <span onClick={onClose}><SettingsLink path="/agent-settings/git-sources">Git 소스에서 로그인 ↗</SettingsLink></span></p>
+  :<>
+   {error&&<p className="session-menu-error" role="alert">{error}</p>}
+   <label>호스트<select data-first={list.length>1||undefined} value={source.id} onChange={event=>{setError('');setPicked(event.target.value);}}>
+    {list.map(item=><option key={item.id} value={item.id}>{item.name} · {new URL(item.host).host}</option>)}
+   </select></label>
+   {source.problem?<p className="session-dialog-note">{source.problem}</p>:<Repositories key={source.id} source={source.id} first={list.length===1} onPick={item=>{setError('');setRepository(item);}}/>}
+  </>}
+ </div>;
+}
+
+function Repositories({source,first,onPick}:{source:string;first:boolean;onPick:(item:RemoteGitRepository)=>void}){
+ const [typed,setTyped]=useState(''),search=useSettled(typed);
+ const found=useInfiniteQuery({queryKey:[key,'repositories',source,search],initialPageParam:1,
+  queryFn:async({pageParam})=>RemoteGitRepositoryList.parse(await api(address('repositories',{source,query:search,page:pageParam}))),
+  getNextPageParam:last=>last.nextPage,...noAutoRetry,staleTime:30_000});
+ const items=[...new Map(found.data?.pages.flatMap(page=>page.items).map(item=>[item.path,item])).values()];
+ return <>
+  <label>저장소 검색<input data-first={first||undefined} type="search" maxLength={100} autoComplete="off" spellCheck={false} placeholder="이름 또는 owner/repo" value={typed} onChange={event=>setTyped(event.target.value)}/></label>
+  {found.isPending?<p role="status">저장소를 찾는 중…</p>:<>
+   {found.error&&<p className="session-menu-error" role="alert">{messageOf(found.error)}</p>}
+   {!items.length&&!found.error&&<p role="status" className="session-dialog-note">{found.hasNextPage?'아직 찾지 못했습니다. 더 찾아볼 수 있습니다.':'허용한 저장소 가운데 맞는 것이 없습니다.'}</p>}
+   <ul className="remote-git-list" aria-label="저장소">{items.map(item=><li key={item.path}><button type="button" onClick={()=>onPick(item)}>
+    <span className="remote-git-path">{item.path}</span>
+    <small>{[item.project&&'프로젝트 있음',item.private&&'비공개',item.archived&&'보관됨'].filter(Boolean).join(' · ')}</small>
+   </button></li>)}</ul>
+   {found.hasNextPage&&<button type="button" className="remote-git-link" disabled={found.isFetchingNextPage} onClick={()=>void found.fetchNextPage()}>{found.isFetchingNextPage?'찾는 중…':'더 보기'}</button>}
+  </>}
+ </>;
+}
+
+function Branch({source,repository,error,onBack,onOpen,onStarted}:{source:string;repository:RemoteGitRepository;error:string;onBack:()=>void;onOpen:OpenProject;onStarted:(id:string)=>void}){
+ const [typed,setTyped]=useState(''),search=useSettled(typed),[chosen,setChosen]=useState<string|null>(null),[full,setFull]=useState(false),note=useId(),{project}=repository;
+ const found=useInfiniteQuery({queryKey:[key,'branches',source,repository.path,search],initialPageParam:1,enabled:!project,
+  queryFn:async({pageParam})=>RemoteGitBranchList.parse(await api(address('branches',{source,repository:repository.path,query:search,page:pageParam}))),
+  getNextPageParam:last=>last.nextPage,...noAutoRetry,staleTime:30_000});
+ const items=[...new Set(found.data?.pages.flatMap(page=>page.items.map(item=>item.name)))],branch=chosen!==null&&items.includes(chosen)?chosen:items[0];
+ const start=useMutation({mutationFn:async()=>RemoteGitClone.parse(await api(root+'clones',{source,repository:repository.path,branch,full})),onSuccess:job=>onStarted(job.id)});
+ const problem=start.error?messageOf(start.error):found.error?messageOf(found.error):error;
+ function submit(event:FormEvent){
+  event.preventDefault();
+  if(project)onOpen(project,openedNotice(project.name));else if(branch&&!start.isPending)start.mutate();
+ }
+ return <form onSubmit={submit}>
+  <button type="button" className="remote-git-link" onClick={onBack}>← 저장소 목록</button>
+  <strong className="remote-git-name">{repository.path}</strong>
+  {project?<p>프로젝트 "{project.name}"에서 이미 쓰는 저장소입니다.</p>:<>
+   {(found.hasNextPage||search||typed)&&<label>브랜치 검색<input type="search" maxLength={100} autoComplete="off" spellCheck={false} value={typed} onChange={event=>setTyped(event.target.value)}/></label>}
+   <label>브랜치<select data-first value={branch??''} aria-busy={found.isPending||undefined} onChange={event=>setChosen(event.target.value)}>
+    {!items.length&&<option value="">{found.isPending?'불러오는 중…':'브랜치가 없습니다'}</option>}
+    {items.map(name=><option key={name} value={name}>{name}</option>)}
+   </select></label>
+   {found.hasNextPage&&<button type="button" className="remote-git-link" disabled={found.isFetchingNextPage} onClick={()=>void found.fetchNextPage()}>{found.isFetchingNextPage?'불러오는 중…':'브랜치 더 불러오기'}</button>}
+   <div>
+    <label className="remote-git-check"><input type="checkbox" checked={full} aria-describedby={note} onChange={event=>setFull(event.target.checked)}/>전체 기록 받기</label>
+    <p id={note} className="session-dialog-note">{full?'이 브랜치의 커밋을 모두 받습니다. 큰 저장소는 오래 걸립니다.':'이 브랜치의 최신 커밋만 빠르게 받습니다.'}</p>
+   </div>
+  </>}
+  {problem&&<p className="session-menu-error" role="alert">{problem}</p>}
+  <div className="session-dialog-actions"><button type="submit" data-first={project?true:undefined} disabled={!project&&(!branch||start.isPending)}>{project?'프로젝트 열기':start.isPending?'시작하는 중…':'받아서 열기'}</button></div>
+ </form>;
+}
+
+function Progress({id,onOpen,onEnd}:{id:string;onOpen:OpenProject;onEnd:(message:string)=>void}){
+ const cache=useQueryClient(),path=root+'clones/'+id,told=useRef(false);
+ const job=useQuery({queryKey:[key,'clone',id],queryFn:async()=>RemoteGitClone.parse(await api(path)),refetchInterval:query=>query.state.data&&query.state.data.state!=='running'?false:700,retry:3,refetchOnWindowFocus:false,gcTime:0});
+ const cancel=useMutation({mutationFn:async()=>RemoteGitClone.parse(await api(path,undefined,'DELETE')),onSuccess:view=>cache.setQueryData([key,'clone',id],view)});
+ const view=job.data,lost=job.error;
+ useEffect(()=>{
+  if(told.current||(!lost&&(!view||view.state==='running')))return;
+  told.current=true;
+  void cache.invalidateQueries({queryKey:[key,'repositories']});
+  if(view?.state==='done'&&view.project)onOpen(view.project,view.opened==='new'?'저장소를 받아 프로젝트를 만들었습니다.':openedNotice(view.project.name)+(view.currentBranch?' 지금 브랜치는 '+view.currentBranch+'입니다.':''));
+  else onEnd(view?.state==='cancelled'?'':view?.error?.message??(lost?messageOf(lost):'저장소를 받지 못했습니다.'));
+ },[view,lost,cache,onOpen,onEnd]);
+ const percent=view?.percent??null;
+ return <>
+  {view&&<strong className="remote-git-name">{view.repository}</strong>}
+  <progress className="remote-git-progress" aria-label="받기 진행" max={100} {...percent===null?{}:{value:percent}}/>
+  <p role="status" className="remote-git-phase">{cancel.isPending?'취소하고 받은 파일을 지우는 중…':(view?phases[view.phase]:'확인하는 중')+(percent===null?'':' '+percent+'%')}</p>
+  <p className="session-dialog-note">창을 닫아도 계속 받습니다.</p>
+  {cancel.error&&<p className="session-menu-error" role="alert">{messageOf(cancel.error)}</p>}
+  <div className="session-dialog-actions"><button type="button" data-first disabled={cancel.isPending||view?.phase==='link'} onClick={()=>cancel.mutate()}>취소</button></div>
+ </>;
+}

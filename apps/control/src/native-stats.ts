@@ -1,4 +1,6 @@
 import {CliUsageStats,type CliUsageRange} from '@agent-os/contracts/cli-models';
+import {RateLimitFacts,type RateLimitRecord} from '@agent-os/contracts/rate-limit';
+import {classifyRateLimit} from './rate-limits.ts';
 import {tierEntry} from './model-tiers.ts';
 import {accountTier} from './native-account-balancer.ts';
 import type {RouterConnection} from './native-model-router.ts';
@@ -54,7 +56,7 @@ function failureOf(message:string,provider:string):Pick<NativeModelUsage,'errorM
  * The `model.usage` record of one model reply (an assistant message, or the error message of a failed stream). The cost is the one
  * the reply reports when it has one, else the model's catalog price; with neither it is 0 and marked unpriced.
  */
-export function modelUsage(input:{source:NativeUsageSource;origin?:string|undefined;connectionId:string;connectionLabel?:string|undefined;model:string;provider?:string|undefined;price?:Price|undefined;message:unknown;startedAt?:number|undefined;firstAt?:number|undefined;endedAt?:number|undefined}):NativeModelUsage{
+export function modelUsage(input:{source:NativeUsageSource;origin?:string|undefined;connectionId:string;connectionLabel?:string|undefined;model:string;provider?:string|undefined;price?:Price|undefined;message:unknown;startedAt?:number|undefined;firstAt?:number|undefined;endedAt?:number|undefined;/** The facts of a 429 or 529 with their class; else those the message carries are classified here. */rateLimit?:RateLimitRecord|undefined}):NativeModelUsage{
  const parsed=Reply.safeParse(input.message),reply=parsed.success?parsed.data:{} as z.infer<typeof Reply>,usage=reply.usage;
  const counts={input:tokens(usage?.input),output:tokens(usage?.output),cacheRead:tokens(usage?.cacheRead),cacheWrite:tokens(usage?.cacheWrite)};
  const reported=typeof usage?.cost?.total==='number'&&Number.isFinite(usage.cost.total)&&usage.cost.total>0?usage.cost.total:0;
@@ -62,11 +64,13 @@ export function modelUsage(input:{source:NativeUsageSource;origin?:string|undefi
  const cost=reported||catalog,costSource=reported?'provider' as const:catalog>0||counts.input+counts.output+counts.cacheRead+counts.cacheWrite===0?'catalog' as const:'none' as const;
  const saved=input.price?Math.max(0,counts.cacheRead*(input.price.input-input.price.cacheRead)/1e6):0;
  const {startedAt,firstAt,endedAt}=input;
+ const said=RateLimitFacts.safeParse(reply.rateLimit),rateLimit=input.rateLimit??(said.success?{...said.data,kind:classifyRateLimit(said.data,{provider:reply.provider??input.provider,model:input.model}).kind}:undefined);
  return {
   source:input.source,...input.origin?{origin:clip(input.origin,40)}:{},connectionId:clip(input.connectionId,200),...input.connectionLabel?{connectionLabel:clip(input.connectionLabel,200)}:{},
   provider:clip(reply.provider??input.provider??'unknown',200),...reply.api?{api:clip(reply.api,200)}:{},model:clip(input.model,256),
   ...counts,cost,costSource,...input.price&&(catalog>0||counts.input+counts.output+counts.cacheRead+counts.cacheWrite===0)?{listCost:catalog}:{},...saved>0?{cacheSaved:saved}:{},
   stopReason:clip(reply.stopReason??'unknown',40),...reply.errorMessage&&reply.stopReason==='error'?failureOf(reply.errorMessage,reply.provider??input.provider??'unknown'):{},
+  ...rateLimit&&reply.stopReason==='error'?{rateLimit}:{},
   ...startedAt&&endedAt&&endedAt>=startedAt?{durationMs:endedAt-startedAt}:{},
   ...startedAt&&firstAt&&firstAt>=startedAt?{ttftMs:firstAt-startedAt}:{},
  };
@@ -115,7 +119,7 @@ export const durationBucketsSeconds=[0.5,1,2,5,10,20,30,60,120,300] as const;
 export interface UsageMeterEntry {provider:string;model:string;outcome:'ok'|'error'|'aborted';requests:number;input:number;output:number;cacheRead:number;cacheWrite:number;
  /** Non-cumulative counts per `durationBucketsSeconds` bound plus a last +Inf slot. */buckets:number[];durationSum:number;durationCount:number;
  /** Optional extras for the metrics history: price in USD, time to first token and failed replies per error code. */
- cost?:number;ttftSum?:number;ttftCount?:number;errorCodes?:Record<string,number>}
+ cost?:number;ttftSum?:number;ttftCount?:number;errorCodes?:Record<string,number>;/** Refusals (429, 529) by class (docs/rate-limits.md). */rateLimits?:Record<string,number>}
 const maxMeterEntries=500;
 
 class Sum {
@@ -227,6 +231,7 @@ export class NativeUsageStats {
   if(!entry){const other=key.startsWith('other\n');entry={provider:other?'other':usage.provider,model:other?'other':usage.model,outcome,requests:0,input:0,output:0,cacheRead:0,cacheWrite:0,buckets:new Array(durationBucketsSeconds.length+1).fill(0),durationSum:0,durationCount:0};this.meter.set(key,entry);}
   entry.requests++;entry.cost=(entry.cost??0)+usage.cost;
   if(usage.ttftMs!==undefined){entry.ttftSum=(entry.ttftSum??0)+usage.ttftMs/1000;entry.ttftCount=(entry.ttftCount??0)+1;}
+  if(usage.rateLimit){const kinds=entry.rateLimits??={};kinds[usage.rateLimit.kind]=(kinds[usage.rateLimit.kind]??0)+1;}
   if(outcome==='error'){const codes=entry.errorCodes??={},code=(usage.errorCode??usage.errorType??'unknown').slice(0,60);if(code in codes||Object.keys(codes).length<30)codes[code]=(codes[code]??0)+1;}
   entry.input+=usage.input;entry.output+=usage.output;entry.cacheRead+=usage.cacheRead;entry.cacheWrite+=usage.cacheWrite;
   if(usage.durationMs!==undefined){
@@ -278,7 +283,7 @@ export class NativeUsageStats {
   return {hour:h,day:d,week:w,hourly,unpriced};
  }
  /** Counters of every model request read so far (the journal is read incrementally, so this costs only the rows appended since the last call). */
- async usageMeter():Promise<UsageMeterEntry[]>{await this.sync();return [...this.meter.values()].map(entry=>({...entry,buckets:[...entry.buckets],...entry.errorCodes?{errorCodes:{...entry.errorCodes}}:{}}));}
+ async usageMeter():Promise<UsageMeterEntry[]>{await this.sync();return [...this.meter.values()].map(entry=>({...entry,buckets:[...entry.buckets],...entry.errorCodes?{errorCodes:{...entry.errorCodes}}:{},...entry.rateLimits?{rateLimits:{...entry.rateLimits}}:{}}));}
 
  async stats(input:unknown):Promise<NativeStats>{
   const query=NativeStatsQuery.parse(input??{}),withSeries=query.accountSeries==='1',key=query.range+'|'+query.tzOffset+'|'+query.accountSeries,now=this.now();

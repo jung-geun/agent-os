@@ -1,0 +1,41 @@
+/* 설정 › 보안 점검 (security-check.tsx). Shared tokens only; one column that wraps, so the narrowest window never scrolls sideways. */
+.sec{display:grid;gap:12px;max-width:900px;min-width:0}
+.sec *{box-sizing:border-box}
+.sec p,.sec h2,.sec h3{margin:0}
+.sec p,.sec dd,.sec li,.sec h2,.sec h3{overflow-wrap:anywhere}
+.sec h2{font-size:16px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.sec h3{font-size:14px;font-weight:600}
+.sec-card{display:grid;gap:10px;min-width:0;padding:12px 14px;border:1px solid var(--border);border-radius:var(--card-r);background:var(--surface)}
+.sec-list{display:grid;gap:10px;margin:0;padding:0;list-style:none;min-width:0}
+.sec-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;min-width:0}
+.sec-row button,.sec-row select{min-height:var(--control-h);max-width:100%}
+.sec-path{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;overflow-wrap:anywhere;color:var(--muted)}
+.sec-chip{display:inline-flex;align-items:center;padding:1px 8px;border:1px solid var(--border-strong);border-radius:10px;font-size:12px;font-weight:600;color:var(--muted);white-space:nowrap}
+.sec-chip.critical{border-color:var(--error-fill);background:var(--error-fill);color:#fff}
+.sec-chip.high{border-color:var(--error);color:var(--error)}
+.sec-chip.medium{border-color:var(--warning);color:var(--warning)}
+.sec-chip.ok{border-color:var(--success);color:var(--success)}
+.sec-form{display:grid;gap:10px;min-width:0}
+.sec-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px;min-width:0}
+.sec-field{display:grid;gap:4px;min-width:0;font-size:13px}
+.sec-field>span{font-weight:600}
+.sec-field input,.sec-field select{width:100%;min-width:0}
+.sec-check{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:start;min-width:0;font-size:13px}
+.sec-check input{margin:2px 0 0}
+.sec-note{padding:8px 12px;border:1px solid var(--border);border-radius:var(--card-r);background:var(--warning-soft);min-width:0;font-size:14px}
+.sec-note ul{margin:8px 0 0;padding-left:18px;display:grid;gap:4px}
+.sec summary{cursor:pointer;min-height:28px;overflow-wrap:anywhere}
+.sec-item{min-width:0;border:1px solid var(--border);border-radius:var(--card-r);background:var(--surface)}
+.sec-item>summary{display:grid;gap:6px;padding:10px 14px;list-style:none}
+.sec-item>summary::-webkit-details-marker{display:none}
+.sec-item>summary:focus-visible{outline:3px solid var(--focus);outline-offset:-3px;border-radius:var(--card-r)}
+.sec-item-title{font-weight:600;overflow-wrap:anywhere}
+.sec-body{display:grid;gap:10px;padding:0 14px 14px;min-width:0}
+.sec-facts{display:grid;gap:8px;margin:0;min-width:0}
+.sec-facts>div{display:grid;gap:2px;min-width:0}
+.sec-facts dt{font-size:12px;font-weight:600;color:var(--muted)}
+.sec-facts dd{margin:0;min-width:0}
+.sec-code{margin:0;padding:8px 10px;max-height:240px;overflow:auto;border-radius:var(--field-r);background:var(--surface-3);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.sec-text{width:100%;min-width:0;resize:vertical;font-size:12px}
+.sec-places{margin:0;padding-left:18px;display:grid;gap:2px}
+@media (pointer:coarse){.sec summary{min-height:36px}}

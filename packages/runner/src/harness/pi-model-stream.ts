@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import {createAssistantMessageEventStream,getCurrentSystemPrompt,getCurrentTools,type AssistantMessage,type AssistantMessageEvent,type TranscriptContext,type SimpleStreamOptions,type Model} from '@earendil-works/pi-ai';
 import {AppError,type RunContext} from '@agent-os/contracts';
+import {RateLimitFacts} from '@agent-os/contracts/rate-limit';
 
 const count=z.number().finite().nonnegative();
 const text=z.object({type:z.literal('text'),text:z.string(),textSignature:z.string().optional()});
@@ -37,9 +38,9 @@ const hostEvent=z.discriminatedUnion('type',[
  * Keep the SDK's concrete stream identity while pull iteration drives the bounded RPC.
  * `onProviderMessage` receives the provider's own words for a refused request (the worker's `providerMessage`, already cleaned and
  * cut short): data for the run's failure text and its records. It is taken off the assistant error before anything else sees it, so
- * it never enters the transcript or a later model request.
+ * it never enters the transcript or a later model request. `onRateLimit` receives the facts of a 429 or 529 the same way.
  */
-export function createHostPiStream(model:Model<string>,transcript:TranscriptContext,options:SimpleStreamOptions&{serviceTier?:'priority'},context:Pick<RunContext,'streamModel'|'signal'>&{onProviderMessage?:(text:string)=>void},onFailure:(error:Error)=>void){
+export function createHostPiStream(model:Model<string>,transcript:TranscriptContext,options:SimpleStreamOptions&{serviceTier?:'priority'},context:Pick<RunContext,'streamModel'|'signal'>&{onProviderMessage?:(text:string)=>void;onRateLimit?:(facts:RateLimitFacts)=>void},onFailure:(error:Error)=>void){
  const stream=createAssistantMessageEventStream(),final=Promise.withResolvers<AssistantMessage>();
  void final.promise.catch(()=>{});
  stream.result=()=>final.promise;
@@ -54,6 +55,7 @@ export function createHostPiStream(model:Model<string>,transcript:TranscriptCont
     if(terminal)throw new AppError('operation_uncertain','Provider emitted events after its terminal result',503);
     const said=(raw as {type?:unknown;error?:{providerMessage?:unknown}}|null)?.type==='error'?(raw as {error?:{providerMessage?:unknown}}).error?.providerMessage:undefined;
     if(typeof said==='string'&&said.trim())context.onProviderMessage?.(said.slice(0,1000));
+    if(context.onRateLimit&&(raw as {type?:unknown}|null)?.type==='error'){const facts=RateLimitFacts.safeParse((raw as {error?:{rateLimit?:unknown}}).error?.rateLimit);if(facts.success)context.onRateLimit(facts.data);}
     const event=hostEvent.parse(raw);
     if(event.type==='start'){if(started)throw new AppError('operation_uncertain','Provider restarted an active model stream',503);started=true;}else if(!started&&event.type!=='error')throw new AppError('operation_uncertain','Provider emitted an update before stream start',503);
     const supplied='partial'in event?event.partial:event.type==='done'?event.message:event.type==='error'?event.error:undefined;

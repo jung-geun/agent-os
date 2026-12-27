@@ -150,28 +150,31 @@ export function usageOverview(connections:readonly OverviewConnection[],{now=Dat
  const routed=groupProviders(connections).map(group=>{
   const alone=group.connections.length<2;
   const model=current&&boundKey===group.key&&group.models.some(item=>item.id===current.model)?current.model:(group.models.find(item=>group.connections.some(connection=>item.connectionIds.includes(connection.id)&&!payPerUse(connection)))??group.models[0])?.id;
-  const requested=model?{connectionId:group.models.find(item=>item.id===model)!.connectionIds[0]!,model}:null;
+  const ids=group.models.find(item=>item.id===model)?.connectionIds;
+  const preferredRoute=group.connections.find(item=>ids?.includes(item.id)&&!payPerUse(item));
+  const requested=model&&ids?{connectionId:preferredRoute?.id??ids[0]!,model}:null;
   // The Antigravity CLI is never balanced: its account has no weight, share or "next run" to show.
   const weighed=requested&&balance&&group.providerId!==antigravityGemini.providerId?balance(requested):undefined;
   if(weighed)mode??=weighed.mode;
   const rows=new Map((weighed?.accounts??[]).map(row=>[row.connectionId,row]));
   const top=weighed?.accounts.filter(row=>row.share>0).sort((a,b)=>b.share-a.share)[0]?.connectionId;
-  return {group,alone,rows,preferred:requested&&!alone?(weighed?top:rankAccounts(connections,requested,{now,cooling})[0]?.id):undefined};
+  return {group,alone,rows,mode:weighed?.mode,preferred:requested&&!alone?(weighed?top:rankAccounts(connections,requested,{now,cooling})[0]?.id):undefined};
  });
  const providers:NativeUsageProvider[]=groupProviders(connections,{first:first===null?null:connectionFamilyId(first),geminiFamily:true}).map(family=>{
   const accounts=family.connections.map(connection=>{
    const own=routed.find(item=>item.group.connections.includes(connection))!,row=own.rows.get(connection.id);
    const email=connection.plan?.email??/[^\s·]+@[^\s·]+/.exec(connection.label??'')?.[0];
    const issue=quarantined(connection,undefined,now)?healthText(connection.health):null;
-   return {connectionId:connection.id,label:clip(email??connection.label??connection.id,200),plan:planName(connection),...readingOf(connection,now),connectionKind:connectionKindOf({methodId:connection.methodId??'',plan:connection.plan}),preferred:connection.id===own.preferred,cooling:(cooling.get(connection.id)??0)>now,
+   return {connectionId:connection.id,label:clip(email??connection.label??connection.id,200),plan:planName(connection),...readingOf(connection,now),connectionKind:connectionKindOf({methodId:connection.methodId??'',plan:connection.plan}),preferred:connection.id===own.preferred,cooling:(cooling.get(connection.id)??0)>now||row?.blocked==='cooling',
     // An account shown beside another transport's shares its runs with nobody: no share to show.
-    ...own.alone&&family.connections.length>1?{}:balanceOf(row),...issue?{issue:clip(issue,400)}:{}};
+    ...own.alone&&family.connections.length>1?{}:balanceOf(row,own.mode),...issue?{issue:clip(issue,400)}:{}};
   });
   return {key:clip(family.key,200),name:clip(family.label,200),state:providerState(accounts),accounts};
  });
- return {checkedAt:new Date(now).toISOString(),providers,...mode?{balancer:mode}:{}};
+ // Older clients use a closed enum here. Drain displays its reasons without a share or legacy mode hint.
+ return {checkedAt:new Date(now).toISOString(),providers,...mode&&mode!=='drain'?{balancer:mode}:{}};
 }
-const balanceOf=(row:AccountWeight|undefined)=>row?{weight:Math.round(row.weight*100)/100,share:row.share,manualWeight:row.factors.manual,tier:row.tier,...row.why?{why:row.why.slice(0,200)}:{}}:{};
+const balanceOf=(row:AccountWeight|undefined,mode:BalancerMode|undefined)=>row?{...mode==='drain'?{}:{weight:Math.round(row.weight*100)/100,share:row.share},manualWeight:row.factors.manual,tier:row.tier,...row.why?{why:row.why.slice(0,200)}:{}}:{};
 /** " · 분배 62%" (weight), " · 분배 0% (소진)", " · 사용 안 함 (가중치 0)". */
 function shareText(account:NativeUsageAccount,several:boolean):string{
  if(account.issue&&several&&account.share===0)return ' · 분배 0% (연결 문제)';
@@ -210,7 +213,8 @@ export function usagesText(usages:NativeUsages,now=Date.parse(usages.checkedAt),
  for(const provider of usages.providers){
   lines.push(provider.name+' '+stateMarks[provider.state]);
   for(const account of provider.accounts){
-   lines.push(' '+account.label+(account.plan?' ('+account.plan+')':'')+' '+stateMarks[account.state]+shareText(account,provider.accounts.length>1)+(account.cooling?' · 한도 오류로 잠시 쉼':''));
+   lines.push(' '+account.label+(account.plan?' ('+account.plan+')':'')+' '+stateMarks[account.state]+shareText(account,provider.accounts.length>1)+(account.cooling?' · '+(account.why??'한도 오류로 잠시 쉼'):''));
+   if(account.share===undefined&&account.why&&!account.cooling)lines.push('  '+account.why);
    if(account.issue)lines.push('  ⚠ '+account.issue);
    const reading=quotaReading(account,now);
    if(reading.text)lines.push('  '+reading.text);

@@ -8,6 +8,7 @@ import {DesktopIcon} from './desktop-icons.tsx';
 import {requestChatSession} from './agent-chat-open.ts';
 import {useWebDesktop} from './web-desktop-context.tsx';
 import {ProjectTodoBoard} from './project-todos.tsx';
+import {ProjectGit} from './project-git.tsx';
 import {ago,checkChoices,checkLabel,costLabel,intervalLabel,outcomeLabel,runLabel,stateLabel,statusLine,tokensLabel,usd} from './projects-model.ts';
 import './projects.css';
 import {errorText} from './format.ts';
@@ -85,6 +86,7 @@ function ProjectCard({item,onNotice,onError,onTodos}:{item:ProjectSummary;onNoti
    <span className={'badge projects-state is-'+item.state}>{stateLabel(item)}</span>
   </div>
   <p className="projects-slug muted"><code>{item.slug}</code> · <span className="projects-path">{item.workDir}</span></p>
+  {item.state!=='archived'&&<ProjectGit projectId={item.id} name={item.name}/>}
   <p className="projects-status">{status||<span className="muted">아직 상태 보고가 없습니다.</span>}</p>
   <dl className="projects-facts">
    <div><dt>최근 활동</dt><dd>{ago(item.lastActivityAt)} · {runLabel(item.runState)}</dd></div>

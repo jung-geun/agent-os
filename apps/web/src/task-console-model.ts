@@ -288,7 +288,7 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
   switch(event.type){
    case 'run.started':{const attempt=attemptOf(event.payload);if(Object.keys(attempt).length)fold.attempt=attempt;break;}
    case 'run.retry':{
-    if(event.payload.change==='account')fold.reason=event.payload.kind==='quota'?'한도':'연결 문제';
+    if(event.payload.change==='account')fold.reason=event.payload.kind==='quota'?'한도':event.payload.kind==='burst'?'순간 요청 제한':'연결 문제';
     if(event.payload.change==='model')fold.reason='대체 모델';
     // What the first attempt said streaming is dropped: the new attempt starts its reply again.
     fold.attempt={...attemptOf(event.payload),...fold.attempt?.auto?{auto:fold.attempt.auto}:{}};fold.pending='';
@@ -298,7 +298,7 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
    case 'run.failover':{
     const target=event.payload.to as {model?:unknown}|undefined;
     const switchedModel=event.payload.change==='model'||(typeof target?.model==='string'&&target.model!==fold.stretch?.turns[0]?.model&&event.payload.change!=='account');
-    fold.reason=switchedModel?'대체 모델':event.payload.kind==='quota'?'한도':'연결 문제';
+    fold.reason=switchedModel?'대체 모델':event.payload.kind==='quota'?'한도':event.payload.kind==='burst'?'순간 요청 제한':'연결 문제';
     // The run goes on with another model: what the failed attempt said streaming is dropped, and the run shows its new model.
     const text=textOf(event.payload.text,200),reason=textOf(event.payload.reason,300),model=textOf(event.payload.model,120);
     fold.pending='';if(model)fold.attempt={...fold.attempt,model};

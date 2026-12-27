@@ -36,6 +36,7 @@ export const NativeDashboard=z.object({
  /** As NativeStatusbar.background, only for a client that asked (the macOS app's menu bar icon). */
  background:count.optional(),
  /** Main runs that ended since local midnight. */
+ /** The last 24 hours (from `since`); the name stays for tabs that were open during an update. */
  today:z.object({finished:count,failed:count}).strict(),
  questions:z.array(NativeDashboardQuestion).max(20),
  errors:z.array(NativeDashboardError).max(5),
@@ -49,9 +50,11 @@ export interface DashboardNotice {key:string;kind:'finished'|'failed'|'question'
 /** Runs that ended in the last 30 minutes are `recent`; older ones are never announced. */
 export const dashboardRecentMs=30*60_000;
 
-export const DashboardUsagePeriod=z.enum(['today','7d','30d']);
+/** 24h is the last 24 hours up to now; 7d and 30d are calendar days including today. */
+export const DashboardUsagePeriod=z.enum(['24h','7d','30d']);
 export type DashboardUsagePeriod=z.infer<typeof DashboardUsagePeriod>;
-export const DashboardUsageQuery=NativeDashboardQuery.extend({period:DashboardUsagePeriod.default('today'),provider:z.string().max(256).optional(),model:z.string().max(600).optional(),tool:z.string().max(256).optional()});
+export const DashboardUsageQuery=NativeDashboardQuery.extend({// `today` is what CLIs and open tabs before 0.1.59 send.
+ period:z.preprocess(value=>value==='today'?'24h':value,DashboardUsagePeriod.default('24h')),provider:z.string().max(256).optional(),model:z.string().max(600).optional(),tool:z.string().max(256).optional()});
 export const UsageRow=z.object({key:z.string(),label:z.string(),requests:count,success:count,failure:count,refused:count,input:count,cached:count,output:count,tokens:count,averageMs:count.nullable(),p95Ms:count.nullable(),cost:z.number().nonnegative().nullable(),reasons:z.array(z.object({reason:z.string(),count}))});
 export type UsageRow=z.infer<typeof UsageRow>;
 export const DashboardUsage=z.object({period:DashboardUsagePeriod,since:z.string(),backfilling:z.boolean(),providers:z.array(UsageRow),models:z.array(UsageRow),tools:z.array(UsageRow),total:UsageRow,toolTotal:UsageRow,trend:z.array(z.object({date:z.string(),requests:count,toolCalls:count.default(0)}))});

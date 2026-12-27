@@ -104,6 +104,8 @@ export const optionalTools:Readonly<Record<string,string>>={
  cloud_resources:'register external resources; prefix tests tarsus- and mark for testing',
  remote_vm:'the owner\'s cloud VMs',
  remote_agent:'agents on the owner\'s SSH servers',
+ security_fix:'prepare the fix of one security finding on a branch of its own · 취약점 고치기',
+ security_check:'known vulnerabilities in code folders the owner picked: scan and read findings · 보안 점검, CVE, 취약점',
  housekeeping:'cleanup proposals for stale or failing automations, skills and tools · 정리 점검',
  dev_hosts:'development computers (Mac minis, SSH servers): OS, size, tools, load',
  sandbox:'open, close and inspect persistent development computer connections',
@@ -155,7 +157,8 @@ export const toolSearchLimits={defaultResults:8,maxResults:20,carried:16} as con
 /** A skill tool_search can find; its body is read with skill_read. */
 export interface SearchSkill {name:string;description:string}
 
-const Names=z.array(z.string().trim().min(1).max(120)).max(50);
+// Room for every optional tool at once (51 on 2026-12-27).
+const Names=z.array(z.string().trim().min(1).max(120)).max(64);
 const EnableInput=z.object({names:Names.min(1)}).strict();
 const AliasSearchInput=z.object({query:z.string().trim().max(200).optional(),names:Names.optional(),limit:z.number().int().min(1).max(10).optional()}).strict();
 const SearchInput=z.object({query:z.string().trim().max(300).optional(),names:Names.optional(),load:z.boolean().optional(),limit:z.number().int().transform(value=>Math.min(Math.max(value,1),toolSearchLimits.maxResults)).optional()}).strict();

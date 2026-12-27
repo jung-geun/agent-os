@@ -1,0 +1,45 @@
+/* "GitHub·GitLab에서 열기" in the 새 프로젝트 dialog (remote-git-open.tsx), a project's git line and its PR/MR dialog (project-git.tsx).
+   One column at every width; rows wrap instead of asking for a width. */
+.remote-git,.remote-git form{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
+.remote-git p{margin:0;overflow-wrap:anywhere}
+.remote-git label{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;min-width:0}
+.remote-git :is(input:not([type="checkbox"]),select,textarea){box-sizing:border-box;width:100%;min-width:0;min-height:34px;padding:6px 8px;border:1px solid light-dark(#cfd8e2,#383e44);border-radius:8px;background:light-dark(#fff,#191d22);color:inherit;font:inherit}
+.remote-git textarea{resize:vertical;line-height:1.5}
+.remote-git input[readonly]{background:light-dark(#f2f5f9,#22272d)}
+.remote-git a{color:light-dark(#1c5fb8,#8fbcf5)}
+.remote-git .session-dialog-actions{gap:8px;flex-wrap:wrap}
+.remote-git .session-dialog-actions button{min-height:34px;padding:0 12px;border:1px solid light-dark(#b9c9dd,#41516a);border-radius:8px;background:light-dark(#ebf3ff,#22354e);color:light-dark(#183963,#d4e4fb);font:inherit;cursor:pointer}
+.remote-git .session-dialog-actions button:disabled{opacity:.6;cursor:default}
+.remote-git .session-menu-error{padding:0}
+.remote-git label.remote-git-check{display:flex;align-items:center;gap:8px;min-height:28px}
+.remote-git-check input{flex:none;width:16px;height:16px;margin:0}
+.remote-git-link,.remote-git-entry{border:0;border-radius:6px;background:transparent;color:light-dark(#1c5fb8,#8fbcf5);font:inherit;cursor:pointer}
+.remote-git-link{justify-self:start;min-height:30px;padding:0 6px;margin-left:-6px}
+.remote-git-entry{min-height:36px;padding:0 12px;border:1px solid light-dark(#cfd8e2,#383e44);border-radius:8px}
+:is(.remote-git-link,.remote-git-entry):hover{background:light-dark(#e3ebf5,#29323e)}
+.remote-git-link:disabled{opacity:.6;cursor:default}
+.remote-git-name{font-size:14px;font-weight:600;overflow-wrap:anywhere}
+.remote-git-list{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;max-height:min(40vh,320px);margin:0;padding:2px;overflow-y:auto;list-style:none}
+.remote-git-list:empty{display:none}
+.remote-git-list button{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:2px 10px;width:100%;min-width:0;min-height:36px;padding:5px 8px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.remote-git-list button:hover{background:light-dark(#e3ebf5,#29323e)}
+.remote-git-path{min-width:0;overflow-wrap:anywhere}
+.remote-git-list small{color:light-dark(#516578,#acb4be);font-size:12px}
+.remote-git-progress{width:100%;height:8px;accent-color:light-dark(#2f6fc4,#7fb0f0)}
+.remote-git-phase{font-variant-numeric:tabular-nums}
+.remote-git-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.chat-project-dialog:has(.remote-git){width:min(520px,calc(100% - 32px))}
+
+.project-git{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;min-width:0;color:light-dark(#516578,#acb4be);font-size:12px}
+.project-git-branch{position:relative;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.project-git-changed{white-space:nowrap;font-variant-numeric:tabular-nums}
+.project-git .project-git-send{min-height:26px;padding:0 7px;border:1px solid light-dark(#cfd8e2,#383e44);border-radius:6px;background:transparent;color:light-dark(#33475b,#bac4cf);font:inherit;white-space:nowrap;cursor:pointer}
+.project-git .project-git-send:hover{background:light-dark(#e3ebf5,#29323e)}
+.chat-project>.project-git{padding:0 4px 4px 24px}
+
+.remote-git-dialog:not([open]){display:none}
+.remote-git-dialog{position:fixed;inset:0;margin:auto;padding:0;width:min(520px,calc(100% - 32px));max-height:calc(100dvh - 32px);color:var(--text);font-size:14px;color-scheme:light dark}
+[data-color-scheme="light"] .remote-git-dialog{color-scheme:light}
+[data-color-scheme="dark"] .remote-git-dialog{color-scheme:dark}
+.remote-git-dialog::backdrop{background:rgb(15 20 28 / .45)}
+@media(pointer:coarse){.remote-git-link,.project-git .project-git-send,.remote-git .session-dialog-actions button,.remote-git :is(input:not([type="checkbox"]),select){min-height:38px}}
