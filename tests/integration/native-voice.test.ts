@@ -1,4 +1,4 @@
-import {chmod,mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {chmod,mkdir,mkdtemp,readdir,readFile,rm,stat,utimes,writeFile} from 'node:fs/promises';
 import {createServer,type Server} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -9,6 +9,7 @@ import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {DiscordChannelService} from '../../apps/control/src/discord-channel.ts';
 import {PrivateStore} from '../../apps/control/src/config.ts';
 import {connectionKeys,NativeVoice,sniffAudio,speechText,voiceSettingRows,type VoiceKeys} from '../../apps/control/src/native-voice.ts';
+import {sweepVoiceFolders} from '../../apps/control/src/native-voice-local.ts';
 import {registerNativeVoiceRoutes} from '../../apps/control/src/native-voice-routes.ts';
 import type {AuthService} from '../../apps/control/src/auth.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
@@ -118,6 +119,45 @@ describe('voice: audio, transcription and spoken answers',()=>{
   const local=voiceWith({path:bin+':/usr/bin:/bin'});
   expect(await local.backends()).toEqual(['local']);
   expect(await local.transcribe(audio)).toMatchObject({ok:true,text:'로컬 위스퍼 결과',backend:'local'});
+ });
+
+ it('keeps a recording only while whisper reads it: private files, gone after success, failure and an abort',async()=>{
+  const seen=join(work,'seen');
+  const audio={data:ogg(3),name:'utterance.ogg',mimeType:'audio/ogg',seconds:3};
+  // The fake whisper notes its folder and the permissions; `mode` decides how it ends.
+  const bin=await fakeBin(join(work,'bin'),{whisper:'in="$1"; out=""; while [ $# -gt 0 ]; do if [ "$1" = "--output_dir" ]; then out="$2"; fi; shift; done\nls -ld "$out" "$in" > '+seen+'\nprintf "%s" "$out" > '+seen+'.dir\ncase "$(cat '+join(work,'mode')+')" in ok) printf "들은 말" > "$out/audio.txt";; fail) exit 3;; slow) sleep 30 & printf "%s" "$!" > '+seen+'.pid; wait;; esac'});
+  const voice=voiceWith({path:bin+':/usr/bin:/bin'}),mode=(value:string)=>writeFile(join(work,'mode'),value);
+  const folder=async()=>readFile(seen+'.dir','utf8'),gone=async()=>expect(await stat(await folder()).then(()=>true,()=>false)).toBe(false);
+  await mode('ok');
+  expect(await voice.transcribe(audio)).toMatchObject({ok:true,text:'들은 말',backend:'local'});
+  expect(await readFile(seen,'utf8')).toMatch(/^drwx------[^\n]*\n-rw-------/);
+  await gone();
+  await mode('fail');
+  expect(await voice.transcribe(audio)).toMatchObject({ok:false,code:'failed'});
+  await gone();
+  await mode('slow');await rm(seen+'.dir');
+  const stop=new AbortController(),running=voice.transcribe(audio,stop.signal);
+  void running.catch(()=>undefined);
+  await expect.poll(()=>readFile(seen+'.pid','utf8').catch(()=>''),{timeout:10_000}).toMatch(/^\d+$/);
+  stop.abort();
+  await expect(running).rejects.toThrow();
+  await gone();
+  // What it started is stopped with it.
+  const child=Number(await readFile(seen+'.pid','utf8'));
+  await expect.poll(()=>{try{process.kill(child,0);return true;}catch{return false;}},{timeout:5000}).toBe(false);
+  // whisper.cpp without what it needs is not offered, so a call uses the browser instead of failing at every sentence.
+  const cpp=voiceWith({path:await fakeBin(join(work,'cpp'),{'whisper-cli':'exit 1'})});
+  expect(await cpp.backends()).toEqual([]);
+  expect(await cpp.localProblem()).toBe('ffmpeg');
+ });
+
+ it('sweeps only old folders of its own that a killed Control left',async()=>{
+  const root=join(work,'tmp');
+  for(const name of ['agentos-voice-abc123','agentos-stt-11111111','agentos-voice-new','someone-else'])await mkdir(join(root,name),{recursive:true});
+  const old=new Date(Date.now()-3600_000);
+  for(const name of ['agentos-voice-abc123','agentos-stt-11111111','someone-else'])await utimes(join(root,name),old,old);
+  expect(await sweepVoiceFolders(root)).toBe(2);
+  expect((await readdir(root)).sort()).toEqual(['agentos-voice-new','someone-else']);
  });
 
  it('says plainly when nothing can transcribe, when it is off, and when the audio is too long or large',async()=>{

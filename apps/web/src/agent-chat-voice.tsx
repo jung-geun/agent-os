@@ -1,3 +1,4 @@
+import {useMainVoice} from './voice-call.tsx';
 import {useCallback,useEffect,useRef,useState,useSyncExternalStore,type ReactNode} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {z} from 'zod';
@@ -145,7 +146,7 @@ type SpokenState={state:'pending'}|{state:'error';message:string}|{state:z.infer
  * first seen (right after the text, never before it); older answers only show audio that already exists. A failure is a small note.
  */
 export function SpokenAnswer({runId,sessionId,newest,finishedAt}:{runId:string;sessionId:string;newest:boolean;finishedAt:string|null}){
- const voice=useConversationVoice(sessionId),on=voice.data?.enabled===true;
+ const call=useMainVoice(),voice=useConversationVoice(sessionId),on=voice.data?.enabled===true&&!(call?.active&&call.mainId===sessionId);
  const recent=finishedAt!==null&&Date.now()-Date.parse(finishedAt)<5*60_000,create=newest&&recent;
  const [spoken,setSpoken]=useState<SpokenState>({state:'pending'});
  useEffect(()=>{

@@ -1,12 +1,11 @@
-import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {access,constants,mkdir,readFile,readdir,rename,rm,stat,writeFile} from 'node:fs/promises';
-import {homedir,tmpdir} from 'node:os';
+import {homedir} from 'node:os';
 import {delimiter,join} from 'node:path';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {resolveSecret} from './secret-ref.ts';
-import {detectLocalTts,linuxSynthesizeWav,linuxTtsInstallHint,opusArgs,runTool,type LocalTtsEngine} from './native-voice-local.ts';
+import {detectLocalTts,linuxSynthesizeWav,linuxTtsInstallHint,opusArgs,runTool,withVoiceFolder,type LocalTtsEngine,type ToolRun} from './native-voice-local.ts';
 
 /*
  * Voice for the native agent: speech-to-text for audio messages (Discord voice messages, web recordings, audio files) and
@@ -237,9 +236,7 @@ export function openAiApiConnections(privateRoot:string,resolve:(value:string)=>
  };
 }
 
-const run=(file:string,args:string[],options:{path:string;timeoutMs:number;cwd?:string})=>new Promise<{stdout:string}>((resolve,reject)=>{
- execFile(file,args,{env:{PATH:options.path,HOME:homedir(),LANG:'en_US.UTF-8'},timeout:options.timeoutMs,maxBuffer:4*1024*1024,...options.cwd?{cwd:options.cwd}:{}},(error,stdout)=>error?reject(error):resolve({stdout}));
-});
+const run=(file:string,args:string[],options:ToolRun)=>runTool(file,args,{lang:'en_US.UTF-8',...options});
 const defaultPath=()=>[process.env.PATH??'','/opt/homebrew/bin','/usr/local/bin','/usr/bin'].filter(Boolean).join(delimiter);
 
 /** Text for speaking: no code blocks, tables or markup, at most ttsLimits.chars characters (cut at a sentence). */
@@ -286,12 +283,17 @@ export class NativeVoice {
   return null;
  }
 
+ /** What a local whisper still needs, or null when it can work. whisper.cpp converts with ffmpeg and needs a model file. */
+ async localProblem():Promise<'whisper'|'ffmpeg'|'model'|null>{
+  const cli=await this.whisperCli();
+  return !cli?'whisper':cli.kind==='python'?null:!await this.which('ffmpeg')?'ffmpeg':!await this.whisperModel()?'model':null;
+ }
  /** Which speech-to-text backends could work now, in the order they are tried (for the settings view and the error message). */
  async backends():Promise<('openai'|'gemini'|'local')[]>{
   const list:('openai'|'gemini'|'local')[]=[];
   if(await this.options.keys.openai())list.push('openai');
   if(await this.options.keys.gemini())list.push('gemini');
-  if(await this.whisperCli())list.push('local');
+  if(await this.localProblem()===null)list.push('local');
   return list;
  }
  /** What the settings view shows: the choices and what is available. */
@@ -304,13 +306,14 @@ export class NativeVoice {
   * Turns audio into text with the first available backend (or the one the setting names). Audio over the limits and unreadable audio is
   * refused with the reason, never sent anywhere.
   */
- async transcribe(audio:AudioInput,signal?:AbortSignal):Promise<Transcription>{
+ async transcribe(audio:AudioInput,signal?:AbortSignal,{memoryOnly=false,allowEmpty=false}:{memoryOnly?:boolean;allowEmpty?:boolean}={}):Promise<Transcription>{
   const settings=await this.settings();
   if(settings.stt==='off')return {ok:false,code:'off',message:'음성 인식이 꺼져 있습니다(voice.stt = off).'};
   if(audio.seconds!==undefined&&audio.seconds>audioLimits.seconds)return {ok:false,code:'too_long',message:'음성이 너무 깁니다. 10분 이하만 받을 수 있습니다.'};
   if(audio.data.byteLength>audioLimits.bytes)return {ok:false,code:'too_large',message:'음성 파일이 너무 큽니다. 20MB 이하만 받을 수 있습니다.'};
   const available=await this.backends();
-  const order=settings.stt==='auto'?available:available.filter(item=>item===settings.stt);
+  const candidates=settings.stt==='auto'?available:available.filter(item=>item===settings.stt);
+  const order=memoryOnly?candidates.filter(item=>item!=='local'):candidates;
   if(!order.length)return {ok:false,code:'no_backend',message:settings.stt==='auto'
    ?'음성 인식 백엔드가 설정되어 있지 않습니다. OpenAI 또는 Gemini API 키 연결(구독 로그인은 사용할 수 없음)을 추가하거나 로컬 whisper를 설치하세요.'
    :'음성 인식 백엔드 "'+settings.stt+'"를 사용할 수 없습니다. 해당 API 키 연결이나 로컬 whisper가 필요합니다.'};
@@ -318,7 +321,7 @@ export class NativeVoice {
   for(const backend of order){
    try{
     const result=backend==='openai'?await this.openaiStt(audio,signal):backend==='gemini'?await this.geminiStt(audio,signal):await this.localStt(audio,signal);
-    if(!result.trim())throw new Error('빈 결과');
+    if(!allowEmpty&&!result.trim())throw new Error('빈 결과');
     return {ok:true,text:result.trim(),backend,seconds:audio.seconds};
    }catch(error){
     if(signal?.aborted)throw error;
@@ -358,28 +361,25 @@ export class NativeVoice {
   const body=z.object({candidates:z.array(z.object({content:z.object({parts:z.array(z.object({text:z.string().optional()}).loose())}).loose()}).loose()).min(1)}).parse(await response.json());
   return body.candidates[0]!.content.parts.map(part=>part.text??'').join('');
  }
+ /** The recording is on disk only while the program reads it: 0600 in withVoiceFolder, gone also after a failure or an abort. */
  private async localStt(audio:AudioInput,signal?:AbortSignal){
   const cli=await this.whisperCli();if(!cli)throw new Error('whisper 없음');
-  const directory=join(tmpdir(),'agentos-stt-'+randomUUID());
-  await mkdir(directory,{recursive:true,mode:0o700});
-  try{
+  signal?.throwIfAborted();
+  return withVoiceFolder(async directory=>{
    const extension=/\.([a-z0-9]{1,5})$/i.exec(audio.name)?.[1]?.toLowerCase()??'bin';
-   const input=join(directory,'audio.'+extension);
+   const input=join(directory,'audio.'+extension),where={path:this.path,cwd:directory,signal};
    await writeFile(input,audio.data,{mode:0o600});
    if(cli.kind==='python'){
-    await run(cli.file,[input,'--model','base','--output_format','txt','--output_dir',directory,'--fp16','False'],{path:this.path,timeoutMs:600_000,cwd:directory});
+    await run(cli.file,[input,'--model','base','--output_format','txt','--output_dir',directory,'--fp16','False'],{...where,timeoutMs:600_000});
     return await readFile(join(directory,'audio.txt'),'utf8');
    }
    // whisper.cpp reads 16 kHz WAV only and needs a model file.
    const ffmpeg=await this.which('ffmpeg');if(!ffmpeg)throw new Error('whisper.cpp에는 ffmpeg가 필요합니다');
    const model=await this.whisperModel();if(!model)throw new Error('whisper.cpp 모델 파일(ggml-*.bin)을 찾지 못했습니다');
-   const wav=join(directory,'audio.wav');
-   await run(ffmpeg,['-y','-i',input,'-ar','16000','-ac','1',wav],{path:this.path,timeoutMs:120_000,cwd:directory});
-   return (await run(cli.file,['-m',model,'-f',wav,'-nt'],{path:this.path,timeoutMs:600_000,cwd:directory})).stdout;
-  }finally{
-   signal?.throwIfAborted();
-   await rm(directory,{recursive:true,force:true});
-  }
+   const wav=join(directory,'audio.16k.wav');
+   await run(ffmpeg,['-y','-i',input,'-ar','16000','-ac','1',wav],{...where,timeoutMs:120_000});
+   return await run(cli.file,['-m',model,'-f',wav,'-nt'],{...where,timeoutMs:600_000});
+  });
  }
  private async whisperModel():Promise<string|null>{
   const places=[process.env.WHISPER_MODEL??'',join(homedir(),'.cache','whisper'),'/opt/homebrew/share/whisper-cpp','/usr/local/share/whisper-cpp',join(homedir(),'.local','share','whisper')];
@@ -520,10 +520,8 @@ export class NativeVoice {
  }
  /** The system voice of this machine (macOS say, Linux piper/espeak-ng) or null. */
  async localTts():Promise<LocalTtsEngine|null>{return detectLocalTts(this.platform,name=>this.which(name));}
- private async linuxTts(engine:Exclude<LocalTtsEngine,{kind:'macos'}>,id:string,input:string,voice:string):Promise<SpokenAnswer>{
-  const directory=join(tmpdir(),'agentos-tts-'+randomUUID());
-  await mkdir(directory,{recursive:true,mode:0o700});
-  try{
+ private linuxTts(engine:Exclude<LocalTtsEngine,{kind:'macos'}>,id:string,input:string,voice:string):Promise<SpokenAnswer>{
+  return withVoiceFolder(async directory=>{
    const source=join(directory,'in.txt'),wav=join(directory,'out.wav');
    await writeFile(source,input,{mode:0o600});
    await linuxSynthesizeWav(engine,input,source,wav,{voice,path:this.path,cwd:directory,timeoutMs:300_000,openAiVoices});
@@ -533,22 +531,20 @@ export class NativeVoice {
     catch(error){this.options.onError?.(error);}
    }
    await writeFile(join(this.options.root,file),await readFile(output),{mode:0o600});
-   return {state:'ready',file,mimeType};
-  }finally{await rm(directory,{recursive:true,force:true});}
+   return {state:'ready' as const,file,mimeType};
+  });
  }
  private async macosTts(id:string,input:string,voice:string):Promise<SpokenAnswer>{
   const say=await this.which('say'),convert=await this.which('afconvert');
   if(!say||!convert)throw new Error('say/afconvert 없음');
-  const directory=join(tmpdir(),'agentos-tts-'+randomUUID());
-  await mkdir(directory,{recursive:true,mode:0o700});
-  try{
+  return withVoiceFolder(async directory=>{
    const source=join(directory,'in.txt'),aiff=join(directory,'out.aiff'),file=id+'.m4a';
    await writeFile(source,input,{mode:0o600});
    const named=voice&&!(openAiVoices as readonly string[]).includes(voice.toLowerCase())?['-v',voice]:[];
    await run(say,[...named,'-o',aiff,'-f',source],{path:this.path,timeoutMs:300_000,cwd:directory});
    await run(convert,['-f','m4af','-d','aac',aiff,join(directory,'out.m4a')],{path:this.path,timeoutMs:120_000,cwd:directory});
    await rename(join(directory,'out.m4a'),join(this.options.root,file)).catch(async()=>{await writeFile(join(this.options.root,file),await readFile(join(directory,'out.m4a')),{mode:0o600});});
-   return {state:'ready',file,mimeType:'audio/mp4'};
-  }finally{await rm(directory,{recursive:true,force:true});}
+   return {state:'ready' as const,file,mimeType:'audio/mp4'};
+  });
  }
 }

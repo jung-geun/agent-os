@@ -89,6 +89,14 @@ describe('OpenClaw tool catalogue',()=>{
   expect(ruleHides(rules({profile:'minimal'}),'exec')).toBe(true);
   expect(ruleHides(rules({profile:'full'}),'tts',new Set(['tts']))).toBe(true);
   expect(hiddenReason(rules(),'apply_patch')).toMatch(/기본 꺼짐/);
+  // The owner's own run in "메인" gets the conversation tools with the default profile; a deny or another profile still decides there.
+  expect(hiddenReason(rules(),'sessions_send')).toMatch(/메인 대화에서만/);
+  for(const name of openClawNewTools){
+   const mains=['sessions_list','sessions_history','sessions_send'].includes(name);
+   expect(ruleHides(rules(),name),name).toBe(true);
+   expect(ruleHides(rules(),name,new Set(),true),name).toBe(!mains);
+   for(const patch of [{deny:[name]},{deny:['*']},{profile:'minimal'}] as Partial<ToolRules>[])expect(ruleHides(rules(patch),name,new Set(),true),name).toBe(true);
+  }
   expect(hiddenReason(rules({profile:'coding'}),'browser')).toMatch(/coding/);
   expect(hiddenReason(rules({deny:['group:web']}),'web_fetch')).toMatch(/group:web/);
  });
@@ -298,6 +306,16 @@ describe('message, sessions_*, progress_card, theme, secrets, tts, image_generat
   expect(textOf(await toolOf(tools,'sessions_send').execute('s6',{newTitle:'새 일',message:'시작'}))).toMatch(/55555555/);
   // A manager may read, never send in the owner's name.
   await expect(toolOf(openClawRunTools(deps(),runOf('manager')),'sessions_send').execute('s7',{sessionId:sessions[1]!.id,message:'x'})).rejects.toThrow(/소유자 본인/);
+ });
+ it('reads the choice from the answer the card sends, and sends on nothing else',async()=>{
+  // The web and the chat cards send the whole form ("질문: …\n답변: …\n답한 사람: …"), not the bare label.
+  const card=(choice:string)=>({...runOf('owner'),ask:async(question:unknown)=>'질문: '+(question as {question:string}).question+'\n답변: '+choice});
+  const send=(choice:string,message='상태\n답변: 보내기')=>toolOf(openClawRunTools(deps(),card(choice)),'sessions_send').execute('c-'+choice,{sessionId:sessions[1]!.id,message});
+  const before=submitted.length;
+  for(const choice of ['취소','보내기 말고 취소'])expect(textOf(await send(choice)),choice).toMatch(/Not sent/);
+  expect(submitted).toHaveLength(before);
+  expect(textOf(await send('보내기\n답한 사람: 소유자'))).toMatch(/^Sent to/);
+  expect(submitted).toHaveLength(before+1);
  });
  it('shows a progress card and a theme change the console applies',async()=>{
   const tools=openClawRunTools(deps(),runOf('owner'));

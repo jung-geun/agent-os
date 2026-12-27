@@ -1,3 +1,4 @@
+import {observedNow,type MessengerDiscovery} from './messenger-projects.ts';
 import {deliveryDraft,DeliveryMessageMissing,type DeliveryChunk,type DeliveryRoute} from './channel-delivery.ts';
 import {channelDeadline} from './channel-deadline.ts';
 import {safety} from './safety-runtime.ts';
@@ -324,6 +325,75 @@ export class DiscordChannelService {
  }
  /** Names by id (chat-place-names.ts): what the gateway says now, over the labels saved with a channel or a conversation. */
  readonly places:DiscordPlaceNames;
+ #messengerProjects?:MessengerDiscovery;
+ #placeReads=new Map<string,number>();
+ #learnedPlaces=new Map<string,{guildId:string;channelId:string}>();
+ #acceptedPlaces=new Map<string,Promise<void>>();
+ connectMessengerProjects(service:MessengerDiscovery){
+  this.#messengerProjects=service;
+  if(this.#connection)this.#restoreDiscovery(this.#connection);
+ }
+ #discoveryRules(){return this.#config.allowedChannels.length?this.#config.allowedChannels:[...this.#learnedPlaces.values()];}
+ #restoreDiscovery(connection:Connection){
+  this.#learnedPlaces.clear();this.#acceptedPlaces.clear();
+  if(this.#config.allowedChannels.length){this.#discoverAllowed(connection,true);return;}
+  const service=this.#messengerProjects,applicationId=this.#applicationId;
+  if(!service||!applicationId)return;
+  void service.knownDiscord(applicationId).then(places=>{
+   if(connection.controller.signal.aborted||this.#applicationId!==applicationId||this.#config.allowedChannels.length)return;
+   for(const place of places)this.#learnedPlaces.set(place.channelId,place);
+   this.#discoverAllowed(connection,true);
+  }).catch(error=>this.options.onError?.(error));
+ }
+ #discoverAccepted(connection:Connection,guildId:string|undefined,channelId:string){
+  if(!guildId||!this.#messengerProjects||!this.#applicationId||this.#config.allowedChannels.length||this.#threads.has(channelId))return;
+  const existing=this.#acceptedPlaces.get(channelId);
+  if(existing)return existing;
+  const rule={guildId,channelId};this.#learnedPlaces.set(channelId,rule);
+  const lookup=this.#discoverChannel(connection,rule,this.places.channelType(channelId)===undefined).catch(error=>{
+   this.#acceptedPlaces.delete(channelId);this.options.onError?.(error);
+  });
+  this.#acceptedPlaces.set(channelId,lookup);return lookup;
+ }
+ #discoverAllowed(connection:Connection,lookup=false,guild?:string,changed?:string){
+  if(!this.#messengerProjects||!this.#applicationId||!connection.session)return;
+  for(const rule of this.#discoveryRules())if((!guild||guild===rule.guildId)&&(!changed||changed===rule.channelId||changed===this.places.parentId(rule.channelId)))void this.#discoverChannel(connection,rule,lookup).catch(error=>this.options.onError?.(error));
+ }
+ async #discoverChannel(connection:Connection,rule:{guildId:string;channelId:string},lookup:boolean){
+  const service=this.#messengerProjects,connectorId=this.#applicationId;
+  if(!service||!connectorId||connection.controller.signal.aborted)return;
+  const {channelId, guildId:teamId}=rule,address={platform:'discord' as const,connectorId,teamId,channelId};
+  const observedAt=observedNow(),version=(this.#placeReads.get(channelId)??0)+1;this.#placeReads.set(channelId,version);
+  if(lookup){
+   const response=await this.#rest(connection,'/channels/'+channelId,undefined,AbortSignal.any([connection.controller.signal,AbortSignal.timeout(3000)]),'GET','return');
+   if(this.#placeReads.get(channelId)!==version||connection.controller.signal.aborted){await response.body?.cancel();return;}
+   if(!response.ok){await response.body?.cancel();if(response.status===404)await service.gone(address,observedAt);return;}
+   const raw:unknown=await response.json();
+   if(this.#placeReads.get(channelId)!==version||connection.controller.signal.aborted)return;
+   const info=ChannelInfo.safeParse(raw);
+   if(!info.success||info.data.guild_id!==teamId)return;
+   this.places.channel(raw,teamId);
+  }
+  const type=this.places.channelType(channelId),name=this.places.channelName(channelId);
+  if(name&&(type===0||type===5)&&this.#discoveryRules().some(item=>item.channelId===channelId&&item.guildId===teamId)){
+   await service.seen({...address,name,categoryId:this.places.parentId(channelId),category:this.places.categoryName(channelId)??'Discord',observedAt});
+  }
+ }
+ #discoverEvent(connection:Connection,type:string|null|undefined,raw:unknown){
+  if(!this.#messengerProjects||!this.#applicationId||!raw||typeof raw!=='object')return;
+  const event=raw as {id?:string;guild_id?:string;channels?:unknown};
+  if(type==='GUILD_CREATE'&&event.id&&Array.isArray(event.channels)){
+   for(const rule of this.#discoveryRules())if(rule.guildId===event.id&&event.channels.some(ch=>ch&&typeof ch==='object'&&ch.id===rule.channelId))void this.#discoverChannel(connection,rule,false).catch(error=>this.options.onError?.(error));
+  }
+  if(type==='CHANNEL_CREATE'||type==='CHANNEL_UPDATE')this.#discoverAllowed(connection,false,event.guild_id,event.id);
+  if(type==='CHANNEL_DELETE'&&event.id){
+   const rule=this.#discoveryRules().find(item=>item.channelId===event.id&&(!event.guild_id||item.guildId===event.guild_id));
+   if(!rule)return;
+   this.#placeReads.set(rule.channelId,(this.#placeReads.get(rule.channelId)??0)+1);
+   void this.#messengerProjects.gone({platform:'discord',connectorId:this.#applicationId,teamId:rule.guildId,channelId:rule.channelId}).catch(error=>this.options.onError?.(error));
+  }
+ }
+
  /**
   * The gateway's word on servers and channels: every connect lists each server's channels and active threads (GUILD_CREATE), and
   * renames follow (GUILD_UPDATE, CHANNEL_*, THREAD_*). A renamed one's name looked up for message origins is looked up again.
@@ -447,7 +517,16 @@ export class DiscordChannelService {
     await this.store.set(configFile,JSON.stringify(config));
    }catch{this.#loaded=false;throw new AppError('service_unavailable','Discord 연결 설정을 저장하지 못했습니다.',503);}
    this.#managers=[...new Set(managers)];
+   const before=this.#discoveryRules();
    this.#config=config;
+   if(this.#connection&&this.#state==='ready'){
+    const service=this.#messengerProjects,connectorId=this.#applicationId;
+    if(service&&connectorId)for(const rule of before)if(!enabled||allowedChannels.length>0&&!allowedChannels.some(next=>next.channelId===rule.channelId&&next.guildId===rule.guildId)){
+     this.#placeReads.set(rule.channelId,(this.#placeReads.get(rule.channelId)??0)+1);
+     void service.gone({platform:'discord',connectorId,teamId:rule.guildId,channelId:rule.channelId}).catch(error=>this.options.onError?.(error));
+    }
+    if(enabled)this.#restoreDiscovery(this.#connection);
+   }
    this.#token=nextToken;
    // Saving again is how the owner retries a refused intent.
    this.#contentRefused=false;this.#warning=null;
@@ -734,7 +813,7 @@ export class DiscordChannelService {
       if(t==='CHANNEL_DELETE'){this.#facts.drop(changed.id);void this.#taskForums.deleted(changed.id).catch(()=>undefined);}
       else if(typeof changed.name==='string')void this.#taskForums.renamed(changed.id,changed.name).catch(()=>undefined);
      }
-     if(op===0)this.#placeEvent(t,d);
+     if(op===0){this.#placeEvent(t,d);this.#discoverEvent(connection,t,d);}
      if(op===0&&(t==='THREAD_CREATE'||t==='THREAD_UPDATE'||t==='CHANNEL_UPDATE'))this.#facts.put(d);
      else if(op===0&&t==='THREAD_DELETE'&&typeof d==='object'&&d!==null&&typeof (d as {id?:unknown}).id==='string')this.#facts.drop((d as {id:string}).id);
      if(op===10&&interval===undefined){
@@ -761,6 +840,7 @@ export class DiscordChannelService {
       connection.attempts=0;
       clearTimeout(handshake);
       this.#applicationId=ready.application?.id??ready.user.id;
+      this.#restoreDiscovery(connection);
       void this.#registerCommands(connection,this.#applicationId);
       // A new session (not a resume): what arrived while there was none is read from the channels (discord-history.ts).
       void this.#catchUp(connection).catch(()=>{if(!connection.controller.signal.aborted)this.#report('Discord에서 놓친 메시지를 읽지 못했습니다.');});
@@ -942,7 +1022,9 @@ export class DiscordChannelService {
   this.#react(connection,channel_id,id,reactionIcons.read);
   // The name shown for this message in AgentOS: the server nickname, else the display name, else the user name.
   const sender=message.member?.nick||author.global_name||author.username||undefined;
-  const delivery=this.#deliver(connection,channel_id,id,text,!!guild_id,files,{...sender?{sender}:{},from:{guildId:guild_id,userId:author.id},...hooks}).catch(error=>{
+  const discovery=hooks.guest?undefined:this.#discoverAccepted(connection,guild_id,channel_id);
+  const deliver=()=>this.#deliver(connection,channel_id,id,text,!!guild_id,files,{...sender?{sender}:{},from:{guildId:guild_id,userId:author.id},...hooks});
+  const delivery=(discovery?discovery.then(deliver):deliver()).catch(error=>{
    // The answer never arrived (Discord refused it, the connection dropped): kept for the retry button and /retry.
    void this.failures.record({chatId:channel_id,messageId:id,userId:author.id,reason:'전송 실패: '+(error instanceof Error?error.message:String(error)).replaceAll(connection.token,'[삭제됨]')});
    if(!connection.controller.signal.aborted)this.#report('Discord 메시지를 전달하지 못했습니다.');
@@ -1967,6 +2049,7 @@ export class DiscordChannelService {
   }
   const side=parsed&&isSideCommand(parsed)&&this.agent.side;
   await callback({type:5,...side?{data:{flags:64}}:{}});
+  await this.#discoverAccepted(connection,guildId,channelId);
   if(side){
    try{
     const result=await this.agent.side!({channel:'discord',externalRef:ref,message,userId:user,sender:commandUserName(interaction)??undefined});

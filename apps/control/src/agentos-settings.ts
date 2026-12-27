@@ -27,6 +27,7 @@ import {agentVaultUpdateSettingRows} from './agent-vault-updater.ts';
 import {nextInputSettingRows} from './next-input.ts';
 import {activitySettingRows} from './activity.ts';
 import {toolOutputSettingRows} from './native-tool-output.ts';
+import {worktreePoolSettingRows} from './native-worktree-tool.ts';
 import {compactionPolicySettingRows} from './native-compaction-policy.ts';
 import {shareSettingRows} from './native-share.ts';
 import {askWaitSettingRows} from './native-ask.ts';
@@ -306,6 +307,7 @@ export class AgentOSSettings {
     },
     write:async value=>writeConfig({fallbacks:value==='auto'?undefined:value as NativeFallbacks})},
    ...withDefaults(toolOutputSettingRows,this.deps.store),
+   ...withDefaults(worktreePoolSettingRows,this.deps.store),
    ...withDefaults(compactionPolicySettingRows,this.deps.store),
    ...withDefaults(shareSettingRows,this.deps.store),
    ...withDefaults(askWaitSettingRows,this.deps.store),

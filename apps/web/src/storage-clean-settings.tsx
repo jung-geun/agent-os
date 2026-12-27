@@ -1,6 +1,6 @@
 import {useState} from 'react';
 import {useQuery} from '@tanstack/react-query';
-import {storageAreas,storageAreaLabels,type StorageArea,type StorageHistoryEntry,type StorageHistoryItem,type StoragePreview,type StorageSettings,type StorageView} from '@agent-os/contracts/storage-clean';
+import {storageAreas,storageAreaLabels,type StorageArea,type StorageHistoryEntry,type StorageHistoryItem,type StoragePreview,type StorageSettings,type StorageView,type StorageWorktrees,worktreePool} from '@agent-os/contracts/storage-clean';
 import {api,isAuthError} from './api.ts';
 
 const url='/api/housekeeping/storage';
@@ -28,6 +28,28 @@ function StoragePreferences({settings,busy,save}:{settings:StorageSettings;busy:
   <details><summary>자동 정리 영역</summary>{storageAreas.map(area=><label key={area}><input type="checkbox" checked={draft.areas.includes(area)} onChange={e=>change({...draft,areas:e.target.checked?[...draft.areas,area]:draft.areas.filter(a=>a!==area)})}/>{storageAreaLabels[area]}</label>)}</details>
   <button type="submit">저장 공간 설정 저장</button>
  </fieldset></form></details>;
+}
+/** Per repository: folders in use, free, kept (and why), and the ones git alone made. */
+function StorageWorktreeList(){
+ const q=useQuery({queryKey:['storage-worktrees'],queryFn:()=>api<StorageWorktrees>(url+'/worktrees'),retry:false,refetchInterval:query=>isAuthError(query.state.error)?false:60_000});
+ const [draft,setDraft]=useState<number|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),limit=draft??q.data?.limit;
+ async function save(){
+  setBusy(true);setError('');
+  try{await api(url+'/worktrees',{limit},'PUT');await q.refetch();setDraft(null);}catch(e){setError(e instanceof Error?e.message:'저장하지 못했습니다.');}finally{setBusy(false);}
+ }
+ if(!q.data)return q.error?<p role="alert">작업 폴더를 읽지 못했습니다: {q.error.message}</p>:null;
+ const {repos}=q.data,sum=(of:(row:StorageWorktrees['repos'][number])=>number)=>repos.reduce((total,row)=>total+of(row),0);
+ return <details><summary>작업 폴더 · 사용 중 {sum(row=>row.busy)} · 비어 있음 {sum(row=>row.free)} · 남김 {sum(row=>row.kept.length)} · 직접 만든 것 {sum(row=>row.unmanaged.length)}</summary>
+  <p>에이전트가 쓰는 git 워크트리입니다. 끝난 폴더는 비워서 다시 쓰고, 브랜치와 커밋은 남깁니다.</p>
+  {error&&<p role="alert">{error}</p>}
+  <form onSubmit={e=>{e.preventDefault();void save();}}><fieldset aria-label="작업 폴더 수" disabled={busy}><label>저장소마다 남겨 둘 폴더 수<input type="number" required min={0} max={worktreePool.max} step={1} value={limit!=null&&Number.isFinite(limit)?limit:''} onChange={e=>setDraft(e.target.valueAsNumber)}/></label>
+   <button type="submit" className="secondary">폴더 수 저장</button></fieldset></form>
+  {!repos.length&&<p>작업 폴더가 없습니다.</p>}
+  {repos.map(row=><article key={row.repo}><strong>{row.repo.split('/').at(-1)}</strong><span>사용 중 {row.busy} · 비어 있음 {row.free} · 남김 {row.kept.length} · 직접 만든 것 {row.unmanaged.length}</span><p>{row.repo}</p>
+   {row.kept.length>0&&<details><summary>남긴 폴더 ({row.kept.length})</summary>{row.kept.map(item=><p key={item.path}>{item.path} — {item.why}{item.files.length?' '+item.files.join(', '):''}</p>)}</details>}
+   {row.unmanaged.length>0&&<details><summary>직접 만든 폴더 ({row.unmanaged.length})</summary><p>git으로 직접 만든 폴더입니다. AgentOS가 지우지 않습니다.</p>{row.unmanaged.map(item=><p key={item.path}>{item.path}{item.branch?' · '+item.branch:''}</p>)}</details>}
+  </article>)}
+ </details>;
 }
 export function StorageCleanSettings(){
  const q=useQuery({queryKey:['storage-clean'],queryFn:()=>api<StorageView>(url),retry:false,refetchInterval:query=>isAuthError(query.state.error)?false:2000});
@@ -74,6 +96,7 @@ export function StorageCleanSettings(){
     })}>정리 확인 ({picked.length}건)</button><button onClick={()=>setConfirm(false)}>돌아가기</button></>:<button disabled={busy} onClick={()=>setConfirm(true)}>선택 항목 정리 ({picked.length}건)</button>}</div>}
    </>}
    {result&&<div role="status"><SpaceResult entry={result}/><p>정리 {result.items.filter(i=>i.status==='removed').length}건 · 남김/실패 {result.items.filter(i=>i.status!=='removed').length}건</p></div>}
+   <StorageWorktreeList/>
    <StoragePreferences key={JSON.stringify(view.settings)} settings={view.settings} busy={busy} save={settings=>void request('settings',async()=>{await api(url+'/settings',settings,'PUT');setStatus('저장 공간 설정을 저장했습니다.');})}/>
    <details><summary>저장 공간 정리 이력 ({view.history.length})</summary>
     {!view.history.length&&<p>정리 기록이 없습니다.</p>}

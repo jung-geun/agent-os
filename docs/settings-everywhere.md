@@ -34,6 +34,7 @@
 | `agent.restrictToWorkspace` | `:207-211` | manager | C(켜기) | C, **끄기는 A** (작업 폴더 밖 접근 확대 = 보안 완화) |
 | `agent.compactAt`, `agent.fallbacks` | `:212-234` | manager | N | N |
 | `agent.toolOutputLimitKb` | `native-tool-output.ts:179` | manager | N | N |
+| `agent.worktreePool` | `native-worktree-tool.ts`(`worktreePoolSettingRows`), 설정 › 정리 › 작업 폴더 | owner | N | N |
 | `agent.execSandbox`, `…Image`, `…Network` | `native-exec-sandbox.ts:178-191` | manager | C(일부 값 `:183`) | `none`(격리 해제)·네트워크 허용은 **A** |
 | `terminal.agents/viewer/autoOpen` | `agent-terminals-tool.ts:35-49` | manager | N | N |
 | `discord.catchUp`, `slack.catchUp`, `telegram.keepHistory` | `chat-retry.ts:54-58` | manager | N | N |

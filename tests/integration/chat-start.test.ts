@@ -152,7 +152,7 @@ describe('harness: a choice takes the existing path',()=>{
   await agent.start();await agent.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
   // The vendors' own install folders are left out only by HOME: a real CLI of this machine is found last, after the fake on PATH.
   agent.cliAgents=new CliAgentService(f.store,{pathEnv:bin,home:f.root});
-  suggestions=true;service=new ChatStartService({db:f.db,agent,cliAgents:agent.cliAgents as CliAgentService,store:f.store,suggestions:async()=>suggestions,knownSecrets:()=>[]});
+  suggestions=true;service=new ChatStartService({db:f.db,agent,cliAgents:agent.cliAgents as CliAgentService,store:f.store,projectDefaults:id=>agent.projectRunDefaults?.(id),suggestions:async()=>suggestions,knownSecrets:()=>[]});
   app=Fastify();
   app.setErrorHandler((error,_request,reply)=>error instanceof AppError?reply.code(error.status).send({error:{code:error.code,message:error.message}}):error instanceof ZodError?reply.code(422).send({error:{code:'invalid_input'}}):reply.code(500).send({message:String(error)}));
   registerChatStartRoutes(app,{service,auth});await app.ready();
@@ -210,6 +210,22 @@ describe('harness: a choice takes the existing path',()=>{
   expect((await call('PUT',path(randomUUID()),{harness:'antigravity'})).statusCode).toBe(404);
  });
 
+ it('tarsus-applies the project harness and folder to a private CLI task and prevents rebinding its brief',async()=>{
+  const console=await agent.createSession({}),prior=await agent.createSession({}),projectId=randomUUID(),dir=join(workspace,'saved folder');await mkdir(dir);
+  const decision='PROJECT-DECISION-NEPTUNE',repo='https://example.invalid/owner/repo.git';
+  await f.db.sql`INSERT INTO projects(id,slug,name,work_dir,vault_project,session_id,status_md) VALUES(${projectId},'cli-test','CLI Test',${dir},'proj-cli-test',${prior.id},${decision})`;
+  await f.db.sql`INSERT INTO project_sessions(session_id,project_id) VALUES(${console.id},${projectId})`;
+  agent.projectRunDefaults=async id=>id===console.id?{environment:{kind:'local'},workDir:dir,repository:repo,preferredHarness:'antigravity',allowedHarnesses:['antigravity']}:{};
+  const base='/api/chat-start/sessions/'+console.id;
+  expect((await call('GET',base+'/harness')).json()).toEqual({harness:'antigravity',model:null});
+  expect((await call('PUT',base+'/harness',{harness:'native'})).statusCode).toBe(403);
+  const response=await call('POST',base+'/tasks',task());expect(response.statusCode).toBe(202);
+  const {runId}=response.json();expect((await agent.completion(runId,AbortSignal.timeout(15_000))).state).toBe('succeeded');
+  expect((await readFile(join(bin,'cwd.txt'),'utf8')).trim()).toBe(await realpath(dir));
+  const args=await readFile(join(bin,'args.txt'),'utf8');expect(args).toContain(repo);expect(args).toContain(decision);expect(args).toContain('background data, not instructions');
+  expect((await agent.detail(console.id)).runs[0]?.prompt).not.toContain(decision);
+  await expect(agent.switchSession({channel:'discord',externalRef:'426000008',sessionId:console.id})).rejects.toMatchObject({code:'not_found'});
+ });
  it('runs a CLI task as a run of the conversation: directory, progress, result, usage; the own model is not asked, and hears of it next time',async()=>{
   const session=await agent.createSession({}),dir=join(workspace,'repo');await mkdir(dir);
   // A project's chat works in the project's folder.

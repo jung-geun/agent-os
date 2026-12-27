@@ -9,9 +9,10 @@ import {link,lstat,mkdir,open,readFile,readdir,realpath,rename,rm,statfs,unlink}
 import {setTimeout as delay} from 'node:timers/promises';
 import {basename,dirname,join,resolve,sep} from 'node:path';
 import {AppError} from '@agent-os/contracts';
-import {restoreDays,storageAreas,storageDefaults,StorageSettings,StorageHistoryEntry,type StorageArea,type StorageBudget,type StorageCandidate,type StorageUsage,type StorageHistoryItem,type StorageProgress,type StoragePreview,type StorageView} from '@agent-os/contracts/storage-clean';
+import {WorktreePoolLimit,restoreDays,storageAreas,storageDefaults,StorageSettings,StorageHistoryEntry,type StorageArea,type StorageBudget,type StorageCandidate,type StorageUsage,type StorageHistoryItem,type StorageProgress,type StoragePreview,type StorageView,type StorageWorktreeRepo,type StorageWorktrees} from '@agent-os/contracts/storage-clean';
 import {releaseRetentionPlan,withUpdateLock} from '../../../scripts/agentos-cli/package-release.ts';
 import {withRepoLock} from './native-worktree.ts';
+import {poolRoot,regenerableName} from './native-worktree-folder.ts';
 import {isLeaderProcess} from './control-generation.ts';
 
 /*
@@ -52,12 +53,13 @@ export interface StorageDeps {
  notify?:(message:string)=>Promise<void>|void;
  onError?:(error:unknown)=>void;
  git?:(args:string[],cwd?:string)=>Promise<string>;
+ /** The git worktrees AgentOS keeps and those agents made with git alone (native-worktree.ts). */
+ worktrees?:{limit:()=>Promise<number>;setLimit:(limit:number)=>Promise<void>;overview:()=>Promise<StorageWorktreeRepo[]>;sweep:(low:boolean)=>Promise<void>};
  /** Test hook: runs before each item is removed. */
  beforeItem?:(candidate:StorageCandidate)=>Promise<void>;
 }
 interface Internal {cand:StorageCandidate;fp:Record<string,string>;guard:()=>Promise<string|null>;save?:{dir:string;head:string;ref:string;gitDir:string;branch:string|null;repo:string};trees?:Record<string,string>;worktree?:WorktreeLike;managed?:boolean;externalRoot?:string;gitRemove?:string}
 interface Stored {settings:StorageSettings;history:StorageHistoryEntry[];last:number|null;lastLow:number|null;lastChild:number|null;lastBudget:number|null;warned:boolean}
-const recreatable=/^(node_modules|dist|build|coverage|\.vite|\.vitest-cache|\.turbo|\.cache|\.parcel-cache|\.next|\.eslintcache|\.DS_Store|[^/]*\.tsbuildinfo)$/;
 const fingerprint=(s:{dev:number;ino:number;mtimeMs:number;ctimeMs:number;size:number})=>[s.dev,s.ino,s.mtimeMs,s.ctimeMs,s.size].join(':');
 const idOf=(...parts:string[])=>createHash('sha256').update(parts.join('\0')).digest('hex').slice(0,16);
 const conflict=(text:string,code='revision_conflict')=>new AppError(code,text,409);
@@ -188,6 +190,22 @@ export class StorageCleaner {
   return {settings:state.settings,space,budget:this.budgetOf(state.settings,space.total),progress:{...this.progress},history:this.historyOf(state,30).reverse(),last:state.last,next:state.settings.enabled?(state.last===null?this.now():state.last+state.settings.intervalHours*HOUR):null};
  }
 
+ // ---- worktrees per repository ----
+ private overview:{at:number;value:Promise<StorageWorktreeRepo[]>}|null=null;
+ /** Read with git from every known repository, so at most every half minute; `limit` sets the number of folders first. */
+ async worktrees(limit?:unknown):Promise<StorageWorktrees>{
+  const {worktrees}=this.deps;
+  if(!worktrees)return {limit:0,repos:[]};
+  if(limit!=null){
+   this.requireLeader();
+   await worktrees.setLimit(WorktreePoolLimit.parse(limit));
+   await worktrees.sweep(false);this.overview=null;
+  }
+  if(!this.overview||this.now()-this.overview.at>30_000)this.overview={at:this.now(),value:worktrees.overview()};
+  try{return {limit:await worktrees.limit(),repos:await this.overview.value};}
+  catch(error){this.overview=null;throw error;}
+ }
+
  // ---- scan ----
  private async roots(){
   const home=await realpath(this.deps.home);
@@ -311,7 +329,7 @@ export class StorageCleaner {
    const status=(await this.git(['--no-optional-locks','status','--porcelain=v1','--untracked-files=all','--ignore-submodules=none'],root)).split('\n').filter(Boolean);
    if(status.length)return '커밋하지 않은 변경 또는 추적하지 않는 파일 '+status.length+'개 ('+status.slice(0,3).map(line=>line.slice(3)).join(', ')+')가 있어 그대로 둡니다.';
    // Ignored files are not in git either: only what can be made again (node_modules, build output, tool output) may go with the folder.
-   const ignored=(await this.git(['ls-files','-z','--others','--ignored','--exclude-standard','--directory'],root)).split('\0').filter(Boolean).filter(path=>!recreatable.test(path.replace(/\/$/,'').split('/').pop()!));
+   const ignored=(await this.git(['ls-files','-z','--others','--ignored','--exclude-standard','--directory'],root)).split('\0').filter(Boolean).filter(path=>!regenerableName.test(path.replace(/\/$/,'').split('/').pop()!));
    if(ignored.length)return '.gitignore에 가려진 파일 '+ignored.length+'개 ('+ignored.slice(0,3).join(', ')+')는 다시 만들 수 없을 수 있어 그대로 둡니다.';
    const head=(await this.git(['rev-parse','HEAD'],root)).trim();
    const branch=(await this.git(['symbolic-ref','-q','--short','HEAD'],root).catch(()=>'')).trim()||null;
@@ -539,7 +557,8 @@ export class StorageCleaner {
    }
    // Folders under worktrees/ that no record knows: never removed.
    if(want.has('worktree')&&await this.safeDir(roots.home,roots.worktrees))for(const repo of await readdir(roots.worktrees,{withFileTypes:true}).catch(()=>[])){
-    if(!repo.isDirectory())continue;
+    // Free folders wait there for the next task (native-worktree-folder.ts); the worktree overview counts them.
+    if(!repo.isDirectory()||repo.name===poolRoot)continue;
     for(const child of await readdir(join(roots.worktrees,repo.name),{withFileTypes:true}).catch(()=>[])){
      const dir=join(roots.worktrees,repo.name,child.name);if((!child.isDirectory()&&!child.isSymbolicLink())||known.has(dir))continue;
      const item=this.refusal('worktree',repo.name+'/'+child.name,[dir],'워크트리 기록에 없는 폴더라 무엇인지 알 수 없어 그대로 둡니다.');
@@ -789,6 +808,8 @@ export class StorageCleaner {
   if(!this.canWrite||this.busy||this.scan)return;
   const state=await this.load(),now=this.now();
   const low=await this.checkSpace();
+  // Not a matter of the clean-up rules or a quiet moment: each folder is looked at on its own, and one in use stays.
+  await this.deps.worktrees?.sweep(low).catch(error=>this.deps.onError?.(error));
   if(!await this.idle()){
    const waited=(at:number|null)=>at===null?Infinity:now-at,wait=state.settings.intervalHours*HOUR;
    const source=low&&waited(state.lastLow)>=HOUR&&waited(state.last)>=HOUR?'low-space' as const:waited(state.last)>=2*wait?'scheduled' as const:null;

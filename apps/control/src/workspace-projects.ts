@@ -1,3 +1,4 @@
+import {ProjectRunDefaults} from '@agent-os/contracts/projects';
 import {randomUUID} from 'node:crypto';
 import {isAbsolute,join,parse as parsePath} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -272,13 +273,20 @@ export class WorkspaceProjectService {
   if(!isAbsolute(path))throw new AppError('invalid_input','작업 폴더의 절대 경로를 입력하세요.',422);
   return this.resolve({location:{hostId:await this.options.hostId(),cwd:path}},name);
  }
+ private async runDefaults(projectId:string){
+  const [row]=await this.db.sql`SELECT settings FROM project_run_defaults WHERE project_id=${projectId}`;
+  try{const parsed=ProjectRunDefaults.safeParse(typeof row?.settings==='string'?JSON.parse(row.settings):row?.settings);return parsed.success?parsed.data:{};}catch{return {};}
+ }
  /** Opens a native session without linking an ambiguous folder or taking over another project's binding. */
  async createWebSession(ref:string,input:unknown):Promise<ProjectSessionOpened>{
-  const {key}=ProjectSidebarStart.parse(input),project=await this.projectRow(ref),id=String(project.id),cwd=String(project.work_dir);
+  const {key}=ProjectSidebarStart.parse(input),project=await this.projectRow(ref),id=String(project.id);
+  const defaults=await this.runDefaults(id),cwd=defaults.workDir??String(project.work_dir);
   if(project.state==='archived')throw new AppError('conflict','보관된 프로젝트에서는 새 대화를 시작할 수 없습니다.',409);
-  const start={key:webKeyPrefix+key,harness:'native',title:'새 대화'};
+  const harness=defaults.preferredHarness??(defaults.allowedHarnesses&&!defaults.allowedHarnesses.includes('native')?defaults.allowedHarnesses[0]:undefined)??'native';
+  const start={key:webKeyPrefix+key,harness,title:'새 대화'};
   const [prior]=await this.db.sql`SELECT workspace_id FROM project_sessions WHERE project_id=${id} AND create_key=${start.key}`;
   if(prior)return this.openWebSession(id,{...start,workspaceId:text(prior.workspace_id)??undefined});
+  if(defaults.environment&&defaults.environment.kind!=='local')return this.openWebSession(id,start);
   const location={hostId:await this.options.hostId(),cwd};
   const folder=await this.place(location);
   if('neutral' in folder)throw new AppError('invalid_input','이 폴더에서는 프로젝트 대화를 시작할 수 없습니다.',422);
@@ -294,7 +302,7 @@ export class WorkspaceProjectService {
  }
  /** Only new web sessions opt in to native execution here. Sidebar moves never affect this lookup. */
  async webSessionFolder(sessionId:string):Promise<string|null>{
-  const [row]=await this.db.sql`SELECT ps.checkout,ps.worktree_state,ps.worktree_path,p.work_dir,w.root,w.on_control
+  const [row]=await this.db.sql`SELECT ps.checkout,ps.worktree_state,ps.worktree_path,p.id AS project_id,p.work_dir,w.root,w.on_control
    FROM project_sessions ps JOIN projects p ON p.id=ps.project_id LEFT JOIN project_workspaces w ON w.id=ps.workspace_id
    WHERE ps.session_id=${sessionId} AND ps.create_key LIKE ${webKeyPrefix+'%'}`;
   if(!row)return null;
@@ -302,7 +310,9 @@ export class WorkspaceProjectService {
    if(row.worktree_state==='ready'&&row.worktree_path)return String(row.worktree_path);
    throw new AppError('worktree_failed','프로젝트 작업 트리를 열 수 없습니다.',409);
   }
-  return row.checkout==='root'&&Number(row.on_control)===1?String(row.root):String(row.work_dir);
+  const defaults=await this.runDefaults(String(row.project_id));
+  if(defaults.environment&&defaults.environment.kind!=='local')return null;
+  return row.checkout==='root'&&Number(row.on_control)===1?String(row.root):defaults.workDir??String(row.work_dir);
  }
  /**
   * Links a workspace to a project the owner named (id or slug): for an ambiguous folder, or a folder of another machine. The same

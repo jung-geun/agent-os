@@ -187,7 +187,7 @@ export interface UploadScope {projectId:string;sessionId:string;workspaceId:stri
 
 /** Owner-only presentation data returned with the web chat's unarchived session list. */
 export const ProjectSidebar=z.object({
- projects:z.array(z.object({id:z.uuid(),name:z.string(),orchestratorSessionId:z.uuid()})),
+ projects:z.array(z.object({id:z.uuid(),name:z.string(),orchestratorSessionId:z.uuid(),category:z.string().optional(),categoryKey:z.string().optional()})),
  groups:z.record(z.uuid(),z.uuid()),
  suggestions:z.record(z.uuid(),z.uuid()).optional(),
 });
@@ -196,3 +196,12 @@ export const ProjectSidebarMove=z.object({projectId:z.uuid().nullable()}).strict
 
 export const ProjectSidebarResolve=z.object({name:z.string().trim().min(1).max(80),cwd:z.union([WorkspacePath,z.string().max(workspaceProjectLimits.rootMax).regex(/^~(?:\/[^\0-\x1f]*)?$/)])}).strict();
 export const ProjectSidebarStart=z.object({key:z.uuid()}).strict();
+
+/** Owner-facing messenger discovery and rollout status. */
+export const MessengerProjectPlatform=z.enum(['discord','slack','telegram']);
+export const MessengerProjectList=z.object({state:z.enum(['pending','active','undone']),undoable:z.boolean(),preview:z.object({version:z.string(),items:z.array(z.object({key:z.string(),name:z.string(),category:z.string(),platform:MessengerProjectPlatform,
+ action:z.enum(['create','link','conflict']),projectId:z.uuid().nullable(),projectName:z.string(),workDir:z.string().nullable().optional(),conflict:z.string().nullable(),sessions:z.array(z.object({id:z.uuid(),title:z.string()})),
+}))}).nullable().optional(),channels:z.array(z.object({
+ key:z.string(),platform:MessengerProjectPlatform,teamId:z.string(),channelId:z.string(),name:z.string(),category:z.string(),present:z.boolean(),optedOut:z.boolean(),conflict:z.string().nullable(),projectId:z.uuid().nullable(),
+}))});
+export type MessengerProjectList=z.infer<typeof MessengerProjectList>;

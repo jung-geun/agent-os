@@ -1,4 +1,5 @@
 import {execFileSync} from 'node:child_process';
+import {existsSync} from 'node:fs';
 import {mkdir,readFile,realpath,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {afterEach,beforeEach,describe,expect,it} from 'vitest';
@@ -7,6 +8,7 @@ import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolResults,userTexts,type Turn} from './native-model.ts';
 import {writeEagerTools} from '../../apps/control/src/native-prompt.ts';
+import {worktreeHint} from '../../apps/control/src/native-worktree-git.ts';
 
 // spawn_agent's worktree isolation end to end: a scripted model drives the parent and its children; the repositories are real
 // (`git init` in the test) and so are the worktrees.
@@ -16,18 +18,21 @@ const isChild=(request:Request)=>systemPromptOf(request).includes('agent started
 const spawned=(request:Request)=>toolResults(request).filter(item=>item.name==='spawn_agent').flatMap(item=>/agent ([0-9a-f-]{36})/.exec(item.text)?.[1]??[]);
 const workdir=(request:Request)=>/Working directory: ([^\n]+)/.exec(userTexts(request)[0]??'')?.[1]??'';
 
+it.each([['git worktree add /tmp/x main',true],['cd repo && git worktree add ../x -b y',true],['git -C "/a b/repo" -c core.x=1 worktree add x',true],['A=1 git worktree add x',true],
+ ['git worktree list',false],['echo "use git worktree add"',false],['git commit -m "git worktree add"',false],['grep -r "worktree add" docs',false]])('hint for %s: %s',(command,hinted)=>{expect(worktreeHint(command)!=='').toBe(hinted);});
+
 describe('spawn_agent worktree isolation',()=>{
  let f:IntegrationFixture,workspace:string,repo:string;
  const services:NativeAgentService[]=[];
  beforeEach(async()=>{
-  f=await integrationFixture();await writeEagerTools(f.store,['worktree']);workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});
+  f=await integrationFixture();await writeEagerTools(f.store,['worktree','resume_agent']);workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});
   repo=join(await realpath(f.root),'repo');await mkdir(repo);
   git(repo,'init','-q','-b','main');await writeFile(join(repo,'a.txt'),'one\ntwo\nthree\n');git(repo,'add','-A');git(repo,'commit','-qm','initial');
  },60000);
  afterEach(async()=>{for(const service of services.splice(0))await service.close();await f?.close();},60000);
  async function make(decide:(request:Request)=>Turn,restrict=false){
   const model=scriptedModel(decide);
-  const service=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async(type,payload)=>{await appendEvent(f.db.sql,{type,payload});}});
+  const service=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async(type,payload)=>{await appendEvent(f.db.sql,{type,payload});},failover:{retries:0}});
   services.push(service);await service.start();
   await service.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:restrict});
   return {service,model};
@@ -191,4 +196,59 @@ describe('spawn_agent worktree isolation',()=>{
   expect((await service.detail(session.id)).runs.filter(run=>run.parentRunId===accepted.runId)).toEqual([]);
   expect(await service.worktrees.ofConversation(session.id)).toEqual([]);
  },40000);
+
+ it('gives the folder back when the child ends and makes it again when the child is resumed',async()=>{
+  let waited='',again='';
+  // resume_agent continues a child that did not finish: this one's model fails after it wrote its file.
+  const {service}=await make((request):Turn=>{
+   const texts=userTexts(request),results=toolResults(request),last=(name:string)=>results.filter(item=>item.name===name).at(-1)?.text??'';
+   if(isChild(request)){
+    if(!texts.some(text=>text.includes('go on')))return results.length?{fail:{message:'Provider returned an error',code:'provider_error'}}:{tools:[{name:'write_file',args:{path:'mine.txt',content:'mine\n'}}]};
+    if(!last('read_file'))return {tools:[{name:'read_file',args:{path:'mine.txt'}}]};
+    again=last('read_file')+'\n'+texts.at(-1);return {text:'read it again'};
+   }
+   const resumed=/as run ([0-9a-f-]{36})/.exec(last('resume_agent'))?.[1];
+   if(texts.at(-1)==='이어서')return !last('resume_agent')?{tools:[{name:'resume_agent',args:{runId:spawned(request)[0],note:'go on'}}]}:resumed&&!last('wait_agent').includes(resumed)?{tools:[{name:'wait_agent',args:{runIds:[resumed],timeoutMs:20000}}]}:{text:'done'};
+   if(!results.length)return {tools:[{name:'spawn_agent',args:{role:'coding',cwd:repo,task:'write mine.txt',isolation:'worktree'}}]};
+   if(!last('wait_agent'))return {tools:[{name:'wait_agent',args:{runIds:spawned(request),timeoutMs:20000}}]};
+   waited=last('wait_agent');return {text:'done'};
+  });
+  const {session,accepted}=await ask(service,'맡겨');
+  expect((await service.completion(accepted.runId,AbortSignal.timeout(30_000))).state).toBe('succeeded');
+  const [record]=await service.worktrees.ofConversation(session.id);
+  expect(record).toMatchObject({state:'finished',releasedAt:expect.any(String)});expect(existsSync(record!.dir)).toBe(false);
+  expect(waited).toContain('folder: given back');expect(git(repo,'show',record!.branch+':mine.txt')).toBe('mine\n');expect(git(repo,'worktree','list').trim().split('\n')).toHaveLength(1);
+  const next=await service.submit(session.id,{message:'이어서',idempotencyKey:'again'});
+  expect((await service.completion(next.runId,AbortSignal.timeout(30_000))).state).toBe('succeeded');
+  expect(again).toContain('mine');expect(again).toContain('made again from branch '+record!.branch);
+  const [after]=await service.worktrees.ofConversation(session.id);
+  expect(after).toMatchObject({id:record!.id,dir:record!.dir,releasedAt:expect.any(String)});expect(after!.runIds).toHaveLength(2);
+ },60000);
+
+ it('lets a sub-agent make, list and release a folder for a branch, and answers a plain git worktree add with a hint',async()=>{
+  const texts:string[]=[];let actions:unknown,plain='';
+  const {service}=await make((request):Turn=>{
+   const results=toolResults(request);
+   if(isChild(request)){
+    const mine=results.filter(item=>item.name==='worktree').map(item=>item.text),id=/id ([0-9a-f-]{36})/.exec(mine[0]??'')?.[1];
+    actions=((request.context as {tools?:{name:string;parameters:{properties:{action:{enum:string[]}}}}[]}).tools??[]).find(tool=>tool.name==='worktree')?.parameters.properties.action.enum;
+    if(!mine.length)return {tools:[{name:'worktree',args:{action:'create',branch:'topic',cwd:repo}}]};
+    if(mine.length===1)return {tools:[{name:'worktree',args:{action:'list'}}]};
+    if(mine.length===2)return {tools:[{name:'worktree',args:{action:'release',runId:id}}]};
+    texts.push(...mine);return {text:'done'};
+   }
+   if(!results.length)return {tools:[{name:'spawn_agent',args:{role:'coding',cwd:repo,task:'look at topic',isolation:'none'}},{name:'exec',args:{command:'git worktree add -q ../loose -b loose',cwd:repo}}]};
+   if(!results.some(item=>item.name==='wait_agent'))return {tools:[{name:'wait_agent',args:{runIds:spawned(request),timeoutMs:20000}}]};
+   plain=results.find(item=>item.name==='exec')!.text;return {text:'done'};
+  });
+  const {session,accepted}=await ask(service,'브랜치 보기');
+  expect((await service.completion(accepted.runId,AbortSignal.timeout(30_000))).state).toBe('succeeded');
+  expect(actions).toEqual(['create','list','release']);
+  expect(texts[0]).toMatch(/^Worktree .*\/worktrees\/repo\/[0-9a-f]{8} on branch topic at /);expect(texts[1]).toContain('open  branch topic');expect(texts[2]).toContain('Released: the folder is gone, branch topic');
+  const [record]=await service.worktrees.ofConversation(session.id);expect(record).toMatchObject({kind:'manual',branch:'topic',releasedAt:expect.any(String)});
+  expect(plain).toContain('Next time use the worktree tool');expect(plain.trimEnd().endsWith('[exit code 0]')).toBe(true);
+  expect((await service.worktrees.overview())[0]).toMatchObject({repo,busy:0,free:1,unmanaged:[{path:join(await realpath(f.root),'loose'),branch:'loose'}]});
+  // A left-over folder of an ended conversation is given back by the sweep only after a day; other folders never.
+  await service.sweepWorktrees(true);expect(existsSync(join(f.root,'loose'))).toBe(true);expect((await service.worktrees.overview())[0]).toMatchObject({free:0});
+ },60000);
 });

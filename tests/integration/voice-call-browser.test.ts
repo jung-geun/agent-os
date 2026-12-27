@@ -10,7 +10,7 @@ import {answer} from './ui-window-audit-fixtures.ts';
 /*
  * The composer's voice call in the real agent chat (the ui-window-audit harness: real routes, components and stylesheets) in Chrome,
  * with a fake microphone that "speaks" for one second: an empty composer shows the round voice button instead of send, a press starts
- * a call that listens, sends the utterance as 16 kHz WAV to /voice/live/turn for this conversation, shows what it is doing and the
+ * a call that listens, sends the utterance as 16 kHz WAV to /voice/live/turn for the pinned main conversation, shows what it is doing and the
  * newest words, plays the answer and listens again; mute and the red end button work and the microphone is released. The + menu holds the
  * voice items: voice message, spoken answers, call settings (there is no ⌃ beside the round button). A saved realtime engine without a key falls back to the
  * pipeline with a note. Screenshots of the composer (light and dark, narrow and wide) go to /tmp/agentos-composer-shots2.
@@ -19,10 +19,11 @@ const root=fileURLToPath(new URL('../..',import.meta.url));
 const shots='/tmp/agentos-composer-shots2';
 const chrome=await chromium.launch({channel:'chrome',headless:true,args:['--autoplay-policy=no-user-gesture-required']}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true,args:['--autoplay-policy=no-user-gesture-required']}):null);
 const created='7a1b2c3d-1111-4222-8333-444455556666';
-const liveStatus=(engine='pipeline')=>({
+interface ServerSpeech {stt:string[];tts:string|null;reason?:string}
+const liveStatus=(engine='pipeline',speech:ServerSpeech={stt:['openai'],tts:'openai'})=>({
  settings:{engine,openaiModel:'gpt-realtime-2.1',openaiVoice:'marin',geminiModel:'gemini-2.5-flash-native-audio-latest',geminiVoice:'Kore',pipelineTts:'auto',pipelineVoice:'',vadSensitivity:'medium',pushToTalk:false,language:''},
- engines:{pipeline:{ok:true},'realtime-openai':{ok:false,reason:'OpenAI API 키 연결이 필요합니다.'},'realtime-gemini':{ok:false,reason:'Gemini API 키 연결이 필요합니다.'}},
- pipeline:{stt:['openai'],tts:'openai'},voices:{openai:['marin'],gemini:['Kore'],pipeline:['alloy']},mintsLeft:6,
+ engines:{pipeline:speech.reason?{ok:false,reason:speech.reason}:{ok:true},'realtime-openai':{ok:false,reason:'OpenAI API 키 연결이 필요합니다.'},'realtime-gemini':{ok:false,reason:'Gemini API 키 연결이 필요합니다.'}},
+ pipeline:{stt:speech.stt,tts:speech.tts},voices:{openai:['marin'],gemini:['Kore'],pipeline:['alloy']},mintsLeft:6,
 });
 // A short silent WAV (24 kHz mono) for each spoken sentence.
 const wav=(()=>{const bytes=new Uint8Array(44+9600),view=new DataView(bytes.buffer);const text=(at:number,value:string)=>{for(let index=0;index<value.length;index++)bytes[at+index]=value.charCodeAt(index);};text(0,'RIFF');view.setUint32(4,36+9600,true);text(8,'WAVEfmt ');view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,1,true);view.setUint32(24,24000,true);view.setUint32(28,48000,true);view.setUint16(32,2,true);view.setUint16(34,16,true);text(36,'data');view.setUint32(40,9600,true);return Buffer.from(bytes).toString('base64');})();
@@ -38,8 +39,9 @@ describe.skipIf(chrome===null)('the composer voice call in a real browser',()=>{
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();});
 
- async function open(width:number,options:{engine?:string}={}){
-  const turns:Record<string,unknown>[]=[],errors:string[]=[],replies:boolean[]=[];
+ async function open(width:number,options:{engine?:string;speech?:ServerSpeech;/** The browser's own recognition and voice: a fake one, or none. */browser?:'fake'|'none'}={}){
+  const turns:Record<string,unknown>[]=[],errors:string[]=[],replies:boolean[]=[],timings:{id:string;turns:Record<string,unknown>[]}[]=[];
+  let mainOpened=false;
   const page=await browser.newPage({viewport:{width,height:820},locale:'ko-KR',timezoneId:'Asia/Seoul'});
   page.on('pageerror',error=>errors.push(error.message));
   await page.addInitScript(()=>{
@@ -58,17 +60,33 @@ describe.skipIf(chrome===null)('the composer voice call in a real browser',()=>{
     },
    }});
   });
+  if(options.browser)await page.addInitScript(kind=>{
+   const w=window as unknown as Record<string,unknown>,heard:unknown[]=[];w.__recognitions=heard;w.__micOpened=0;
+   const media=navigator.mediaDevices as unknown as {getUserMedia(...args:unknown[]):Promise<unknown>},open=media.getUserMedia;
+   media.getUserMedia=(...args)=>{w.__micOpened=Number(w.__micOpened)+1;return open(...args);};
+   class Recognition{
+    started=false;onresult:((event:unknown)=>void)|null=null;onend:(()=>void)|null=null;
+    constructor(){heard.push(this);}
+    start(){this.started=true;}stop(){this.started=false;this.onend?.();}abort(){this.stop();}
+    say(text:string){this.onresult?.({resultIndex:0,results:[Object.assign([{transcript:text}],{isFinal:true})]});}
+   }
+   for(const name of ['SpeechRecognition','webkitSpeechRecognition'])Object.defineProperty(window,name,{configurable:true,value:kind==='fake'?Recognition:undefined});
+   if(kind==='none')Object.defineProperty(window,'speechSynthesis',{configurable:true,value:undefined});
+  },options.browser);
   await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>'}));
   await page.route(url=>url.pathname.startsWith('/api/')||url.pathname.startsWith('/health/'),async route=>{
    const request=route.request(),url=new URL(request.url()),method=request.method();
    if((await request.headerValue('accept'))?.includes('text/event-stream'))return route.fulfill({status:200,contentType:'text/event-stream',body:'retry: 600000\n\n'});
    const json=(value:unknown,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(value)});
    if(url.pathname==='/api/owner/session')return json({csrfToken:'csrf-test'});
-   if(url.pathname==='/api/native-agent/voice/live')return json(liveStatus(options.engine));
+   if(url.pathname==='/api/native-agent/voice/live')return json(liveStatus(options.engine,options.speech));
+   if(url.pathname==='/api/native-agent/voice/live/main'){mainOpened=true;return json({id:created});}
+   if(url.pathname==='/api/native-agent/voice/live/updates')return json({after:0,items:[]});
+   if(url.pathname==='/api/native-agent/voice/live/timing'){if(method==='GET')return json({calls:timings.map(item=>({...item,endedAt:'2026-12-27T09:00:00.000Z'}))});timings.push(request.postDataJSON() as (typeof timings)[number]);return json({ok:true});}
    if(url.pathname==='/api/native-agent/voice/live/turn'){
     const body=request.postDataJSON() as Record<string,unknown>;turns.push(body);
     const lines=[{type:'transcript',text:'디스크 확인해 줘'},{type:'session',sessionId:body.sessionId??created,created:!body.sessionId},{type:'run',runId:'7a1b2c3d-1111-4222-8333-000000000002',steered:false},
-     {type:'sentence',index:0,text:'디스크는 40% 사용 중입니다.'},{type:'audio',index:0,mimeType:'audio/wav',data:wav,backend:'openai'},{type:'final',state:'succeeded',text:'디스크는 40% 사용 중입니다.'}];
+     {type:'sentence',index:0,text:'디스크는 40% 사용 중입니다.'},{type:'voice',model:'gpt-4o-mini-tts',voice:'alloy',sampleRate:24000},{type:'audio',index:0,mimeType:'audio/wav',data:wav,backend:'openai'},{type:'final',state:'succeeded',text:'디스크는 40% 사용 중입니다.'}];
     return route.fulfill({status:200,contentType:'application/x-ndjson',body:lines.map(line=>JSON.stringify(line)).join('\n')+'\n'});
    }
    if(/^\/api\/native-agent\/sessions\/[^/]+\/voice$/.test(url.pathname)){
@@ -76,12 +94,20 @@ describe.skipIf(chrome===null)('the composer voice call in a real browser',()=>{
     return json({enabled:replies.at(-1)??false,backend:'openai'});
    }
    const reply=method==='GET'?answer(method,url.pathname,url.searchParams):null;
+   if(mainOpened&&method==='GET'&&url.pathname.startsWith('/api/native-agent/sessions')){
+    const detail=answer('GET','/api/native-agent/sessions/'+created,new URLSearchParams())?.body as {session:Record<string,unknown>};
+    const main={...detail.session,id:created,title:'메인',pinnedAt:'2026-12-27T00:00:00.000Z'};
+    if(url.pathname==='/api/native-agent/sessions/'+created)return json({session:main,runs:[],events:[],lastSeq:0,truncated:false});
+    if(url.pathname==='/api/native-agent/sessions'&&reply){
+     const list=reply.body as {items:unknown[]};return json({...list,items:[{...main,role:'main',lastState:null,preview:''},...list.items]});
+    }
+   }
    return reply?json(reply.body):route.fulfill({status:404,contentType:'application/json',body:'{"error":{"code":"unmocked","message":"없음"}}'});
   });
   await page.goto(`${base}/audit.html?path=${encodeURIComponent('/task-console')}&width=${width-100}&height=780`);
   await page.waitForSelector('.chat-composer textarea',{timeout:20_000});
   await page.waitForFunction(()=>!(document.querySelector('.chat-model-button') as HTMLButtonElement|null)?.disabled);
-  return {page,turns,errors,replies};
+  return {page,turns,errors,replies,timings};
  }
  /** Visible texts under `selector` below 4.5:1 against their background (opaque ancestors), as "ratio class text". */
  const lowContrast=(page:Page,selector:string)=>page.evaluate(selector=>{
@@ -123,18 +149,18 @@ describe.skipIf(chrome===null)('the composer voice call in a real browser',()=>{
   await page.close();
  },60_000);
 
- it('runs a call: listens, sends the utterance to this conversation, shows the words, speaks, listens again; mute and end',async()=>{
+ it('runs a call in the main conversation, keeps the composer visible, speaks, and releases the mic on hangup',async()=>{
   const {page,turns,errors}=await open(1200);
   await page.getByRole('button',{name:'음성 대화 시작'}).click();
   const bar=page.getByRole('group',{name:'음성 대화'});
   await bar.waitFor();
-  // The composer box is replaced by the call bar while the call lasts.
-  expect(await page.locator('.chat-composer-box').count()).toBe(0);
+  // The composer stays usable while the call lasts, also while the main conversation loads.
+  expect(await page.locator('.chat-composer-box').count()).toBe(1);
   await page.locator('.chat-call-caption',{hasText:'디스크는 40% 사용 중입니다.'}).waitFor({timeout:15_000});
   expect(turns).toHaveLength(1);
   expect(turns[0]).toMatchObject({source:'pipeline',speak:true,audio:{mimeType:'audio/wav'}});
-  // The conversation that is open receives it (recorded there like a typed message).
-  expect(turns[0]!.sessionId).toMatch(/^[0-9a-f-]{36}$/);
+  // The pinned main conversation receives it regardless of which conversation opened the call.
+  expect(turns[0]!.sessionId).toBe(created);
   const wav=Buffer.from((turns[0]!.audio as {data:string}).data,'base64');
   expect(wav.toString('latin1',0,4)).toBe('RIFF');
   expect(wav.readUInt32LE(24)).toBe(16000);
@@ -297,6 +323,62 @@ describe.skipIf(chrome===null)('the composer voice call in a real browser',()=>{
   expect(turns[0]).toMatchObject({source:'pipeline'});
   await page.getByRole('button',{name:'음성 대화 끝내기'}).click();
   expect(errors).toEqual([]);
+  await page.close();
+ },60_000);
+
+ for(const width of [420,1200])it('shows per turn what the voice was made with and how long it took, also after the call ('+width+' px)',async()=>{
+  const {page,errors,timings}=await open(width);
+  await page.locator('.chat-call').click();
+  const details=page.locator('.chat-call-details').first();
+  await details.locator('summary').click();
+  const row=details.locator('li').first();
+  await expect.poll(()=>row.innerText().catch(()=>''),{timeout:20000}).toMatch(/첫 소리 [\d,]+ ms · 메인 전달 [\d,]+ ms/);
+  expect(await row.innerText()).toMatch(/일반 · gpt-4o-mini-tts · 목소리 alloy · 소리 24 kHz · 장치 [\d.]+ kHz · 재연결 0번/);
+  await page.getByRole('button',{name:'음성 대화 끝내기'}).click();
+  await expect.poll(()=>timings.length).toBe(1);
+  expect(timings[0]!.turns[0]).toEqual({engine:'pipeline',model:'gpt-4o-mini-tts',voice:'alloy',sampleRate:24000,deviceRate:expect.any(Number),reconnects:0,firstAudioMs:expect.any(Number),handoverMs:expect.any(Number)});
+  // Nothing that was said leaves with it.
+  expect(JSON.stringify(timings)).not.toMatch(/디스크/);
+  expect(await details.locator('li').first().isVisible()).toBe(true);
+  const fit=await page.evaluate(()=>{const box=document.querySelector('.chat-call-details')!.getBoundingClientRect();return {inside:box.left>=0&&box.right<=innerWidth,sideways:document.documentElement.scrollWidth>innerWidth};});
+  expect(fit).toEqual({inside:true,sideways:false});
+  await page.screenshot({path:shots+'/call-details-'+width+'.png'});
+  // The voice settings show the earlier calls when unfolded.
+  await page.getByRole('button',{name:'첨부·음성 메뉴'}).click();
+  await page.getByRole('menuitem',{name:'음성 대화 설정'}).click();
+  const past=page.getByRole('dialog',{name:'라이브 음성 대화'}).locator('.chat-call-details');
+  await past.locator('summary').click();
+  await expect.poll(()=>past.innerText()).toContain('gpt-4o-mini-tts · 목소리 alloy');
+  await page.screenshot({path:shots+'/past-calls-'+width+'.png'});
+  expect(errors).toEqual([]);
+  await page.close();
+ },60_000);
+
+ it('without an API key or Whisper the browser listens, the system voice answers, and the call says so',async()=>{
+  const {page,turns,errors}=await open(1200,{engine:'realtime-gemini',speech:{stt:[],tts:'macos',reason:'OpenAI·Gemini API 키가 없고 이 컴퓨터의 Whisper도 없습니다.'},browser:'fake'});
+  await page.locator('.chat-call').click();
+  const note=page.locator('.chat-call-note',{hasText:'브라우저가 대신 받아씁니다'});
+  await note.waitFor({timeout:15000});
+  expect(await note.innerText()).toBe('Gemini Live을(를) 쓸 수 없어 일반 엔진으로 연결합니다: Gemini API 키 연결이 필요합니다. 음성 인식(API 키나 Whisper)이 없어 브라우저가 대신 받아씁니다. Chrome은 말소리를 Google 서버로 보냅니다.');
+  await page.waitForFunction(()=>(window as unknown as {__recognitions:{started:boolean}[]}).__recognitions.some(item=>item.started));
+  await page.evaluate(()=>(window as unknown as {__recognitions:{say(text:string):void}[]}).__recognitions.at(-1)!.say('디스크 확인해 줘'));
+  await expect.poll(()=>turns.length,{timeout:10000}).toBe(1);
+  // Only the words go to AgentOS, and the server speaks the answer.
+  expect(turns[0]).toMatchObject({text:'디스크 확인해 줘',speak:true});expect(turns[0]!.audio).toBeUndefined();
+  expect(errors).toEqual([]);
+  await page.close();
+ },60_000);
+
+ it('says what is missing and what still works when nothing can recognise speech, and never opens the microphone',async()=>{
+  const {page,turns,errors}=await open(1200,{speech:{stt:[],tts:'macos',reason:'OpenAI·Gemini API 키가 없고 이 컴퓨터의 Whisper도 없습니다.'},browser:'none'});
+  await page.locator('.chat-call').click();
+  const alert=page.locator('.chat-call-error');
+  await alert.waitFor({timeout:15000});
+  expect(await alert.innerText()).toContain('통화할 수 없습니다. 음성 인식 기능이 AgentOS에도 이 브라우저에도 없습니다. OpenAI·Gemini API 키가 없고 이 컴퓨터의 Whisper도 없습니다. API 키를 연결하거나 이 컴퓨터에 Whisper를 설치하거나 Chrome·Edge·Safari로 여세요. 메인에 글로 보내는 것은 됩니다.');
+  expect(await page.evaluate(()=>(window as unknown as {__micOpened:number}).__micOpened)).toBe(0);
+  expect(await page.locator('.chat-call-bar').count()).toBe(0);
+  expect(await page.locator('.chat-composer textarea, .chat-compose textarea').first().isEnabled()).toBe(true);
+  expect(turns).toEqual([]);expect(errors).toEqual([]);
   await page.close();
  },60_000);
 

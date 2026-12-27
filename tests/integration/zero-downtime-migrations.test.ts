@@ -93,6 +93,34 @@ describe('zero-downtime plan',()=>{
   }finally{await older.close();}
  });
 
+ it('tarsus: keeps both generations reading and writing project and chat state across the messenger expansions',async()=>{
+  base=await mkdtemp(join(tmpdir(),'aos-zd-messenger-'));
+  const oldMigrations=join(base,'old'),path=join(base,'agent-os.db');await mkdir(oldMigrations);
+  for(const name of (await readdir(dir)).filter(name=>name.endsWith('.sql')&&name<'0076'))await writeFile(join(oldMigrations,name),await readFile(join(dir,name)));
+  const older=new Database(path);
+  try{
+   await older.migrate(oldMigrations);
+   const pid='6f0c1d2e-0000-4000-8000-000000000010',sid='6f0c1d2e-0000-4000-8000-000000000011',history='6f0c1d2e-0000-4000-8000-000000000012';
+   await older.sql`INSERT INTO native_sessions(id,title,channel,external_ref) VALUES(${sid},'orchestrator','console',NULL),(${history},'shared history','discord','4242420111')`;
+   await older.sql`INSERT INTO projects(id,slug,name,work_dir,vault_project,session_id) VALUES(${pid},'release','Release','/work','proj-release',${sid})`;
+   const oldView=()=>older.sql`SELECT s.id,s.title,p.name,ps.checkout FROM project_sessions ps JOIN native_sessions s ON s.id=ps.session_id JOIN projects p ON p.id=ps.project_id WHERE p.id=${pid}`;
+   expect(await oldView()).toEqual([]);
+   const newer=new Database(path);
+   try{
+    await newer.migrate();
+    expect(await newer.sql`SELECT state FROM project_channel_rollout`).toEqual([{state:'pending'}]);
+    expect(await oldView()).toEqual([]);
+    const defaults=JSON.stringify({environment:{kind:'local'},workDir:'/work/next',preferredHarness:'native'});
+    await newer.sql`INSERT INTO project_run_defaults(project_id,settings) VALUES(${pid},${defaults})`;
+    await newer.sql`INSERT INTO project_sessions(session_id,project_id) VALUES(${history},${pid})`;
+    expect(await oldView()).toEqual([{id:history,title:'shared history',name:'Release',checkout:'none'}]);
+    await older.sql`UPDATE native_sessions SET title='same history, old writer' WHERE id=${history}`;
+    expect(await newer.sql`SELECT title FROM native_sessions WHERE id=${history}`).toEqual([{title:'same history, old writer'}]);
+    expect(await newer.sql`SELECT settings FROM project_run_defaults WHERE project_id=${pid}`).toEqual([{settings:JSON.parse(defaults)}]);
+   }finally{await newer.close();}
+  }finally{await older.close();}
+ });
+
  it('agentos status shows the generations: active and draining, version and the runs each still owns',async()=>{
   base=await mkdtemp(join(tmpdir(),'aos-zd-'));
   const home=join(base,'home');await mkdir(join(home,'private'),{recursive:true});

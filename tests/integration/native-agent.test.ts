@@ -243,6 +243,21 @@ describe('native Pi agent service',()=>{
   expect(detail.events.find(event=>event.type==='run.finished')?.payload.quiet).toBe(quiet?true:undefined);
  });
 
+ it('tarsus-quiet: never shows the control word on the last line after other words, streamed or final',async()=>{
+  const wait=()=>new Promise<void>(resolve=>setTimeout(resolve,400)),said='확인했습니다.',ending=said+'\n\nNO_REPLY';
+  const replies=[{text:ending,splitText:{at:said.length+4,wait:wait()}},{text:ending+'\n',splitText:{at:said.length+1,wait:wait()}},{text:'표시는 NO_REPLY',splitText:{at:6,wait:wait()}},{text:'첫 줄\nNOTE 둘째 줄',splitText:{at:6,wait:wait()}}];
+  const service=await make(scriptedModel((_request,call)=>replies[call]!));
+  for(const text of [said,said,'표시는 NO_REPLY','첫 줄\nNOTE 둘째 줄']){
+   const session=await service.createSession({});
+   await service.notifyConversation(session.id,'[AgentOS] fixture',{key:randomUUID(),wake:true,requester:{kind:'owner'},why:{kind:'agent'}});
+   await finish(service,(await service.detail(session.id)).runs[0]!.id);
+   const {runs,events:all}=await service.detail(session.id);
+   expect(runs[0]).toMatchObject({state:'succeeded',finalText:text});
+   expect(all.filter(event=>event.type==='message.final').map(event=>event.payload.text)).toEqual([text]);
+   expect(all.filter(event=>event.type==='message.delta').map(event=>event.payload.text).join('').trimEnd()).toBe(text);
+  }
+ });
+
  it('tarsus-quiet: preserves an interim answer and does not hide a wake steered by a person',async()=>{
   const gate=Promise.withResolvers<void>();
   const model=scriptedModel((request,call)=>call===0?{text:'이미 알린 결과',tools:[{name:'exec',args:{command:'echo ready'}}]}:call===2?{hold:gate.promise,text:'NO_REPLY'}:{text:'NO_REPLY'});

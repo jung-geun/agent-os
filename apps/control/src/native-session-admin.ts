@@ -37,21 +37,23 @@ export class NativeSessionAdmin {
  private get sql(){return this.host.db.sql;}
 
  private async main(id:string){
-  const [row]=await this.sql`SELECT id,parent_session_id,title FROM native_sessions WHERE id=${id}`;
+  const [row]=await this.sql`SELECT id,parent_session_id,title,voice_owner_id FROM native_sessions WHERE id=${id}`;
   if(!row)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
   if(row.parent_session_id!=null)throw new AppError('subsession_read_only','하위 세션은 상위 대화와 함께 관리됩니다. 상위 대화에서 하세요.',409);
   return row;
  }
  async setPinned(id:string,input:unknown){
   const {value}=Flag.parse(input);
-  await this.main(id);
+  const row=await this.main(id);
+  if(!value&&row.voice_owner_id!=null)throw new AppError('conflict','메인 대화는 고정을 풀 수 없습니다.',409);
   await this.sql`UPDATE native_sessions SET pinned_at=${value?now():null} WHERE id=${id}`;
   await this.host.audit('native_agent.session_pin',{sessionId:id,pinned:value});
   return {id,pinned:value};
  }
  async setArchived(id:string,input:unknown){
   const {value}=Flag.parse(input);
-  await this.main(id);
+  const row=await this.main(id);
+  if(value&&row.voice_owner_id!=null)throw new AppError('conflict','메인 대화는 보관할 수 없습니다.',409);
   // Archiving also unpins: the archive is a place to put conversations away.
   if(value)await this.sql`UPDATE native_sessions SET archived_at=${now()},pinned_at=NULL WHERE id=${id}`;
   else await this.sql`UPDATE native_sessions SET archived_at=NULL WHERE id=${id}`;
@@ -67,7 +69,7 @@ export class NativeSessionAdmin {
  }
  async delete(id:string,input?:unknown):Promise<{id:string;sessions:number;runs:number;files:number}>{
   if((input as {confirm?:unknown}|null|undefined)?.confirm!==true)throw new AppError('invalid_input','삭제하려면 확인(confirm)이 필요합니다. 되돌릴 수 없습니다.',422);
-  await this.main(id);
+  if((await this.main(id)).voice_owner_id!=null)throw new AppError('conflict','메인 대화는 삭제할 수 없습니다.',409);
   const done=await this.host.held(id,undefined,async()=>{
    const ids=await this.tree(id);
    const [project]=await this.sql`SELECT name FROM projects WHERE session_id IN ${this.sql(ids)} LIMIT 1`;
