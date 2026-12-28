@@ -94,7 +94,7 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
  const resize=async(page:Page,width:number)=>{await page.evaluate(value=>document.getElementById('audit-window')!.style.setProperty('--window-w',value+'px'),width);await page.waitForTimeout(200);};
  const panel=(page:Page)=>page.locator('#chat-side-panel');
  const title=async(page:Page)=>(await panel(page).locator('.chat-side-title').innerText()).replace(/\s+/g,'');
- const button=(page:Page,name:'출처'|'태스크'|'세션 정보')=>name==='세션 정보'?page.getByRole('button',{name:'세션 정보',exact:true}):page.locator('.chat-main-tools > button',{hasText:new RegExp('^'+name)});
+ const button=(page:Page,name:'출처'|'태스크'|'세션 정보')=>page.locator('.chat-main-tools').getByRole('button',{name:new RegExp('^'+name)});
  /** The panel shows `view` and nothing of the other views. */
  async function only(page:Page,view:View){
   await expect.poll(()=>panel(page).getAttribute('data-view')).toBe(view);
@@ -323,6 +323,25 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   await page.close();
  },60_000);
 
+ it('tarsus-header-icons: accessible symbols fit a 390px window in both themes',async()=>{
+  const page=await open(390);
+  for(const theme of ['light','dark']){
+   await page.locator('#audit-window').evaluate((node,value)=>node.setAttribute('data-color-scheme',value),theme);
+   const tools=page.locator('.chat-main-tools');
+   for(const name of ['내보내기','출처','태스크','변경 사항','세션 정보']){
+    const control=name==='내보내기'?tools.getByLabel(name,{exact:true}):tools.getByRole('button',{name:new RegExp('^'+name)});
+    expect(await control.count()).toBe(1);
+    expect(await control.getAttribute(name==='내보내기'?'title':'data-chat-tooltip')).toBeTruthy();
+    expect(await control.locator('svg').count()).toBe(1);
+   }
+   const boxes=await tools.locator('.chat-header-symbol, .chat-side-toggle-button').evaluateAll(nodes=>nodes.map(node=>{const r=node.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};}));
+   for(const box of boxes){expect(box.width).toBe(32);expect(box.height).toBe(32);}
+   for(const [i,a] of boxes.entries())for(const b of boxes.slice(i+1))expect(Math.min(a.right,b.right)-Math.max(a.left,b.left)>0.5&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>0.5).toBe(false);
+   await fits(page);
+  }
+  await page.close();
+ },60_000);
+
  it('covers a narrow conversation only when asked, one view at a time, and never scrolls sideways at 420, 760 or 1200',async()=>{
   const page=await open(420);
   const frame=()=>page.locator('#audit-content').boundingBox();
@@ -342,7 +361,7 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   await page.locator('#audit-window').screenshot({path:'/tmp/agentos-sidebar-420.png'});
   await page.keyboard.press('Escape');
   expect(await panel(page).isVisible()).toBe(false);
-  expect(await page.evaluate(()=>document.activeElement?.textContent?.startsWith('태스크'))).toBe(true);
+  expect(await button(page,'태스크').evaluate(node=>node===document.activeElement)).toBe(true);
   // The context indicator opens 컨텍스트 over the conversation; the close button closes it.
   await page.locator('.chat-ring').click();
   await only(page,'context');
@@ -382,7 +401,8 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   expect(await page.locator('.chat-composer-status .chat-mode-chip').count()).toBe(0);
   expect(await page.locator('.chat-composer textarea').getAttribute('title')).toContain('Shift+Enter 줄바꿈');
   // The header keeps 내보내기, 출처, 태스크 and the panel button.
-  expect(await page.locator('.chat-main-tools').innerText()).toMatch(/내보내기[\s\S]*출처[\s\S]*태스크/);
+  expect(await page.locator('.chat-main-tools').getByLabel('내보내기',{exact:true}).count()).toBe(1);
+  for(const name of ['출처','태스크','변경 사항'])expect(await page.locator('.chat-main-tools').getByRole('button',{name:new RegExp('^'+name)}).count()).toBe(1);
   expect(await button(page,'세션 정보').count()).toBe(1);
   await page.close();
  },60_000);

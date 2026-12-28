@@ -228,9 +228,10 @@ describe.skipIf(chrome===null)('task panel in the real chat',()=>{
   expect(await page.locator('.chat-sidebar').innerText()).not.toContain('Working directory');
   // Header button: count and running mark, right after 출처, then the session changes and information buttons.
   const button=page.locator('.chat-tasks-button');
-  expect(await button.innerText()).toMatch(/^태스크\s*4/);
+  expect(await button.getAttribute('aria-label')).toMatch(/^태스크/);
+  expect(await button.locator('.chat-count').innerText()).toBe('4');
   expect(await button.getAttribute('data-live')).toBe('true');
-  expect(await page.locator('.chat-main-tools > button.chat-icon-button').evaluateAll(nodes=>nodes.map(node=>node.textContent?.trim().match(/^[^\d\s(]+/)?.[0]??node.getAttribute('aria-label')))).toEqual(['출처','태스크','변경','세션 정보']);
+  expect(await page.locator('.chat-main-tools > button.chat-icon-button').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('aria-label')?.split(/ [·0-9]/)[0]))).toEqual(['출처','태스크','변경 사항','세션 정보']);
   // The header button opens the task panel.
   await button.click();
   await page.locator('#chat-side-panel[data-view="tasks"]').waitFor();
@@ -262,6 +263,8 @@ describe.skipIf(chrome===null)('task panel in the real chat',()=>{
 
  for(const width of [1200,420])it(`세션 가져오기 can always be closed: the × stays in view over a long list, Esc and a click outside close it, nothing scrolls sideways (${width}px)`,async()=>{
   const page=await open(width);
+  // The dialog covers the page, not the chat's own window: a narrow one needs a narrow browser.
+  await page.setViewportSize({width,height:1000});
   const dialog=page.getByRole('dialog',{name:'세션 가져오기'});
   // A narrow window hides the session list behind ☰ (the dialog closes it, so it is opened again each time).
   const openIt=async()=>{if(width<700&&await page.locator('.agent-chat[data-list="closed"]').count())await page.getByRole('button',{name:'세션 목록',exact:true}).first().click();await page.locator('.chat-sidebar .chat-import-button').click();await dialog.waitFor();await dialog.locator('.session-dialog-list li').nth(39).waitFor();};

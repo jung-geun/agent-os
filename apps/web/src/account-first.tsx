@@ -1,5 +1,5 @@
 import {useEffect,useId,useRef,useState,type KeyboardEvent,type RefObject} from 'react';
-import {firstDurationLabels,firstNote,firstStateText,firstUntilText,quotaTime,type FirstDuration,type FirstView,type QuotaControlAccount} from '@agent-os/contracts/quota-control';
+import {firstDurationLabels,firstNote,firstStateText,firstUntilText,firstWaitText,fiveHourFirstWait,quotaTime,type FirstDuration,type FirstView,type QuotaControlAccount} from '@agent-os/contracts/quota-control';
 import {isAuthError} from './api.ts';
 import {liveFirsts,useNow,useQuotaChange,useQuotaControl,type QuotaChange} from './quota-control-query.ts';
 import './quota-control.css';
@@ -26,17 +26,19 @@ export function FirstStatus({first}:{first:FirstView}){
  return <div className="account-first-waiting">
   <span className="account-first-badge" data-state="waiting">먼저 쓰기 대기 · {firstUntilText(first)}</span>
   <dl>
-   <div><dt>이유</dt><dd>{first.reason??'지금 쓸 수 없음'}</dd></div>
-   <div><dt>다시 쓰는 때</dt><dd>{first.recoverAt?quotaTime(first.recoverAt)+' 이후':'쓸 수 있게 되면 바로'}</dd></div>
+   {first.reason===fiveHourFirstWait?<div><dt>이유</dt><dd>{firstWaitText(first)}</dd></div>:<>
+    <div><dt>이유</dt><dd>{first.reason??'지금 쓸 수 없음'}</dd></div>
+    <div><dt>다시 쓰는 때</dt><dd>{first.recoverAt?quotaTime(first.recoverAt)+' 이후':'쓸 수 있게 되면 바로'}</dd></div>
+   </>}
    <div><dt>대신 쓰는 계정</dt><dd>{first.standIn?.label??'대신할 구독 계정을 찾지 못함'}</dd></div>
   </dl>
  </div>;
 }
 
-function FirstForm({account,name,mine,replaced,busy,onSave,onCancel}:{account:QuotaControlAccount;name:string;mine:FirstView|undefined;replaced:FirstView|undefined;busy:boolean;onSave:(duration:FirstDuration,until:string|undefined)=>void;onCancel:()=>void}){
+export function FirstForm({account,name,mine,replaced,busy,onSave,onCancel,compact=false}:{compact?:boolean;account:QuotaControlAccount;name:string;mine:FirstView|undefined;replaced:FirstView|undefined;busy:boolean;onSave:(duration:FirstDuration,until:string|undefined)=>void;onCancel:()=>void}){
  const now=useNow(),group=useId(),form=useRef<HTMLFormElement>(null);
- const [duration,setDuration]=useState<FirstDuration>(mine?.duration??'manual'),[field,setField]=useState(mine?.duration==='until'&&mine.until?fieldOf(Date.parse(mine.until)):'');
- useEffect(()=>{form.current?.querySelector<HTMLInputElement>('input[type=radio]:checked')?.focus();},[]);
+ const [duration,setDuration]=useState<FirstDuration>(mine?.duration??(compact?'sevenDay':'manual')),[field,setField]=useState(mine?.duration==='until'&&mine.until?fieldOf(Date.parse(mine.until)):'');
+ useEffect(()=>{(form.current?.querySelector<HTMLInputElement>('input[type=radio]:checked:not(:disabled)')??form.current?.querySelector<HTMLInputElement>('input[type=radio]:not(:disabled)'))?.focus();},[]);
  const blocked=(option:FirstDuration)=>option==='fiveHour'||option==='sevenDay'?windowBlocked(account,option,now):null;
  const until=timeOf(field),past=Number.isFinite(until)&&until<=now,ready=!blocked(duration)&&(duration!=='until'||Number.isFinite(until)&&!past);
  return <form ref={form} className="account-first-form" aria-label={name+' 먼저 쓰기'} noValidate onSubmit={event=>{event.preventDefault();if(ready&&!busy)onSave(duration,duration==='until'?new Date(until).toISOString():undefined);}}
@@ -55,7 +57,7 @@ function FirstForm({account,name,mine,replaced,busy,onSave,onCancel}:{account:Qu
    </label>}
   </fieldset>
   {replaced&&<p className="account-first-replace">프로바이더마다 하나만 고를 수 있습니다. 지금 고른 <strong>{replaced.label}</strong> 대신 이 계정을 먼저 씁니다.</p>}
-  <small className="muted">{firstNote}</small>
+  {!compact&&<small className="muted">{firstNote}</small>}
   <div className="account-actions"><button type="submit" disabled={busy||!ready}>{busy?'저장 중…':mine?'기간 저장':'먼저 쓰기'}</button><button type="button" className="secondary" onClick={onCancel}>취소</button></div>
  </form>;
 }

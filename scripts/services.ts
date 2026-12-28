@@ -1,3 +1,4 @@
+import {StartupFailure} from './agentos-cli/startup-failure.ts';
 import {spawn} from 'node:child_process';
 import {constants} from 'node:fs';
 import {request as httpRequest} from 'node:http';
@@ -18,16 +19,17 @@ import {releaseComputeReservation,mainSandboxRecord} from '../apps/control/src/c
 import lockfile from 'proper-lockfile';
 import {assertRetiredHostStopped,RetiredMainFence} from '../apps/control/src/retired-main.ts';
 import {assertRetiredMediaSettled} from '../apps/control/src/retired-media.ts';
-import {entryNodeFlags,logicalInstallRoot} from './install-root.ts';
+import {entryNodeFlags,logicalInstallRoot,serviceInstallRoot} from './install-root.ts';
 import {entryEndsWith,entryForms,entryMatches,resolveEntry} from './entry-command.ts';
 import {GenerationSupervisor,controlEntry,generationMode,releasePrefixOf} from './generation-supervisor.ts';
 import {generationsFileName,readGenerationsFile} from './control-generations.ts';
 import {readCurrent,reconcileReadyRelease} from './agentos-cli/package-release.ts';
-import {programOnPath,supervisorImplementation} from './rust-supervisor.ts';
+import {chooseSupervisor,programOnPath,supervisorImplementation} from './rust-supervisor.ts';
+import {adoptingSupervisor,routedServiceRoot,routedSupervisor,routerCommand} from './supervisor-handover.ts';
 import {stopMetricsCollectors} from '../apps/control/src/prometheus-runtime.ts';
 
 // An npm-installed active release is named through <home>/current (scripts/install-root.ts); a checkout is its own path.
-export const repoRoot=logicalInstallRoot(fileURLToPath(new URL('../',import.meta.url)));
+export const repoRoot=routedServiceRoot(logicalInstallRoot(fileURLToPath(new URL('../',import.meta.url))));
 export const gatewayConfiguration=(config:AppConfig):GatewayConfig=>({home:config.home,privateDir:config.privateDir,port:config.gatewayPort,bindHost:config.gatewayBindHost,dockerContext:config.dockerContext,callbackEndpoint:config.gatewayCallbackEndpoint,hostGatewayIp:config.gatewayHostGatewayIp});
 /**
  * The Docker image's variables (AGENTOS_EDITION=container, AGENT_OS_LISTEN_HOST, AGENT_OS_ORIGIN; apps/control/src/config.ts) for the
@@ -111,7 +113,9 @@ export async function recordGeneration(config:AppConfig,pid:number,entry:string)
 }
 /** The supervisor's generation side (router + generations) while it runs in generation mode; undefined otherwise. */
 export function generationHost(config:AppConfig,report:{info(line:string):Promise<void>},mode:Awaited<ReturnType<typeof generationMode>>){
- return new GenerationSupervisor({config,root:repoRoot,mode,log:line=>report.info(line),identity:pid=>processIdentity(pid),recordControl:(pid,entry)=>recordGeneration(config,pid,entry),
+ return new GenerationSupervisor({config,root:repoRoot,mode,...routedSupervisor()?{router:{
+  listen:()=>routerCommand({op:'listen'}),setTarget:async target=>{await routerCommand({op:'target',target});},close:async()=>{await routerCommand({op:'close'});}
+ }}:{},log:line=>report.info(line),identity:pid=>processIdentity(pid),recordControl:(pid,entry)=>recordGeneration(config,pid,entry),
   env:extra=>configuredHostEnvironment(config,{...imageEnvironment(),AGENT_OS_HOME:config.home,AGENT_OS_CONTROL_URL:'http://127.0.0.1:'+config.controlPort,...extra})});
 }
 export async function recordProcess(config:AppConfig,name:ServiceName,pid:number){const identity=await processIdentity(pid),entry=join(repoRoot,entries[name]),executable=executableFor(name);if(!identity||(name==='supervisor'?pid!==process.pid:!identity.command.startsWith(executable+' ')||!entryMatches(identity.command,entry)||!identity.command.includes(config.home)))throw new Error(name+' exited or has a different executable/state-path identity');const store=new PrivateStore(config.privateDir);await store.set(name+'-process.json',JSON.stringify({...identity,pid,executable,entry,home:config.home,...name==='supervisor'?{supervision:process.env.AGENT_OS_SUPERVISOR_MODE==='standalone'?'standalone':'foreground'}:{}}));}
@@ -128,9 +132,14 @@ export async function startService(config:AppConfig,name:ServiceName){
  if(await inspectService(config,name))return;
  // Checked before the log is opened: a missing bridge leaves no empty host-bridge.log behind and its reason goes to the supervisor log.
  if(name==='host-bridge')await assertBridgeExecutable();
+ const supervisorEnv=name==='supervisor'?Object.fromEntries(['AGENTOS_SUPERVISOR','AGENTOS_ZERO_DOWNTIME'].flatMap(key=>process.env[key]!==undefined?[[key,process.env[key]!]]:[])):{};
+ const env=configuredHostEnvironment(config,{...imageEnvironment(),...supervisorEnv,AGENT_OS_HOME:config.home,AGENT_OS_CONTROL_URL:'http://127.0.0.1:'+config.controlPort,...name==='supervisor'?{AGENT_OS_SUPERVISOR_MODE:'standalone'}:{}});
+ const routed=name==='supervisor'&&(await generationMode(config,repoRoot,env)).on&&(await chooseSupervisor(config,repoRoot,{env})).implementation==='node';
+ const root=routed?await realpath(repoRoot):repoRoot;
+ const args=routed?[...resolveEntry(root,'scripts/supervisor-runner.ts').args,config.home]:name==='host-bridge'?['--agent-os-home',config.home]:[...entryNodeFlags(root),...resolveEntry(root,entries[name]).args,...(name==='supervisor'?['up','--foreground','--home',config.home]:['--agent-os-home',config.home])];
  const log=await open(join(config.privateDir,name+'.log'),constants.O_WRONLY|constants.O_APPEND|constants.O_CREAT|constants.O_NOFOLLOW,0o600);
  try{const info=await log.stat();if(!info.isFile()||info.uid!==process.getuid?.())throw new Error('Unsafe service log');await log.chmod(0o600);
-      const child=spawn(name==='host-bridge'?executableFor(name):process.execPath,name==='host-bridge'?['--agent-os-home',config.home]:[...entryNodeFlags(repoRoot),...resolveEntry(repoRoot,entries[name]).args,...(name==='supervisor'?['up','--foreground','--home',config.home]:['--agent-os-home',config.home])],{cwd:repoRoot,env:configuredHostEnvironment(config,{...imageEnvironment(),AGENT_OS_HOME:config.home,AGENT_OS_CONTROL_URL:'http://127.0.0.1:'+config.controlPort,...name==='supervisor'?{AGENT_OS_SUPERVISOR_MODE:'standalone'}:{}}),detached:true,stdio:['ignore',log.fd,log.fd]});
+  const child=spawn(name==='host-bridge'?executableFor(name):process.execPath,args,{cwd:root,env,detached:true,stdio:['ignore',log.fd,log.fd]});
   const started=Promise.withResolvers<void>();child.once('spawn',()=>started.resolve());child.once('error',started.reject);await started.promise;
   if(!child.pid)throw new Error('Service has no PID');if(name!=='supervisor')await recordProcess(config,name,child.pid);child.unref();
  }finally{await log.close();}
@@ -152,17 +161,17 @@ export async function operator(config:AppConfig,action?:'quiesce'|'resume'|'stop
 export async function awaitControl(config:AppConfig){
  const deadline=Date.now()+120000;let state:z.infer<typeof OperatorStatus>|undefined;
  while(Date.now()<deadline){
-  if(!await inspectService(config,'control'))throw new Error('Control exited; inspect private/control.log');
+  if(!await inspectService(config,'control'))throw new StartupFailure('Control exited; inspect private/control.log');
   try{state=await operator(config);break;}catch{await delay(500);}
  }
- if(!state)throw new Error('Authenticated control status timed out; inspect private/control.log');
+ if(!state)throw new StartupFailure('Authenticated control status timed out; inspect private/control.log');
  if(!state.accepting){if(await new PrivateStore(config.privateDir).get('operator-paused'))throw new Error('Operator maintenance is active; admission was not resumed');state=await operator(config,'resume');}
  while(Date.now()<deadline){
-  if(!await inspectService(config,'control'))throw new Error('Control exited during reconciliation; inspect private/control.log');
+  if(!await inspectService(config,'control'))throw new StartupFailure('Control exited during reconciliation; inspect private/control.log');
   try{const ready=await fetch('http://127.0.0.1:'+config.controlPort+'/health/ready',{redirect:'error',signal:AbortSignal.timeout(5000)});if(ready.ok){const current=await operator(config);if(current.accepting)return current;}}catch{}
   await delay(500);
  }
- throw new Error('Control reconciliation/readiness timed out; inspect private/control.log');
+ throw new StartupFailure('Control reconciliation/readiness timed out; inspect private/control.log');
 }
 export async function awaitBridge(config:AppConfig){
  const until=Date.now()+30000;
@@ -214,10 +223,10 @@ async function upServices(config:AppConfig,isOwner:()=>boolean,generations?:Gene
 export async function up(config:AppConfig){
  requireSupportedNodeRuntime();const store=new PrivateStore(config.privateDir);if(await store.get('main-restore-pending'))throw new Error('Native Main restore is incomplete; no supervisor was started');
  await unlink(join(config.privateDir,'operator-paused')).catch(error=>{if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;});
- if(!await inspectService(config,'supervisor'))await startService(config,'supervisor');
+ if(!await inspectService(config,'supervisor'))try{await startService(config,'supervisor');}catch(error){throw new StartupFailure('Owned supervisor could not start',{cause:error});}
  const until=Date.now()+180000;while(Date.now()<until){const owner=await inspectService(config,'supervisor');if(owner&&await inspectService(config,'control')){const state=await awaitControl(config);return {memory:await store.get('mem0-api-key')?'configured':'not_configured',...state,supervisor:{state:'running',pid:owner.pid,mode:owner.supervision??'foreground'}};}await delay(250);}
  const last=await lastSupervisorError(store);
- throw new Error('Owned supervisor/control readiness timed out; inspect private/supervisor.log and private/control.log'+(last?'. Last supervisor error ('+last.at+(last.count>1?', '+last.count+'×':'')+'): '+last.message:'')+'. No unrelated process was stopped.');
+ throw new StartupFailure('Owned supervisor/control readiness timed out; inspect private/supervisor.log and private/control.log'+(last?'. Last supervisor error ('+last.at+(last.count>1?', '+last.count+'×':'')+'): '+last.message:'')+'. No unrelated process was stopped.');
 }
 const SupervisorError=z.object({message:z.string(),at:z.string(),count:z.number().int().positive()});
 /** The supervisor's latest recovery failure as kept in supervisor-state.json (undefined when it has none or the file is unreadable). */
@@ -323,22 +332,42 @@ export async function supervise(config:AppConfig){
  try{await superviseOwned(config,report);await report.info('supervisor stopped: pid '+process.pid);}
  catch(error){await report.info('supervisor exited with an error: '+(error instanceof Error?error.message:String(error)));throw error;}
 }
-async function superviseOwned(config:AppConfig,report:ReturnType<typeof supervisorReporter>){
- if(await inspectService(config,'supervisor'))throw new Error('A live supervisor already owns this installation');
- let withdrawn=false,stopping=false;
- let release:(()=>Promise<void>)|undefined;const acquireUntil=Date.now()+45000;
- while(!release&&Date.now()<acquireUntil){
-  if(await inspectService(config,'supervisor'))throw new Error('A live supervisor owns this installation; stale heartbeat takeover refused');
-  try{release=await lockfile.lock(config.privateDir,{lockfilePath:join(config.privateDir,'supervisor.lock'),stale:30000,update:10000,retries:0,onCompromised:()=>{withdrawn=true;stopping=true;}});}catch(error){if((error as NodeJS.ErrnoException).code!=='ELOCKED')throw error;await delay(500);}
+export async function acquireSupervisorLease(config:AppConfig,compromised:()=>void){
+ const path=join(config.privateDir,'supervisor.lock'),acquireUntil=Date.now()+45000;
+ while(Date.now()<acquireUntil){
+  if(await inspectService(config,'supervisor'))throw new Error('A live supervisor already owns this installation');
+  try{
+   const release=await lockfile.lock(config.privateDir,{lockfilePath:path,stale:30000,update:10000,retries:0,onCompromised:compromised});
+   await chmod(path,0o700).catch(()=>undefined);return release;
+  }catch(error){if((error as NodeJS.ErrnoException).code!=='ELOCKED')throw error;await delay(500);}
  }
- if(!release)throw new Error('Dead supervisor lease has not become recoverable; no live owner was replaced');
- // proper-lockfile makes the lock folder with the process umask (755): inside private/ only the owner may read it (doctor: "private 폴더 권한").
- await chmod(join(config.privateDir,'supervisor.lock'),0o700).catch(()=>undefined);
+ throw new Error('Dead supervisor lease has not become recoverable; no live owner was replaced');
+}
+function generationReadyForHandover(generations:GenerationSupervisor|undefined,root:string){
+ const state=generations?.switcher?.state;
+ return !!state?.active&&state.active.root===root&&!state.draining.length;
+}
+async function superviseOwned(config:AppConfig,report:ReturnType<typeof supervisorReporter>){
+ let withdrawn=false,stopping=false,transferring=false,probation=adoptingSupervisor();
+ const withdraw=()=>{withdrawn=true;stopping=true;};
+ const routed=routedSupervisor();
+ const release=routed?async()=>{}:await acquireSupervisorLease(config,withdraw);
+ if(routed){if(!await routerCommand({op:'lease'}))throw new Error('Supervisor router no longer has the lease');process.once('disconnect',withdraw);}
  const stop=()=>{stopping=true;};process.once('SIGTERM',stop);process.once('SIGINT',stop);const store=new PrivateStore(config.privateDir);let owned:ProcessRecord|undefined;
  // Generation mode (generation-supervisor.ts): decided whenever the services are (re)started, so `down` + `up` applies a changed setting.
  let generations:GenerationSupervisor|undefined,retentionKey:string|undefined;
  try{
   if(await inspectService(config,'supervisor'))throw new Error('A live supervisor acquired ownership first');await recordProcess(config,'supervisor',process.pid);owned=await inspectService(config,'supervisor');let last=Date.now(),initialized=false;
+  if(probation){
+   if(stopping||await store.get('operator-paused'))throw new Error('Supervisor adoption interrupted');
+   const mode=await generationMode(config,repoRoot);
+   if(!mode.on||!await inspectService(config,'host-bridge'))throw new Error('Live services could not be adopted');
+   generations=generationHost(config,report,mode);
+   await generations.adopt(target=>routerCommand({op:'adopt',target}));
+   if(stopping||await store.get('operator-paused'))throw new Error('Supervisor adoption interrupted');
+   if(!await routerCommand({op:'ready'})||stopping||await store.get('operator-paused'))throw new Error('Supervisor adoption interrupted');
+   initialized=true;probation=false;
+  }
   // Started again by the service manager after it stopped us (reboot, logout, systemctl stop): resume. An operator `down` stays.
   if(await store.get('operator-paused')===serviceStopPause)await unlink(join(config.privateDir,'operator-paused')).catch(error=>{if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;});
   while(!stopping){
@@ -380,14 +409,19 @@ async function superviseOwned(config:AppConfig,report:ReturnType<typeof supervis
       }
      }
     }
+    if(routed&&release&&!stopping&&!generations?.switching&&generationReadyForHandover(generations,release.root)){
+     transferring=await routerCommand({op:'handover',root:release.root});
+     if(transferring){stopping=true;break;}
+    }
     await report.recovered();
    }catch(error){await report.failure(error instanceof Error?error.message:'Owned service recovery failed; services retained');}
    if(!stopping)await delay(2000);
   }
-  if(!withdrawn&&!await store.get('operator-paused')&&await store.get('supervisor-handoff')!==String(process.pid)&&await inspectService(config,'control')){const state=await operator(config,'quiesce');if(ownedWorkQuiescent(state))await down(config,false,serviceStopPause);else console.error('Admission paused; active or unknown work retained. Explicit down --stop-active is required.');}
+  if(!withdrawn&&!transferring&&!probation&&!await store.get('operator-paused')&&await store.get('supervisor-handoff')!==String(process.pid)&&await inspectService(config,'control')){const state=await operator(config,'quiesce');if(ownedWorkQuiescent(state))await down(config,false,serviceStopPause);else console.error('Admission paused; active or unknown work retained. Explicit down --stop-active is required.');}
  }finally{
   process.off('SIGTERM',stop);process.off('SIGINT',stop);
-  await generations?.close().catch(()=>undefined);
+  process.off('disconnect',withdraw);
+  if(!transferring&&!probation&&!withdrawn)await generations?.close().catch(()=>undefined);
   if(!withdrawn){await release();const current=await inspectService(config,'supervisor');if(current?.pid===process.pid&&current.started===owned?.started){await unlink(join(config.privateDir,'supervisor-process.json'));await unlink(join(config.privateDir,'supervisor-state.json')).catch(error=>{if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;});}if(await store.get('supervisor-handoff')===String(process.pid))await unlink(join(config.privateDir,'supervisor-handoff'));}
  }
 }
@@ -432,14 +466,18 @@ const systemdEnvArg=(name:string,value:string)=>'"'+name+'='+noControl(value).re
  * The command in LaunchAgent and unit files. Always the TypeScript entry: the file outlives an update and a rollback, and releases up to
  * 0.1.54 have no scripts/agent-os.js, so a service naming it could not start them. agent-os.ts goes on as its compiled twin (same pid).
  */
-export const supervisorArgumentsFor=(root:string,home:string,node=process.execPath)=>[node,...entryNodeFlags(root),...resolveEntry(root,'scripts/agent-os.ts',{env:{AGENTOS_ENTRY:'tsx'}}).args,'up','--foreground','--home',home];
+export const supervisorArgumentsFor=(root:string,home:string,node=process.execPath)=>{
+ root=serviceInstallRoot(root,home);
+ const flags=root===join(home,'current')?['--preserve-symlinks-main']:entryNodeFlags(root);
+ return [node,...flags,...resolveEntry(root,'scripts/agent-os.ts',{env:{AGENTOS_ENTRY:'tsx'}}).args,'up','--foreground','--home',home];
+};
 /**
  * Optional parts of a unit written for another install than this module's (scripts/agentos-cli/switch-install.ts): `root` is that
  * install, `environment` the unit's Environment= lines kept from the unit it replaces (systemd) instead of PATH and HOME of this process.
  */
 export interface UnitOptions {root?:string;environment?:readonly string[]}
 export function renderSystemdUnit(config:AppConfig,host:ServiceHost={},options:UnitOptions={}){
- const env=host.env??process.env,home=hostHome(host),root=options.root??repoRoot;
+ const env=host.env??process.env,home=hostHome(host),root=serviceInstallRoot(options.root??repoRoot,config.home);
  return ['# AgentOS supervisor for '+noControl(config.home)+' (written by `pnpm agent-os install-service`, scripts/services.ts).',
   '# The same command as the macOS LaunchAgent; directives follow infra/os/session/agentos.service.',
   '#   status/logs:            systemctl --user status agentos.service · journalctl --user -u agentos.service',
@@ -514,7 +552,7 @@ async function uninstallSystemdService(config:AppConfig,host:ServiceHost){
 export const launchAgentLabel='ai.agent-os.control',launchAgentFile=launchAgentLabel+'.plist';
 /** The LaunchAgent of `install-service` (KeepAlive, logs in private/launchd.log). `environment` is its EnvironmentVariables, in order. */
 export function renderLaunchAgent(config:Pick<AppConfig,'home'|'privateDir'>,environment:Record<string,string>,options:Pick<UnitOptions,'root'>={}){
- const root=options.root??repoRoot,args=supervisorArgumentsFor(root,config.home);
+ const root=serviceInstallRoot(options.root??repoRoot,config.home),args=supervisorArgumentsFor(root,config.home);
  return '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>'+launchAgentLabel+'</string><key>ProgramArguments</key><array>'+args.map(value=>'<string>'+escapeXml(value)+'</string>').join('')+'</array><key>WorkingDirectory</key><string>'+escapeXml(root)+'</string><key>EnvironmentVariables</key><dict>'+Object.entries(environment).map(([key,value])=>'<key>'+escapeXml(key)+'</key><string>'+escapeXml(value)+'</string>').join('')+'</dict><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>StandardOutPath</key><string>'+escapeXml(join(config.privateDir,'launchd.log'))+'</string><key>StandardErrorPath</key><string>'+escapeXml(join(config.privateDir,'launchd.log'))+'</string></dict></plist>';
 }
 const unescapeXml=(value:string)=>value.replaceAll('&quot;','"').replaceAll('&gt;','>').replaceAll('&lt;','<').replaceAll('&apos;',"'").replaceAll('&amp;','&');

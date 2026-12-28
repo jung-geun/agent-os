@@ -87,3 +87,7 @@ Control 종료·강제 종료(SIGKILL)·재부팅 뒤에는 다음 Control이 �
 
 웹·채팅에서 시작한 재시작은 Control이 띄운 분리된 `agentos restart` 프로세스가 진행하며 로그는 `private/restart.log`입니다.
 10분 안에 끝나지 않은 재시작이 있으면 웹·채팅의 새 요청은 거절됩니다.
+
+### 무중단 업데이트와의 차이
+
+`agentos restart`는 명시적인 정지·시작입니다. 자동 업데이트는 supervisor를 바꾸기 위해 이 명령을 실행하지 않습니다. 독립 실행 TypeScript 라우터가 이미 분리된 경우에만 연결을 유지한 채 감독 프로세스가 교체되며, 그 외에는 `agentos update status`와 `agentos doctor`에서 보류 이유를 알려 줍니다. 로그인 서비스의 명령과 작업 디렉터리는 설치 홈의 `current`를 사용하므로 이후 정상 시작은 그 시점의 릴리스를 실행합니다. [무중단 업데이트 §9](zero-downtime-update.md#9-감독-프로세스-교체와-릴리스-보존)

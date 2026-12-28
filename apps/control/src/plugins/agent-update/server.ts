@@ -113,8 +113,8 @@ export default definePlugin({
   ctx.routes.put('/settings',{bodyLimit:1024},async request=>{
    await ctx.owner(request,{mutation:true});
    packaged();
-   const input=z.strictObject({auto:UpdateAuto.optional(),channel:UpdateChannel.optional(),keepReleases:z.number().int().min(2).max(10).optional(),watchMinutes:z.number().int().min(0).max(120).optional(),periodicCheck:z.boolean().optional()}).safeParse(request.body);
-   if(!input.success||!Object.keys(input.data).length)throw new AppError('invalid_input','auto(off|download|apply), channel, keepReleases(2~10), watchMinutes(0~120), periodicCheck 중 바꿀 값을 보내세요.',422);
+   const input=z.strictObject({auto:UpdateAuto.optional(),channel:UpdateChannel.optional(),keepReleases:z.number().int().min(2).max(10).optional(),watchMinutes:z.number().int().min(0).max(120).optional(),periodicCheck:z.boolean().optional(),onTui:z.boolean().optional()}).safeParse(request.body);
+   if(!input.success||!Object.keys(input.data).length)throw new AppError('invalid_input','auto(off|download|apply), channel, keepReleases(2~10), watchMinutes(0~120), periodicCheck, onTui 중 바꿀 값을 보내세요.',422);
    const change=Object.fromEntries(Object.entries(input.data).filter(([,value])=>value!==undefined));
    return {settings:await writeUpdateSettings(bridge.store,change)};
   });

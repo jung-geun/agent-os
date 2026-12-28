@@ -1,12 +1,14 @@
 import {useCallback,useEffect,useLayoutEffect,useRef,useState,type KeyboardEvent,type ReactNode,type RefObject} from 'react';
 import {createPortal} from 'react-dom';
+import {useMobileShell} from './mobile-shell.ts';
+import {useVisualViewportInsets} from './visual-viewport-insets.ts';
 import './ui-modal.css';
 
 /*
  * A modal dialog for any app screen. It belongs to the app window it was opened from: it is drawn over that window's content
  * (`.desktop-window-content`), centred in the window rather than on the screen, and the rest of the window is inert while it is open
  * (other windows on the desktop stay usable, like a macOS sheet). Outside a desktop window (a bare page) it covers the viewport.
- * In a narrow window (≤640px) or on a phone it becomes a full-screen sheet.
+ * In the mobile shell the page layer dims both shell bars as well as the current app.
  *
  *  - Esc, the × button and a click on the dimmed background close it; with `confirmClose` set (the owner has typed something) they
  *    first ask inside the dialog. `busy` keeps it open while a request runs.
@@ -39,9 +41,11 @@ export function UiModal({labelledBy,describedBy,onClose,confirmClose,busy=false,
  const anchor=useRef<HTMLSpanElement>(null),[layer,setLayer]=useState<HTMLDivElement|null>(null),dialog=useRef<HTMLDivElement>(null),keep=useRef<HTMLButtonElement>(null);
  const [host,setHost]=useState<HTMLElement|null>(null),[asking,setAsking]=useState(false);
  const [box,setBox]=useState<{top:number;left:number;width:number;height:number}|null>(null);
- // The window content the modal covers (found from where it is rendered), else the page.
- useLayoutEffect(()=>{setHost(anchor.current?.closest<HTMLElement>('.desktop-window-content')??document.body);},[]);
+ // Keep desktop modality local to the app window; the mobile app and bars share one page.
+ const mobile=useMobileShell();
+ useLayoutEffect(()=>{setHost((mobile&&anchor.current?.closest('.web-desktop'))?document.body:anchor.current?.closest<HTMLElement>('.desktop-window-content')??document.body);},[mobile]);
  const inWindow=!!host&&host!==document.body;
+ useVisualViewportInsets(inWindow?null:layer);
  // Over the window content: pinned to the part of it in view, the content's own scrolling held still while the modal is open.
  useLayoutEffect(()=>{
   if(!host||!inWindow)return;

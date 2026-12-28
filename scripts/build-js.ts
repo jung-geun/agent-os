@@ -15,7 +15,7 @@ import {pathToFileURL} from 'node:url';
 
 const STAMP=/\n\/\/ agentos-source sha256:([0-9a-f]{64})/;
 const sha=(bytes:Buffer|string)=>createHash('sha256').update(bytes).digest('hex');
-const isSource=(path:string)=>/\.(ts|mts)$/.test(path)&&!path.endsWith('.d.ts');
+const isSource=(path:string)=>/\.(ts|mts)$/.test(path)&&!/\.d\.m?ts$/.test(path);
 
 /** `.ts`/`.mts` relative specifiers in emitted code → `.js`/`.mjs`. */
 export function rewriteSpecifiers(code:string):string{
@@ -29,7 +29,7 @@ async function loadEsbuild(root:string):Promise<Esbuild>{
  return createRequire(tsx)('esbuild') as Esbuild;
 }
 
-/** Source files (.ts/.mts, no .d.ts) under `dir`, relative, sorted. node_modules and dot folders are skipped. */
+/** Source files (.ts/.mts, not declaration files) under `dir`, relative, sorted. node_modules and dot folders are skipped. */
 export async function sourceFilesUnder(dir:string,base=''):Promise<string[]>{
  const out:string[]=[];
  for(const name of (await readdir(join(dir,base))).sort()){

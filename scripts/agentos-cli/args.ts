@@ -127,6 +127,7 @@ export const usage=`agentos — AgentOS 터미널 도구
                                   AgentOS 저장 공간 정리 · 영역: ${storageAreas.join(', ')}
   agentos update [--check|--rollback|status] [--channel stable|beta] [--version X] [--yes]
                                   npm 패키지 설치의 업데이트 (agentos update --help). 소스 설치는 upgrade
+  agentos rescue                  실행기가 시작되지 않는 릴리스 설치 복구 (설치 실행기에서만)
   agentos setup [--vault PATH] [--port N] [--install-service]
                                   npm 패키지 첫 설치: 릴리스·current 링크·네이티브 도우미·설정 (npx 패키지 install 도 같음)
   agentos service install|uninstall  로그인 시 자동 시작 (macOS LaunchAgent / Linux systemd 사용자 유닛)

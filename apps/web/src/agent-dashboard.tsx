@@ -12,7 +12,7 @@ import {DashboardInbox} from './agent-dashboard-inbox.tsx';
 import {DashboardUsageCard} from './agent-dashboard-usage.tsx';
 import './agent-dashboard.css';
 
-const channelOrder:NativeStatusbarChannel[]=['web','discord','telegram','slack'];
+const channelOrder:NativeStatusbarChannel[]=['web','discord','telegram','slack','googlechat'];
 const roleLabel={main:'대화',coding:'코딩 에이전트',task:'작업 에이전트'} as const;
 const clock=(at:string)=>new Date(at).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit',hour12:false});
 

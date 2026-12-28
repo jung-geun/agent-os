@@ -92,6 +92,6 @@ export class TaintTracker{
 const sourceLabels:Record<string,string>={
  parent_run:'이 작업을 맡긴 상위 실행이 읽은 외부 내용',web_fetch:'웹 페이지',web_search:'웹 검색 결과',browser:'브라우저 화면',
  chat_history:'채팅 기록',remote_agent:'원격 에이전트 출력',artifact_read:'아티팩트 내용',artifact_quote:'질문에 인용된 아티팩트 내용',
- neon_plan:'Neon 오케스트레이터의 계획',board:'다른 에이전트의 작업 보드 메모',
+ neon_plan:'Neon 오케스트레이터의 계획',session_content:'다른 대화의 내용',session_handoff:'다른 대화에서 넘겨받은 메시지',board:'다른 에이전트의 작업 보드 메모',
 };
 export function sourceLabel(source:string):string{return sourceLabels[source]??(source.startsWith('mcp__')?'MCP 도구 '+source.slice(5).replace('__',' · '):source);}

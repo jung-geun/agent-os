@@ -46,7 +46,7 @@ assert.deepEqual(tools.map(tool=>tool.name).sort(),['ask_user','cancel_agent','l
 assert(tools.every(tool=>tool.inputSchema.type==='object'));
 assert(prompt.includes('AgentOS MCP 서버(agentos)'));
 assert(!prompt.includes('"inputSchema"'));
-await write({step:'ready',session,offered:tools.map(tool=>tool.name),readOnly:tools.filter(tool=>tool.annotations?.readOnlyHint===true).map(tool=>tool.name)});
+await write({step:'ready',session,descriptions:Object.fromEntries(tools.map(tool=>[tool.name,tool.description])),offered:tools.map(tool=>tool.name),readOnly:tools.filter(tool=>tool.annotations?.readOnlyHint===true).map(tool=>tool.name)});
 const call=async (name,args)=>{
  const tool=tools.find(tool=>tool.name===name);assert(tool);
  if(tool.annotations?.readOnlyHint!==true&&(!allow?.includes(`mcp(agentos/${name})`)||last.startsWith('deny an AgentOS MCP call'))){
@@ -88,6 +88,42 @@ if(last.startsWith('tarsus-legacy-output')){
  process.stdout.write('{partial');
  await write({step:'tarsus-live-ended'});
  }
+}else if(last.startsWith('tarsus-agy-polling')){
+ const step=(step_index,step_type,extra)=>console.log(JSON.stringify({event:'step_update',step_update:{step_index,state:'DONE',step_type,...extra}}));
+ const say=(id,text_delta)=>step(id,'agent_response',{text_delta});
+ const tool=(id,name)=>step(id,'tool',{tool_name:`mcp__agentos__${name}`});
+ say(1,'I will delegate this task.');tool(2,'spawn_agent');
+ const spawn=await call('spawn_agent',{role:'task',task:'cross-provider child task',model:'claude-sonnet-4-5-20250929'});
+ assert.equal(spawn.isError,false,text(spawn));
+ const runId=/agent ([0-9a-f-]{36})/.exec(text(spawn))?.[1];assert(runId,text(spawn));
+ await write({step:'poll-spawn',prompt:text(spawn)});
+ for(let i=0;i<5;i++){
+  const name=i===1?'list_agents':'wait_agent';
+  say(3+i*2,`Checking (${i+1}).`);tool(4+i*2,name);
+  const result=await call(name,name==='wait_agent'?{runId,timeoutMs:600000,background:true}:{});
+  assert.equal(result.isError,false,text(result));
+   await write({step:'poll-result',prompt:text(result)});
+  // Deliberately ignore the first handoff; even a stubborn next wait should give it back without another chat post.
+  if(i>=2&&text(result).includes('지금 답변을 끝내세요'))break;
+ }
+ say(20,'I will record the plan.');tool(21,'list_agents');await call('list_agents',{});
+ tool(22,'todo_write');
+ assert.equal((await call('todo_write',{todos:[{content:'Hand off the work',status:'completed'}]})).isError,false);
+ output('I delegated the work.');
+}else if(last.startsWith('tarsus-agy-ask')){
+ const answer=await call('ask_user',{question:'Which color?',kind:'text'});
+ assert.equal(answer.isError,false,text(answer));assert.match(text(answer),/blue/);
+ output('answer received in the same CLI reply');
+}else if(last.startsWith('tarsus-agy-resume')){
+ const runId=await readFile(join(dir,'resume-child'),'utf8');
+ const resumed=await call('resume_agent',{runId});assert.equal(resumed.isError,false,text(resumed));
+ await write({step:'resumed',prompt:text(resumed)});
+ output('I resumed the work.');
+}else if(last.startsWith('tarsus-agy-stop-child')){
+ const spawn=await call('spawn_agent',{role:'task',task:'cross-provider child task',model:'claude-sonnet-4-5-20250929'});
+ const runId=/agent ([0-9a-f-]{36})/.exec(text(spawn))?.[1];assert(runId,text(spawn));
+ await appendFile(join(dir,'resume-child'),runId);
+ output('This linked child will stop with my reply.');
 }else if(last.startsWith('tarsus-late-notice')){
  const step=(step_index,state,step_type,extra={})=>console.log(JSON.stringify({event:'step_update',step_update:{step_index,state,step_type,...extra}}));
  step(1,'DONE','agent_response',{text_delta:'하위 에이전트를 시작하겠습니다.'});
@@ -98,15 +134,24 @@ if(last.startsWith('tarsus-legacy-output')){
  for(let i=0;i<80&&!/succeeded/.test(text(await call('list_agents',{})));i++)await delay(100);
  await delay(300);
  assert.match(text(await call('wait_agent',{runId})),/child answer: 43/);
- step(3,'DONE','tool',{tool_name:'mcp__agentos__wait_agent',tool_info:{name:'mcp__agentos__wait_agent'}});
- step(4,'DONE','agent_response',{text_delta:'답은 43입니다.'});
- output('하위 에이전트를 시작하겠습니다.\n답은 43입니다.');
+ step(3,'DONE','agent_response',{text_delta:'The child result is ready.'});
+ step(4,'DONE','tool',{tool_name:'wait_agent',tool_info:{name:'wait_agent',server:'agentos'}});
+ step(5,'DONE','agent_response',{text_delta:'Checking the same result again.'});
+ step(6,'DONE','tool',{tool_name:'mcp__agentos__list_agents'});await call('list_agents',{});
+ step(7,'DONE','agent_response',{text_delta:'답은 43입니다.'});
+ output('하위 에이전트를 시작하겠습니다.\nThe child result is ready.\nChecking the same result again.\n답은 43입니다.');
 }else if(last.startsWith('[AgentOS]')&&last.includes('분리 실행한 하위')){
  output('handled child wake');
 }else if(last.startsWith('inspect earlier MCP history')){
  output('history inspected');
 }else if(prompt.includes('[사용자]\nsteer while waiting')){
  output('received steer');
+}else if(prompt.includes('[사용자]\nHALT')&&prompt.includes('tarsus-short-steer')){
+ await write({step:'short-steer-held'});
+ while(!(await stat(join(dir,'short-steer-release')).then(()=>true,()=>false)))await delay(25);
+ output('acknowledged HALT');
+}else if(prompt.includes('[사용자]\nHALT')&&prompt.includes('tarsus-failed-steer')){
+ console.log(JSON.stringify({event:'result',result:{status:'ERROR',error:'RESOURCE_EXHAUSTED: quota exceeded'}}));process.exitCode=1;
 }else if(prompt.includes('hold protocol')){
  for(;;){if(await stat(join(dir,'release')).then(()=>true,()=>false))break;await delay(25);}
  output('protocol done');
@@ -128,13 +173,13 @@ if(last.startsWith('tarsus-legacy-output')){
  }
  if(last.includes('wait near deadline'))await delay(Math.max(0,4100-(Date.now()-started)));
  const waitStarted=Date.now();
- const result=await call('wait_agent',{runId,timeoutMs:600000});assert.equal(result.isError,false,text(result));
+ const result=await call('wait_agent',{runId,timeoutMs:last.startsWith('tarsus-agy-linked')?0:600000});assert.equal(result.isError,false,text(result));
  assert.match(text(result),/source=wait_agent/);
  if(last.includes('ignore deadline in child wait'))await delay(60_000);
- if(last.includes('wait near deadline')){
+ if(last.includes('wait near deadline')||last.startsWith('tarsus-agy-linked-margin')){
   await write({step:'deadline-wait',elapsed:Date.now()-waitStarted,prompt:text(result)});
   await write({step:'deadline-list',prompt:text(await call('list_agents',{}))});
-  output('분리 실행 중 · 하위 에이전트');process.exit(0);
+  output(last.startsWith('tarsus-agy-linked-margin')?'reached the CLI margin':'분리 실행 중 · 하위 에이전트');process.exit(0);
  }
  output(last.includes('make history for later')?'recorded earlier work':text(result).includes('child answer: 43')?'Gemini used child answer: 43':text(result).includes('no endpoint')?'child had no endpoint':text(result));
 }

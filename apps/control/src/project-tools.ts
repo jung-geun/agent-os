@@ -115,6 +115,7 @@ export function projectTool(service:ProjectService,run:NativeRunContext,roleOf:(
     return text(said.join(' '));
    }
    if(input.action==='assign'){
+    if(actor.requester?.kind==='orchestrator'||await run.wasSessionTransfer?.())throw new AppError('forbidden','A relayed session handoff cannot assign more work.',403);
     const result=await service.assign(ref(),{message:need(input.message,'message'),priority:input.priority},{sessionId:run.sessionId,runId:run.runId,on:actor.on});
     return text('프로젝트 "'+result.project.name+'"에 하달했습니다 (#'+result.assignment.id.slice(0,8)+', '+(result.accepted.steered?'진행 중인 오케스트레이터 실행에 전달':result.accepted.position?'대기열 '+result.accepted.position+'번째':'곧 시작')+'). 결과는 끝나면 이 대화에 알림으로 옵니다(이 실행이 끝난 뒤에도). 기다릴 필요는 없습니다.');
    }

@@ -1,3 +1,4 @@
+import {MemberHome} from './member-home.tsx';
 import React,{useEffect} from 'react';
 import {createRoot} from 'react-dom/client';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
@@ -18,5 +19,5 @@ installStaleChunkListener();
 installColorSchemeSync();
 const client=new QueryClient({defaultOptions:{queries:{retry:false,refetchOnWindowFocus:false}}});
 function EnterDesktop(){const location=useLocation();useEffect(()=>window.location.replace(location.pathname+location.search),[location.pathname,location.search]);return <p role="status">데스크톱 여는 중…</p>;}
-const root=document.getElementById('root');if(root){const authenticationPage=['/sign-in','/consent'].includes(window.location.pathname);createRoot(root).render(<React.StrictMode><QueryClientProvider client={client}>{authenticationPage?<BrowserRouter><Routes><Route path="/sign-in" element={<SignIn/>}/><Route path="/consent" element={<Consent/>}/><Route path="*" element={<EnterDesktop/>}/></Routes></BrowserRouter>:<WebDesktop/>}</QueryClientProvider></React.StrictMode>);}
-if(import.meta.env.PROD&&'serviceWorker' in navigator&&window.isSecureContext)window.addEventListener('load',()=>{void navigator.serviceWorker.register('/sw.js').catch(()=>undefined);});
+const root=document.getElementById('root');if(root){const authenticationPage=['/sign-in','/consent'].includes(window.location.pathname);createRoot(root).render(<React.StrictMode><QueryClientProvider client={client}>{window.location.pathname==='/member'?<MemberHome/>:authenticationPage?<BrowserRouter><Routes><Route path="/sign-in" element={<SignIn/>}/><Route path="/consent" element={<Consent/>}/><Route path="*" element={<EnterDesktop/>}/></Routes></BrowserRouter>:<WebDesktop/>}</QueryClientProvider></React.StrictMode>);}
+if(location.pathname!=='/member'&&import.meta.env.PROD&&'serviceWorker' in navigator&&window.isSecureContext)window.addEventListener('load',()=>{void navigator.serviceWorker.register('/sw.js').catch(()=>undefined);});

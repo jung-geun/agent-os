@@ -191,12 +191,13 @@
 .studio-board-text[data-note]{place-items:start;text-align:left}
 
 /* dialogs */
-.studio-dialog{padding:22px 24px;gap:12px}
-.studio-dialog h2{margin:0;padding-right:36px;font-size:16px}
+.studio-dialog{padding:22px 24px;gap:0}
+.studio-dialog h2{flex:none;margin:0;padding:0 36px 10px 0;border-bottom:1px solid var(--border);font-size:16px}
 .studio-dialog p{margin:0}
-.studio-dialog form{display:grid;gap:8px}
+.studio-dialog>form{display:flex;flex-direction:column;min-height:0;margin:0}
+.studio-dialog-fields{display:grid;gap:8px;padding:10px 2px;align-content:start}
 .studio-dialog input{width:100%;box-sizing:border-box}
-.studio-dialog-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:10px}
+.studio-dialog-actions{display:flex;flex:none;flex-wrap:wrap;justify-content:flex-end;gap:8px;padding-top:10px;border-top:1px solid var(--border)}
 
 /* A narrow window stacks and scrolls as a whole (mac-app.css): the stage gets a height of its own. */
 @container app-window (max-width:700px){

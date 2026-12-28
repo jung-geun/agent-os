@@ -23,6 +23,7 @@ describe('the gate',()=>{
  it('is closed in the source, needs both browsers, and Control cannot be told otherwise',async()=>{
   expect(studioFrameIsolation).toEqual({safari:false,firefox:false});
   for(const isolation of [studioFrameIsolation,{safari:true,firefox:false},{safari:false,firefox:true}])expect(studioIsolationVerified(isolation)).toBe(false);
+  expect(studioIsolationVerified({safari:true,firefox:true})).toBe(true);
   const main=await readFile(new URL('../../apps/control/src/main.ts',import.meta.url),'utf8');
   expect(main).toContain('new StudioShares({');
   expect(main).not.toContain('isolation:');

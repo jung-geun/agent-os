@@ -29,7 +29,7 @@ export interface GenerationDeps {
  alive(process:GenerationProcess):Promise<boolean>;
  /** Ends the process (SIGTERM, Control closes cleanly; `force` only after that failed). */
  stop(process:GenerationProcess,options?:{force?:boolean}):Promise<void>;
- router:{setTarget(target:{id:string;port:number}|null):void};
+ router:{setTarget(target:{id:string;port:number}|null):void|Promise<void>};
  freePort():Promise<number>;
  /** private/generations.json */
  save(state:GenerationsFile):Promise<void>;
@@ -85,7 +85,7 @@ export class GenerationSwitcher {
   }
   if(!ready){await this.deps.stop(fresh,{force:true}).catch(()=>undefined);this.log('generation '+id+' rolled back: '+reason);return {outcome:'rolled_back',stage:'health',reason};}
   // 2. Promote: new connections go to the new generation, it becomes active, the old one drains and hands the leader lease back.
-  this.deps.router.setTarget({id,port});
+  await this.deps.router.setTarget({id,port});
   let moved=0;
   try{
    await this.deps.call(port,'promote',{});
@@ -114,7 +114,7 @@ export class GenerationSwitcher {
 
  /** Back to `old` (router, active state, lease), `fresh` stopped. False when the old generation could not take over again. */
  private async rollback(old:GenerationProcess,fresh:GenerationProcess){
-  this.deps.router.setTarget({id:old.id,port:old.port});
+  await this.deps.router.setTarget({id:old.id,port:old.port});
   let ok=true;
   try{await this.deps.call(old.port,'reactivate',{});}catch{ok=false;}
   await this.deps.stop(fresh,{force:true}).catch(()=>undefined);

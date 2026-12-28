@@ -1,5 +1,7 @@
 # 웹 콘솔 UI 토큰과 공통 규칙
 
+제품 공통 디자인 원칙과 문서·도움말 레이아웃은 [DESIGN.md](../DESIGN.md)를 참조합니다. AgentOS 웹의 구체적인 토큰과 폭 기준은 이 문서를 따릅니다.
+
 웹 콘솔(apps/web)의 모든 창·셸이 따르는 색·크기 토큰과 버튼·입력·카드 규칙입니다. 토큰 정의는 `apps/web/src/style.css` 한 곳에만 있고, 앱 스타일시트는 토큰을 **읽기만** 합니다(같은 이름을 다시 정의하지 않음). 새 화면이나 다른 작업은 이 문서를 기준으로 맞춥니다.
 
 ## 테마 (라이트 · 다크)
@@ -174,7 +176,7 @@ macOS 스타일 앱 키트(`mac-app/`)의 `--mac-*`는 다크에서 위 토큰�
 | `menubar.css` | - | max 599, max 1439, max 1519 |
 | `metric-charts.css` | - | max 983 |
 | `metrics-history.css` | - | max 560 |
-| `model-connections.css` | max 480, max 600, max 860 | max 600 |
+| `model-connections.css` | max 480, max 600 | max 600 |
 | `model-settings-ladder.css` | max 320, max 500, min 501 | - |
 | `neon-plan.css` | max 759 | - |
 | `next-input-suggestions.css` | max 759 | max 1024 |
@@ -196,7 +198,6 @@ macOS 스타일 앱 키트(`mac-app/`)의 `--mac-*`는 다크에서 위 토큰�
 | `task-manager-perf.css` | max 700 | max 1024 |
 | `task-manager-prometheus.css` | - | max 560 |
 | `task-manager.css` | max 600, max 700, max 760, max 860, max 1000, min 601 | - |
-| `ui-modal.css` | max 640 | max 640 |
 | `update-indicator.css` | - | max 1519, max 1699 |
 | `usage-stats.css` | max 480, max 760, max 1000 | - |
 | `viewer.css` | max 700 | max 700 |

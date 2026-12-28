@@ -67,7 +67,7 @@ export interface AgentOSStatusDeps {
  generation?:()=>GenerationSelf|null;
  releases?:()=>Promise<ReleaseView|null>;
  upgrades?:()=>Promise<readonly UpgradeView[]>;
- channels?:()=>Partial<Record<'discord'|'telegram'|'slack',ChannelView>>;
+ channels?:()=>Partial<Record<'discord'|'telegram'|'slack'|'googlechat',ChannelView>>;
  agent?:{liveRuns():number;openQuestions():{questions:number;confirmCards:number};toolRules():Promise<number>;/** Conversations in 전체 권한 now and whether the owner's default is full (NativeAgentService.fullAccessCount). */fullAccess?():Promise<{sessions:number;byDefault:boolean}>};
  collector?:()=>Promise<CollectorView>;
  now?:()=>number;
@@ -236,8 +236,8 @@ export class AgentOSStatus {
   {
    const self=d.generation?.()??null;
    const channels=d.channels?.()??{};
-   const names:Record<string,string>={discord:'Discord',telegram:'Telegram',slack:'Slack'};
-   const parts=(['discord','telegram','slack'] as const).map(name=>{const c=channels[name];if(!c)return names[name]+' 없음';return names[name]+' '+(c.enabled?this.s(c.state,30):'꺼짐')+(c.enabled&&c.error?' ('+this.s(c.error,100)+')':'');});
+   const names:Record<string,string>={discord:'Discord',telegram:'Telegram',slack:'Slack',googlechat:'Google Chat'};
+   const parts=(['discord','telegram','slack',...channels.googlechat?['googlechat' as const]:[]] as const).map(name=>{const c=channels[name];if(!c)return names[name]+' 없음';return names[name]+' '+(c.enabled?this.s(c.state,30):'꺼짐')+(c.enabled&&c.error?' ('+this.s(c.error,100)+')':'');});
    lines.push('채널: '+parts.join(' · ')+(self&&!self.leader?' (이 세대는 리더가 아니라 채널은 리더 세대가 실행)':''));
   }
   {

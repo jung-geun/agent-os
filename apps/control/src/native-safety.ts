@@ -26,13 +26,28 @@ import {pathInside as inside} from './path-inside.ts';
  * a secret path read still counts for the exfiltration rule (TaintTracker.readSecret).
  */
 /** `artifact_quote`: a message that carries an artifact's text (contracts/studio.ts quotesStudioContent). */
-const externalSources=new Set(['web_fetch','web_search','browser','chat_history','remote_agent','artifact_read','artifact_quote','neon_plan','a2a_send','board']);
+const externalSources=new Set(['web_fetch','web_search','browser','chat_history','session_content','session_handoff','remote_agent','artifact_read','artifact_quote','neon_plan','a2a_send','board']);
 export function taintsRun(tool:string):boolean{
  if(externalSources.has(tool))return true;
  if(tool==='parent_run')return true;
  return !Object.hasOwn(builtinToolRisk,tool);
 }
 export function newTaintTracker(){return new TaintTracker(taintsRun);}
+/**
+ * The provenance a tool call records. What another console conversation said (its history, or the answer a send waited for) is
+ * `session_content`; a send that only reports where it went brings nothing in. A run that *received* a hand-over is `session_handoff`.
+ */
+export function taintSourceOf(tool:string,args?:unknown):string{
+ if(tool==='sessions_history')return 'session_content';
+ if(tool==='sessions_send'&&(args===undefined||(args as {wait?:unknown}|null)?.wait===true))return 'session_content';
+ return tool;
+}
+/**
+ * Whether a run may no longer look into or hand work to the owner's other conversations: it read outside content, a hand-over or a
+ * secret. Having read another conversation alone does not count: the receiving run is tainted by the hand-over itself, so nothing it
+ * was told passes as the owner's words, and every other check (TaintTracker.tainted) still applies to the reader.
+ */
+export const navigationBlockedBy=(taint:TaintTracker|undefined):boolean=>!!taint&&(taint.readSecret||taint.untrustedSeen.some(item=>item.source!=='session_content'));
 
 /** Whether a write tool's path stays inside the work folder (textually; the file tools resolve symlinks again when they run). */
 export function pathInWorkspace(root:string,path:unknown):boolean|undefined{

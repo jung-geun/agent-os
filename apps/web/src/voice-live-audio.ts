@@ -134,14 +134,15 @@ export class MicInput {
  }
 }
 
+type QueuedClip={url:string;resolve:()=>void;onStart:(()=>void)|undefined};
 /**
  * Where the assistant's voice goes. One <audio> element carries everything (clips, the PCM stream through a MediaStream, or the WebRTC
  * track), so `setSinkId` on it picks the speaker for every engine. Without setSinkId (Safari) the system output is used.
  */
 export class Speaker {
  readonly element:HTMLAudioElement;
- private queue:{url:string;resolve:()=>void}[]=[];
- private current:{url:string;resolve:()=>void}|null=null;
+ private queue:QueuedClip[]=[];
+ private current:QueuedClip|null=null;
  private pcm:{context:AudioContext;destination:MediaStreamAudioDestinationNode;next:number;sources:Set<AudioBufferSourceNode>}|null=null;
  private sink='default';
  onSpeaking:((on:boolean)=>void)|null=null;
@@ -166,7 +167,7 @@ export class Speaker {
  /** The browser voice in use, once it has spoken. */
  get browserVoiceName(){return this.browserVoice?.name??null;}
  /** Speaks with the browser's voice (always the system output: setSinkId does not apply to speechSynthesis). */
- speakBrowser(text:string,lang:string):Promise<void>{
+ speakBrowser(text:string,lang:string,onStart?:()=>void):Promise<void>{
   return new Promise(resolve=>{
    const synthesis=globalThis.speechSynthesis;
    if(!synthesis||typeof SpeechSynthesisUtterance==='undefined'){resolve();return;}
@@ -177,15 +178,16 @@ export class Speaker {
    const utterance=new SpeechSynthesisUtterance(text);utterance.lang=lang;
    if(this.browserVoice)utterance.voice=this.browserVoice;
    const done=()=>{if(this.utterances.delete(utterance)){if(!this.utterances.size)this.onSpeaking?.(this.speaking);}resolve();};
+   utterance.onstart=()=>{if(this.utterances.has(utterance))onStart?.();};
    utterance.onend=done;utterance.onerror=done;
    this.utterances.add(utterance);this.onSpeaking?.(true);
    synthesis.speak(utterance);
   });
  }
  /** Plays a clip after the ones before it; resolves when it ended or was stopped. */
- enqueue(blob:Blob):Promise<void>{
+ enqueue(blob:Blob,onStart?:()=>void):Promise<void>{
   return new Promise(resolve=>{
-   this.queue.push({url:URL.createObjectURL(blob),resolve});
+   this.queue.push({url:URL.createObjectURL(blob),resolve,onStart});
    if(!this.current)this.advance();
   });
  }
@@ -197,7 +199,7 @@ export class Speaker {
   this.element.srcObject=null;
   this.element.src=next.url;
   this.onSpeaking?.(true);
-  this.element.play().catch(()=>this.advance());
+  void this.element.play().then(()=>{if(this.current===next)next.onStart?.();},()=>{if(this.current===next)this.advance();});
  }
  /** Stops everything at once (barge-in, mute of the assistant, end). */
  stop(){

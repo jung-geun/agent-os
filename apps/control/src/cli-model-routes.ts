@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {CliModelTierChange,CliModelTiers,CliUsageRange,type CliModelProvider,type CliTierModel} from '@agent-os/contracts/cli-models';
 import {effortsOf,NativeTier,type EffortModel,type NativeUsageAccount} from '@agent-os/contracts/native-agent';
-import {quotaReading,windowLeft,windowView} from '@agent-os/contracts/stored-quota';
+import {ownWindows,quotaReading,windowLeft,windowView} from '@agent-os/contracts/stored-quota';
 import {groupProviders,providerKey} from '@agent-os/contracts/model-catalog';
 import {antigravityGemini} from '@agent-os/contracts/antigravity-gemini';
 import {isOllamaProvider} from '@agent-os/contracts/ollama';
@@ -28,10 +28,9 @@ function quotaOf(accounts:readonly (NativeUsageAccount|undefined)[],now:number):
   const reading=quotaReading(account,now);
   // The reason of a failed reading may quote the CLI, so only that it failed is told here.
   if(reading.text)quotaNotes.push({account:index+1,text:reading.state==='failed'?reading.text.split(': ')[0]!:reading.text});
-  for(const window of account.windows){
+  for(const window of ownWindows(account)){
    if(windowLeft(account,window,now)===null)continue;
-   // The "·" of our own "Claude·GPT" label is not among the characters a public name may have.
-   const name=cliPublicName(window.label.replace('Claude·GPT','Claude/GPT'),40).replace('Claude/GPT','Claude·GPT');
+   const name=cliPublicName(window.label,40);
    quota.push({account:index+1,window:name,remaining:window.resetsAt!==null&&window.resetsAt*1000<=now?100:100-window.usedPercent,...account.stored?{reset:windowView(account,window,now).reset}:{}});
   }
  }

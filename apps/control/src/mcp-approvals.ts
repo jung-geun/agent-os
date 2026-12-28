@@ -24,7 +24,7 @@ export const McpApprovalStatus=z.enum(['pending','approved','denied','expired','
 export type McpApprovalStatus=z.infer<typeof McpApprovalStatus>;
 export const McpApprovalDecisionBody=z.object({decision:McpApprovalDecision,reason:z.string().trim().max(500).optional()}).strict();
 
-const Who=z.object({kind:z.enum(['owner','discord','telegram','slack','automation','unknown']),userId:z.string().max(40).optional()}).strict();
+const Who=z.object({kind:z.enum(['owner','discord','telegram','slack','googlechat','automation','unknown']),userId:z.string().max(40).optional()}).strict();
 export type McpApprovalWho=z.infer<typeof Who>;
 const MessageRef=z.object({platform:z.enum(['discord','telegram']),channelId:z.string().max(40),messageId:z.string().max(40)}).strict();
 export const McpApprovalRecord=z.object({
@@ -33,7 +33,7 @@ export const McpApprovalRecord=z.object({
  args:z.string().max(4000),argsHash:z.string().max(64),
  requestedAt:z.string(),expiresAt:z.string(),
  /** Who the run works for (the requester of its message). */
- origin:Who,
+ origin:Who,singleUse:z.boolean().optional(),
  status:McpApprovalStatus,
  decision:z.object({mode:McpApprovalDecision.or(z.literal('expired')).or(z.literal('cancelled')).or(z.literal('session-grant')),by:Who.nullable(),at:z.string(),reason:z.string().max(500).optional()}).strict().nullable().default(null),
  /** The call was handed its answer (a decided request nobody waited for, e.g. after a restart, is not consumed). */
@@ -52,6 +52,8 @@ export interface McpApprovalRequest {
  runId:string;sessionId:string;server:string;tool:string;args:unknown;
  /** Secret values of the server's configuration, masked wherever they appear in the arguments. */
  secrets?:readonly string[];
+ /** Requires a fresh, individual approval; never grants or adopts approval across calls. */
+ singleUse?:boolean;
  origin?:McpApprovalWho;
  signal?:AbortSignal|undefined;
 }
@@ -63,7 +65,7 @@ export interface McpApprovalOptions {
  now?:()=>number;
  expiryMs?:number;
  /** Whether a chat-channel user may decide (a manager of that channel). The console owner needs no check. */
- isManager?:(kind:'discord'|'telegram'|'slack',userId:string)=>boolean;
+ isManager?:(kind:'discord'|'telegram'|'slack'|'googlechat',userId:string)=>boolean;
 }
 export type McpApprovalListener=(record:McpApprovalRecord)=>void;
 
@@ -184,13 +186,13 @@ export class McpApprovals {
  async request(input:McpApprovalRequest):Promise<McpApprovalOutcome>{
   await this.start();
   const key=McpApprovals.grantKey(input.server,input.tool);
-  if(this.#grants.get(input.sessionId)?.has(key)){
+  if(!input.singleUse&&this.#grants.get(input.sessionId)?.has(key)){
    this.#audit('mcp_approval.auto_approved',{runId:input.runId,sessionId:input.sessionId,server:input.server,tool:input.tool,reason:'session grant'});
    return {approved:true,via:'session'};
   }
   if(input.signal?.aborted)return {approved:false,reason:'cancelled'};
   const hash=hashOf(input.args);
-  let record=[...this.#records.values()].find(item=>!this.#waiters.has(item.id)&&!item.consumed&&item.sessionId===input.sessionId&&item.server===input.server&&item.tool===input.tool&&item.argsHash===hash&&(item.status==='pending'||item.status==='approved'||item.status==='denied'));
+  let record=input.singleUse?undefined:[...this.#records.values()].find(item=>!item.singleUse&&!this.#waiters.has(item.id)&&!item.consumed&&item.sessionId===input.sessionId&&item.server===input.server&&item.tool===input.tool&&item.argsHash===hash&&(item.status==='pending'||item.status==='approved'||item.status==='denied'));
   if(record&&record.status!=='pending'){
    record.consumed=true;
    void this.#persist().catch(()=>undefined);
@@ -202,7 +204,7 @@ export class McpApprovals {
    record=McpApprovalRecord.parse({
     id:randomUUID(),runId:input.runId,sessionId:input.sessionId,server:input.server,tool:input.tool,args:maskArgs(input.args,input.secrets??[]),argsHash:hash,
     requestedAt:new Date(now).toISOString(),expiresAt:new Date(now+(this.options.expiryMs??mcpApprovalDefaults.expiryMs)).toISOString(),
-    origin:input.origin??{kind:'unknown'},status:'pending',
+    origin:input.origin??{kind:'unknown'},status:'pending',...input.singleUse?{singleUse:true}:{},
    });
    this.#records.set(record.id,record);
    this.#audit('mcp_approval.requested',{id:record.id,runId:record.runId,sessionId:record.sessionId,server:record.server,tool:record.tool,args:record.args,origin:whoLabel(record.origin),at:record.requestedAt});
@@ -234,12 +236,12 @@ export class McpApprovals {
  /** Whether `actor` may decide: the console owner, or a manager of the channel they come from. */
  mayDecide(actor:McpApprovalWho):boolean{
   if(actor.kind==='owner')return true;
-  if((actor.kind==='discord'||actor.kind==='telegram'||actor.kind==='slack')&&actor.userId)return (this.#managers.get(actor.kind)??this.options.isManager)?.(actor.kind,actor.userId)===true;
+  if((actor.kind==='discord'||actor.kind==='telegram'||actor.kind==='slack'||actor.kind==='googlechat')&&actor.userId)return (this.#managers.get(actor.kind)??this.options.isManager)?.(actor.kind,actor.userId)===true;
   return false;
  }
  #managers=new Map<string,NonNullable<McpApprovalOptions['isManager']>>();
  /** The chat channel says who its managers are (Discord/Telegram connect after Control starts). */
- setManagerCheck(kind:'discord'|'telegram'|'slack',check:NonNullable<McpApprovalOptions['isManager']>){this.#managers.set(kind,check);}
+ setManagerCheck(kind:'discord'|'telegram'|'slack'|'googlechat',check:NonNullable<McpApprovalOptions['isManager']>){this.#managers.set(kind,check);}
  /** The decision of the owner or a manager. The first decision wins; a second one is refused with a conflict. */
  async decide(id:string,body:unknown,actor:McpApprovalWho):Promise<McpApprovalView>{
   await this.start();
@@ -249,6 +251,7 @@ export class McpApprovals {
   if(!record)throw new AppError('not_found','승인 요청을 찾을 수 없습니다.',404);
   if(record.server===meetApprovalServer&&record.tool===meetApprovalTool&&actor.kind!=='owner')throw new AppError('forbidden','Meet 일정은 소유자만 승인할 수 있습니다.',403);
   if(record.status!=='pending')throw new AppError('conflict','이미 처리된 요청입니다 ('+record.status+').',409);
+  if(record.singleUse&&input.decision==='approve-always-this-tool')throw new AppError('invalid_input','This MCP tool requires individual approval.',422);
   if(input.decision==='deny'){await this.#finish(id,'denied',actor,{mode:'deny',...input.reason?{reason:input.reason}:{}});}
   else{
    if(input.decision==='approve-always-this-tool'){
@@ -259,7 +262,7 @@ export class McpApprovals {
    await this.#finish(id,'approved',actor,{mode:input.decision});
    if(input.decision==='approve-always-this-tool'){
     // Other calls of the same session waiting for the same tool are covered by the grant.
-    for(const other of [...this.#records.values()])if(other.status==='pending'&&other.sessionId===record.sessionId&&other.server===record.server&&other.tool===record.tool)await this.#finish(other.id,'approved',actor,{mode:'approve-always-this-tool'});
+    for(const other of [...this.#records.values()])if(!other.singleUse&&other.status==='pending'&&other.sessionId===record.sessionId&&other.server===record.server&&other.tool===record.tool)await this.#finish(other.id,'approved',actor,{mode:'approve-always-this-tool'});
    }
   }
   return this.view(this.#records.get(id)!);

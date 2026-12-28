@@ -3,7 +3,8 @@ import type {AgentTool} from '@earendil-works/pi-agent-core';
 import {Type} from 'typebox';
 import {validateToolArguments,type TextContent} from '@earendil-works/pi-ai';
 import type {CallToolResult,ElicitRequest,ElicitResult,ReadResourceResult,Tool} from '@modelcontextprotocol/sdk/types.js';
-import {mcpLimits,mcpToolAllowed,mcpToolName,mcpToolPolicy,type McpServerStored} from '@agent-os/contracts/mcp-servers';
+import {parseColabArgs} from './mcp-builtin/colab.ts';
+import {isColabMcpHost,mcpLimits,mcpToolAllowed,mcpToolName,mcpToolPolicy,type McpServerStored} from '@agent-os/contracts/mcp-servers';
 import {errorText,type CachedTools,type Elicitor,type McpConnection,type McpRuntime} from './mcp-runtime.ts';
 import type {McpProjects} from './mcp-project.ts';
 import {refusalText,type McpApprovals,type McpApprovalWho} from './mcp-approvals.ts';
@@ -184,17 +185,28 @@ function agentTool(host:McpToolHost,server:McpServerStored,tool:Tool,name:string
    const details={server:server.name,tool:tool.name};
    // The configuration may have changed since the run started: the current policy of the tool decides.
    const current=host.servers().find(item=>item.id===server.id)??server;
+   const colab=current.transport!=='stdio'&&isColabMcpHost(current.url);
+   // Pin approval to this connection/configuration, not a reused name or a token changed during the wait.
+   const pinned=colab?host.runtime.get(current.id):undefined;
    const policy=mcpToolPolicy(current,tool.name);
    if(policy==='block'){
     await host.audit('native_agent.mcp_refused',{...details,runId:run.runId,reason:'blocked'});
     return {content:[{type:'text',text:'Refused: the owner blocked MCP tool "'+server.name+'/'+tool.name+'". Tell the owner what you wanted to do; they can allow it in 설정 → MCP 서버.'} satisfies TextContent],details:{...details,refused:true,reason:'blocked',permissionRefused:true},isError:true} as never;
    }
+   const approvedArgs=colab?parseColabArgs(tool.name,args):null;
+   if(colab&&(!approvedArgs||!current.enabled||!mcpToolAllowed(current.tools,tool.name)))
+    return {content:[{type:'text',text:'Colab accepts only a selected existing runtime for built-in workloads, and no arguments for listing.'}],details,isError:true} as never;
    const needsApproval=policy==='approval';
    if(needsApproval&&host.approvals){
-    const secrets=server.transport==='stdio'?Object.values(server.env):Object.values(server.headers);
+    const secrets=colab?Object.entries(current.headers).filter(([name])=>name.toLowerCase()!=='x-goog-user-project').flatMap(([,value])=>[value,value.replace(/^Bearer /i,'')]):server.transport==='stdio'?Object.values(server.env):Object.values(server.headers);
     let who:McpApprovalWho|undefined;try{who=run.requester?.();}catch{who=undefined;}
     // The card shows the arguments as the model wrote them: hidden secrets (llm-redaction.ts) stay placeholders there.
-    const outcome=await host.approvals.request({runId:run.runId,sessionId:run.sessionId,server:server.name,tool:tool.name,args:shownArgs(toolCallId,args)??{},secrets,...who?{origin:who}:{},signal});
+    const outcome=await host.approvals.request({runId:run.runId,sessionId:run.sessionId,server:server.name,tool:tool.name,args:colab?{
+     arguments:shownArgs(toolCallId,args)??{},destination:'Google Colab',
+     quotaProject:Object.entries(current.headers).find(([key])=>key.toLowerCase()==='x-goog-user-project')?.[1],
+     scope:tool.name.startsWith('list_')?'Read Colab runtime metadata only; no workload is sent.':
+      'Existing runtime only; built-in Python and generated IDs; no local data or runtime creation. Existing quota may be used.',
+    }:shownArgs(toolCallId,args)??{},secrets,...colab?{singleUse:true}:{},...who?{origin:who}:{},signal});
     signal?.throwIfAborted();
     if(!outcome.approved){
      await host.audit('native_agent.mcp_refused',{...details,runId:run.runId,reason:outcome.reason});
@@ -208,9 +220,13 @@ function agentTool(host:McpToolHost,server:McpServerStored,tool:Tool,name:string
    const connection=host.runtime.get(server.id);
    if(!connection)return {content:[{type:'text',text:'MCP server "'+server.name+'" was removed or changed; this tool is no longer available.'}],details,isError:true} as never;
    await host.audit('native_agent.mcp_call',{...details,runId:run.runId,sessionId:run.sessionId,role:run.role});
+   if((colab||connection.config.transport!=='stdio'&&isColabMcpHost(connection.config.url))&&
+      (!colab||connection!==pinned||connection.config!==current||host.runtime.get(server.id)!==pinned||
+       (host.servers().find(item=>item.id===server.id)??server)!==current))
+    return {content:[{type:'text',text:'Colab configuration changed while approval was pending. No workload was sent; request approval again.'}],details,isError:true} as never;
    let remind=resourceReminders.get(run);if(!remind){remind=oneCloudReminder();resourceReminders.set(run,remind);}
    let result:CallToolResult;
-   try{result=await connection.call(tool.name,(args??{}) as Record<string,unknown>,signal,{elicit:elicitorFor(host,server,run,toolCallId),run:run.runId});}
+   try{result=await connection.call(tool.name,approvedArgs??(args??{}) as Record<string,unknown>,signal,{elicit:elicitorFor(host,server,run,toolCallId),run:run.runId});}
    catch(error){
     signal?.throwIfAborted();
     return {content:[{type:'text',text:'MCP tool call failed ('+server.name+'/'+tool.name+'): '+errorText(error)+remind(cloudTool(tool.name))}],details:{...details,serverId:server.id,failed:true},isError:true} as never;
@@ -311,11 +327,13 @@ export async function mcpRunTools(host:McpToolHost,run:McpRunInfo,options:{deadl
  }));
  const tools:AgentTool[]=[],ready:string[]=[],missing:string[]=[],withResources:Ready[]=[],deferred:string[]=[],direct:string[]=[],labels:Record<string,string>={};
  const always=host.alwaysLoad?.()??new Set<string>();
+ let colabWorkloads=false;
  for(const {server,connection,cache,problem} of lists as {server:McpServerStored;connection:McpConnection|undefined;cache:CachedTools|null;problem:string|null}[]){
   if(!cache||!connection){missing.push(server.name+' ('+(problem??'no tools')+')');continue;}
   if(cache.resources)withResources.push({server,connection,cache});
   const names=agentToolNames(server,cache.tools);
   for(const tool of cache.tools){const name=names.get(tool.name);if(name){tools.push(agentTool(host,server,tool,name,run));(always.has(server.id)?direct:deferred).push(name);}}
+  if(server.transport!=='stdio'&&isColabMcpHost(server.url)&&(names.has('python_smoke')||names.has('train_tiny_synthetic')))colabWorkloads=true;
   if(!names.size&&!cache.resources)continue;
   ready.push(serviceName(server));
   if(server.label)labels[server.name]=server.label;
@@ -325,6 +343,8 @@ export async function mcpRunTools(host:McpToolHost,run:McpRunInfo,options:{deadl
  if(withResources.length)tools.push(resourcesTool(host,withResources,run));
  let note='';
  if(ready.length)note+='\n\nConnected services (MCP; '+(deferred.length?'find their tools with tool_search':'their tools are loaded')+'): '+ready.join(', ').slice(0,400)+'.';
+ if(colabWorkloads)
+  note+='\nPrefer Google Colab for its built-in Python smoke test or tiny synthetic model training only when an existing Colab runtime is eligible and the user explicitly approves that call. Do not send project data or code off-host; use the local workflow for anything else.';
  if(missing.length)note+='\nMCP servers not available in this run (their tools are missing): '+missing.join('; ').slice(0,600)+'.';
  return {tools,note:note+projectNote,deferred,direct,labels};
 }

@@ -1,11 +1,13 @@
 import Fastify,{type FastifyInstance} from 'fastify';
-import {mkdir,mkdtemp,readFile,rm,stat} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,rm,stat,symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {afterEach,beforeEach,describe,expect,it} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {z} from 'zod';
 import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client';
+import {auth as sdkAuth,type OAuthClientProvider} from '@modelcontextprotocol/sdk/client/auth.js';
+import type {OAuthClientInformationMixed,OAuthTokens} from '@modelcontextprotocol/sdk/shared/auth.js';
 import {Client as LegacyClient} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport as LegacyTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {AppError,type ModelStreamRequest} from '@agent-os/contracts';
@@ -13,6 +15,7 @@ import {checkMcpConnection,mcpConnectExamples,mcpTokenPattern,type McpClientCrea
 import {permissionChoice} from '@agent-os/contracts/tool-permissions';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {McpAgentTasks,McpClientService,externalAgentOwner,mcpTaskChanged,registerExternalAgentOwnerRoutes,registerMcpAgentRoutes} from '../../apps/control/src/mcp-agent.ts';
+import {taskOAuthRegistrationLimits} from '../../apps/control/src/mcp-agent-oauth.ts';
 import {ExternalAgentAccess} from '../../apps/control/src/external-agent-access.ts';
 import {ExternalAgentTester} from '../../apps/control/src/external-agent-test.ts';
 import {AgentPrincipalService} from '../../apps/control/src/agent-principal.ts';
@@ -68,14 +71,16 @@ describe('AgentOS MCP server for external agents',()=>{
   agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async()=>{},failover:{retries:0}});
   await agent.start();await agent.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
   access=new ExternalAgentAccess({store:f.store,origins:async()=>({local:base,tailnet:tailnetOrigin,public:[publicOrigin]}),audit:async(type,payload)=>{audits.push({type,payload});}});
-  clients=new McpClientService({access,now:()=>Date.now()+tokenClock,store:f.store,audit:async(type,payload)=>{audits.push({type,payload});}});
+  clients=new McpClientService({access,oauthResource:publicOrigin+'/mcp/agent',now:()=>Date.now()+tokenClock,store:f.store,audit:async(type,payload)=>{audits.push({type,payload});}});
   await clients.load();
   await access.start({enabled:()=>clients.olderEnabled(),setEnabled:value=>clients.setOlderEnabled(value),exposure:async()=>({allowTailnet:true,allowExternal:false})});
   agent.mcpRoster=clients.roster();
   installAgentOSSettings(agent,{agent,store:f.store,audit:async()=>{}});
   let current:McpAgentTasks|undefined;
-  tasks=current=new McpAgentTasks({agent,clients,changed:mcpTaskChanged(()=>current)});
-  app=Fastify();
+  tasks=current=new McpAgentTasks({agent,clients,changed:mcpTaskChanged(()=>current),projects:{list:async()=>({items:[
+   {id:'own',slug:'own',name:'own',workDir:workspace,state:'active'},{id:'other',slug:'other',name:'other',workDir:outside,state:'active'},
+  ]})}});
+  app=Fastify({trustProxy:'127.0.0.1'});
   app.setErrorHandler((error,_request,reply)=>{
    if(error instanceof z.ZodError)return reply.code(422).send({error:{code:'invalid_input'}});
    if(error instanceof AppError)return reply.code(error.status).send({error:{code:error.code,message:error.message}});
@@ -84,7 +89,8 @@ describe('AgentOS MCP server for external agents',()=>{
   const owner=async()=>{if(!signedIn)throw new AppError('unauthorized','Owner sign-in required',401);return f.owner;};
   principals=new AgentPrincipalService(f.db,publicOrigin);
   principals.install(app);
-  registerMcpAgentRoutes(app,{clients,tasks,access});
+  app.addContentTypeParser('application/x-www-form-urlencoded',{parseAs:'string'},(_r,body,done)=>done(null,body));
+  registerMcpAgentRoutes(app,{clients,tasks,access,oauthOwner:{ownerPrincipal:async headers=>{if(!headers.get('cookie')?.includes('test-owner=1'))throw new AppError('unauthorized','Sign in',401);return owner();}}});
   const connection=externalAgentOwner(clients,access,new ExternalAgentTester(access));
   registerExternalAgentOwnerRoutes(app,{owners:{mcp:connection,a2a:connection},auth:{ownerPrincipal:owner,requireOwnerMutation:owner}});
   base=await app.listen({host:'127.0.0.1',port:0});
@@ -94,6 +100,156 @@ describe('AgentOS MCP server for external agents',()=>{
   for(const item of open.splice(0))await item.close().catch(()=>undefined);
   await agent.close();await app.close();await clients.settled();await f.close();await rm(outside,{recursive:true,force:true});safety.reset();
  },60_000);
+
+ const resource=publicOrigin+'/mcp/agent',issuer=resource+'/oauth';
+ const oauthMeta=publicOrigin+'/.well-known/oauth-authorization-server/mcp/agent/oauth';
+ const fakeHttp:typeof fetch=async(input,init)=>{
+  const request=new Request(input instanceof URL?input.href:input,init),url=new URL(request.url);
+  // Only the in-process server is reachable; the fake callback is inspected, never fetched.
+  expect(url.origin).toBe(publicOrigin);
+  const response=await app.inject({method:request.method as 'GET'|'POST',url:url.pathname+url.search,headers:{'x-forwarded-proto':'https',...Object.fromEntries(request.headers),host:url.host},
+   payload:request.body?await request.text():undefined});
+  const headers=new Headers();for(const [key,value] of Object.entries(response.headers))if(value!==undefined)headers.set(key,String(value));
+  return new Response(response.body||null,{status:response.statusCode,headers});
+ };
+ const browser={cookie:'test-owner=1'};
+ const callbackUri='http://127.0.0.1:23119/callback';
+ const approval=(page:string)=>/name="flow" value="([^"]+)"/.exec(page)?.[1]??'';
+ const protocolPost=(path:string,body:Record<string,string>,headers:Record<string,string>={})=>fakeHttp(issuer+path,{method:'POST',body:new URLSearchParams(body),headers});
+ const register=(values:Record<string,unknown>={},ip?:string)=>fakeHttp(issuer+'/register',{method:'POST',headers:{'content-type':'application/json',...ip?{'x-forwarded-for':ip}:{}},body:JSON.stringify({redirect_uris:[callbackUri],token_endpoint_auth_method:'none',...values})});
+ const fakeProvider=(scope:string)=>{
+  let info:OAuthClientInformationMixed|undefined,tokens:OAuthTokens|undefined,verifier='',login:URL|undefined;
+  const provider:OAuthClientProvider={redirectUrl:callbackUri,clientMetadata:{redirect_uris:[callbackUri],token_endpoint_auth_method:'none',grant_types:['authorization_code','refresh_token'],client_name:'<fake SDK client>'},
+   state:()=> 'fake-session-state',clientInformation:()=>info,saveClientInformation:value=>{info=value;},tokens:()=>tokens,saveTokens:value=>{tokens=value;},
+   redirectToAuthorization:url=>{login=url;},saveCodeVerifier:value=>{verifier=value;},codeVerifier:()=>verifier};
+  const auth=(code?:string)=>sdkAuth(provider,{serverUrl:resource,authorizationCode:code,scope,fetchFn:fakeHttp});
+  return {auth,login:()=>login!,info:()=>info!,tokens:()=>tokens!,verifier:()=>verifier};
+ };
+ const openOAuth=async()=>{
+  await enable();
+  expect((await ownerCall('PUT','/api/mcp-agent/scope',{scope:'public',confirm:true})).status).toBe(200);
+ };
+
+ it('tarsus-task-oauth: MCP SDK discovery, restricted registration, owner consent, exact audience and one-use PKCE',async()=>{
+  expect((await fakeHttp(oauthMeta)).status).toBe(404);
+  await enable();expect((await fakeHttp(oauthMeta)).status).toBe(403);
+  await openOAuth();
+  expect((await fakeHttp(oauthMeta,{headers:{'x-forwarded-proto':'http'}})).status).toBe(404);
+  const local=await fetch(base+'/.well-known/oauth-protected-resource/mcp/agent');
+  expect(await local.json()).not.toHaveProperty('authorization_servers');
+  expect((await fakeHttp(resource)).headers.get('www-authenticate')).toContain('scope="agent:read"');
+  const meta=await fakeHttp(oauthMeta);expect(await meta.json()).toMatchObject({issuer,token_endpoint:issuer+'/token',code_challenge_methods_supported:['S256']});
+  expect((await register({redirect_uris:['https://client.example.invalid/callback']})).status).toBe(400);
+  expect((await register({redirect_uris:['http://localhost:1234/callback#fragment']})).status).toBe(400);
+  expect((await register({token_endpoint_auth_method:'client_secret_post'})).status).toBe(400);
+  const sdk=fakeProvider('agent:read');expect(await sdk.auth()).toBe('REDIRECT');
+  expect(sdk.login().searchParams.get('resource')).toBe(resource);
+  const wrong=new URL(sdk.login());wrong.searchParams.set('redirect_uri','http://127.0.0.1:23119/other');
+  expect((await fakeHttp(wrong,{headers:browser})).status).toBe(400);
+  wrong.searchParams.set('redirect_uri',callbackUri);wrong.searchParams.set('resource',publicOrigin+'/mcp');
+  const rejected=new URL((await fakeHttp(wrong,{headers:browser})).headers.get('location')!);
+  expect(rejected.searchParams.get('error')).toBe('invalid_target');
+  wrong.searchParams.set('resource',resource);wrong.searchParams.set('code_challenge_method','plain');
+  expect(new URL((await fakeHttp(wrong,{headers:browser})).headers.get('location')!).searchParams.get('error')).toBe('invalid_request');
+  expect((await fakeHttp(sdk.login())).status).toBe(401);
+  const deniedFlow=approval(await (await fakeHttp(sdk.login(),{headers:browser})).text());
+  const denied=await protocolPost('/authorize',{flow:deniedFlow,decision:'deny'},{...browser,origin:publicOrigin});
+  expect(new URL(denied.headers.get('location')!).searchParams.get('error')).toBe('access_denied');
+  const consent=await fakeHttp(sdk.login(),{headers:{...browser,'sec-fetch-site':'cross-site'}});
+  expect(consent.status).toBe(200);expect(consent.headers.get('cache-control')).toBe('no-store');
+  expect(consent.headers.get('content-security-policy')).toContain(new URL(callbackUri).origin);
+  expect(consent.headers.get('referrer-policy')).toBe('strict-origin');
+  const page=await consent.text();expect(page).toContain('&lt;fake SDK client&gt;');expect(page).not.toContain('value="work"');
+  const flow=approval(page),data={flow,decision:'read'},sameOrigin={...browser,origin:publicOrigin};
+  expect((await protocolPost('/authorize',data,{...browser,origin:'https://elsewhere.invalid'})).status).toBe(403);
+  expect((await protocolPost('/authorize',{flow,decision:'work'},sameOrigin)).status).toBe(400);
+  const finish=await protocolPost('/authorize',data,sameOrigin);
+  expect(finish.status).toBe(303);const result=new URL(finish.headers.get('location')!);
+  expect(result.searchParams.get('iss')).toBe(issuer);expect(result.searchParams.get('state')).toBe('fake-session-state');
+  expect((await protocolPost('/authorize',data,sameOrigin)).status).toBe(403);
+  const code=result.searchParams.get('code')!;
+  const exchange={grant_type:'authorization_code',code,redirect_uri:callbackUri,resource,client_id:sdk.info().client_id,code_verifier:sdk.verifier()};
+  const other=await (await register()).json() as {client_id:string};
+  for(const fields of [{client_id:other.client_id},{code_verifier:'z'.repeat(43)},{redirect_uri:'http://127.0.0.1:23118/callback'},{resource:publicOrigin+'/mcp'}]){
+   expect((await protocolPost('/token',{...exchange,...fields})).status).toBe(400);
+  }
+  expect(await sdk.auth(code)).toBe('AUTHORIZED');
+  expect(sdk.tokens()).toMatchObject({scope:'agent:read',expires_in:3600});
+  expect((await protocolPost('/token',exchange)).status).toBe(400);
+  const token=sdk.tokens().access_token;
+  expect((await rawPost(token,{jsonrpc:'2.0',id:1,method:'tools/list'})).status).toBe(401); // Non-canonical local audience.
+  expect(await clients.verify('Bearer '+token,resource)).toMatchObject({access:'read',trust:'standard',allowedRoots:[]});
+  const mcp=new LegacyClient({name:'tarsus-task-oauth',version:'1.0'});
+  open.push(mcp);
+  await mcp.connect(new LegacyTransport(new URL(resource),{fetch:fakeHttp,requestInit:{headers:{authorization:'Bearer '+token}}}));
+  expect((await mcp.listTools()).tools.map(tool=>tool.name)).toContain('agentos_tasks_list');
+  expect((await mcp.listTools()).tools.map(tool=>tool.name)).not.toContain('agentos_task_create');
+  const scoped=await fakeHttp(resource,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json',accept:'application/json, text/event-stream'},
+   body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'agentos_task_create',arguments:{instruction:'fake'}}})});
+  expect(scoped.status).toBe(403);expect(scoped.headers.get('www-authenticate')).toContain('/.well-known/oauth-protected-resource/mcp/agent');
+  expect((await protocolPost('/revoke',{client_id:'wrong-client',token})).status).toBe(200);
+  expect((await fakeHttp(resource,{headers:{authorization:'Bearer '+token}})).status).not.toBe(401);
+  expect((await protocolPost('/revoke',{client_id:sdk.info().client_id,token})).status).toBe(200);
+  expect((await fakeHttp(resource,{headers:{authorization:'Bearer '+token}})).status).toBe(401);
+  expect(JSON.stringify(audits)).not.toContain(token);
+  expect(JSON.stringify(audits)).not.toContain(code);
+ });
+
+ it('tarsus-task-oauth: bounds pending registrations per caller and reclaims expired and evicted entries',async()=>{
+  await openOAuth();
+  const limits=taskOAuthRegistrationLimits, caller='192.0.2.1';
+  let now=Date.now();
+  const clock=vi.spyOn(Date,'now').mockImplementation(()=>now);
+  const registration=async(ip:string)=>{
+   const response=await register({},ip);
+   expect(response.status).toBe(201);
+   return (await response.json() as {client_id:string}).client_id;
+  };
+  const authorize=(id:string)=>fakeHttp(issuer+'/authorize?'+new URLSearchParams({client_id:id,redirect_uri:callbackUri}),{headers:browser});
+  try{
+   const abandoned=await registration(caller);
+   for(let n=1;n<limits.pendingPerCaller;n++)await registration(caller);
+   expect((await register({},caller)).status).toBe(429);
+   await registration('192.0.2.2');
+   now+=limits.pendingMs+1;
+   expect((await authorize(abandoned)).status).toBe(400);
+   const oldest=await registration(caller);
+   // Spread the registrations across source IPs and rate-limit windows, keeping the oldest unexpired.
+   for(let n=0;n<limits.capacity-1;n++){
+    if(n&&n%128===0)now+=60_001;
+    await registration('198.51.100.'+(1+Math.floor(n/limits.pendingPerCaller)));
+   }
+   const newest=await registration('192.0.2.3');
+   expect((await authorize(oldest)).status).toBe(400);
+   expect((await authorize(newest)).status).toBe(303);
+  }finally{clock.mockRestore();}
+ },45_000);
+
+ it('tarsus-task-oauth: work grants keep owner privileges and roots closed, expire, and respect disable',async()=>{
+  await openOAuth();
+  const sdk=fakeProvider('agent agent:read');expect(await sdk.auth()).toBe('REDIRECT');
+  const flow=approval(await (await fakeHttp(sdk.login(),{headers:browser})).text()),sameOrigin={...browser,origin:publicOrigin};
+  expect((await protocolPost('/authorize',{flow,decision:'work'},sameOrigin)).status).toBe(400);
+  const cwd=join(f.config.home,'native-workspace');
+  await symlink(outside,join(cwd,'escape'));
+  const approved=await protocolPost('/authorize',{flow,decision:'work',roots:cwd},sameOrigin);
+  const code=new URL(approved.headers.get('location')!).searchParams.get('code')!;
+  expect(await sdk.auth(code)).toBe('AUTHORIZED');
+  const token=sdk.tokens().access_token,client=await clients.verify('Bearer '+token,resource);
+  expect(client).toMatchObject({access:'agent',trust:'standard',allowedModes:['acceptEdits','manual','plan']});
+  expect((await tasks.projects(client)).projects.map(project=>project.id)).toEqual(['own']);
+  expect((await tasks.projects()).projects.map(project=>project.id)).toEqual(['own','other']);
+  await expect(clients.change(client.id,{trust:'trusted'})).rejects.toMatchObject({status:403});
+  await expect(tasks.list(client,{scope:'all'})).rejects.toMatchObject({status:403});
+  for(const path of [outside,join(cwd,'escape')])await expect(tasks.create(client,{instruction:'fake',cwd:path})).rejects.toMatchObject({status:403});
+  await expect(tasks.create(client,{instruction:'fake',cwd,mode:'auto'})).rejects.toMatchObject({status:403});
+  expect(await tasks.create(client,{instruction:'fake',cwd})).toHaveProperty('taskId');
+  tokenClock=3_600_001;expect(clients.trust(client.id)).toBeNull();
+  await expect(clients.verify('Bearer '+token,resource)).rejects.toMatchObject({code:'expired_token'});
+  await ownerCall('PUT','/api/mcp-agent/settings',{enabled:false});
+  expect((await fakeHttp(oauthMeta)).status).toBe(404);
+  expect((await register()).status).toBe(404);
+ });
 
  const ownerCall=async(method:string,path:string,body?:unknown)=>{
   const response=await fetch(base+path,{method,headers:body===undefined?{}:{'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});

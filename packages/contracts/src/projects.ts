@@ -151,6 +151,9 @@ export const ProjectCreate=z.object({
  discordChannel:ProjectDiscordChannelInput.optional(),
 }).strict();
 export type ProjectCreate=z.infer<typeof ProjectCreate>;
+/** The web console can let AgentOS allocate a working directory. The explicit-path contract remains for existing integrations. */
+export const ManagedProjectCreate=ProjectCreate.omit({workDir:true});
+export const WebProjectCreate=ManagedProjectCreate.extend({workDir:ProjectWorkDir.optional()});
 export const ProjectStateChange=z.object({state:ProjectState,reason:z.string().trim().max(500).optional()}).strict();
 /** Linking or unlinking a project's Discord channel (web: POST /api/projects/:id/discord; tool: project update). */
 export const ProjectDiscordLink=z.object({channel:ProjectDiscordChannelInput}).strict();

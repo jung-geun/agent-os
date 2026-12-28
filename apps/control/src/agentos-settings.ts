@@ -1,3 +1,4 @@
+import {chatPlatformNames,type NativeGoogleChatStatus} from '@agent-os/contracts/native-chat-channels';
 import {defaultConfig} from './native-agent-config.ts';
 import {defaultTurnSettings} from './native-agent.ts';
 import {BrowserEngineSettings} from './browser-chrome.ts';
@@ -80,7 +81,7 @@ import {rowBool as bool,rowInt as int,rowJson as json} from './settings-rows-com
  */
 
 /** Who changes a setting: the owner in the web console, or a Discord (Telegram, Slack) manager. */
-export type SettingsActor={kind:'owner'}|{kind:'discord'|'telegram'|'slack';userId:string};
+export type SettingsActor={kind:'owner'}|{kind:'discord'|'telegram'|'slack'|'googlechat';userId:string};
 /** Telegram and Slack (telegram-channel.ts, slack-channel.ts) as settings see them: like Discord, with their own status. */
 export type ChatChannelSettingsDep<S>={status():S;update(input:unknown):Promise<S>;isManager(userId:string):boolean;check(input:unknown):string|null;idle(timeoutMs?:number):Promise<void>};
 export const managerOnly='이 설정 변경은 관리자만 요청할 수 있습니다.';
@@ -108,6 +109,8 @@ export interface AgentOSSettingsDeps {
  discord?:{status():NativeDiscordStatus;update(input:unknown):Promise<NativeDiscordStatus>;isManager(userId:string):boolean;check(input:unknown):string|null;idle(timeoutMs?:number):Promise<void>}|undefined;
  telegram?:ChatChannelSettingsDep<NativeTelegramStatus>|undefined;
  slack?:ChatChannelSettingsDep<NativeSlackStatus>|undefined;
+ /** Google Chat (google-chat-channel.ts): read for roles and manager checks only; its settings change in the web console alone. */
+ googlechat?:{status():NativeGoogleChatStatus;isManager(userId:string):boolean}|undefined;
  automations?:{list():{items:readonly {id:string;name:string;enabled:boolean;action:AutomationAction;createdBy:string}[]};update(id:string,input:unknown,by:'owner'|'agent'):Promise<unknown>;
   /** Reuses the automations' notification path (automation-setup.ts): a Discord channel, else the allowed users' DMs. */
   notifyOwner?(text:string,target?:{channelId?:string}):Promise<void>}|undefined;
@@ -247,7 +250,7 @@ export class AgentOSSettings {
   // A manager both when the message arrived and now: a role taken away meanwhile counts at once.
   const channel=requester.kind==='discord'?this.deps.discord:this.deps[requester.kind];
   if(requester.manager&&channel?.isManager(requester.userId))return {actor:{kind:requester.kind,userId:requester.userId}};
-  const platform=({discord:'Discord',telegram:'Telegram',slack:'Slack'} as const)[requester.kind];
+  const platform=chatPlatformNames[requester.kind];
   return {refusal:managerOnly+' 요청한 '+platform+' 사용자('+(requester.userId||'ID 없음')+')는 관리자가 아닙니다. 소유자가 웹 콘솔의 '+platform+' 설정에서 관리자로 지정할 수 있습니다.'};
  }
 

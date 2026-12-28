@@ -2,7 +2,7 @@ import Fastify from 'fastify';
 import {z} from 'zod';
 import {createHash,randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {copyFile,mkdir,mkdtemp,readdir,readFile,realpath,rm} from 'node:fs/promises';
+import {copyFile,mkdir,mkdtemp,readdir,readFile,realpath,rm,symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach,beforeEach,describe,expect,it} from 'vitest';
@@ -133,6 +133,37 @@ describe('tarsus-owner project sidebar',()=>{
   await expect(readFile(join(root,'tarsus-output.txt'))).rejects.toMatchObject({code:'ENOENT'});
  },30_000);
 
+ it('tarsus-creates a managed folder and groups an existing session without changing its execution workspace',async()=>{
+  const existing=await make('tarsus-old-workspace');
+  const {session}=await workspaces.createWebSession(existing.project.id,{key:randomUUID()});
+  const snapshot=()=>f.db.sql`SELECT * FROM native_sessions WHERE id=${session.sessionId}`;
+  const before=await snapshot(),checkout=await workspaces.webSessionFolder(session.sessionId);
+  const project=await projects.createManaged({name:'새 프로젝트'},owner,session.sessionId);
+  const root=join(world,'tarsus-home','tarsus-native','projects');
+  expect(project.workDir).toBe(join(root,project.id));
+  expect(await readdir(project.workDir)).toEqual([]);
+  expect((await list()).sidebar.groups).toMatchObject({[session.sessionId]:project.id,[project.sessionId]:project.id});
+  expect(await snapshot()).toEqual(before);
+  expect(await workspaces.webSessionFolder(session.sessionId)).toBe(checkout);
+  expect((await workspaces.createWebSession(project.id,{key:randomUUID()})).session.checkout).toMatchObject({path:project.workDir});
+  await expect(projects.createManaged({name:'충돌',slug:project.slug},owner,session.sessionId)).rejects.toMatchObject({status:409});
+  for(const [id,status] of [[project.sessionId,422],[randomUUID(),404]] as const){
+   await expect(projects.createManaged({name:'실패'},owner,id)).rejects.toMatchObject({status});
+  }
+  await f.db.sql`UPDATE native_sessions SET archived_at=CURRENT_TIMESTAMP WHERE id=${session.sessionId}`;
+  await expect(projects.createManaged({name:'보관 대화'},owner,session.sessionId)).rejects.toMatchObject({status:409});
+  expect(await readdir(root)).toEqual([project.id]);
+  expect((await projects.list()).items).toHaveLength(2);
+ });
+
+ it('tarsus-refuses a managed root symlink to private state',async()=>{
+  const before=await readdir(f.config.privateDir);
+  await symlink(f.config.privateDir,join(world,'tarsus-home','tarsus-native','projects'),'dir');
+  await expect(projects.createManaged({name:'비공개 경로'},owner)).rejects.toMatchObject({code:'invalid_input'});
+  expect(await readdir(f.config.privateDir)).toEqual(before);
+  expect((await projects.list()).items).toEqual([]);
+ });
+
  it('tarsus-owner routes require a real owner and their owner mutation origin check',async()=>{
   const app=Fastify(),a=await make('tarsus-routes'),item=await agent.createSession({title:'tarsus-menu'});
   let viewer:'guest'|'delegated'|'owner'='guest',originOK=false;
@@ -141,15 +172,22 @@ describe('tarsus-owner project sidebar',()=>{
   const auth={ownerPrincipal:signIn,requireOwnerMutation:async()=>{const principal=await signIn();if(!originOK)throw new AppError('forbidden','tarsus-origin',403);return principal;}};
   registerNativeAgentRoutes(app,{agent,auth});registerProjectRoutes(app,{projects,auth,sidebar:groups,workspaces});
   const url='/api/projects/sidebar/sessions/'+item.id,start='/api/projects/'+a.project.id+'/sidebar/sessions',get=()=>app.inject('/api/native-agent/sessions?projects=1'),
+   fromSession=()=>app.inject({method:'POST',url:'/api/projects/session/'+item.id,payload:{name:'tarsus-from-session'}}),
    writes=()=>Promise.all([app.inject({method:'PUT',url,payload:{projectId:a.project.id}}),app.inject({method:'POST',url:start,payload:{key:randomUUID()}}),
     app.inject({method:'POST',url:'/api/projects/sidebar/resolve',payload:{name:'tarsus-route',cwd:a.workspace.root}})]);
   try{
-   expect((await get()).statusCode).toBe(401);expect((await writes()).map(item=>item.statusCode)).toEqual([401,401,401]);
+   expect((await get()).statusCode).toBe(401);expect((await writes()).map(item=>item.statusCode)).toEqual([401,401,401]);expect((await fromSession()).statusCode).toBe(401);
    viewer='delegated';originOK=true;
-   expect((await get()).statusCode).toBe(403);expect((await writes()).map(item=>item.statusCode)).toEqual([403,403,403]);
-   viewer='owner';originOK=false;expect((await writes()).map(item=>item.statusCode)).toEqual([403,403,403]);
+   expect((await get()).statusCode).toBe(403);expect((await writes()).map(item=>item.statusCode)).toEqual([403,403,403]);expect((await fromSession()).statusCode).toBe(403);
+   viewer='owner';originOK=false;expect((await writes()).map(item=>item.statusCode)).toEqual([403,403,403]);expect((await fromSession()).statusCode).toBe(403);
    originOK=true;expect((await writes()).map(item=>item.statusCode)).toEqual([200,201,200]);
    expect((await get()).json().sidebar.groups[item.id]).toBe(a.project.id);
+   const linked=await fromSession();expect(linked.statusCode).toBe(201);
+   expect((await get()).json().sidebar.groups[item.id]).toBe(linked.json().id);
+   const managed=await app.inject({method:'POST',url:'/api/projects',payload:{name:'tarsus-no-path'}});
+   expect(managed.statusCode).toBe(201);expect(await readdir(managed.json().workDir)).toEqual([]);
+   const refused=await app.inject({method:'POST',url:'/api/projects',payload:{name:'tarsus-private',workDir:f.config.privateDir}});
+   expect(refused.statusCode).toBe(422);
    expect((await app.inject('/api/native-agent/sessions?archived=only&projects=1')).json()).not.toHaveProperty('sidebar');
   }finally{await app.close();}
  });

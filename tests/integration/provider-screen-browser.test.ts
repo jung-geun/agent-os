@@ -20,13 +20,20 @@ const providers={version:'t',items:[provider('anthropic','Anthropic',[login,key]
  provider('amazon-bedrock','Amazon Bedrock',[{id:'aws-credentials',label:'AWS',kind:'custom'}]),provider('apple-fm','Apple Foundation Models',[{id:'local',label:'on-device',kind:'custom'}]),provider('deepgram','Deepgram',[],false)]};
 const at=new Date(Date.now()-300_000).toISOString(),soon=Math.round(Date.now()/1000)+7200;
 const connection=(id:string,providerId:string,label:string,extra:object={})=>({id,providerId,label,methodId:'oauth',status:'configured',verification:'discovered',createdAt:at,models:[],...extra});
-const max=uuid(1),spare=uuid(2),gone=uuid(3),paid=uuid(4),quiet=uuid(5);
+const max=uuid(1),spare=uuid(2),gone=uuid(3),paid=uuid(4),quiet=uuid(5),agy=uuid(6),local=uuid(7),unused=uuid(8);
 const connections=()=>[
  connection(max,'anthropic','Claude Max',{plan:{name:'Claude Max',known:true},account:{state:'ok',checkedAt:at,usage:{checkedAt:at,fiveHour:{usedPercent:38,resetsAt:soon},sevenDay:{usedPercent:81,resetsAt:soon+86400}}}}),
  connection(spare,'anthropic','Claude 예비',{plan:{name:'Claude Pro',known:true},account:{state:'ok',checkedAt:at}}),
  connection(gone,'anthropic','옛 Claude 연결',{status:'disconnected'}),
  connection(paid,'openai','OpenAI 키',{methodId:'api-key'}),
  connection(quiet,'groq','옛 Groq 연결',{methodId:'api-key',status:'disconnected'}),
+];
+const extraConnections=()=>[
+ connection(agy,'antigravity-cli','Gemini (Antigravity CLI)',{methodId:'cli-login',antigravityUsage:{available:true,checkedAt:at,lines:[
+  'Gemini Models › Five Hour Limit Remaining (5h): 97% 남음', 'Gemini Models › Weekly Limit Remaining (weekly): 96% 남음',
+  'Claude and GPT models › Five Hour Limit Remaining (5h): 89% 남음','Claude and GPT models › Weekly Limit Remaining (weekly): 87% 남음']}}),
+ connection(local,'ollama','Ollama 로컬',{methodId:'no-auth'}),
+ connection(unused,'google','사용량 없는 Gemini 키',{methodId:'api-key'}),
 ];
 const statsBody=(query:URLSearchParams)=>{
  const stats=answer('GET','/api/native-agent/stats',query)!.body as {accounts:object[];series:object[]};
@@ -44,9 +51,9 @@ describe.skipIf(chrome===null)('AI 프로바이더 tiles and accounts table',()=
  },120_000);
  afterAll(async()=>{await browser?.close();await close();});
 
- async function open(path='/model-connections',width=1100,scheme:'light'|'dark'='light'){
+ async function open(path='/model-connections',width=1100,scheme:'light'|'dark'='light',extra=false){
   const page=await browser.newPage({viewport:{width:1680,height:1000},locale:'ko-KR',timezoneId:'Asia/Seoul'}),errors:string[]=[],posts:string[]=[];
-  let items:Record<string,unknown>[]=connections();
+  let items:Record<string,unknown>[]=extra?[...connections().filter(item=>item.id!==paid),...extraConnections()]:connections();
   page.on('pageerror',error=>errors.push(error.message));
   await page.addInitScript(([name,value])=>{try{localStorage.setItem(name!,value!);}catch{/* no storage */}},[colorSchemeStorageKey,scheme]);
   await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>'}));
@@ -94,15 +101,17 @@ describe.skipIf(chrome===null)('AI 프로바이더 tiles and accounts table',()=
   expect(await row(page,max).getByRole('meter',{name:'7일 남은 한도'}).getAttribute('aria-valuetext')).toBe('19% 남음');
   const fill=await five.evaluate(node=>{const bar=node.querySelector('.provider-quota-bar')!,part=bar.firstElementChild!;return part.getBoundingClientRect().width/bar.getBoundingClientRect().width;});
   expect(fill).toBeCloseTo(0.62,2);
-  expect(await row(page,max).innerText()).toMatch(/초기화 \(\d+시간 \d+분 후\)/);
-  await row(page,max).getByRole('img',{name:/^최근 7일 토큰 1\.5K/}).waitFor();
+  expect(await row(page,max).locator('.provider-quota-row small').first().getAttribute('title')).toMatch(/초기화 \(\d+시간 \d+분 후\)/);
+  await row(page,max).getByRole('button',{name:'Claude Max 상세'}).click();
+  await page.locator('.account-detail').getByRole('img',{name:/^최근 7일 토큰 1\.5K/}).waitFor();
   expect(await row(page,max).innerText()).not.toContain('$');
   // Nothing read, nothing recorded: words, not zeros.
   const empty=await row(page,spare).innerText();
-  expect(empty).toContain('알 수 없음');expect(empty).toContain('기록 없음');expect(empty).not.toMatch(/\b0%|\$0|\b0\b 토큰/);
+  expect(empty).toContain('한도 확인 전');expect(empty).not.toMatch(/\b0%|\$0|\b0\b 토큰/);
   await tiles(page).nth(1).click();
-  expect(await row(page,paid).innerText()).toContain('추정 비용 $1.25');
-  await page.getByText('이 AgentOS가 기록한 요청 기준',{exact:true}).filter({visible:true}).waitFor();
+  await row(page,paid).getByRole('button',{name:'OpenAI 키 상세'}).click();
+  await page.locator('.account-detail:visible').getByText(/추정 비용 \$1.25/).first().waitFor();
+  await page.getByRole('region',{name:'토큰 사용량'}).getByText('이 AgentOS가 기록한 요청 기준',{exact:true}).waitFor();
   await page.close();
  },60_000);
 
@@ -192,11 +201,36 @@ describe.skipIf(chrome===null)('AI 프로바이더 tiles and accounts table',()=
   await page.close();
  },60_000);
 
- it.each([390,420,760])('stacks the table without a sideways scroll at %ipx',async width=>{
+ it.each([390,420,760])('fits the compact accounts without a sideways scroll at %ipx',async width=>{
   const {page}=await open('/model-connections',width);
   await row(page,max).getByRole('button',{name:'Claude Max 상세'}).click();
   const sizes=await page.evaluate(()=>{const content=document.getElementById('audit-content')!,frame=content.getBoundingClientRect();return {over:content.scrollWidth-content.clientWidth,out:[...document.querySelectorAll('.account-table td,.provider-tile,.provider-quota-row,.account-detail button')].filter(node=>node.getBoundingClientRect().right>frame.right+1).length,row:getComputedStyle(document.querySelector('.account-row')!).display};});
-  expect(sizes).toEqual({over:0,out:0,row:'block'});
+  expect(sizes).toEqual({over:0,out:0,row:'table-row'});
   await page.close();
  },60_000);
+ it.each([['light',390],['dark',390],['light',1100],['dark',1100]] as const)('tarsus-shared-quota: keeps compact rows readable in %s at %ipx',async(scheme,width)=>{
+  const {page,errors}=await open('/model-connections',width,scheme,true);
+  const tab=(name:RegExp)=>page.getByRole('tab',{name});
+  const shared=page.getByRole('region',{name:'Antigravity 공유 한도'});
+  await tab(/^Claude/).click();
+  expect(await shared.getByRole('meter').count()).toBe(2);
+  await tab(/^ChatGPT · OpenAI/).click();
+  expect(await shared.getByRole('meter').count()).toBe(2);
+  expect(await page.locator('.provider-panel:visible .account-row').count()).toBe(0);
+  await tab(/^Gemini/).click();
+  expect(await shared.count()).toBe(0);
+  expect(await row(page,agy).getByRole('meter').count()).toBe(2);
+  expect(await row(page,unused).locator('.account-line').count()).toBe(1);
+  expect(await row(page,unused).locator('.provider-quota-row').count()).toBe(0);
+  expect(await row(page,agy).locator('.provider-quota-row').evaluateAll(rows=>rows.every(row=>{
+   const parts=[...row.children].map(child=>child.getBoundingClientRect());
+   return parts.every((part,index)=>part.height<=20&&(!index||part.left>=parts[index-1]!.right));
+  }))).toBe(true);
+  await tab(/^Ollama/).click();
+  expect(await row(page,local).locator('.provider-quota-row').count()).toBe(0);
+  expect(await page.locator('#audit-content').evaluate(el=>el.scrollWidth-el.clientWidth)).toBe(0);
+  expect(errors).toEqual([]);
+  await page.close();
+ },60_000);
+
 });

@@ -209,7 +209,7 @@ export class NativeResume {
   let child:ResumeRun;
   try{child=this.host.launchChild(identity,prompt,choice.binding,{...input.board?{quiet:true}:{},...input.detachedUntil?{detachedUntil:input.detachedUntil}:{},...choice.effort?{effort:choice.effort}:{},...choice.tier?{tier:choice.tier}:{},...input.requester?{requester:input.requester}:{}});}
   catch(error){parent?.children.delete(id);throw error;}
-  if(parent&&!input.attach)parent.agent?.steer({role:'user',content:[{type:'text',text:`[AgentOS] 소유자가 하위 에이전트 "${title}"(${String(latest.id)}, ${status})을(를) 이어서 실행합니다. 새 runId: ${id}. 끝나면 알려 드리며, 결과는 wait_agent로 받으세요.`}],timestamp:Date.now()});
+  if(parent&&!input.attach)parent.agent?.steer({role:'user',content:[{type:'text',text:`[AgentOS] 소유자가 하위 에이전트 "${title}"(${String(latest.id)}, ${status})을(를) 이어서 실행합니다. 새 runId: ${id}. 끝나면 알려 드리며, 결과는 wait_agent로 받으세요.`}],timestamp:Date.now(),agyNotice:true} as Parameters<NonNullable<typeof parent.agent>['steer']>[0]);
   // A project's worker reports through its conversation's wake instead (NativeAgentService.workerDone, step O2).
   // An adopted child reports to its new parent while that run works (its finish notice); otherwise to the conversation as usual.
   if(!input.board&&!parent&&!input.detachedUntil&&!this.host.ownsReport?.(mainSessionId))void child.done.then(()=>input.adopt&&this.host.active.has(input.adopt)?undefined:this.report(identity,mainSessionId,title,input.requester)).catch(error=>this.host.onError(error));
