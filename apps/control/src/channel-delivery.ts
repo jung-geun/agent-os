@@ -5,7 +5,7 @@ import {NativeQuestion,NativeRunState} from '@agent-os/contracts/native-agent';
 import {isQuietCompletion} from '@agent-os/contracts/native-wake';
 import {channelDeadline} from './channel-deadline.ts';
 
-type Platform='discord'|'slack'|'telegram';
+type Platform='discord'|'slack'|'telegram'|'googlechat';
 const hour=3600_000,claimMs=45_000;
 export const lateDeliveryMs=60_000;
 /** Pause after a failed attempt: 5 s at first, then longer up to 10 minutes, so a deleted channel or a missing permission is not asked every few seconds for a day. */
@@ -38,7 +38,7 @@ export class ChannelDelivery {
     // Recovery paths can terminalize an abandoned run without executing NativeAgent.finish.
     await this.db.sql`INSERT INTO native_channel_deliveries(run_id,platform,ref,finished_at,live_id,guild_id)
      SELECT c.run_id,c.platform,c.ref,c.finished_at,c.live_id,c.guild_id FROM native_channel_delivery_candidates c
-     WHERE c.platform=${platform} AND c.finished_at>=${since} AND NOT EXISTS(SELECT 1 FROM native_channel_deliveries d WHERE d.run_id=c.run_id)
+     WHERE c.platform=${platform} AND c.ref NOT LIKE 'googlechat:%' AND c.finished_at>=${since} AND NOT EXISTS(SELECT 1 FROM native_channel_deliveries d WHERE d.run_id=c.run_id)
      ORDER BY c.finished_at,c.run_id LIMIT 12 ON CONFLICT(run_id) DO NOTHING`;
     const before=new Date(now-6_000).toISOString();
     const rows=await this.db.sql`SELECT run_id,ref FROM native_channel_deliveries

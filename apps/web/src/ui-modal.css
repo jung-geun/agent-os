@@ -1,8 +1,12 @@
 /* Modal dialog of an app window (ui-modal.tsx). Tokens only (docs/ui-tokens.md); the dimmed background is the same in both themes. */
-.ui-modal-layer{z-index:200;display:grid;place-items:center;padding:24px;box-sizing:border-box;background:rgba(15,22,30,.42);overscroll-behavior:contain}
+.ui-modal-layer{z-index:200;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;padding:16px;box-sizing:border-box;background:rgba(15,22,30,.42);overscroll-behavior:contain}
 .ui-modal-layer.is-in-window{position:absolute}
-.ui-modal-layer.is-in-page{position:fixed;inset:0}
-.ui-modal{position:relative;box-sizing:border-box;display:flex;flex-direction:column;min-width:0;max-width:100%;max-height:100%;overflow:hidden;
+.ui-modal-layer.is-in-page{position:fixed;inset:0;
+ padding:calc(16px + max(env(safe-area-inset-top,0px),var(--visual-inset-top,0px)))
+         calc(16px + max(env(safe-area-inset-right,0px),var(--visual-inset-right,0px)))
+         calc(16px + max(env(safe-area-inset-bottom,0px),var(--visual-inset-bottom,0px)))
+         calc(16px + max(env(safe-area-inset-left,0px),var(--visual-inset-left,0px)))}
+.ui-modal{position:relative;box-sizing:border-box;display:flex;flex-direction:column;min-width:0;min-height:0;max-width:100%;max-height:100%;overflow:clip;
  border:1px solid var(--border);border-radius:12px;background:var(--surface);color:var(--text);box-shadow:0 22px 60px rgba(10,16,24,.32),0 2px 8px rgba(10,16,24,.16);
  font-size:14px;line-height:1.55;overflow-wrap:anywhere}
 .ui-modal.is-lg{width:min(960px,100%);height:min(680px,100%)}
@@ -23,15 +27,8 @@
 .ui-modal :is(button:not([class]),button.secondary,button.danger):disabled{opacity:1;background:var(--surface-3);border-color:var(--border);color:var(--muted);box-shadow:none;filter:none}
 .ui-modal button.danger{background:var(--surface);border:1px solid var(--error);color:var(--error)}
 .ui-modal button.danger:hover:not(:disabled){background:var(--error-soft);filter:none}
-/* A narrow window or a phone: a full-screen sheet. */
-@container app-window (max-width:640px){
- .ui-modal-layer{padding:0}
- .ui-modal.is-lg,.ui-modal.is-md{width:100%;height:100%;max-height:none;border:0;border-radius:0;box-shadow:none}
-}
-@media(max-width:640px){
- .ui-modal-layer.is-in-page{padding:0}
- .ui-modal-layer.is-in-page .ui-modal{width:100%;height:100%;max-height:none;border:0;border-radius:0;box-shadow:none}
-}
+.ui-modal :is(.clia-body,.conn-pane-body,.conn-modal-side,.ui-modal-body){overscroll-behavior:contain}
+.ui-modal-body{min-height:0;min-width:0;overflow:auto}
 @media(prefers-reduced-motion:no-preference){
  .ui-modal{animation:ui-modal-in .14s ease-out}
  @keyframes ui-modal-in{from{opacity:0;transform:translateY(6px) scale(.985)}to{opacity:1;transform:none}}

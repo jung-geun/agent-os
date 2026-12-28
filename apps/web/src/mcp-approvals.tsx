@@ -37,7 +37,7 @@ export function ApprovalCard({item}:{item:McpApprovalView}){
   <label className="mcp-approval-reason">거부 사유 (선택)<input value={reason} maxLength={500} disabled={busy} autoComplete="off" onChange={event=>setReason(event.target.value)}/></label>
   <div className="notification-actions mcp-actions">
    <button type="button" disabled={busy} onClick={()=>decide.mutate('approve-once')}>이번만 승인</button>
-   <button type="button" className="secondary" disabled={busy} title="이 대화(세션)가 끝날 때까지 같은 서버의 같은 도구는 묻지 않고 실행합니다" onClick={()=>decide.mutate('approve-always-this-tool')}>이 세션 동안 승인</button>
+   {!item.singleUse&&<button type="button" className="secondary" disabled={busy} title="이 대화(세션)가 끝날 때까지 같은 서버의 같은 도구는 묻지 않고 실행합니다" onClick={()=>decide.mutate('approve-always-this-tool')}>이 세션 동안 승인</button>}
    <button type="button" className="secondary" disabled={busy} onClick={()=>decide.mutate('deny')}>거부</button>
   </div>
   {decide.error&&<p className="mcp-notice is-error" role="alert">{errorText(decide.error)}</p>}

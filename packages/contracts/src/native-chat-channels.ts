@@ -7,9 +7,11 @@ import {z} from 'zod';
  * they wrote) so the owner can allow them with one click.
  */
 
-export const NativeChatPlatform=z.enum(['telegram','slack','discord']);
+export const NativeChatPlatform=z.enum(['telegram','slack','googlechat','discord']);
 export type NativeChatPlatform=z.infer<typeof NativeChatPlatform>;
-export const chatPlatformNames:Record<NativeChatPlatform,string>={telegram:'Telegram',slack:'Slack',discord:'Discord'};
+export const chatPlatformNames:Record<NativeChatPlatform,string>={telegram:'Telegram',slack:'Slack',googlechat:'Google Chat',discord:'Discord'};
+/** Whether a session ref belongs to a chat platform stored under the 'discord' session channel (else it is a Discord channel id). */
+export const isMessengerRef=(ref:string|null|undefined):boolean=>/^(telegram|slack|googlechat):/.test(ref??'');
 
 /** Telegram user ids are positive integers; chat ids of groups and supergroups are negative. */
 export const TelegramUserId=z.string().regex(/^\d{1,16}$/);
@@ -83,3 +85,37 @@ export const NativeChannelPairingResult=z.object({ok:z.literal(true),platform:Na
 /** "연결 테스트": tokens given here are tried without being saved; left out, the saved ones are tried. */
 export const NativeTelegramTestRequest=z.object({token:NativeTelegramUpdate.shape.token}).strict();
 export const NativeSlackTestRequest=z.object({botToken:NativeSlackUpdate.shape.botToken,appToken:NativeSlackUpdate.shape.appToken}).strict();
+
+/**
+ * Google Chat (google-chat-channel.ts, docs/google-chat.md): users/<digits>, spaces/<id>, spaces/<id>/threads/<id>. Only the ids are
+ * kept. A place (a DM or a space) and a sender must both be on the owner's lists.
+ */
+export const GoogleChatUserId=z.string().regex(/^\d{5,30}$/);
+export const GoogleChatSpaceId=z.string().regex(/^[A-Za-z0-9_-]{5,40}$/);
+export const NativeGoogleChatSpace=z.object({spaceId:GoogleChatSpaceId,kind:z.enum(['dm','space']),name:z.string().max(100).nullable().default(null)}).strict();
+export type NativeGoogleChatSpace=z.infer<typeof NativeGoogleChatSpace>;
+/** `addon`: built as a Google Workspace add-on (the default of new Chat apps); `chat`: a Chat app with the older interaction events. */
+export const GoogleChatAppType=z.enum(['addon','chat']);
+/** The HTTP endpoint URL as entered in the Chat API configuration: the audience of Google's ID tokens, compared exactly. */
+export const GoogleChatAudience=z.string().trim().max(500).refine(value=>{
+ try{const url=new URL(value);return url.protocol==='https:'&&!url.username&&!url.hash&&!url.search&&url.pathname==='/api/channels/googlechat/events';}catch{return false;}
+},'https://<공개 주소>/api/channels/googlechat/events 형식이어야 합니다');
+export const NativeGoogleChatUpdate=z.object({
+ enabled:z.boolean(),appType:GoogleChatAppType,
+ projectNumber:z.string().trim().regex(/^\d{6,20}$/,'Google Cloud 프로젝트 번호는 숫자입니다').nullable(),
+ audience:GoogleChatAudience.nullable(),
+ /** The JSON key file of the app's service account; stored privately and never shown again. */
+ serviceAccountKey:z.string().trim().max(20_000).optional(),clearKey:z.boolean().optional(),
+ allowedUserIds:z.array(GoogleChatUserId).max(20),managerUserIds:z.array(GoogleChatUserId).max(20),
+ allowedSpaces:z.array(NativeGoogleChatSpace).max(50),
+}).strict();
+export type NativeGoogleChatUpdate=z.infer<typeof NativeGoogleChatUpdate>;
+export const NativeGoogleChatStatus=z.object({
+ enabled:z.boolean(),appType:GoogleChatAppType,projectNumber:z.string().nullable(),audience:z.string().nullable(),
+ serviceAccountKeySet:z.boolean(),serviceAccountEmail:z.string().nullable(),
+ allowedUserIds:z.array(GoogleChatUserId),managerUserIds:z.array(GoogleChatUserId),allowedSpaces:z.array(NativeGoogleChatSpace),
+ state:NativeChatState,error:z.string().nullable(),sightings:z.array(NativeChatSighting),
+}).strict();
+export type NativeGoogleChatStatus=z.infer<typeof NativeGoogleChatStatus>;
+/** "연결 테스트": a key given here is tried without being saved; left out, the saved one is tried. */
+export const NativeGoogleChatTestRequest=z.object({serviceAccountKey:NativeGoogleChatUpdate.shape.serviceAccountKey}).strict();

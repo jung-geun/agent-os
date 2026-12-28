@@ -4,18 +4,18 @@ import {QuotaControlOverview,type FirstView} from '@agent-os/contracts/quota-con
 import {api,isAuthError} from './api.ts';
 
 /*
- * 먼저 쓰기 and 5시간 창 미리 열기 (docs/quota-control.md) on the web: one reading of /api/quota-control, shared by 설정 › AI 프로바이더 and the
- * chat's /usages card. Every change answers with the whole state. The state of the chosen account is the server's; nothing is worked out here.
+ * 먼저 쓰기 and 5시간 창 미리 열기 (docs/quota-control.md) on the web: one reading of /api/quota-control, shared by 설정 › AI 프로바이더, the statusbar quota popover,
+ * and the chat's /usages card. Every change answers with the whole state. The state of the chosen account is the server's; nothing is worked out here.
  */
 export const quotaControlKey=['quota-control'] as const;
 const pollMs=60_000;
-/** `poll`: keeps the state fresh while the screen is open (one place per screen), and reads again when a choice ends. */
-export function useQuotaControl({poll=false}:{poll?:boolean}={}){
- return useQuery({queryKey:quotaControlKey,queryFn:async()=>QuotaControlOverview.parse(await api('/api/quota-control')),retry:false,refetchOnWindowFocus:poll,
+/** `poll`: keeps the state fresh while the screen is open (one place per screen), and reads again when a choice ends or a quota resets. */
+export function useQuotaControl({poll=false,enabled=true}:{poll?:boolean;enabled?:boolean}={}){
+ return useQuery({queryKey:quotaControlKey,enabled,queryFn:async()=>QuotaControlOverview.parse(await api('/api/quota-control')),retry:false,refetchOnWindowFocus:poll,
   // Not the owner (401, 403): nothing to show and nothing to ask again.
   refetchInterval:query=>{
    if(!poll||isAuthError(query.state.error))return false;
-   const ends=(query.state.data?.first??[]).flatMap(first=>first.until&&Date.parse(first.until)>Date.now()?[Date.parse(first.until)-Date.now()+1000]:[]);
+   const now=Date.now(),ends=(query.state.data?.first??[]).flatMap(first=>[first.until,first.recoverAt].flatMap(at=>at&&Date.parse(at)>now?[Date.parse(at)-now+1000]:[]));
    return Math.max(1000,Math.min(pollMs,...ends));
   }});
 }

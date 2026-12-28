@@ -1,3 +1,4 @@
+import {hasMemberCookie,memberBrowsers} from './collaboration-accounts.ts';
 import {stat} from 'node:fs/promises';
 import {basename,isAbsolute,join} from 'node:path';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
@@ -95,6 +96,8 @@ const commandText=(error:unknown)=>error instanceof Error?error.message:'알 수
 interface Detection {tailscale:TailscaleStatus;selfIps:string[];cloudflare:CloudflareTunnelStatus;at:number}
 interface TrustedIdentity {via:'tailscale'|'cloudflare';identity:string}
 
+/** Public files index.html names; the member page asks for them too. */
+const memberPageFiles=new Set(['/manifest.webmanifest','/icon.svg','/apple-touch-icon.png','/favicon.ico']);
 export class RemoteAccessService implements PublicOriginStore{
  private config:RemoteAccessConfig=defaultRemoteAccessConfig;
  private detection?:Detection;
@@ -378,9 +381,13 @@ export class RemoteAccessService implements PublicOriginStore{
   const config=this.config;
   if(!config.tailscale.trustIdentity&&!config.cloudflare.trustIdentity)return;
   const path=request.url.split('?')[0]??'';
-  if(path.startsWith('/api/cli/')||path.startsWith('/api/hooks/in/')||path==='/mcp'||path.startsWith('/mcp/'))return;
+  if(path.startsWith('/api/cli/')||path.startsWith('/api/hooks/in/')||path.startsWith('/api/channels/')||path==='/mcp'||path.startsWith('/mcp/'))return;
   // Viewers of shared artifacts have accounts of their own: a proxy identity signs nobody in there, and refuses nobody.
   if(path==='/shared'||path.startsWith('/shared/'))return;
+  // Members (collaboration-accounts.ts) sign in with their own account: the proxy's word never makes them the owner, nor refuses them.
+  // Their page loads the same public build files; a member's browser is known by its cookie on any other path.
+  if(path==='/member'||path.startsWith('/member/')||path.startsWith('/api/member/')||path.startsWith('/assets/')||memberPageFiles.has(path))return;
+  if(memberBrowsers.has(request)||hasMemberCookie(request.headers.cookie))return;
   if(!isLoopback(request.raw.socket.remoteAddress))return;
   if(request.headers.authorization!==undefined)return;
   const trusted=await this.identity(request,taken,config);

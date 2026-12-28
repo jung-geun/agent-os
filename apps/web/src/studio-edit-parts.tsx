@@ -39,8 +39,10 @@ export function AskDialog({title,fields,action,check,onClose,onDone}:{title:stri
  return <UiModal labelledBy={heading} size="md" className="studio-dialog" onClose={onClose} initialFocus={first as RefObject<HTMLElement|null>}>
   <h2 id={heading}>{title}</h2>
   <form onSubmit={event=>{event.preventDefault();const wrong=check(values);if(wrong)setError(wrong);else onDone(values);}}>
-   {fields.map((field,index)=><div key={field.label} className="studio-dialog-field"><label htmlFor={base+index}>{field.label}</label><input ref={index?undefined:first} id={base+index} type="text" autoComplete="off" maxLength={2_000} value={values[index]} placeholder={field.placeholder} onChange={event=>{setValues(values.map((value,at)=>at===index?event.target.value:value));setError('');}}/></div>)}
-   {error&&<p role="alert" className="error">{error}</p>}
+   <div className="ui-modal-body studio-dialog-fields">
+    {fields.map((field,index)=><div key={field.label} className="studio-dialog-field"><label htmlFor={base+index}>{field.label}</label><input ref={index?undefined:first} id={base+index} type="text" autoComplete="off" maxLength={2_000} value={values[index]} placeholder={field.placeholder} onChange={event=>{setValues(values.map((value,at)=>at===index?event.target.value:value));setError('');}}/></div>)}
+    {error&&<p role="alert" className="error">{error}</p>}
+   </div>
    <div className="studio-dialog-actions"><button type="button" className="secondary" onClick={onClose}>취소</button><button type="submit">{action}</button></div>
   </form>
  </UiModal>;

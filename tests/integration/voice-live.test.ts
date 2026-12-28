@@ -146,7 +146,7 @@ describe('live voice: credentials, routes and spoken replies',()=>{
   await tool('whisper','out=""; while [ $# -gt 0 ]; do if [ "$1" = "--output_dir" ]; then out="$2"; fi; shift; done; printf "디스크 확인해 줘" > "$out/audio.txt"');
   expect((await live.status()).engines.pipeline.reason).toContain('시스템 음성');
   const wavFile=join(work,'said.wav');await writeFile(wavFile,wavFromPcm16(pcm24k,24000));
-  await tool('espeak-ng','while [ $# -gt 0 ]; do if [ "$1" = "-w" ]; then cp '+wavFile+' "$2"; fi; shift; done');
+  await tool('espeak-ng','while [ $# -gt 0 ]; do if [ "$1" = "-w" ]; then cp "$(dirname "$0")/../said.wav" "$2"; fi; shift; done');
   expect(await live.status()).toMatchObject({pipeline:{stt:['local'],tts:'macos'},engines:{pipeline:{ok:true}}});
   expect(await live.transcribe(wavFromPcm16(pcm24k,24000),'audio/wav')).toBe('디스크 확인해 줘');
   const render=await live.pipelineRenderer('owner:test','call-1'),clip=await render('확인했습니다.',AbortSignal.timeout(10_000));
@@ -178,7 +178,7 @@ describe('live voice: credentials, routes and spoken replies',()=>{
    registerVoiceLiveRoutes(app,{live,agent,auth});
    return app;
   };
-  const routes=[['GET','/api/native-agent/voice/live'],['GET','/api/native-agent/voice/live/timing'],['POST','/api/native-agent/voice/live/timing'],['PUT','/api/native-agent/voice/live'],['POST','/api/native-agent/voice/live/token'],['POST','/api/native-agent/voice/live/turn']] as const;
+  const routes=[['GET','/api/native-agent/voice/live'],['GET','/api/native-agent/voice/live/timing'],['POST','/api/native-agent/voice/live/timing'],['PUT','/api/native-agent/voice/live'],['POST','/api/native-agent/voice/live/token'],['POST','/api/native-agent/voice/live/turn'],['POST','/api/native-agent/voice/live/transcribe']] as const;
   it('refuse agents and anonymous callers, and never show a key',async()=>{
    const app=appWith(liveWith({openai:OPENAI_KEY,gemini:GEMINI_KEY}));
    for(const [method,url] of routes){
@@ -210,17 +210,75 @@ describe('live voice: credentials, routes and spoken replies',()=>{
    const id=(n:number)=>'6f1c2b3a-1111-4222-8333-'+String(n).padStart(12,'0');
    const post=(payload:Record<string,unknown>)=>app.inject({method:'POST',url,payload});
    for(let n=0;n<22;n++)expect((await post({id:id(n),turns:[turn]})).statusCode).toBe(200);
-   expect((await post({id:id(21),turns:[turn,{...turn,voice:'Puck'}]})).statusCode).toBe(200);
+   const phased={...turn,voice:'Puck',transcriptMs:740,queueMs:0,acceptanceMs:130,acceptedToAudioMs:null};
+   expect((await post({id:id(21),turns:[turn,phased]})).statusCode).toBe(200);
    const {calls:kept}=(await app.inject({method:'GET',url})).json() as {calls:{id:string;endedAt:string;turns:unknown[]}[]};
    expect(kept).toHaveLength(20);
-   expect(kept[0]).toEqual({id:id(21),endedAt:expect.any(String),turns:[turn,{...turn,voice:'Puck'}]});
-   for(const extra of [{text:'들은 말'},{audio:'AAAA'},{voice:'가'.repeat(81)}])expect((await post({id:id(30),turns:[{...turn,...extra}]})).statusCode).toBe(422);
+   expect(kept[0]).toEqual({id:id(21),endedAt:expect.any(String),turns:[turn,phased]});
+   for(const extra of [{text:'들은 말'},{audio:'AAAA'},{voice:'가'.repeat(81)},{transcriptMs:'raw words'},{queueMs:-1}])expect((await post({id:id(30),turns:[{...turn,...extra}]})).statusCode).toBe(422);
    await app.close();
   });
   it('reads the sample rate of an MP3 clip',()=>{
    expect(mp3Rate(Buffer.from([0xff,0xf3,0x84,0xc4,0,0]))).toBe(24000);
    expect(mp3Rate(Buffer.concat([Buffer.from('ID3'),Buffer.from([3,0,0,0,0,0,2,9,9]),Buffer.from([0xff,0xfb,0x90,0x00,0,0])]))).toBe(44100);
    expect(mp3Rate(Buffer.from('ID3fake-mp3:text'))).toBeUndefined();
+  });
+
+  describe('words ahead of a turn',()=>{
+   const url='/api/native-agent/voice/live/transcribe';
+   const sound=()=>({audio:{data:wavFromPcm16(Buffer.alloc(32000),16000).toString('base64'),mimeType:'audio/wav'}});
+   const heard=()=>calls.filter(call=>call.path==='/v1/audio/transcriptions').length;
+   /** Every way to the agent fails the test. */
+   const untouched=()=>{const touched:string[]=[];return {touched,agent:new Proxy({} as LiveRouteAgent,{get:(_target,name)=>{touched.push(String(name));return undefined;}})};};
+
+   it('answers with the words and touches neither the conversation nor the agent',async()=>{
+    const {agent,touched}=untouched(),app=appWith(liveWith({openai:OPENAI_KEY}),agent);
+    const answer=await app.inject({method:'POST',url,payload:sound()});
+    expect(answer.statusCode).toBe(200);expect(answer.json()).toEqual({text:'디스크 용량 알려줘'});
+    expect(answer.headers['cache-control']).toBe('no-store');expect(answer.body).not.toContain(OPENAI_KEY);
+    expect(heard()).toBe(1);
+    for(const payload of [{audio:{data:Buffer.from('hello world').toString('base64'),mimeType:'audio/wav'}},{},{text:'글'},{...sound(),sessionId:null}])expect((await app.inject({method:'POST',url,payload})).statusCode).toBe(422);
+    expect((await app.inject({method:'POST',url,payload:{audio:{data:'A'.repeat(3*1024*1024),mimeType:'audio/wav'}}})).statusCode).toBe(413);
+    expect(heard()).toBe(1);
+    behaviour['/v1/audio/transcriptions']={status:500,body:{}};
+    const failed=await app.inject({method:'POST',url,payload:sound()});
+    expect(failed.statusCode).toBe(422);expect(failed.json()).toMatchObject({error:{code:'voice_failed'}});
+    expect(touched).toEqual([]);
+    await app.close();
+   });
+
+   it('refuses more than two at once, and more than its rate, before a provider is asked',async()=>{
+    const live=liveWith({openai:OPENAI_KEY}),app=appWith(live),{promise,resolve}=Promise.withResolvers<void>(),transcribe=live.transcribe.bind(live);
+    live.transcribe=async(...input)=>{await promise;return transcribe(...input);};
+    const first=[app.inject({method:'POST',url,payload:sound()}),app.inject({method:'POST',url,payload:sound()})].map(item=>item.then(reply=>reply.statusCode));
+    await new Promise(done=>setTimeout(done,100));
+    const third=await app.inject({method:'POST',url,payload:sound()});
+    expect(third.statusCode).toBe(429);expect(third.json()).toMatchObject({error:{code:'rate_limited'}});expect(heard()).toBe(0);
+    resolve();expect(await Promise.all(first)).toEqual([200,200]);
+    for(let n=0;n<28;n++)expect((await app.inject({method:'POST',url,payload:sound()})).statusCode).toBe(200);
+    expect((await app.inject({method:'POST',url,payload:sound()})).statusCode).toBe(429);expect(heard()).toBe(30);
+    await app.close();
+   });
+
+   it('gives a local whisper one at a time',async()=>{
+    const live=liveWith(),{promise,resolve}=Promise.withResolvers<string>();
+    live.options.voice.backends=async()=>['local'];
+    const first=live.transcribeAhead(()=>promise);
+    await new Promise(done=>setTimeout(done,20));
+    await expect(live.transcribeAhead(async()=>'둘째')).rejects.toMatchObject({status:429});
+    resolve('첫째');expect(await first).toBe('첫째');expect(await live.transcribeAhead(async()=>'둘째')).toBe('둘째');
+   });
+
+   it('stops recognising when the page is gone',async()=>{
+    const live=liveWith({openai:OPENAI_KEY}),app=appWith(live);let stopped=false;
+    const begun=Promise.withResolvers<void>();
+    live.transcribe=async(_data,_type,signal)=>{begun.resolve();await new Promise<void>(done=>signal!.addEventListener('abort',()=>{stopped=true;done();}));throw signal!.reason;};
+    await app.listen({host:'127.0.0.1',port:0});
+    const page=new AbortController(),request=fetch('http://127.0.0.1:'+(app.server.address() as {port:number}).port+url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(sound()),signal:page.signal}).catch(()=>null);
+    await begun.promise;page.abort();await request;
+    await expect.poll(()=>stopped).toBe(true);
+    await app.close();
+   });
   });
 
   it('streams a spoken turn: transcript, session, sentences with their audio in order, then the final answer',async()=>{

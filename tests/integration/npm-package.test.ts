@@ -84,6 +84,9 @@ describe('built package and manifest',()=>{
   expect(manifest).toMatchObject({name:PACKAGE_NAME,version:'9.9.9-test.1',platforms:['linux-x64']});
   expect(manifest.sourceHash).toMatch(/^[a-f0-9]{64}$/);
   expect(manifest.files).toHaveProperty(['bin/agentos.mjs']);
+  expect(manifest.files).toHaveProperty(['scripts/rescue-runtime.mjs']);
+  expect(manifest.files).toHaveProperty(['scripts/rescue-launcher.sh']);
+  expect(manifest.files).not.toHaveProperty(['scripts/rescue-runtime.d.mjs']);
   expect(manifest.files).toHaveProperty(['apps/web/dist/index.html']);
   expect(manifest.files).toHaveProperty(['vendor/openshell-sdk/package.json']);
   expect(Object.keys(manifest.files).filter(path=>path.startsWith('tests/')||path==='package.json'||path==='manifest.json')).toEqual([]);
@@ -210,4 +213,20 @@ describe('install root and install method',()=>{
   // This working copy is a checkout.
   expect(detectInstallMethod({env:{},readText:path=>{try{return readFileSync(path,'utf8');}catch{return null;}},installRoot:repoRoot})).toBe('source');
  });
+});
+
+
+it('tarsus-login-service-current: renders login services through current even when rendered from an older package root',async()=>{
+ const {renderLaunchAgent,renderSystemdUnit}=await import('../../scripts/services.ts');
+ const home=join(tmpdir(),'test-agentos-home'),old=join(home,'releases','0.1.55','lib','node_modules','@agentos-ai','agentos');
+ const config={home,privateDir:join(home,'private')};
+ const launch=renderLaunchAgent(config,{},{root:old});
+ const unit=renderSystemdUnit(config as Parameters<typeof renderSystemdUnit>[0],{userHome:home},{root:old});
+ for(const text of [launch,unit]){
+  expect(text).not.toContain(old);
+  expect(text).toContain(join(home,'current','scripts','agent-os.ts'));
+  expect(text).toContain('--preserve-symlinks-main');
+ }
+ expect(launch).toContain('<key>WorkingDirectory</key><string>'+join(home,'current')+'</string>');
+ expect(unit).toContain('WorkingDirectory='+join(home,'current'));
 });

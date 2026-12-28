@@ -1,6 +1,6 @@
 import {AppError} from '@agent-os/contracts';
 import {ProjectSidebarMove} from '@agent-os/contracts/workspace-projects';
-import type {Database} from '@agent-os/db';
+import type {Database,Sql} from '@agent-os/db';
 
 /** Display order/affiliation only. Do not use either table alias below to grant access or select a checkout. */
 export const sidebarMains=`
@@ -40,6 +40,20 @@ export async function projectCategories(db:Database){
  return categories;
 }
 
+export async function assertMovableSession(sql:Sql,sessionId:string){
+ const [session]=await sql`SELECT s.parent_session_id,s.archived_at,
+  EXISTS(SELECT 1 FROM projects p WHERE p.session_id=s.id) AS orchestrator FROM native_sessions s WHERE s.id=${sessionId}`;
+ if(!session)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
+ if(session.parent_session_id)throw new AppError('invalid_input','하위 대화는 따로 옮길 수 없습니다.',422);
+ if(Number(session.orchestrator))throw new AppError('invalid_input','오케스트레이터 대화는 옮길 수 없습니다.',422);
+ if(session.archived_at)throw new AppError('conflict','보관된 대화는 옮길 수 없습니다.',409);
+}
+
+export async function writeSidebarGroup(sql:Sql,sessionId:string,projectId:string|null){
+ await sql`INSERT INTO project_sidebar_groups(session_id,project_id) VALUES(${sessionId},${projectId})
+  ON CONFLICT(session_id) DO UPDATE SET project_id=excluded.project_id WHERE project_sidebar_groups.project_id IS NOT excluded.project_id`;
+}
+
 export class ProjectSidebarGroups {
  constructor(private readonly db:Database){}
  async projects(){
@@ -49,18 +63,12 @@ export class ProjectSidebarGroups {
  async move(sessionId:string,input:unknown){
   const {projectId}=ProjectSidebarMove.parse(input);
   await this.db.tx(async sql=>{
-   const [session]=await sql`SELECT s.parent_session_id,s.archived_at,
-    EXISTS(SELECT 1 FROM projects p WHERE p.session_id=s.id) AS orchestrator FROM native_sessions s WHERE s.id=${sessionId}`;
-   if(!session)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
-   if(session.parent_session_id)throw new AppError('invalid_input','하위 대화는 따로 옮길 수 없습니다.',422);
-   if(Number(session.orchestrator))throw new AppError('invalid_input','오케스트레이터 대화는 옮길 수 없습니다.',422);
-   if(session.archived_at)throw new AppError('conflict','보관된 대화는 옮길 수 없습니다.',409);
+   await assertMovableSession(sql,sessionId);
    if(projectId){
     const [project]=await sql`SELECT id FROM projects WHERE id=${projectId} AND state<>'archived'`;
     if(!project)throw new AppError('not_found','프로젝트를 찾을 수 없습니다.',404);
    }
-   await sql`INSERT INTO project_sidebar_groups(session_id,project_id) VALUES(${sessionId},${projectId})
-    ON CONFLICT(session_id) DO UPDATE SET project_id=excluded.project_id WHERE project_sidebar_groups.project_id IS NOT excluded.project_id`;
+   await writeSidebarGroup(sql,sessionId,projectId);
   });
   return {projectId};
  }

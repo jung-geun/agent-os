@@ -1,3 +1,4 @@
+import {parseForwardConnector} from '@agent-os/contracts/report-route';
 import {lazy,Suspense,useCallback,useEffect,useId,useMemo,useRef,useState,type FormEvent,type ReactNode,type RefObject} from 'react';
 import {useLocation,useNavigate,useParams} from 'react-router';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
@@ -43,6 +44,9 @@ export function StudioViewerPage(){
 
 type Panel='ask'|'versions'|null;
 function Viewer({detail,refreshError}:{detail:StudioDetail;refreshError:string}){
+ const location=useLocation(),requestedTarget=new URLSearchParams(location.search).get('shareTo');
+ const reviewTarget=requestedTarget&&requestedTarget.length<=100&&requestedTarget.trim()===requestedTarget&&parseForwardConnector(requestedTarget)?requestedTarget:null;
+ const closeReview=()=>{const search=new URLSearchParams(location.search);search.delete('shareTo');void navigate({search:search.toString()},{replace:true});};
  const {artifact,versions}=detail,{id,currentVersion}=artifact,cache=useQueryClient(),navigate=useNavigate(),said=(useLocation().state as {studioNotice?:unknown}|null)?.studioNotice,structured=isStructuredKind(artifact.kind);
  const [shown,setShown]=useState(()=>{const kept=structured?readDraft(id):null;return kept&&versions.some(item=>item.version===kept.baseVersion)?kept.baseVersion:currentVersion;}),[older,setOlder]=useState(false),[draft,setDraftState]=useState<StudioDraft|null>(()=>structured?null:readDraft(id)),[changing,setChanging]=useState(()=>structured&&readDraft(id)!==null);
  const [mode,setMode]=useState<'preview'|'code'>(()=>draft?'code':studioFirstMode(artifact.kind,artifact.entry)),[file,setFile]=useState<string|null>(draft?.path??null),[panel,setPanel]=useState<Panel>(null);
@@ -135,7 +139,8 @@ function Viewer({detail,refreshError}:{detail:StudioDetail;refreshError:string})
   </div>
   {errors.length>0&&view==='preview'&&<details className="studio-errors"><summary>아티팩트 오류 {errors.length}건</summary><ul>{errors.map(message=><li key={message}><code>{message}</code></li>)}</ul></details>}
   {dialog==='export'&&content.data&&isStructuredKind(artifact.kind)&&<ExportDialog artifact={{...artifact,kind:artifact.kind}} content={content.data} onClose={()=>setDialog(null)} onDone={done=>{setDialog(null);setError('');setNotice(done);}}/>}
-  {dialog==='share'&&<ShareDialog artifact={artifact} versions={versions} onClose={()=>setDialog(null)}/>}
+  {reviewTarget&&<ShareDialog key={reviewTarget} artifact={artifact} versions={versions} reviewTarget={reviewTarget} onClose={closeReview}/>}
+  {!reviewTarget&&dialog==='share'&&<ShareDialog artifact={artifact} versions={versions} onClose={()=>setDialog(null)}/>}
   {dialog==='delete'&&<DeleteDialog artifact={artifact} versions={versions.length} onClose={()=>setDialog(null)} onDeleted={()=>{rememberDraft(id,null);cache.removeQueries({queryKey:itemKey(id)});void cache.invalidateQueries({queryKey:['studio','list']});void navigate('/studio',{replace:true});}}/>}
   {dialog==='rename'&&<RenameDialog title={artifact.title} onClose={()=>setDialog(null)} onRename={title=>{setDialog(null);void patch({title},'이름을 바꿨습니다.');}}/>}
  </MacWindow>;
@@ -193,8 +198,10 @@ function DeleteDialog({artifact,versions,onClose,onDeleted}:{artifact:StudioArti
  const remove=async()=>{setBusy(true);setError('');try{await api(itemPath(artifact.id)+'?confirm=1',undefined,'DELETE');onDeleted();}catch(reason){setError(problem(reason));setBusy(false);}};
  return <UiModal labelledBy={title} describedBy={text} size="md" className="studio-dialog" busy={busy} onClose={onClose} initialFocus={keep as RefObject<HTMLElement|null>}>
   <h2 id={title}>아티팩트 삭제</h2>
-  <p id={text}><strong>{artifact.title}</strong>의 버전 {versions}개를 모두 영구히 지웁니다. 되돌릴 수 없습니다. 목록에서만 치우려면 보관하세요.</p>
-  {error&&<p role="alert" className="error">{error}</p>}
+  <div className="ui-modal-body studio-dialog-fields">
+   <p id={text}><strong>{artifact.title}</strong>의 버전 {versions}개를 모두 영구히 지웁니다. 되돌릴 수 없습니다. 목록에서만 치우려면 보관하세요.</p>
+   {error&&<p role="alert" className="error">{error}</p>}
+  </div>
   <div className="studio-dialog-actions"><button ref={keep} type="button" className="secondary" disabled={busy} onClick={onClose}>취소</button><button type="button" className="danger" disabled={busy} onClick={()=>void remove()}>{busy?'지우는 중…':'버전 '+versions+'개 모두 삭제'}</button></div>
  </UiModal>;
 }
@@ -203,7 +210,10 @@ function RenameDialog({title,onClose,onRename}:{title:string;onClose:()=>void;on
  const submit=(event:FormEvent)=>{event.preventDefault();if(value.trim()&&value.trim()!==title)onRename(value.trim());else onClose();};
  return <UiModal labelledBy={heading} size="md" className="studio-dialog" onClose={onClose} initialFocus={input as RefObject<HTMLElement|null>}>
   <h2 id={heading}>이름 바꾸기</h2>
-  <form onSubmit={submit}><label htmlFor={field}>아티팩트 이름</label><input ref={input} id={field} type="text" maxLength={studioLimits.titleChars} value={value} onChange={event=>setValue(event.target.value)}/>
+  <form onSubmit={submit}>
+   <div className="ui-modal-body studio-dialog-fields">
+    <label htmlFor={field}>아티팩트 이름</label><input ref={input} id={field} type="text" maxLength={studioLimits.titleChars} value={value} onChange={event=>setValue(event.target.value)}/>
+   </div>
    <div className="studio-dialog-actions"><button type="button" className="secondary" onClick={onClose}>취소</button><button type="submit" disabled={!value.trim()}>저장</button></div></form>
  </UiModal>;
 }

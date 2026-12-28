@@ -182,18 +182,28 @@ export function quotaWindows(connection:RouterConnection,model?:string):(RouterW
  });
 }
 export const liveWindow=(window:RouterWindow,now:number)=>window.resetsAt===undefined||window.resetsAt*1000>now;
-/** Rejected/failed checks and generic cooldowns are not evidence of exhaustion. */
+/** Claude marks the whole reading rejected when an account window is full. A rejected login is a separate state. */
+const fullAccountWindows=(connection:RouterConnection)=>quotaWindows(connection,'account').filter(window=>window.usedPercent>=100);
+export function usageRejected(connection:RouterConnection,now:number):boolean{
+ if(connection.account?.usage?.status!=='rejected')return false;
+ const full=fullAccountWindows(connection);
+ // Without windows that explain the rejection (or a reset time), keep treating it as a refusal.
+ return !full.length||full.some(window=>liveWindow(window,now));
+}
+/** Failed checks are not readings. A quota-shaped rejection can still name the exhausted windows and their reset times. */
 export function spentWindows(connection:RouterConnection,model:string|undefined,now:number,threshold=exhaustedAt){
  const usage=connection.account?.usage,checked=Date.parse(usage?.checkedAt??'');
- if(!usage||usage.status&&usage.status!=='ok'||!Number.isFinite(checked)||checked>now||now-checked>storedQuotaMaxAgeMs)return [];
+ if(!usage||!Number.isFinite(checked)||checked>now||now-checked>storedQuotaMaxAgeMs)return [];
+ if(usage.status&&!['ok','allowed','allowed_warning'].includes(usage.status)&&!(usage.status==='rejected'&&fullAccountWindows(connection).length))return [];
  return quotaWindows(connection,model).filter(window=>window.usedPercent>=threshold&&liveWindow(window,now)&&now-checked<window.seconds*1000);
 }
-/** Near-limit accounts can rest, but spending money requires a fully consumed window or a confirmed runtime limit. */
-export const confirmedSpentWindows=(connection:RouterConnection,model:string|undefined,now:number)=>spentWindows(connection,model,now,100);
+/** Near-limit accounts can rest, but keep the existing, stricter evidence required to spend money. */
+export const confirmedSpentWindows=(connection:RouterConnection,model:string|undefined,now:number)=>
+ !connection.account?.usage?.status||connection.account.usage.status==='ok'?spentWindows(connection,model,now,100):[];
 const period=(connection:RouterConnection,model:string)=>quotaWindows(connection,model).sort((a,b)=>b.seconds-a.seconds)[0];
 
 /** Whether this account's plan is used up now for `model` (or it was refused), for a request that must not go anywhere else (auto-mode.ts). */
-export const accountSpent=(connection:RouterConnection,model:string|undefined,now=Date.now())=>spentWindows(connection,model,now).length>0||connection.account?.state==='rejected'||connection.account?.usage?.status==='rejected'||needsPayment(connection);
+export const accountSpent=(connection:RouterConnection,model:string|undefined,now=Date.now())=>spentWindows(connection,model,now).length>0||connection.account?.state==='rejected'||usageRejected(connection,now)||needsPayment(connection);
 
 /**
  * The accounts that can serve `model`, best first: usable ones by how soon their quota period ends (unknown last), then by
@@ -204,7 +214,7 @@ export function rankAccounts(connections:readonly RouterConnection[],requested:C
  const own=connections.find(item=>item.id===requested.connectionId);
  if(!own)return [];
  const candidates=family(connections,own).filter(item=>!reauthenticationRequired(item)&&sameAstraRoute(own,item,requested.model)&&findCatalogModel(item.models,requested.model));
- const blocked=(item:RouterConnection)=>spentWindows(item,requested.model,now).length>0||item.account?.state==='rejected'||item.account?.usage?.status==='rejected'||(cooling.get(item.id)??0)>now||quarantined(item,requested.model,now)||modelRefused(item,requested.model,now);
+ const blocked=(item:RouterConnection)=>spentWindows(item,requested.model,now).length>0||item.account?.state==='rejected'||usageRejected(item,now)||(cooling.get(item.id)??0)>now||quarantined(item,requested.model,now)||modelRefused(item,requested.model,now);
  const ends=(item:RouterConnection)=>{const window=period(item,requested.model);return window?.resetsAt!==undefined&&window.resetsAt*1000>now?window.resetsAt:Infinity;};
  const short=(item:RouterConnection)=>item.account?.usage?.fiveHour?.usedPercent??0;
  return [...candidates].sort((a,b)=>Number(blocked(a))-Number(blocked(b))||ends(a)-ends(b)||short(a)-short(b)||Number(b.id===own.id)-Number(a.id===own.id));

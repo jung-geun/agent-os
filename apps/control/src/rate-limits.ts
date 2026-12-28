@@ -48,7 +48,7 @@ const modelScope=(model:string)=>quotaFamily(model)??model.toLowerCase();
 
 /** The class of a refusal, from its facts (docs/rate-limits.md has the source of each rule). */
 export function classifyRateLimit(facts:RateLimitFacts,context:LimitContext={}):LimitVerdict{
- const {headers,errorCode='',errorType=''}=facts,wait=facts.retryAfterMs??0;
+ const {headers,errorCode='',errorType=''}=facts,wait=facts.retryAfterMs??Math.max(0,(facts.resetsAt??facts.at)-facts.at);
  const after=facts.retryAfterMs===undefined?undefined:facts.at+facts.retryAfterMs;
  const verdict=(kind:RateLimitKind,{confirmed=false,family,until=after??facts.resetsAt}:{confirmed?:boolean;family?:string|undefined;until?:number|undefined}={}):LimitVerdict=>({kind,confirmed,...family?{family}:{},...until!==undefined?{until}:{}});
  if(facts.status===529||errorType==='overloaded_error')return verdict('overload');
@@ -65,7 +65,7 @@ export function classifyRateLimit(facts:RateLimitFacts,context:LimitContext={}):
   const full=['5h','7d'].filter(name=>portion(unified(name+'-utilization'))>=1);
   if(!status.startsWith('allowed')&&(status==='rejected'||claim||full.length)){
    const window=/five|5h/i.test(claim)?'5h':/seven|7d|week/i.test(claim)?'7d':full.at(-1);
-   const until=instant(unified('reset'))??(window?instant(unified(window+'-reset')):undefined)??after;
+   const until=instant(unified('reset'))??(window?instant(unified(window+'-reset')):undefined)??facts.resetsAt??after;
    const family=quotaFamily(claim);
    if(family)return verdict('model',{confirmed:true,family,until});
    if(/overage|credit|spend/i.test(claim))return verdict('spend',{until});

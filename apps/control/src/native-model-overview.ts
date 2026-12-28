@@ -1,9 +1,9 @@
 import {connectionKindOf} from '@agent-os/contracts/model-connection-guide';
 import {usageResetIn,type NativeModelChoice,type NativeModelProvider,type NativeUsageAccount,type NativeUsageProvider,type NativeUsageState,type NativeUsageWindow,type NativeUsages} from '@agent-os/contracts/native-agent';
-import {antigravityGemini,antigravityWindows,type AntigravityUsage} from '@agent-os/contracts/antigravity-gemini';
+import {antigravityGemini,antigravityOtherKey,antigravitySharedQuotaFamilies,antigravitySharedQuotaLabel,antigravitySharedWindows,antigravityWindows,type AntigravityUsage} from '@agent-os/contracts/antigravity-gemini';
 import {ownWindows,quotaReading,windowLeft,windowView} from '@agent-os/contracts/stored-quota';
 import {connectionFamilyId,groupProviders,providerKey,selectorModelOptions,type ProviderGroup} from '@agent-os/contracts/model-catalog';
-import {exhaustedAt,payPerUse,rankAccounts,type RouterConnection} from './native-model-router.ts';
+import {exhaustedAt,payPerUse,rankAccounts,usageRejected,type RouterConnection} from './native-model-router.ts';
 import type {AccountWeight,BalancerMode} from './native-account-balancer.ts';
 import {healthText,quarantined} from './provider-health.ts';
 import {readResetPasses,resetPassSummary} from '@agent-os/contracts/reset-passes';
@@ -110,7 +110,7 @@ export function planName(connection:OverviewConnection):string|null{
 }
 function accountState(connection:OverviewConnection,windows:readonly NativeUsageWindow[],now:number):NativeUsageState{
  const usage=connection.account?.usage;
- if(connection.account?.state==='rejected'||usage?.status==='rejected')return 'exhausted';
+ if(connection.account?.state==='rejected'||usageRejected(connection,now))return 'exhausted';
  if(!usage||!windows.length)return 'unknown';
  const live=windows.filter(window=>window.resetsAt===null||window.resetsAt*1000>now);
  if(live.some(window=>window.usedPercent>=exhaustedAt))return 'exhausted';
@@ -123,12 +123,13 @@ function readingOf(connection:OverviewConnection,now:number):Pick<NativeUsageAcc
   const windows=windowsOf(connection.account?.usage as Record<string,unknown>|undefined);
   return {state:accountState(connection,windows,now),checkedAt:connection.account?.usage?.checkedAt??null,windows};
  }
- const usage=connection.antigravityUsage,windows:NativeUsageWindow[]=antigravityWindows(usage);
- const problem=!usage||windows.length?null:clip(usage.available?'CLI가 남은 한도를 퍼센트로 알려 주지 않았습니다':usage.reason??'이유를 알 수 없습니다',300);
+ const usage=connection.antigravityUsage,windows:NativeUsageWindow[]=antigravityWindows(usage).filter(window=>!window.key.startsWith(antigravityOtherKey));
+ // The CLI's Claude·GPT group is a separate quota this connection never uses: it neither makes the account full nor stands for its own.
+ const own=windows;
+ const problem=!usage||own.length?null:clip(usage.available?'CLI가 Gemini의 남은 한도를 퍼센트로 알려 주지 않았습니다':usage.reason??'이유를 알 수 없습니다',300);
  const account={windows,checkedAt:usage?.checkedAt??null,stored:{problem}};
- const known=windows.filter(window=>windowLeft(account,window,now)!==null),spent=(window:NativeUsageWindow)=>window.usedPercent>=exhaustedAt;
- // Spent only when AgentOS's own (Gemini) windows are: the CLI's Claude·GPT group is a separate quota this connection never uses.
- const state=!known.length?'unknown':ownWindows(account).some(window=>known.includes(window)&&spent(window))?'exhausted':known.some(window=>window.usedPercent>=80)?'warn':'ok';
+ const known=own.filter(window=>windowLeft(account,window,now)!==null);
+ const state=!known.length?'unknown':known.some(window=>window.usedPercent>=exhaustedAt)?'exhausted':known.some(window=>window.usedPercent>=80)?'warn':'ok';
  return {...account,state};
 }
 function providerState(accounts:readonly NativeUsageAccount[]):NativeUsageState{
@@ -171,6 +172,16 @@ export function usageOverview(connections:readonly OverviewConnection[],{now=Dat
   });
   return {key:clip(family.key,200),name:clip(family.label,200),state:providerState(accounts),accounts};
  });
+ const agy=connections.find(connection=>connection.providerId===antigravityGemini.providerId&&connection.status==='configured')?.antigravityUsage;
+ const sharedWindows=antigravitySharedWindows(agy);
+ if(agy&&sharedWindows.length){
+  const sharedQuota={source:'antigravity' as const,checkedAt:agy.checkedAt,windows:sharedWindows};
+  for(const {key,name} of antigravitySharedQuotaFamilies){
+   const provider=providers.find(item=>item.key===key);
+   if(provider)provider.sharedQuota=sharedQuota;
+   else providers.push({key,name,state:'unknown',accounts:[],sharedQuota});
+  }
+ }
  // Older clients use a closed enum here. Drain displays its reasons without a share or legacy mode hint.
  return {checkedAt:new Date(now).toISOString(),providers,...mode&&mode!=='drain'?{balancer:mode}:{}};
 }
@@ -219,14 +230,23 @@ export function usagesText(usages:NativeUsages,now=Date.parse(usages.checkedAt),
    const reading=quotaReading(account,now);
    if(reading.text)lines.push('  '+reading.text);
    else if(!account.windows.length)lines.push('  '+(account.state==='exhausted'?'프로바이더가 거부함':'한도 기록 없음 (아직 확인 전)'));
-   const width=Math.max(3,...account.windows.map(window=>window.label.length));
-   for(const window of account.windows){
+   const windows=ownWindows(account),width=Math.max(3,...windows.map(window=>window.label.length));
+   for(const window of windows){
     const {left,value,reset}=windowView(account,window,now),live=!account.stored;
     if(left===null)lines.push('  '+window.label.padEnd(width)+' '+value+' · '+reset);
     else lines.push('  '+window.label.padEnd(width)+' '+textBar(left)+' '+String(left).padStart(3)+'% 남음'+(reset?' · '+(live?reset.replace(/ 뒤 초기화$/,''):reset):''));
    }
    const note=notes?.get(account.connectionId);
    if(note)lines.push('  '+note);
+  }
+  if(provider.sharedQuota){
+   const shared={checkedAt:provider.sharedQuota.checkedAt,stored:{problem:null}};
+   lines.push(' '+antigravitySharedQuotaLabel);
+   for(const window of provider.sharedQuota.windows){
+    const {left,value,reset}=windowView(shared,window,now);
+    lines.push('  '+window.label+' '+(left===null?'':textBar(left)+' ')+value+(reset?' · '+reset:''));
+   }
+   lines.push('  '+quotaReading(shared,now).text);
   }
  }
  const checked=usages.providers.flatMap(provider=>provider.accounts.map(account=>account.checkedAt)).filter((value):value is string=>!!value).sort()[0];

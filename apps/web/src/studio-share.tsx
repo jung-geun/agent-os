@@ -31,8 +31,24 @@ function LinkField({label,url}:{label:string;url:string}){
  return <div className="studio-share-link"><label htmlFor={id}>{label}</label><div><input ref={field} id={id} type="text" readOnly value={url} onFocus={event=>event.target.select()}/><MacButton role="secondary" onClick={()=>void copy()}>복사</MacButton></div><span role="status">{said}</span></div>;
 }
 
-export function ShareDialog({artifact,versions,onClose}:{artifact:StudioArtifact;versions:readonly StudioVersion[];onClose:()=>void}){
- const title=useId(),base=useId(),[tab,setTab]=useState<Tab>('share'),state=useQuery(sharingQuery),share=useQuery({queryKey:shareKey(artifact.id),queryFn:async()=>StudioShareState.parse(await api('/api/studio/artifacts/'+encodeURIComponent(artifact.id)+'/share')).share,...noAutoRetry});
+export function ShareDialog({artifact,versions,onClose,reviewTarget}:{artifact:StudioArtifact;versions:readonly StudioVersion[];onClose:()=>void;reviewTarget?:string}){
+ const title=useId(),base=useId(),[tab,setTab]=useState<Tab>('share'),state=useQuery(sharingQuery);
+ const reviewing=reviewTarget!==undefined,ready=state.isFetchedAfterMount&&!state.isError&&state.data?.open===true;
+ const share=useQuery({queryKey:reviewing?[...shareKey(artifact.id),'review']:shareKey(artifact.id),
+  queryFn:async()=>StudioShareState.parse(await api('/api/studio/artifacts/'+encodeURIComponent(artifact.id)+'/share')).share,
+  ...noAutoRetry,enabled:!reviewing||ready});
+ if(reviewing)return <UiModal labelledBy={title} size="md" className="studio-dialog studio-share" onClose={onClose}>
+  <h2 id={title}>기존 공유 링크 확인</h2>
+  <div className="studio-share-body studio-share-part">
+   <p><strong>{artifact.title}</strong> · 전달할 곳: <code>{reviewTarget}</code></p>
+   <p>아무것도 전송되지 않았습니다. 열람자와 대상을 확인한 뒤 이 대상에만 공유 링크를 직접 붙여 넣으세요. 링크로 열람 권한이 생기지는 않습니다.</p>
+   {state.isError||ready&&share.isError?<p role="alert">공유 상태를 확인할 수 없습니다. 창을 닫고 다시 시도하세요.</p>
+    :state.isFetchedAfterMount&&state.data&&!state.data.open?<Locked data={state.data}/>
+    :!ready||!share.isFetchedAfterMount||share.isPending?<p role="status">공유 상태를 확인하는 중…</p>
+    :<ShareReview data={state.data!} share={share.data??null}/>}
+  </div>
+ </UiModal>;
+
  const failed=state.error??share.error;
  const body=(part:(data:StudioSharingState,current:StudioShare|null)=>ReactNode)=>state.data&&share.data !== undefined?part(state.data,share.data)
   :failed?<div className="studio-share-part"><p role="alert" className="error">{problem(failed)}</p><MacButton role="secondary" onClick={()=>{void state.refetch();void share.refetch();}}>다시 시도</MacButton></div>
@@ -49,6 +65,17 @@ export function ShareDialog({artifact,versions,onClose}:{artifact:StudioArtifact
 }
 
 function Locked({data}:{data:StudioSharingState}){return data.open?null:<div className="studio-banner" role="note"><span>{data.reason} 그때까지 새로 공유하거나 초대할 수 없고, 이미 준 권한을 거두는 것만 됩니다.</span></div>;}
+
+function ShareReview({data,share}:{data:StudioSharingState;share:StudioShare|null}){
+ const viewers=data.viewers.filter(viewer=>viewer.state==='active'&&share?.viewerIds.includes(viewer.id));
+ if(!share||share.expired||share.expiresAt!==null&&Date.parse(share.expiresAt)<=Date.now()||!viewers.length)return <p role="status">전달할 수 있는 활성 공유 링크가 없습니다. 열람 권한은 바뀌지 않았습니다.</p>;
+ if(!data.publicOrigin)return <p role="note">공개 주소가 없어 이 링크는 다른 컴퓨터에서 열 수 없습니다.</p>;
+ return <>
+  <p>로그인 후 볼 수 있는 열람자: {viewers.map(viewer=>viewer.login).join(', ')}</p>
+  <p>{share.version===null?'항상 최신 버전':'버전 '+share.version} · {share.expiresAt?formatTime(share.expiresAt)+'까지':'만료 없음'}</p>
+  <LinkField label="공유 링크" url={share.url}/>
+ </>;
+}
 
 const dayMs=86_400_000;
 type Expiry='none'|'keep'|'1'|'7'|'30';
@@ -67,8 +94,9 @@ function SharePart({artifact,versions,data,share,onViewers}:{artifact:StudioArti
  return <div className="studio-share-part">
   <Locked data={data}/>
   {!data.publicOrigin&&<div className="studio-banner" role="note"><span>이 콘솔에는 공개 주소가 없습니다. 링크는 이 컴퓨터에서만 열리고 다른 사람은 열 수 없습니다. 공개 주소는 설정 → 원격 접속에서 정합니다.</span></div>}
-  <p className="studio-share-state"><strong>{share?share.expired?'만료됨':'공유 중':'꺼짐'}</strong><span>{share?share.expired?formatTime(share.expiresAt!)+'에 끝났습니다. 만료를 바꾸면 같은 링크가 다시 열립니다.':'고른 사람만 로그인해서 봅니다.'+(share.expiresAt?' '+formatTime(share.expiresAt)+'에 끝납니다.':''):'링크를 아는 사람도 볼 수 없습니다.'}</span></p>
+  <p className="studio-share-state"><strong>{share?share.expired?'만료됨':'공유 중':'꺼짐'}</strong><span>{share?share.expired?formatTime(share.expiresAt!)+'에 끝났습니다.'+(share.messenger?'':' 만료를 바꾸면 같은 링크가 다시 열립니다.'):'고른 사람만 로그인해서 봅니다.'+(share.expiresAt?' '+formatTime(share.expiresAt)+'에 끝납니다.':''):'링크를 아는 사람도 볼 수 없습니다.'}</span></p>
   {share&&<LinkField label="공유 링크" url={share.url}/>}
+  {share?.messenger?<p role="note">메신저에 보낸 링크입니다. 버전 {share.version} · {data.viewers.filter(viewer=>share.viewerIds.includes(viewer.id)).map(viewer=>viewer.login).join(', ')||'열람자 없음'}. 이 링크의 권한이나 만료를 바꿀 수 없으며 공유를 끌 수 있습니다.</p>:<>
   <fieldset className="studio-share-people" disabled={!data.open||work.busy}><legend>볼 수 있는 사람</legend>
    {usable.map(viewer=><label key={viewer.id} htmlFor={group+viewer.id}><input id={group+viewer.id} type="checkbox" checked={picked.includes(viewer.id)} onChange={event=>setPicked(event.target.checked?[...picked,viewer.id]:picked.filter(id=>id!==viewer.id))}/><span>{viewer.login}</span><small>{states[viewer.state]}</small></label>)}
    {!usable.length&&<p className="muted">초대한 사람이 없습니다.</p>}
@@ -77,13 +105,14 @@ function SharePart({artifact,versions,data,share,onViewers}:{artifact:StudioArti
   <div className="studio-share-row"><span id={group+'v'}>보여 줄 버전</span><MacPopup labelledBy={group+'v'} value={version} onChange={setVersion} disabled={!data.open||work.busy} options={[{value:'newest',label:'항상 최신 버전'},...versions.map(item=>({value:String(item.version),label:'버전 '+item.version+(item.version===artifact.currentVersion?' (지금 최신)':'')}))]}/></div>
   {version==='newest'&&<p className="muted">에이전트가 저장한 새 버전도 확인 없이 바로 보입니다.</p>}
   <div className="studio-share-row"><span id={group+'e'}>만료</span><MacPopup<Expiry> labelledBy={group+'e'} value={expiry} onChange={setExpiry} disabled={!data.open||work.busy} options={[...share?.expiresAt?[{value:'keep' as const,label:formatTime(share.expiresAt)+' (그대로)'}]:[],{value:'1',label:'1일 뒤'},{value:'7',label:'7일 뒤'},{value:'30',label:'30일 뒤'},{value:'none',label:'만료 없음'}]}/></div>
+  </>}
   <div className="studio-share-row"><span>열람자의 질문</span><span>제공하지 않음</span></div>
   <p className="muted">질문에 답하는 모델을 소유자의 도구·기억과 확실히 떼어 놓을 수 없어 넣지 않았습니다. 열람자는 보기만 합니다.</p>
   {work.lines}
   <div className="studio-dialog-actions">
    {share&&(ending?<span className="studio-share-ask" role="group" aria-label="공유 끄기 확인"><span role="alert">이 링크는 다시 살릴 수 없습니다.</span><MacButton role="secondary" disabled={work.busy} onClick={()=>setEnding(false)}>취소</MacButton><MacButton role="destructive" disabled={work.busy} onClick={()=>{setEnding(false);void revoke();}}>링크 없애기</MacButton></span>
     :<MacButton role="destructive" disabled={work.busy} onClick={()=>setEnding(true)}>공유 끄기</MacButton>)}
-   {!ending&&<MacButton disabled={!data.open||work.busy||!picked.length} onClick={()=>void save()}>{work.busy?'처리하는 중…':share?'변경 저장':'공유 켜기'}</MacButton>}
+   {!ending&&!share?.messenger&&<MacButton disabled={!data.open||work.busy||!picked.length} onClick={()=>void save()}>{work.busy?'처리하는 중…':share?'변경 저장':'공유 켜기'}</MacButton>}
   </div>
  </div>;
 }

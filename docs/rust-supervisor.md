@@ -7,8 +7,10 @@
 LaunchAgent·systemd 유닛·`agentos up`의 명령은 그대로 `scripts/agent-os.ts up --foreground`입니다. 이 Node 프로세스가 설정을 읽고 `execve`로 Rust 프로그램이 됩니다. pid가 유지되어 서비스 관리자와 `supervisor-process.json`에는 한 프로세스로 보입니다.
 
 - **상주 부분(Rust)**: 4310 라우터, 브리지·Control 시작과 재시작, 세대 전환·되돌리기·drain, 일시 정지, 잠금, 기록과 로그.
-- **단발 부분(Node, 필요할 때만)**: `prepare`(DB 마이그레이션·Compose·게이트웨이), `settle`(서비스 관리자가 멈출 때의 정리), `reconcile`(릴리스 보존). 실행 시점에 설치된 릴리스(`<home>/current`)의 `supervisor-step.ts`를 씁니다. 그래서 supervisor가 시작된 릴리스 폴더가 나중에 지워져도 동작합니다.
+- **단발 부분(Node, 필요할 때만)**: `prepare`(DB 마이그레이션·Compose·게이트웨이), `settle`(서비스 관리자가 멈출 때의 정리), `reconcile`(릴리스 보존). 실행 시점에 설치된 릴리스(`<home>/current`)의 `supervisor-step.ts`를 씁니다. 실행 중인 supervisor가 시작된 릴리스 폴더는 보존 정리에서 제거하지 않습니다.
 - 설치된 릴리스에 `supervisor-step.ts`가 없으면(0.1.54 이하) 같은 pid에서 그 릴리스의 TypeScript supervisor로 넘어갑니다.
+
+무중단 업데이트 뒤에도 Rust supervisor와 그 라우터는 같은 프로세스에 있습니다. 열린 TCP 연결을 넘길 수 없으므로 자동으로 교체하지 않고 기존 프로세스를 유지합니다. 실제 버전과 보류 이유는 `agentos update status` 및 `agentos doctor`에 표시합니다. 독립 실행 TypeScript의 별도 라우터 및 교체 방식은 [무중단 업데이트 §9](zero-downtime-update.md#9-감독-프로세스-교체와-릴리스-보존)를 참고하세요.
 
 파일과 형식은 TypeScript와 같습니다. `*-process.json`은 0.1.54의 엄격한 스키마 그대로이고, `supervisor-state.json`에만 `implementation`이 추가됩니다(옛 버전은 무시).
 

@@ -12,7 +12,7 @@ import {connectionId,nativeSpec,scriptedModel,systemPromptOf,userTexts,type Turn
 
 const agyModel='gemini-3.5-flash-lite',childModel='claude-sonnet-4-5-20250929';
 const fixtureSource=new URL('fake-agy-mcp.mjs',import.meta.url);
-type Seen={cwd:string;kind?:string;attached?:boolean;prompt?:string;session?:string;elapsed?:number;allow?:string[]|null;offered?:string[];readOnly?:string[];step:string};
+type Seen={cwd:string;kind?:string;attached?:boolean;prompt?:string;session?:string;elapsed?:number;allow?:string[]|null;offered?:string[];readOnly?:string[];descriptions?:Record<string,string>;step:string};
 type Config={serverUrl:string;headers:Record<string,string>};
 const initialize={protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'test',version:'1'}};
 const post=(config:Config,method:string,params:unknown,id:number,session?:string)=>fetch(config.serverUrl,{method:'POST',
@@ -46,24 +46,24 @@ describe('Antigravity main runs over reply-local MCP',()=>{
   return rows.find(row=>row.step==='ready'&&row.cwd===start?.cwd);
  },match+' MCP ready');
  const config=async(row:Seen):Promise<Config>=>JSON.parse(await readFile(join(row.cwd,'.agents','mcp_config.json'),'utf8')).mcpServers.agentos as Config;
- const limit=5000;
- const shortLimit=async()=>{
+ const shortLimit=async(runTimeoutMs=5000)=>{
   await models.close();
-  models=new AntigravityModelConnectionService(join(f.config.privateDir,'model-providers'),{antigravity:{binaryPath:join(dir,'agy'),home:dir,runTimeoutMs:limit}});
+  models=new AntigravityModelConnectionService(join(f.config.privateDir,'model-providers'),{antigravity:{binaryPath:join(dir,'agy'),home:dir,runTimeoutMs}});
  };
- const start=async ({child=()=>({text:'child answer: 43'}),withClaude=true,retries=0,maxRecoveries=0}:{child?:()=>Turn;withClaude?:boolean;retries?:number;maxRecoveries?:number}={})=>{
+ const start=async ({child=()=>({text:'child answer: 43'}),withClaude=true,retries=0,maxRecoveries=0,mainModel=agyModel,workspaceRoot=f.config.home}:{child?:()=>Turn;withClaude?:boolean;retries?:number;maxRecoveries?:number;mainModel?:string;workspaceRoot?:string}={})=>{
   const claude=scriptedModel(request=>userTexts(request).some(text=>text.includes('timeout then Claude'))?{text:'Claude took over'}:child(),[{...nativeSpec,id:childModel,efforts:['off']}]);
   const api:NativeModels={
    connections:async()=>({items:[...(await models.connections()).items,...withClaude?[{id:connectionId,status:'configured',providerId:'anthropic',methodId:'oauth',models:[{id:childModel}]}]:[]]}),
    models:id=>id===agyId?models.models(id):claude.api.models(id),
    streamApproved:(...args)=>args[0]===agyId?models.streamApproved(...args):claude.api.streamApproved(...args),
   };
-  agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:f.config.home,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:api,store:f.store,
+  agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:api,store:f.store,
    projectWakeMs:80,failover:{retries,maxRecoveries,backoffMs:[0]},audit:async()=>{},memory:{status:()=>({state:'ready',detail:'test'}),search:async()=>[],remember:async()=>null,record:async()=>{}}});
-  await agent.start();await agent.updateConfig({enabled:true,connectionId:agyId,model:agyModel,restrictToWorkspace:false,...maxRecoveries&&withClaude?{fallbacks:[{connectionId,model:childModel}]}:{}});
+  await agent.start();await agent.updateConfig({enabled:true,connectionId:agyId,model:mainModel,restrictToWorkspace:false,...maxRecoveries&&withClaude?{fallbacks:[{connectionId,model:childModel}]}:{}});
   const session=await agent.createSession({});
   return {agent,session,claude};
  };
+ const linkedOnly=()=>f.store.set('native-detached-children.json','off');
  const ask=(service:NativeAgentService,sessionId:string,message:string)=>service.submit(sessionId,{message,idempotencyKey:randomUUID()});
  const replies=async(match:string)=>(await seen()).filter(row=>row.step==='started'&&row.attached&&row.prompt?.includes(match));
  const handoff=async(id:string)=>(await events(id,'tool.result')).find(row=>row.payload.name==='spawn_agent')?.payload;
@@ -90,9 +90,10 @@ describe('Antigravity main runs over reply-local MCP',()=>{
    expect(live?.payload).toMatchObject({name:'exec'});
    expect(await events(run.runId,'message.delta')).toMatchObject([{payload:{text:'파일을 보겠습니다.'}}]);
    expect(await events(run.runId,'message.interim')).toMatchObject([{payload:{text:'파일을 보겠습니다.'}}]);
-   expect(await events(run.runId,'run.usage')).toMatchObject([{payload:{turns:1,totalTokens:112,reply:{tokens:{input:40,cacheRead:60,output:12,reasoning:8}}}}]);
+   expect(await events(run.runId,'run.usage')).toMatchObject([{payload:{turns:1,totalTokens:112,contextTokens:100,reply:{tokens:{input:40,cacheRead:60,output:12,reasoning:8}}}}]);
    const discord=new RunFold(run.runId,'main');
    for(const event of (await agent.detail(session.id)).events)if(event.runId===run.runId)discord.apply(event);
+   expect(discord.status.context?.tokens).toBe(100);
    expect(statusSubtext(discord)).toContain('입력 100 · 캐시 60 · 출력 12 · 추론 8');
    expect((await seen()).some(row=>row.step==='tarsus-live-ended')).toBe(false);
   }finally{await writeFile(join(dir,'tarsus-live-release'),'');}
@@ -105,7 +106,14 @@ describe('Antigravity main runs over reply-local MCP',()=>{
   expect(JSON.stringify(rows)).not.toContain('tarsusFake'.repeat(5));
   expect(JSON.stringify(rows)).not.toContain('must not show');
   expect(rows.filter(row=>row.type==='message.final')).toMatchObject([{payload:{text:'확정 답변'}}]);
-  expect(rows.filter(row=>row.type==='run.usage').at(-1)?.payload).toMatchObject({turns:1,totalTokens:270,reply:{tokens:{input:100,cacheRead:140,output:30,reasoning:18}}});
+  const usage=rows.filter(row=>row.type==='run.usage');
+ expect(usage.map(row=>row.payload)).toMatchObject([{contextTokens:100,totalTokens:112},{contextTokens:140,totalTokens:270},
+  {contextTokens:140,turns:1,totalTokens:270,reply:{tokens:{input:100,cacheRead:140,output:30,reasoning:18}}}]);
+ const final=new RunFold(run.runId,'main');
+ for(const event of (await agent.detail(session.id)).events)if(event.runId===run.runId)final.apply(event);
+ expect(final.status.context?.tokens).toBe(140);
+ expect(statusSubtext(final)).toContain('컨텍스트 140/');
+ expect(statusSubtext(final)).not.toContain('컨텍스트 270/');
  },30000);
 
  it('tarsus-live: cancels mid-stream and closes the display tool and reply-local endpoint',async()=>{
@@ -145,7 +153,9 @@ describe('Antigravity main runs over reply-local MCP',()=>{
   expect(attempts[1]?.cwd).toBe(attempts[0]?.cwd);
   expect(attempts[1]?.allow).toEqual(attempts[0]?.allow);
   expect(await events(run.runId,'tool.start')).toMatchObject([{payload:{name:'list_agents'}}]);
-  expect(await events(run.runId,'run.usage')).toMatchObject([{payload:{turns:1,totalTokens:120,reply:{tokens:{reasoning:4}}}}]);
+  const usage=await events(run.runId,'run.usage');
+  expect(usage).toMatchObject([{payload:{turns:1,totalTokens:120,reply:{tokens:{reasoning:4}}}}]);
+  expect(usage[0]?.payload).not.toHaveProperty('contextTokens');
  },30000);
 
  it('tarsus-queue: writes the main limit reason into history and live status until a slot opens',async()=>{
@@ -171,23 +181,89 @@ describe('Antigravity main runs over reply-local MCP',()=>{
   expect(stateLine(fold)).not.toContain(reason);
  },30000);
 
+ it('tarsus-agy-polling: hands off a running child without repeated status chat',async()=>{
+  let release!:()=>void;const hold=new Promise<void>(resolve=>{release=resolve;});
+  const workspaceRoot=join(f.root,'hook-test-workspace');await mkdir(workspaceRoot);
+  const {agent,session}=await start({workspaceRoot,mainModel:neonModelId,child:()=>({hold,text:'child answer: 43'})});
+  const hook=JSON.stringify({hookSpecificOutput:{hookEventName:'PostToolUse',additionalContext:'The wait hook ran.'}});
+  await writeFile(agent.hooks.globalPath,JSON.stringify({hooks:{PostToolUse:[{matcher:'wait_agent',hooks:[{type:'command',command:`printf '%s' '${hook}'`}]}]}}),{mode:0o600});
+  const run=await ask(agent,session.id,'tarsus-agy-polling');
+  let childId:string;
+  try{
+   expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:'I delegated the work.'});
+   const attempts=(await seen()).filter(row=>row.step==='poll-result'),endpoint=await opened('tarsus-agy-polling');
+   expect(attempts).toHaveLength(3);
+   for(const attempt of [attempts[0],attempts[2]]){
+    expect(attempt?.prompt).toContain('지금 답변을 끝내세요');
+    expect(attempt?.prompt).toContain('The wait hook ran.');
+   }
+   const waits=(await events(run.runId,'tool.result')).filter(row=>row.payload.name==='wait_agent');
+   expect(waits).toHaveLength(2);
+   expect(waits.every(row=>row.payload.agyCall?.name==='wait_agent'&&row.payload.hook)).toBe(true);
+   expect((await seen()).find(row=>row.step==='poll-spawn')?.prompt).toContain('지금 답변을 끝내세요');
+   expect((await replies('tarsus-agy-polling'))[0]?.prompt).toContain('짧은 한 문장으로 지금 답변을 끝내세요');
+   for(const name of ['spawn_agent','resume_agent','wait_agent'])expect(endpoint.descriptions?.[name]).toContain('지금 답변을 끝내세요');
+   expect((await events(run.runId,'message.interim')).map(row=>row.payload.text)).toEqual(['I will delegate this task.','I will record the plan.']);
+   expect(await events(run.runId,'message.final')).toMatchObject([{payload:{text:'I delegated the work.'}}]);
+   const workers=await children(run.runId);expect(workers).toMatchObject([{state:'running'}]);
+   childId=String(workers[0]!.id);
+  }finally{release();}
+  const wake=await until(async()=>(await f.db.sql`SELECT id,prompt FROM native_runs WHERE session_id=${session.id} AND id<>${run.runId}`).find(row=>String(row.prompt).includes('분리 실행한 하위')),'child completion wake');
+  expect(await finished(agent,String(wake.id))).toMatchObject({state:'succeeded',finalText:'handled child wake'});
+  const calls=await replies('분리 실행한 하위');expect(calls).toHaveLength(1);
+  expect(calls[0]?.prompt).toContain('child answer: 43');
+  expect(calls[0]?.prompt).toContain(childId);
+  expect(calls[0]?.prompt).toContain('"name":"spawn_agent"');
+  expect(calls[0]?.prompt).toContain('이미 맡긴 일을 다시 시작하지 말고');
+  expect(await children(String(wake.id))).toEqual([]);
+ },60000);
+
+ it('tarsus-agy-resume: resumes a stopped worker and gives the same handoff instruction',async()=>{
+  await linkedOnly();
+  let release!:()=>void;const hold=new Promise<void>(resolve=>{release=resolve;});
+  const {agent,session}=await start({child:()=>({hold,text:'child answer: 43'})});
+  try{
+   const first=await ask(agent,session.id,'tarsus-agy-stop-child');
+   expect(await finished(agent,first.runId)).toMatchObject({state:'succeeded'});
+   expect(await children(first.runId)).toMatchObject([{state:'cancelled'}]);
+   await f.store.set('native-detached-children.json','on');
+   const run=await ask(agent,session.id,'tarsus-agy-resume');
+   expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:'I resumed the work.'});
+   expect((await seen()).find(row=>row.step==='resumed')?.prompt).toContain('지금 답변을 끝내세요');
+   expect(await children(run.runId)).toMatchObject([{state:'running'}]);
+  }finally{release();}
+ },60000);
+
+ it('tarsus-agy-ask: receives an ask_user answer without ending the CLI reply',async()=>{
+  const {agent,session}=await start();
+  const run=await ask(agent,session.id,'tarsus-agy-ask');
+  await until(async()=>(await events(run.runId,'run.question')).find(row=>row.payload.state==='asked'),'ask_user question');
+  await ask(agent,session.id,'질문: Which color?\n답변: blue');
+  expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:'answer received in the same CLI reply'});
+  expect(await replies('tarsus-agy-ask')).toHaveLength(1);
+ },60000);
+
  it('tarsus-late-notice: a collected child is not announced again, and narration stays out of the final answer',async()=>{
   const {agent,session}=await start();
   const run=await ask(agent,session.id,'tarsus-late-notice');
   expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:'답은 43입니다.'});
   expect((await seen()).filter(row=>row.step==='started'&&row.attached)).toHaveLength(1);
-  expect((await events(run.runId,'message.interim')).map(row=>row.payload.text)).toEqual(['하위 에이전트를 시작하겠습니다.']);
+  expect((await events(run.runId,'message.interim')).map(row=>row.payload.text)).toEqual(['하위 에이전트를 시작하겠습니다.','The child result is ready.']);
   expect(await events(run.runId,'message.final')).toMatchObject([{payload:{text:'답은 43입니다.'}}]);
  },60000);
 
- it('uses an actual Claude child result and records the native calls',async()=>{
+ it('tarsus-agy-linked: waits past both old caps and returns the Claude child result',async()=>{
+  await linkedOnly();await shortLimit(40_000);
   let release!:()=>void;const hold=new Promise<void>(resolve=>{release=resolve;});
   const {agent,session,claude}=await start({child:()=>({hold,text:'child answer: 43'})});
-  const run=await ask(agent,session.id,'collect child result');
-  const row=await opened('collect child result'),settings=await config(row);
-  expect((await replies('collect child result'))[0]?.allow?.slice().sort()).toEqual(row.offered?.map(name=>`mcp(agentos/${name})`).sort());
+  const run=await ask(agent,session.id,'tarsus-agy-linked collect child result');
+  const row=await opened('tarsus-agy-linked collect child result'),settings=await config(row);
+  expect((await replies('tarsus-agy-linked collect child result'))[0]?.allow?.slice().sort()).toEqual(row.offered?.map(name=>`mcp(agentos/${name})`).sort());
   expect(row.readOnly?.slice().sort()).toEqual(['list_agents','memory_search']);
-  const wait=await waiting(run.runId);expect(wait.payload.input.timeoutMs).toBe(20_000);
+  expect(row.descriptions?.wait_agent).toContain('분리할 수 없습니다');
+  const wait=await waiting(run.runId);expect(wait.payload.input.timeoutMs).toBe(0);
+  await delay(20_500);
+  expect((await events(run.runId,'tool.result')).map(item=>item.payload.name)).toEqual(['spawn_agent']);
   release();
   expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:'Gemini used child answer: 43'});
   expect(await children(run.runId)).toMatchObject([{model:childModel,state:'succeeded'}]);
@@ -209,20 +285,24 @@ describe('Antigravity main runs over reply-local MCP',()=>{
  },60000);
 
  it('cancels the in-flight wait, the CLI and the linked child',async()=>{
+  await linkedOnly();
   const hold=new Promise<void>(()=>{}),{agent,session}=await start({child:()=>({hold,text:'never'})});
   const run=await ask(agent,session.id,'cancel during child wait');
   const row=await opened('cancel during child wait'),settings=await config(row);
   await waiting(run.runId);
+  expect((await events(run.runId,'tool.result')).map(row=>row.payload.name)).toEqual(['spawn_agent']);
   expect(await agent.cancel(run.runId)).toMatchObject({state:'cancelled'});
   expect(await children(run.runId)).toMatchObject([{state:'cancelled'}]);
   await gone(row,settings);
  },60000);
 
  it('hands a steer to the next CLI reply while the existing wait returns',async()=>{
+  await linkedOnly();
   const hold=new Promise<void>(()=>{}),{agent,session}=await start({child:()=>({hold,text:'never'})});
   const run=await ask(agent,session.id,'wait before steer');
   const row=await opened('wait before steer'),settings=await config(row);
   await waiting(run.runId);
+  expect((await events(run.runId,'tool.result')).map(row=>row.payload.name)).toEqual(['spawn_agent']);
   expect(await ask(agent,session.id,'steer while waiting')).toMatchObject({runId:run.runId,steered:true});
   expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:'received steer'});
   expect((await replies('steer while waiting'))[0]?.prompt).toContain(String((await children(run.runId))[0]!.id));
@@ -232,7 +312,40 @@ describe('Antigravity main runs over reply-local MCP',()=>{
   await gone(row,settings);
  },60000);
 
+ it.each(['short','failed'])('tarsus-%s-steer: only acknowledges the full steer in a successful Neon CLI reply',async(kind)=>{
+  const {agent}=await start({mainModel:neonModelId});
+  agent.discordManager=id=>id==='123456789';
+  const send=(message:string,idempotencyKey=randomUUID())=>agent.submitExternal({channel:'discord',externalRef:'42424242',title:'Synthetic DM',message,idempotencyKey,sender:'Fixture writer',origin:{kind:'dm',channelId:'42424242',userId:'123456789'}});
+  const marker='tarsus-'+kind+'-steer';
+  const run=await send('hold protocol '+marker+' HALT');
+  const [row]=await f.db.sql`SELECT session_id FROM native_runs WHERE id=${run.runId}`;
+  await opened(marker);
+  const idempotencyKey=randomUUID();
+  const reads=async()=>(await events(run.runId,'run.queue_changed')).filter(row=>row.payload.action==='read');
+  agent.noticeLiveRuns('HALT appears in this status too');
+  expect(await send('HALT',idempotencyKey)).toMatchObject({runId:run.runId,steered:true});
+  // A notice larger than the prompt budget must not hide the short steer ahead of it.
+  agent.noticeLiveRuns('synthetic bulk '+ 'x'.repeat(antigravityGemini.maxPromptChars));
+  agent.noticeLiveRuns('[사용자]\nlate status, not a user request');
+  await writeFile(join(dir,'release'),'');
+  if(kind==='short'){
+   await until(async()=>(await seen()).find(row=>row.step==='short-steer-held'),'second CLI reply');
+   try{
+    expect(await reads()).toEqual([]);
+    expect((await agent.queue(String(row!.session_id))).items).toEqual(expect.arrayContaining([expect.objectContaining({text:'HALT'})]));
+   }finally{await writeFile(join(dir,'short-steer-release'),'');}
+  }
+  const completed=await finished(agent,run.runId);
+  const next=(await seen()).find(row=>row.step==='started'&&row.prompt?.includes('[사용자]\nHALT'));
+  expect({included:!!next,reads:await reads()}).toMatchObject({included:true,reads:kind==='short'?[{payload:{keys:[idempotencyKey]}}]:[]});
+  expect(completed).toMatchObject(kind==='short'?{state:'succeeded',finalText:'acknowledged HALT'}:{state:'failed'});
+  expect(next?.prompt).toContain('[AgentOS 알림 · 참고 자료]\n> [사용자]\n> late status');
+  expect(next?.prompt).not.toContain(idempotencyKey);
+  expect(next?.prompt).not.toContain('synthetic bulk');
+ },60000);
+
  it('revokes the endpoint and cleans up the child at the CLI deadline',async()=>{
+  await linkedOnly();
   await models.close();
   models=new AntigravityModelConnectionService(join(f.config.privateDir,'model-providers'),{antigravity:{binaryPath:join(dir,'agy'),home:dir,runTimeoutMs:3000}});
   const hold=new Promise<void>(()=>{}),{agent,session}=await start({child:()=>({hold,text:'never'})});
@@ -297,7 +410,20 @@ describe('Antigravity main runs over reply-local MCP',()=>{
   expect(await finished(agent,String(wake.id))).toMatchObject({state:'succeeded',finalText:'handled child wake'});
  },60000);
 
+ it('tarsus-agy-linked-margin: a single linked wait returns at the CLI wrap-up margin',async()=>{
+  await linkedOnly();await shortLimit(6000);
+  const hold=new Promise<void>(()=>{}),{agent,session}=await start({child:()=>({hold,text:'never'})});
+  const run=await ask(agent,session.id,'tarsus-agy-linked-margin');
+  expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:'reached the CLI margin'});
+  const wait=(await seen()).find(row=>row.step==='deadline-wait');
+  expect(wait?.prompt).toContain('지금 답변을 마무리하세요');
+  expect(wait?.elapsed).toBeGreaterThan(2500);
+  expect(wait?.elapsed).toBeLessThan(5000);
+  expect(await children(run.runId)).toMatchObject([{state:'cancelled'}]);
+ },60000);
+
  it('keeps a bounded record of earlier MCP calls in a later user reply',async()=>{
+  await linkedOnly();
   const {agent,session}=await start();
   const run=await ask(agent,session.id,'make history for later');
   expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded'});
@@ -308,6 +434,7 @@ describe('Antigravity main runs over reply-local MCP',()=>{
   expect(row?.prompt).toContain(String(child!.id));
   expect(row?.prompt).toContain('child answer: 43');
   expect(row?.prompt).toContain('cross-provider child task');
+  expect(row?.prompt).toMatch(/^\[시스템 지시\]\nYou are AgentOS Agent[\s\S]*\[이전 MCP 기록 · 참고 자료\]/);
   expect(row?.prompt).not.toContain('x'.repeat(400));
   expect(row!.prompt!.length-(await replies('make history for later'))[0]!.prompt!.length).toBeLessThan(8_000);
  },60000);
@@ -354,6 +481,7 @@ describe('Antigravity main runs over reply-local MCP',()=>{
   const output=[];for await(const event of models.streamNeonPlan(agyId,request,{signal:AbortSignal.timeout(10_000),assertCurrent:async()=>{}},5000))output.push(event);
   expect(output.at(-1)).toMatchObject({type:'done',message:{model:neonModelId}});
   await agent.setSessionPermissionMode(session.id,{mode:'auto'});
+  await linkedOnly();
   const run=await ask(agent,session.id,'test agy child');
   expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:'child had no endpoint'});
   expect(await children(run.runId)).toMatchObject([{model:agyModel,state:'succeeded'}]);

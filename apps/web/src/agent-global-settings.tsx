@@ -90,7 +90,7 @@ const optionLabels:Readonly<Record<string,(option:string)=>string>>={
 };
 /** The screens a tab's settings lean on, as link rows under its groups (the item itself lives in the other area or in its own app). */
 const related:Readonly<Record<AgentTabId,readonly {to:string;label:string;description:string}[]>>={
- basic:[{to:'/agent-settings/messengers',label:'메신저 연결',description:'Discord·Telegram·Slack 봇, 허용 사용자와 채널 (AgentOS 영역)'}],
+ basic:[{to:'/agent-settings/messengers',label:'메신저 연결',description:'Discord·Telegram·Slack·Google Chat 봇, 허용 사용자와 채널 (AgentOS 영역)'}],
  model:[{to:modelTiersPath,label:'모델 등급',description:'등급 × 프로바이더 표, 시작 effort, 점진 상향, 백그라운드 모델'},{to:'/model-connections',label:'AI 프로바이더',description:'구독 로그인·API 키 연결, 계정과 남은 한도'}],
  failover:[{to:'/model-connections',label:'AI 프로바이더',description:'계정별 남은 한도와 초기화 시각'},{to:catalogueSettingsPath+'#models.balancer',label:'모델 계정 분산',description:'한 프로바이더의 여러 구독 계정에 실행을 나누는 방식 (고급 설정)'}],
  safety:[{to:'/agent-settings/tool-permissions',label:'도구 허용 규칙',description:'확인 카드의 항상 허용·거절 규칙과 신뢰 사이트'},{to:'/agent-settings/auto-mode',label:'자동 모드 분류기',description:'확인 카드 일부를 작은 모델이 판단 (기본 꺼짐, 플랜 사용량을 씀) · 최근 차단'},{to:catalogueSettingsPath+'#security',label:'손님·인젝션 안전',description:'허용 목록 밖 사람과 신뢰할 수 없는 내용에 대한 정책 (고급 설정 › 보안)'}],

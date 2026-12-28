@@ -7,6 +7,7 @@
 .chat-project-head{display:flex;align-items:center;gap:2px;min-width:0}
 .chat-project-head button,.chat-projects .chat-project-new,.chat-projects .chat-project-more{color:light-dark(#33475b,#bac4cf);font:inherit;font-size:12px;border:0;border-radius:6px;background:transparent;white-space:nowrap;cursor:pointer}
 .chat-project-head button:hover,.chat-projects :is(.chat-project-new,.chat-project-more):hover{background:light-dark(#e3ebf5,#29323e)}
+.chat-project-header-actions{display:flex;flex-wrap:wrap;justify-content:flex-end}
 .chat-project-head .chat-project-fold{display:flex;flex:1;align-items:center;gap:6px;min-width:0;min-height:29px;text-align:left;padding:0 4px;font-size:13px}
 .chat-project-fold svg{flex:none;width:14px;height:14px;transition:transform .12s}
 .chat-project-fold[aria-expanded="true"] svg{transform:rotate(90deg)}

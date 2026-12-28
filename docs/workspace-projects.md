@@ -267,7 +267,8 @@ agentos project sessions PROJECT [--json]       프로젝트의 대화 전체
 작업 중이거나 답을 기다리는 대화가 있으면 프로젝트에 점이 붙는다. 오케스트레이터는 폴더 아이콘과 이름표로 알아볼 수 있다.
 최근 다섯 개 다음은 **더 보기**로 열고, 접기는 브라우저에 기억한다. 하위 에이전트는 부모 대화 아래에만 나온다.
 
-새 프로젝트에서 폴더를 고르거나 올리는 것과 기존 프로젝트에 폴더를 올리는 것은 `docs/project-import.md`에 있다.
+웹 콘솔에서 **새 프로젝트**를 만들면 AgentOS가 작업 공간 아래 `projects/<프로젝트 ID>`에 빈 작업 폴더를 만든다.
+기존 프로젝트의 폴더는 그대로이며, 만든 뒤 폴더를 올리는 방법은 [프로젝트에 폴더 올리기](project-import.md)를 참고한다.
 
 ### 표시 소속과 실행 소속은 별개
 
@@ -276,6 +277,7 @@ agentos project sessions PROJECT [--json]       프로젝트의 대화 전체
 소유자의 웹 목록에서만 쓰는 `project_sidebar_groups`를 따로 둔다(`0073_project_sidebar_groups.sql`, `-- aos:compat expand`).
 
 - 오케스트레이터는 `projects.session_id`로 표시한다. 다른 대화는 표시 행이 없으면 `project_sessions`의 실제 프로젝트에 표시한다.
+- **이 대화로 프로젝트 만들기…**는 새 프로젝트를 만들고 현재 대화를 그 아래에 표시한다. 보관된 대화·하위 대화·오케스트레이터에는 사용할 수 없다.
 - **프로젝트로 옮기기**는 표시 프로젝트를 지정하고, **프로젝트에서 빼기**는 그 값을 `NULL`로 만들어 기존 실제 소속도 화면에서만 숨긴다.
   같은 변경은 반복해도 한 행이며, 하위 대화와 오케스트레이터는 옮기거나 뺄 수 없다.
 - 이전 대화의 기록, 모델, 권한 모드, 폴더, 체크아웃, 하니스 및 채널 공개 범위는 그대로다. 이 표를 채널·게스트·실행 쪽에서는 읽지 않는다.
@@ -291,6 +293,7 @@ agentos project sessions PROJECT [--json]       프로젝트의 대화 전체
 | `GET /api/native-agent/sessions?background=1&projects=1` | 기존 대화 목록에 `sidebar`(프로젝트·표시 소속·추천)를 더한다. 프로젝트별 요청 없이 묶인 대화와 최근 미분류 50개를 읽는다 |
 | `POST /api/projects/sidebar/resolve` `{name,cwd}` | 이 Control 컴퓨터의 폴더를 기존 `resolve`에 넘긴다. 이름은 만들 때만 쓰고, 연결된 폴더는 같은 프로젝트를 쓴다 |
 | `POST /api/projects/:id/sidebar/sessions` `{key}` | `createSession`으로 네이티브 대화를 하나 열고 `project_sessions`에 기록한다. 재시도는 같은 대화다 |
+| `POST /api/projects/session/:sessionId` `{name}` | 관리형 폴더가 있는 프로젝트를 만들고 기존 대화의 표시 소속만 한 트랜잭션에서 변경한다 |
 | `PUT /api/projects/sidebar/sessions/:sessionId` `{projectId}` | 표시만 옮긴다. `null`이면 미분류에 둔다 |
 
 `+`로 연 작성창은 첫 메시지 전부터 프로젝트 이름을 표시한다. 네이티브 실행은 그 대화의 원래 체크아웃을 사용한다. 폴더가 여러

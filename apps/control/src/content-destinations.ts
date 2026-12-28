@@ -4,11 +4,13 @@ import {safety} from './safety-runtime.ts';
 import {redactSecretText} from './secret-patterns.ts';
 
 export const maskDestinationText=(text:string)=>redactSecretText(safety.maskExact(text));
+/** Cross-session text must not carry even the originating conversation's secret handles. */
+export const maskNavigationText=(value:string)=>maskDestinationText(value).replace(/\u27easecret:[^\u27eb\r\n]*\u27eb|\u27e6secret:[^\u27e7\r\n]*\u27e7/gi,'[redacted]');
 export interface DestinationSession {id:string;title:string;channel:string;parentSessionId:string|null;externalRef?:string|null;archivedAt?:string|null;origin?:unknown;updatedAt?:string;lastState?:string|null}
 export const ownerConsole=(item:DestinationSession)=>item.channel==='console'&&item.parentSessionId===null&&!item.archivedAt&&!item.externalRef&&!item.origin;
 const denied=()=>new AppError('forbidden','Destination is not authorized or is unavailable.',403);
 interface DestinationDeps {
- sessions:{list():Promise<DestinationSession[]>;get(id:string):Promise<DestinationSession>;append(id:string,key:string,text:string):Promise<void>};
+ sessions:{list():Promise<DestinationSession[]>;get(id:string):Promise<DestinationSession|null>;append(id:string,key:string,text:string):Promise<void>};
  connectorTargets():Promise<string[]>;
  checkConnector(target:string):Promise<{label:string}>;
  sendConnector(target:string,text:string,authorize:()=>Promise<void>):Promise<void>;

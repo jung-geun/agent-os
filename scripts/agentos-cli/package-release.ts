@@ -1,12 +1,14 @@
+import {withUpdateLock} from '../rescue-runtime.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import {constants} from 'node:fs';
-import {access,chmod,copyFile,link,lstat,mkdir,readFile,readdir,realpath,rename,rm,stat,symlink,unlink,writeFile} from 'node:fs/promises';
+import {access,chmod,copyFile,lstat,mkdir,readFile,readdir,realpath,rename,rm,stat,symlink,unlink,writeFile} from 'node:fs/promises';
 import {basename,dirname,join,relative,sep} from 'node:path';
 import {z} from 'zod';
 import {PackageManifest,PackageVersion,PlatformManifest,UpdateSettings,UpdateState,hostPackagePlatform,nativeBinaries,platformPackageName,updateDefaults,updateSettingsFile,type PackagePlatform} from '@agent-os/contracts/npm-package';
 
+import {handoverFile,routerProcessFile} from '../supervisor-handover.ts';
 import {GenerationsFile,generationsFileName} from '../control-generations.ts';
-import {ownReleasePath,releaseProcessUse,type ReleaseUse} from './process-paths.ts';
+import {ownReleasePath,pidAlive,releaseProcessUse,runningReleasePrefixes,runtimePaths,type ReleaseUse} from './process-paths.ts';
 
 /*
  * Releases of an npm-installed AgentOS (docs/install.md):
@@ -158,13 +160,56 @@ export function withCurrentRelease(state:UpdateState,version:string):UpdateState
  return {...state,current:version,previous:state.successfulRuns.find(item=>item!==version)??null};
 }
 
-/** Every generation in the supervisor's disk record is pinned until the supervisor forgets it. */
-export async function generationReleaseVersions(home:string):Promise<Set<string>>{
+async function generationRecords(home:string){
  let text:string;
  try{text=await readFile(join(home,'private',generationsFileName),'utf8');}
- catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return new Set();throw error;}
+ catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return [];throw error;}
  const state=GenerationsFile.parse(JSON.parse(text));
- return new Set([...state.active?[state.active.version]:[],...state.draining.map(item=>item.version)]);
+ return [...state.active?[state.active]:[],...state.draining];
+}
+async function generationPaths(home:string,records:Awaited<ReturnType<typeof generationRecords>>){
+ const roots=records.map(item=>item.root);
+ // Also handle the /var alias on macOS. Only canonicalize roots written as versioned releases, not current.
+ const realRoots=await Promise.all(roots.filter(root=>/\/releases\/[^/]+\/lib\/node_modules\//.test(root)).map(root=>realpath(root).catch(()=>root)));
+ return runningReleasePrefixes(home,[...roots,...realRoots]);
+}
+/** Pin persisted generations by their version as well as by the actual release root. */
+export async function generationReleaseVersions(home:string):Promise<Set<string>>{
+ home=await realpath(home);
+ const records=await generationRecords(home);
+ return new Set([...records.map(item=>item.version),...[...await generationPaths(home,records)].map(path=>basename(path))]);
+}
+const ProcessPathRecord=z.object({pid:z.number().int().positive(),entry:z.string(),command:z.string(),executable:z.string(),home:z.string()});
+async function serviceReleasePins(home:string):Promise<Set<string>|null>{
+ const prefixes=new Set<string>();
+ let routerAlive=false;
+ for(const file of ['supervisor-process.json','control-process.json','host-bridge-process.json',routerProcessFile]){
+  const path=join(home,'private',file);
+  const raw=await readFile(path,'utf8').catch((error:NodeJS.ErrnoException)=>{if(error.code==='ENOENT')return null;throw error;});
+  if(raw===null)continue;
+  const record=ProcessPathRecord.parse(JSON.parse(raw));
+  if(!pidAlive(record.pid))continue;
+  if(record.home!==home&&await realpath(record.home).catch(()=>null)!==home)return null;
+  if(file===routerProcessFile)routerAlive=true;
+  const explicit=runningReleasePrefixes(home,[record.entry,record.executable],record.command);
+  if(record.home!==home)for(const prefix of runningReleasePrefixes(record.home,[record.entry,record.executable],record.command))prefixes.add(join(home,'releases',basename(prefix)));
+  const logical=join(record.home,'current')+sep;
+  // In particular, old TypeScript supervisors can have only `current` in argv, and no open JS file. Their cwd is usually
+  // the real package directory, not the cwd as spelled at spawn. Native executables have a kernel-backed executable path.
+  if(record.entry.startsWith(logical)||record.executable.startsWith(logical)||record.command.includes(logical)){
+   const observed=await runtimePaths(record.pid).catch(()=>[]);
+   const physical=await Promise.all(observed.map(path=>realpath(path).catch(()=>path)));
+   const actual=runningReleasePrefixes(home,[...observed,...physical]);
+   if(!actual.size&&pidAlive(record.pid))return null;
+   for(const prefix of actual)prefixes.add(prefix);
+  }
+  for(const prefix of explicit)prefixes.add(prefix);
+ }
+ if(routerAlive){
+  const transition=await readFile(join(home,'private',handoverFile),'utf8').then(text=>z.object({state:z.string(),from:z.string()}).parse(JSON.parse(text)),(error:NodeJS.ErrnoException)=>{if(error.code==='ENOENT')return null;throw error;});
+  if(transition&&(transition.state==='replacing'||transition.state==='failed'))for(const prefix of runningReleasePrefixes(home,[transition.from]))prefixes.add(prefix);
+ }
+ return prefixes;
 }
 const ownedFolder=async(path:string)=>lstat(path).then(info=>info.isDirectory()&&!info.isSymbolicLink(),()=>false);
 
@@ -187,6 +232,18 @@ export async function pruneReleaseDownloads(home:string,name:string,downloaded:U
 
 export interface ReleasePlanItem {version:string;path:string;reason:string|null;staging:boolean}
 interface ReleasePlanOpts {keep?:number;protect?:readonly string[];use?:ReleaseUse;readUse?:()=>Promise<ReleaseUse>}
+/** Reinstall must not overwrite a live prefix, even if it is not a rollback candidate. Fail closed on unknown process use. */
+export async function installedReleaseInUse(home:string,version:string,readUse=releaseProcessUse):Promise<boolean>{
+ home=await realpath(home);
+ if(!safeVersion(version))return true;
+ const path=releasePrefix(home,version);
+ try{await lstat(path);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return false;throw error;}
+ if(ownReleasePath().startsWith(path+sep))return true;
+ const [services,generations]=await Promise.all([serviceReleasePins(home).catch(()=>null),generationReleaseVersions(home).catch(()=>null)]);
+ if(!services||services.has(path)||!generations||generations.has(version))return true;
+ const use=await readUse().catch(()=>null);
+ return !use||use(path);
+}
 /** Current and successful predecessors consume slots; other live processes and generations are extra pins. */
 export async function releaseRetentionPlan(home:string,options:ReleasePlanOpts={}):Promise<ReleasePlanItem[]>{
  home=await realpath(home);
@@ -197,7 +254,8 @@ export async function releaseRetentionPlan(home:string,options:ReleasePlanOpts={
  const state=await readStateStrict(home),owner=await readUpdateSettingsStrict(home);
  const keep=options.keep??owner.keepReleases??state.retentionKeep??updateDefaults.keepReleases;
  const rollback=new Set(state.successfulRuns.filter(item=>item!==current.version).slice(0,keep-1));
- const generations=await generationReleaseVersions(home).catch(()=>null);
+ const [generations,services]=await Promise.all([generationRecords(home).catch(()=>null),serviceReleasePins(home).catch(()=>null)]);
+ const actualGenerationPaths=await generationPaths(home,generations??[]);
  let use:ReleaseUse|null|undefined=options.use;
  const output:ReleasePlanItem[]=[];
  for(const entry of await readdir(dir,{withFileTypes:true})){
@@ -206,7 +264,8 @@ export async function releaseRetentionPlan(home:string,options:ReleasePlanOpts={
   const info=await lstat(path).catch(()=>null);
   if(!info?.isDirectory()||info.uid!==process.getuid?.()||await realpath(path).catch(()=>null)!==path)continue;
   let reason=version===current.version?'현재 릴리스':rollback.has(version)?'이전 성공 릴리스 · 롤백용':options.protect?.includes(version)?'업데이트에서 사용 중':
-   !generations?'Control 세대를 확인할 수 없습니다.':generations.has(version)?'실행 중인 Control 세대':
+   !generations?'Control 세대를 확인할 수 없습니다.':generations.some(item=>item.version===version)||actualGenerationPaths.has(path)?'실행 중인 Control 세대':
+   !services?'서비스의 실제 실행 경로를 확인할 수 없습니다.':services.has(path)?'실행 중인 서비스가 사용 중':
    stage&&alive(Number(stage[2]))||ownReleasePath().startsWith(path+sep)?'실행 중인 프로세스가 사용 중':null;
   if(!reason){
    if(use===undefined)use=await (options.readUse??releaseProcessUse)().catch(()=>null);
@@ -278,26 +337,7 @@ export async function reconcileReadyRelease(home:string,readyRoot:string,options
  });
 }
 
-/** One `agentos update` at a time per home: <home>/update/update.lock holds the pid; a dead owner's lock is taken over. */
-export async function withUpdateLock<T>(home:string,work:()=>Promise<T>):Promise<T>{
- await mkdir(updateDir(home),{recursive:true,mode:0o700});
- const path=join(updateDir(home),'update.lock');
- // Publish the PID atomically: observers must never mistake a just-opened empty file for a stale lock.
- const ownerFile=path+'.'+randomUUID()+'.tmp';
- await writeFile(ownerFile,String(process.pid),{flag:'wx',mode:0o600});
- try{
-  for(let attempt=0;;attempt++){
-   try{await link(ownerFile,path);break;}
-   catch(error){
-    if((error as NodeJS.ErrnoException).code!=='EEXIST'||attempt>0)throw new Error('다른 agentos update가 진행 중입니다 ('+path+'). 끝난 뒤 다시 하세요.');
-    const owner=Number(await readFile(path,'utf8').catch(()=>''));
-    if(owner&&alive(owner))throw new Error('다른 agentos update(pid '+owner+')가 진행 중입니다.');
-    await unlink(path).catch(()=>{});
-   }
-  }
- }finally{await unlink(ownerFile).catch(()=>{});}
- try{return await work();}finally{await unlink(path).catch(()=>{});}
-}
+export {withUpdateLock};
 
 /** Doctor lines for an npm install (scripts/agentos-cli/doctor.ts adds them under "설치"). */
 export interface PackageCheck {id:string;title:string;state:'ok'|'warn'|'error'|'info';detail:string}

@@ -8,6 +8,7 @@ import type {AgentTool,AgentToolResult} from '@earendil-works/pi-agent-core';
 import {Type} from 'typebox';
 import {z} from 'zod';
 import type {NativeQuestion,NativeRequester,NativeRole} from '@agent-os/contracts/native-agent';
+import {studioDeliveryCardTool} from '@agent-os/contracts/studio-share';
 import {permissionCardChoices} from '@agent-os/contracts/tool-permissions';
 
 /*
@@ -168,6 +169,7 @@ export function namesQuestion(question:string,message:string):boolean{
  */
 export function mayAnswer(ask:Pick<AsyncAsk,'question'|'requester'>,by:NativeRequester|null):boolean{
  // The audience default of native-ask.ts formAudience (not imported: native-ask.ts reads asyncLimits from here).
+ if(ask.question.call?.tool===studioDeliveryCardTool)return by?.kind==='owner';
  const audience=ask.question.audience??(ask.question.kind==='poll'||ask.question.kind==='survey'?'everyone':'requester');
  if(by?.kind==='owner')return true;
  // An MCP client the owner did not mark trusted never approves a confirmation card, whoever's run it is (docs/mcp-server.md).
@@ -176,7 +178,7 @@ export function mayAnswer(ask:Pick<AsyncAsk,'question'|'requester'>,by:NativeReq
  const owner=ask.requester?.kind==='orchestrator'?ask.requester.on:ask.requester;
  if(!owner||owner.kind==='owner'||owner.kind==='automation')return true;
  // An MCP client's task: the client itself, or a manager on a chat channel (the owner answered above).
- if(owner.kind==='mcp')return by?.kind==='mcp'?by.clientId===owner.clientId:!!by&&(by.kind==='discord'||by.kind==='telegram'||by.kind==='slack')&&by.manager&&by.guest!==true;
+ if(owner.kind==='mcp')return by?.kind==='mcp'?by.clientId===owner.clientId:!!by&&(by.kind==='discord'||by.kind==='telegram'||by.kind==='slack'||by.kind==='googlechat')&&by.manager&&by.guest!==true;
  return !!by&&by.kind===owner.kind&&'userId' in by&&by.userId===owner.userId;
 }
 
@@ -205,7 +207,12 @@ export class AsyncQuestions {
  }
  /** A new open question; the same question text already waiting is returned instead (one card, one match). Null when the limit is reached. */
  add(input:Omit<AsyncAsk,'id'|'askedAt'|'state'|'waiters'>,deferPublication=false):{ask:AsyncAsk;created:boolean}|null{
-  const open=this.#waiting(input.sessionId),same=open.find(ask=>ask.question.question.trim()===input.question.question.trim());
+  const open=this.#waiting(input.sessionId),same=open.find(ask=>{
+   if(ask.question.call?.tool===studioDeliveryCardTool||input.question.call?.tool===studioDeliveryCardTool){
+    if(ask.question.call?.tool!==input.question.call?.tool||ask.runId!==input.runId||ask.toolCallId!==input.toolCallId)return false;
+   }
+   return ask.question.question.trim()===input.question.question.trim();
+  });
   if(same)return this.#unpublished.has(same)?null:{ask:same,created:false};
   if(open.length>=asyncLimits.openQuestions)return null;
   const ask:AsyncAsk={...input,id:shortId('q-'),askedAt:Date.now(),state:'waiting',waiters:new Set()};
@@ -397,7 +404,7 @@ export class BackgroundJobs {
  list():BackgroundJob[]{return [...this.#jobs.values()];}
  running():BackgroundJob[]{return this.list().filter(job=>job.state==='running'&&!job.released);}
  /** The tool as the run gets it: with `background` in its parameters, and that call starting a job instead. */
- wrap(tool:AgentTool):AgentTool{
+ wrap(tool:AgentTool,isAgyWait?:(id:string)=>boolean):AgentTool{
   if(tool.name==='exec'){
    const original=tool;tool={...original,execute:async(id,args,signal,update)=>{
     const result=await original.execute(id,args,signal,update),note=this.#cloudReminder(cloudCommand((args as {command?:unknown}|null)?.command));
@@ -416,6 +423,8 @@ export class BackgroundJobs {
      const input=MonitorInput.parse(rest.monitor),job=this.start(tool,toolCallId,{...rest,monitor:input});
      return {content:[{type:'text',text:'Started monitor '+job.id+' ('+job.label+') for at most '+(input.minutes??5)+' min. New stdout lines come to you by themselves, batched, between your steps or as a new turn; its end is announced once. jobs action "cancel" with id "'+job.id+'" stops it. If AgentOS restarts, the monitor stops and you are told.'}],details:{job:job.id}};
     }
+    // The reply-local agy wait uses its CLI deadline, never a generic short wait or a detached wait job.
+    if(tool.name==='wait_agent'&&isAgyWait?.(toolCallId))return tool.execute(toolCallId,rest as never,signal,onUpdate);
     if(background!==true){
      const policy=this.host.foreground;
      const refusal=delayRefusal(policy,tool.name,rest);

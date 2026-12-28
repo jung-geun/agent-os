@@ -10,6 +10,11 @@ import {starGlob} from './glob.ts';
 
 /** The server's short name, part of every tool name (`mcp__<name>__<tool>`): lowercase letters, digits and single dashes. */
 export const McpServerName=z.string().trim().regex(/^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,23}$/,'이름은 영문 소문자·숫자·하이픈(-)으로 1-24자여야 합니다.');
+export const colabMcpUrl='https://colaboratory.googleapis.com/mcp';
+/** Recognize alternate spellings of the official host so they cannot bypass the pinned facade. */
+export function isColabMcpHost(url?:string){
+ try{return !!url&&new URL(url).hostname.replace(/\.$/,'')==='colaboratory.googleapis.com';}catch{return false;}
+}
 export const McpTransport=z.enum(['stdio','http','sse']);
 export type McpTransport=z.infer<typeof McpTransport>;
 export const mcpTransportLabels:Record<McpTransport,string>={stdio:'로컬 명령 (stdio)',http:'Streamable HTTP',sse:'HTTP + SSE (이전 방식)'};
@@ -43,8 +48,9 @@ export const mcpToolPolicyLabels:Record<McpToolPolicy,string>={allow:'허용',ap
 /** Per-tool policies: the server's tool name → policy. A tool without an entry follows the server's default (requireApproval). */
 export const McpToolPolicies=z.record(z.string().min(1).max(200),McpToolPolicy).refine(value=>Object.keys(value).length<=mcpLimits.maxToolsPerServer*2,'도구별 정책이 너무 많습니다.');
 /** The policy of one tool: its own entry, else the server's default ("승인 필요" when the server requires approval, otherwise allowed). */
-export function mcpToolPolicy(server:{requireApproval:boolean;toolPolicies?:Readonly<Record<string,McpToolPolicy>>|undefined;args?:readonly string[]},tool:string):McpToolPolicy{
+export function mcpToolPolicy(server:{requireApproval:boolean;toolPolicies?:Readonly<Record<string,McpToolPolicy>>|undefined;args?:readonly string[];url?:string},tool:string):McpToolPolicy{
  const own=server.toolPolicies&&Object.hasOwn(server.toolPolicies,tool)?server.toolPolicies[tool]:undefined;
+ if(own!=='block'&&isColabMcpHost(server.url))return 'approval';
  // Only the three documented, pinned Ads read operations can ever bypass approval.
  if(own!=='block'&&server.args?.includes('google-ads-mcp')&&!['customers_list_accessible_customers','search_search','metadata_get_resource_metadata'].includes(tool))return 'approval';
  return own??(server.requireApproval?'approval':'allow');
@@ -181,12 +187,12 @@ export function mcpToolAllowed(filter:{allow:readonly string[];deny:readonly str
  */
 export const McpApprovalDecision=z.enum(['approve-once','approve-always-this-tool','deny']);
 export type McpApprovalDecision=z.infer<typeof McpApprovalDecision>;
-const McpApprovalWho=z.object({kind:z.enum(['owner','discord','telegram','slack','automation','unknown']),userId:z.string().optional()});
+const McpApprovalWho=z.object({kind:z.enum(['owner','discord','telegram','slack','googlechat','automation','unknown']),userId:z.string().optional()});
 export const McpApprovalView=z.object({
  id:z.uuid(),runId:z.string(),sessionId:z.string(),server:z.string(),tool:z.string(),
  /** The arguments for display: pretty JSON with secret values already masked. */
  args:z.string(),requestedAt:z.string(),expiresAt:z.string(),origin:McpApprovalWho,
- status:z.enum(['pending','approved','denied','expired','cancelled']),
+ singleUse:z.boolean().optional(),status:z.enum(['pending','approved','denied','expired','cancelled']),
  decision:z.object({mode:z.string(),by:McpApprovalWho.nullable(),at:z.string(),reason:z.string().optional()}).passthrough().nullable(),
  messages:z.array(z.unknown()).optional(),
 }).passthrough();

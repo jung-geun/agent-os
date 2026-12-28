@@ -1,3 +1,4 @@
+import {CollaborationSettings} from './collaboration-settings.tsx';
 import type {ComponentType} from 'react';
 import {AgentOSSettingsPage} from './agentos-settings-page.tsx';
 import {useQuery} from '@tanstack/react-query';
@@ -102,6 +103,7 @@ export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'plugins',title:'플러그인',icon:'wrench',group:'AgentOS',section:'시스템',summary:'내장 플러그인 앱 목록 · 켜기·끄기 · 권한 · 개발 모드',path:'/agent-settings/plugins',component:PluginsPanel},
  {id:'agentos-settings',title:'고급 설정',icon:'gauge',group:'AgentOS',section:'시스템',alsoIn:'에이전트',summary:'모든 설정 키를 분류 탭(에이전트·메신저·보안·자동화·연결·시스템)으로 나눠 검색·편집(턴 제한 포함) · 기본값에서 바뀐 값 표시·기본값으로 · AgentOS 다시 시작 · 전용 화면이 있는 항목은 그 화면을 권장',path:'/agent-settings/agentos-settings',component:AgentOSSettingsPage},
  {id:'account',title:'소유자 계정',icon:'user',group:'AgentOS',section:'계정·보안',summary:'로그인 비밀번호 변경 · 다른 세션 종료',path:'/agent-settings/account',component:OwnerAccountSettings},
+ {id:'collaboration-members',title:'멤버',icon:'user',group:'AgentOS',section:'계정·보안',summary:'멤버 초대 · 계정 비활성화',path:'/agent-settings/members',component:CollaborationSettings},
  {id:'login-security',title:'로그인 보안',icon:'user',group:'AgentOS',section:'계정·보안',summary:'2차 인증(OTP·패스키) · 패스키 전용 · 로그인 토큰 · 신뢰 기기·세션',path:'/agent-settings/login-security',component:LoginSecuritySettings},
  {id:'security-check',title:'보안 점검',icon:'lock',group:'AgentOS',section:'계정·보안',summary:'내 코드의 알려진 취약 패키지 · GitHub Actions 위험 설정 · 새로 생긴 문제만 보기',path:'/agent-settings/security-check',component:SecurityCheckSettings,useStatus:useSecurity},
  {id:'api-tokens',title:'API 토큰',icon:'link',group:'AgentOS',section:'계정·보안',summary:'OpenAI 호환 API(/v1) · 범위 지정 토큰 발급·폐기 · 접속 허용 범위',path:'/agent-settings/api-tokens',component:ApiTokensSettings},
@@ -111,7 +113,7 @@ export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'vault',title:'Obsidian vault',icon:'vault',group:'AgentOS',section:'저장소·지식',summary:'vault 등록·색인 상태 · 관리 폴더 소유',path:'/agent-settings/vault',component:VaultSettings,useStatus:useVault},
  {id:'mcp',title:'외부 지식 MCP',icon:'link',group:'AgentOS',section:'저장소·지식',summary:'MCP 주소와 외부 클라이언트 경로·권한 승인',path:'/agent-settings/mcp',component:KnowledgeMcpSettings,useStatus:useClientGrants},
  {id:'remote-access',title:'원격 접속',icon:'link',group:'AgentOS',section:'연결',summary:'Tailscale·Cloudflare로 밖에서 콘솔 열기 · 공개 주소 · 원격 세션',path:'/agent-settings/remote-access',component:RemoteAccessSettings,useStatus:useRemoteAccess},
- {id:'messengers',title:'메신저 연결',icon:'link',group:'AgentOS',section:'연결',alsoIn:'에이전트',summary:'Discord·Telegram·Slack 봇 연결 · 허용 사용자·관리자 · 서버 채널·포럼 · 페어링 요청',path:'/agent-settings/messengers',component:MessengerSettings},
+ {id:'messengers',title:'메신저 연결',icon:'link',group:'AgentOS',section:'연결',alsoIn:'에이전트',summary:'Discord·Telegram·Slack·Google Chat 봇 연결 · 허용 사용자·관리자 · 서버 채널·포럼 · 페어링 요청',path:'/agent-settings/messengers',component:MessengerSettings},
  {id:'webhooks',title:'OpenClaw 웹훅',icon:'link',group:'AgentOS',section:'연결',summary:'OpenClaw 호환 웹훅(/hooks/wake · /hooks/agent · 매핑) · 토큰 · 접속·실행 권한 (자동화별 웹훅 주소는 자동화 앱)',path:'/agent-settings/webhooks',component:HooksSettings},
  {id:'hooks',title:'실행 훅',icon:'wrench',group:'AgentOS',section:'자동화',alsoIn:'에이전트',summary:'도구 전후·메시지·종료 때 실행하는 명령(Claude Code hooks 형식) · 프로젝트 훅 승인 · 끄기 · 최근 실행 (사건·크론 자동화는 자동화 앱)',path:'/agent-settings/hooks',component:LifecycleHooksSettings},
  {id:'housekeeping',title:'정리',icon:'refresh',group:'AgentOS',section:'자동화',summary:'미사용 자동화·스킬·도구 점검, 일괄 정리와 30일 보관함',path:'/agent-settings/housekeeping',component:HousekeepingSettings},

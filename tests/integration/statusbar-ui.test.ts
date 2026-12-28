@@ -146,7 +146,7 @@ describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
     expect(await quota.node.locator('[role="meter"]').count()).toBe(7);
     const apiRow=quota.node.locator('li').filter({hasText:'API test account'});
     await expect.poll(()=>apiRow.innerText()).toContain('140 토큰');
-    expect(await apiRow.innerText()).toContain('추정 비용 $0.12');
+    expect(await apiRow.locator('.statusbar-api-usage').getAttribute('title')).toContain('추정 비용 $0.12');
     expect(await apiRow.innerText()).not.toContain('한도를 읽지 않았습니다');
     await page.screenshot({path:`/tmp/agentos-statusbar-${width}-quota.png`});
 
@@ -175,11 +175,20 @@ describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
      const section=node.locator('.statusbar-quota').filter({hasText:'Gemini API 키'});
      expect(await section.count()).toBe(1);
      expect(await section.locator('h3').innerText()).toBe('Gemini · 계정 2개');
-     expect(await section.locator('.statusbar-account > span').allInnerTexts()).toEqual(['Gemini API 키','Gemini (Antigravity CLI)']);
+     expect(await section.locator('.statusbar-account > span:first-child').allInnerTexts()).toEqual(['Gemini API 키','Gemini (Antigravity CLI)']);
      const labels=await section.locator('.statusbar-window > span:first-child').allInnerTexts();
-     expect(labels).toEqual(variant==='gemini-failed'?[]:['Gemini 7d','Gemini 5h','Claude·GPT 7d','Claude·GPT 5h']);
-     expect(await section.getByRole('meter').count()).toBe(variant==='gemini'?4:0);
-     if(variant!=='gemini-failed')expect(text.match(/초기화 시각 알 수 없음/g)).toHaveLength(2);
+     expect(labels).toEqual(variant==='gemini-failed'?[]:['5h','7d']);
+     expect(await section.getByRole('meter').count()).toBe(variant==='gemini'?2:0);
+     expect(text).not.toContain('Claude·GPT');
+     expect(await node.locator('.statusbar-shared-quota').count()).toBe(variant==='gemini-failed'?0:2);
+     expect(await section.locator('.statusbar-shared-quota').count()).toBe(0);
+     if(variant==='gemini')for(const reset of ['4h 뒤 초기화','3d 4h 뒤 초기화'])expect(text).toContain(reset);
+     // A label is one line, and the bars of the Gemini account stand where those of the other accounts do.
+     expect(await section.locator('.statusbar-window > span:first-child').evaluateAll(cells=>cells.every(cell=>cell.getClientRects().length===1&&cell.getBoundingClientRect().height<20))).toBe(true);
+     if(variant==='gemini'){
+      const left=(bars:ReturnType<typeof node.locator>)=>bars.evaluateAll(items=>[...new Set(items.map(item=>Math.round(item.getBoundingClientRect().left)))]);
+      expect(await left(section.getByRole('meter'))).toEqual(await left(node.locator('.statusbar-quota').filter({hasText:'ChatGPT · Codex'}).getByRole('meter')));
+     }
      if(variant==='gemini-stale'){expect(text).toContain('이전 98%');expect(text).toContain('오래된 기록 (3시간 5분 전)');}
      if(variant==='gemini-failed')expect(text).toContain('한도를 읽지 못했습니다 (4분 전): 로그인 필요');
      // No label, value or reset line leaves the card or is cut.

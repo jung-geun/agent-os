@@ -22,11 +22,22 @@ import {isPreviewSource,studioChannel,studioProtocol,studioSelectionBytes} from 
  * making a new window that still has them: `srcdoc` frames and javascript: pages, refused through the Trusted Types default policy that the
  * CSP requires. A browser without Trusted Types keeps only the first half of that. The same script takes the history methods away: WebKit and
  * Firefox let a sandboxed frame move the whole tab back or forward, which neither the sandbox nor a CSP stops.
+ *
+ * Connection hints are the other gap: `<link rel=preconnect>` and `dns-prefetch` look a name up (and connect) although every directive says
+ * 'none', and a name can carry data. Nothing a <link> names could ever load here, so the artifact gets no link element at all: its markup
+ * is rewritten to <basefont>, which the parser treats exactly like <link> (void, allowed in the head) and which does nothing (`linkTags`),
+ * and `guardScript` closes the ways a script could make one. The browser's own lookups for the addresses of ordinary links are switched
+ * off by the document itself: the shell's x-dns-prefetch-control header alone is not taken over by every engine, and `off` cannot be undone.
+ * All three engines also connect before they ask the CSP or the sandbox: Chromium when a page navigates itself (`location=`, a refresh),
+ * which only the Connection-Allowlist header stops (a Chromium without it still tells the name); Firefox when the button goes down on a
+ * link; WebKit when a link that opens a window is clicked, by a script as well. `guardScript` therefore lets no click on a link through.
  */
 export const studioFrameCsp="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; frame-ancestors 'self'; require-trusted-types-for 'script'; trusted-types default; sandbox allow-scripts";
 export const studioFrameHeaders:Readonly<Record<string,string>>={
  'content-type':'text/html; charset=utf-8','content-security-policy':studioFrameCsp,'x-content-type-options':'nosniff','cache-control':'no-store','referrer-policy':'no-referrer',
  'x-dns-prefetch-control':'off','x-robots-tag':'noindex, nofollow',
+ // No connection to anywhere, also for the artifact's document inside (Chromium; others ignore it).
+ 'connection-allowlist':'()',
 };
 
 /**
@@ -39,9 +50,79 @@ document.currentScript.remove();
 for(const name of Object.getOwnPropertyNames(window))if(/^(?:webkit)?RTC|^XSLTProcessor$/.test(name))delete window[name];
 // A sandboxed frame shares the tab's history in WebKit and Firefox: history.back() would take the whole console (or the viewer's page) away.
 for(const [api,names] of [['History',['back','forward','go']],['Navigation',['back','forward','traverseTo']]])if(window[api])for(const name of names)delete window[api].prototype[name];
-const {apply}=Reflect,{indexOf,slice,toLowerCase}=String.prototype;
+document.querySelector('meta').remove();
+const {apply}=Reflect,{indexOf,slice,toLowerCase}=String.prototype,text=String;
+// No link elements (connection hints, see above). Every way to make one by name: a copy or a move needs one that exists already.
+const xhtml='http://www.w3.org/1999/xhtml',later=setTimeout,Failed=Event,{addEventListener:add,dispatchEvent}=EventTarget.prototype;
+const isLink=name=>{const lower=apply(toLowerCase,name,[]);return lower==='link'||apply(slice,lower,[-5])===':link';};
+const {createElement,createElementNS}=Document.prototype,{createDocument}=DOMImplementation.prototype,{define}=CustomElementRegistry.prototype;
+// Code that waits for its stylesheet hears that it failed, as it did when the CSP refused it.
+const inert=owner=>{const item=apply(createElement,owner,['basefont']);later(()=>{apply(dispatchEvent,item,[new Failed('error')]);},0);return item;};
+Document.prototype.createElement=function(name,options){name=text(name);return isLink(name)?inert(this):apply(createElement,this,[name,options]);};
+Document.prototype.createElementNS=function(space,name,options){space=space===null?null:text(space);name=text(name);return space===xhtml&&isLink(name)?inert(this):apply(createElementNS,this,[space,name,options]);};
+DOMImplementation.prototype.createDocument=function(space,name,type=null){space=space===null?null:text(space);name=name===null?'':text(name);return apply(createDocument,this,[space,space===xhtml&&isLink(name)?'basefont':name,type]);};
+CustomElementRegistry.prototype.define=function(name,type,options){
+ let base=options===undefined||options===null?undefined:options.extends;
+ if(base!==undefined&&isLink(base=text(base)))throw new DOMException('Link elements are not available here','NotSupportedError');
+ return apply(define,this,base===undefined?[name,type]:[name,type,{extends:base}]);
+};
+// Links. A click on one can only leave the page, and Firefox (when the button goes down) and WebKit (a click that opens a window) connect to
+// the address before anybody refuses. Every click on a link is therefore cancelled at the end of its way, on the window, after the page's own
+// listeners; or where the page stops it. Anything that could become a link while the event is under way counts as one.
+const links='a,area,math,math *,:any-link',owned=document,page=window;
+const getter=(owner,name)=>{const found=Object.getOwnPropertyDescriptor(owner,name);return found&&found.get;};
+const read=(get,item)=>{try{return apply(get,item,[]);}catch{return null;}};
+const {composedPath,preventDefault,stopPropagation,stopImmediatePropagation}=Event.prototype,{closest,attachShadow}=Element.prototype,{getRootNode}=Node.prototype,{click}=HTMLElement.prototype;
+const typeOf=getter(Event.prototype,'type'),bubbles=getter(Event.prototype,'bubbles'),cancelable=getter(Event.prototype,'cancelable'),composed=getter(Event.prototype,'composed'),prevented=getter(Event.prototype,'defaultPrevented');
+const connected=getter(Node.prototype,'isConnected'),parentOf=getter(Node.prototype,'parentNode'),hostOf=getter(ShadowRoot.prototype,'host'),slotOf=getter(Element.prototype,'assignedSlot'),textSlotOf=getter(Text.prototype,'assignedSlot');
+const linkAt=item=>{try{return apply(closest,item,[links]);}catch{return null;}};
+const linkOf=event=>{const path=apply(composedPath,event,[]);for(let at=0;at<path.length;at++){const link=linkAt(path[at]);if(link)return link;}return null;};
+const inLink=item=>{for(;item;item=read(slotOf,item)||read(textSlotOf,item)||read(parentOf,item)||read(hostOf,item))if(linkAt(item))return true;return false;};
+const isClick=event=>{const type=read(typeOf,event);return type==='click'||type==='auxclick';};
+const press=event=>{if(linkOf(event))apply(preventDefault,event,[]);};
+const last=event=>{
+ const link=linkOf(event);
+ if(!link)return;
+ const before=apply(prevented,event,[]);
+ apply(preventDefault,event,[]);
+ // '#part' scrolls (the document has no address of its own).
+ const href=!before&&read(typeOf,event)==='click'&&link.getAttribute('href')||'';
+ if(href[0]!=='#')return;
+ let id=href.slice(1);try{id=decodeURIComponent(id);}catch{}
+ const target=id?document.getElementById(id):document.documentElement;
+ if(target)target.scrollIntoView();
+};
+// document.open and document.write may take every listener off the window: they are put back (one that is still there is not added twice).
+const watch=()=>{apply(add,page,['mousedown',press,true]);apply(add,page,['click',last]);apply(add,page,['auxclick',last]);};
+watch();
+for(const name of ['open','write','writeln']){const native=Document.prototype[name];Document.prototype[name]=function(...given){try{return apply(native,this,given);}finally{watch();}};}
+// In a passive listener nothing can be cancelled: there the event goes on to the window instead of being stopped.
+const stop=(event,native)=>{if((isClick(event)||read(typeOf,event)==='mousedown')&&linkOf(event)){apply(preventDefault,event,[]);if(!apply(prevented,event,[]))return;}apply(native,event,[]);};
+Event.prototype.stopPropagation=function(){stop(this,stopPropagation);};
+Event.prototype.stopImmediatePropagation=function(){stop(this,stopImmediatePropagation);};
+const cancelBubble=Object.getOwnPropertyDescriptor(Event.prototype,'cancelBubble');
+Object.defineProperty(Event.prototype,'cancelBubble',{...cancelBubble,set(value){if(value)stop(this,stopPropagation);}});
+// A click made by a script that would never come by the window, or could not be cancelled there, is not sent at all.
+const comesBy=(target,event)=>read(bubbles,event)&&read(cancelable,event)&&!read(cancelBubble.get,event)&&read(connected,target)&&(read(composed,event)||apply(getRootNode,target,[])===owned);
+EventTarget.prototype.dispatchEvent=function(event){
+ if(isClick(event)&&inLink(this)){if(!comesBy(this,event))return true;watch();}
+ return apply(dispatchEvent,this,[event]);
+};
+HTMLElement.prototype.click=function(){if(!inLink(this))apply(click,this,[]);else if(read(connected,this)){watch();apply(click,this,[]);}};
+// A closed shadow root would hide the link from the window. (Those in the markup are opened by the server, see openRoots.)
+Element.prototype.attachShadow=function(init){
+ if(init===null||typeof init!=='object')return apply(attachShadow,this,[init]);
+ const copy={};
+ for(const key in init)copy[key]=init[key];
+ if((copy.mode=text(copy.mode))==='closed')copy.mode='open';
+ return apply(attachShadow,this,[copy]);
+};
+// Ways to parse HTML that the Trusted Types policy below never hears of (setHTML, Document.parseHTML, streamed HTML).
+const covered=['innerHTML','outerHTML','insertAdjacentHTML','getHTML','setHTMLUnsafe','parseHTMLUnsafe'];
+for(const owner of [Document,Document.prototype,Element.prototype,HTMLElement.prototype,DocumentFragment.prototype,ShadowRoot.prototype,Range.prototype])
+ for(const name of Object.getOwnPropertyNames(owner))if(/html/i.test(name)&&!covered.includes(name))delete owner[name];
 const ends=char=>char===' '||char==='\n'||char==='\t'||char==='\r'||char==='\f'||char==='/'||char==='>'||char==='<';
-// Renames iframe tags (also with an XML prefix) and breaks XML entities, which could spell one. A tag cut off at the end of a
+// Renames iframe and link tags (also with an XML prefix) and breaks XML entities, which could spell one. A tag cut off at the end of a
 // document.write could be finished by the next one: it becomes text.
 const html=(text,written)=>{
  let out='',from=0;
@@ -50,7 +131,10 @@ const html=(text,written)=>{
   while(end<text.length&&!ends(text[end]))end++;
   const name=apply(toLowerCase,apply(slice,text,[at+1,end]),[]);
   if(written&&end===text.length){out+=apply(slice,text,[from,at])+'&lt;';from=at+1;}
-  else if(name==='iframe'||apply(slice,name,[-7])===':iframe'||apply(slice,name,[0,7])==='!entity'){out+=apply(slice,text,[from,at])+'<x-';from=at+1;}
+  else if(name==='link'){out+=apply(slice,text,[from,at])+'<basefont';from=end;}
+  // The first of two equal attributes counts: no shadow root is made from a script's HTML (it could be a closed one).
+  else if(name==='template'){out+=apply(slice,text,[from,at])+'<template shadowrootmode="none"';from=end;}
+  else if(name==='iframe'||apply(slice,name,[-7])===':iframe'||isLink(name)||apply(slice,name,[0,7])==='!entity'){out+=apply(slice,text,[from,at])+'<x-';from=at+1;}
  }
  return out+apply(slice,text,[from]);
 };
@@ -72,17 +156,6 @@ const say=text=>post('error',{message:one(text).slice(0,500)});
 addEventListener('error',event=>say(event.message||'error'));
 addEventListener('unhandledrejection',event=>say('Unhandled rejection: '+(event.reason&&event.reason.message||event.reason)));
 addEventListener('securitypolicyviolation',event=>say('Blocked by the sandbox: '+event.effectiveDirective+' '+event.blockedURI));
-// Links: '#part' scrolls (the document has no address of its own); others would only replace the page with an error.
-addEventListener('click',event=>{
- const link=!event.defaultPrevented&&event.target instanceof Element&&event.target.closest('a[href],area[href]');
- if(!link)return;
- event.preventDefault();
- const href=link.getAttribute('href')||'';
- if(href[0]!=='#')return;
- let id=href.slice(1);try{id=decodeURIComponent(id);}catch{}
- const target=id?document.getElementById(id):document.documentElement;
- if(target)target.scrollIntoView();
-});
 const unique=selector=>{try{return document.querySelectorAll(selector).length===1;}catch{return false;}};
 const selectorOf=element=>{
  const parts=[];
@@ -178,6 +251,10 @@ addEventListener('message',event=>{
 
 // ---- the artifact as one document --------------------------------------------------------------------------------------------------------
 
+/** No link element is ever parsed from the artifact's markup (see above). Blind to context on purpose: what is a tag can depend on scripts. */
+const linkTags=(html:string)=>html.replace(/<link(?=[\s/>])/gi,'<basefont');
+/** Shadow roots must be visible to guardScript. Use an unquoted value so the rewrite does not inject quotes into a script string. */
+const openRoots=(html:string)=>html.replace(/shadowrootmode(?!\s*=\s*(?:"open"|'open'|open[\s>]))/gi,'shadowrootmode=open data-rootmode');
 /** Inlining the same file many times must not turn a 2 MB version into an endless answer: past this, references stay as they are. */
 const inlineBudget=8*1024*1024;
 const escapeAttribute=(text:string)=>text.replaceAll('&','&amp;').replaceAll('"','&quot;');
@@ -221,8 +298,8 @@ export function studioBundle(files:Readonly<Record<string,string>>,entry:string)
   })
   .replace(/<(?:img|image|use)\s[^<>]{0,2000}>/gi,tag=>tag.replace(/(\s(?:src|href|xlink:href)\s*=\s*)(?:"([^"]*)"|'([^']*)')/gi,(whole,name:string,double?:string,single?:string)=>{const data=svg(referenced(files,entry,double??single??null));return data?name+'"'+data+'"':whole;}));
  if(last.length){const end=html.toLowerCase().lastIndexOf('</body'),at=end<0?html.length:end;html=html.slice(0,at)+last.join('')+html.slice(at);}
- // Frames inside the artifact are not supported (guardScript). Last, so that nothing put together above can become one.
- return '<!doctype html><script>'+guardScript+'</script><script>'+innerScript+'</script>'+html.replace(/<(?=iframe)/gi,'<x-');
+ // Frames inside the artifact are not supported (guardScript), nor are link elements. Last, so that nothing put together above can become one.
+ return '<!doctype html><meta http-equiv="x-dns-prefetch-control" content="off"><script>'+guardScript+'</script><script>'+innerScript+'</script>'+linkTags(openRoots(html.replace(/<(?=iframe)/gi,'<x-')));
 }
 
 /** What the page around a script prints: its console output and errors, as text. */

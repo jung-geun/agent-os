@@ -1,10 +1,10 @@
 import {NativeStatusbar,quotaSummary} from '@agent-os/contracts/native-statusbar';
 import type {NativeUsageProvider,NativeUsages} from '@agent-os/contracts/native-agent';
-import {antigravityWindows} from '@agent-os/contracts/antigravity-gemini';
+import {antigravityOtherKey,antigravitySharedWindows,antigravityWindows} from '@agent-os/contracts/antigravity-gemini';
 
 /**
  * GET /api/native-agent/statusbar for UI tests: two working conversations, three sub-agents, three providers. `gemini`: the Gemini group
- * holds an API key and the Antigravity CLI with its four windows (long labels, two without a reset time); `gemini-stale`: the CLI's
+ * holds an API key and the Antigravity CLI with the four windows it reports (two of a group AgentOS never uses); `gemini-stale`: the CLI's
  * reading is three hours old; `gemini-failed`: it could not be read.
  */
 export type StatusbarVariant='busy'|'idle'|'tight'|'gemini'|'gemini-stale'|'gemini-failed';
@@ -27,7 +27,11 @@ export function statusbarFixture(now=Date.now(),variant:StatusbarVariant='busy')
    {connectionId:id(704),label:'Gemini CLI (Google 계정)',plan:null,state:'unknown',checkedAt:null,preferred:true,cooling:false,windows:[]},
   ]},
  ]};
- if(variant.startsWith('gemini'))usages.providers[2]=geminiGroup(id,iso(variant==='gemini-stale'?185:4),now,variant==='gemini-failed');
+ if(variant.startsWith('gemini')){
+  const {gemini,sharedQuota}=geminiGroup(id,iso(variant==='gemini-stale'?185:4),now,variant==='gemini-failed');
+  usages.providers[2]=gemini;
+  if(sharedQuota){usages.providers[0]!.sharedQuota=sharedQuota;usages.providers.push({key:'openai',name:'OpenAI',state:'unknown',accounts:[],sharedQuota});}
+ }
  const idle=variant==='idle';
  const hourly=Array.from({length:24},(_,index)=>{
   const start=new Date(now-(23-index)*3_600_000);start.setMinutes(0,0,0);
@@ -50,14 +54,16 @@ export function statusbarFixture(now=Date.now(),variant:StatusbarVariant='busy')
   tokens:{hour:totals(idle?0:2_380_000,idle?0:41),day:totals(18_400_000,312),week:totals(96_200_000,1874),hourly,unpriced:2,error:null},
  });
 }
-function geminiGroup(id:(n:number)=>string,checkedAt:string,now:number,failed:boolean):NativeUsageProvider{
+function geminiGroup(id:(n:number)=>string,checkedAt:string,now:number,failed:boolean):{gemini:NativeUsageProvider;sharedQuota:NativeUsageProvider['sharedQuota']}{
  const reset=(hours:number)=>new Date(now+hours*3_600_000).toISOString();
- const windows=failed?[]:antigravityWindows({available:true,checkedAt,lines:[
-  'Gemini Models › Weekly Limit (weekly): 98.2% 남음 · 초기화 '+reset(76),'Gemini Models › Five Hour Limit (5h): 99.9% 남음 · 초기화 '+reset(4.5),
-  'Claude and GPT models › Weekly Limit (weekly): 100% 남음','Claude and GPT models › Five Hour Limit (5h): 100% 남음']});
- return {key:'google',name:'Gemini · 계정 2개',state:failed?'unknown':'ok',accounts:[
+ const usage={available:true,checkedAt,lines:[
+  'Gemini Models › Weekly Limit Remaining (weekly): 98.2% 남음 · 초기화 '+reset(76),'Gemini Models › Five Hour Limit Remaining (5h): 99.9% 남음 · 초기화 '+reset(4.5),
+  'Claude and GPT models › Weekly Limit Remaining (weekly): 100% 남음','Claude and GPT models › Five Hour Limit Remaining (5h): 100% 남음']};
+ const windows=failed?[]:antigravityWindows(usage).filter(window=>!window.key.startsWith(antigravityOtherKey));
+ const sharedQuota=failed?undefined:{source:'antigravity' as const,checkedAt,windows:antigravitySharedWindows(usage)};
+ return {sharedQuota,gemini:{key:'google',name:'Gemini · 계정 2개',state:failed?'unknown':'ok',accounts:[
   {connectionId:id(705),label:'Gemini API 키',plan:null,state:'unknown',checkedAt:null,preferred:false,cooling:false,windows:[],connectionKind:'api'},
   {connectionId:id(706),label:'Gemini (Antigravity CLI)',plan:'Antigravity 구독 (CLI)',state:failed?'unknown':'ok',checkedAt,preferred:false,cooling:false,windows,connectionKind:'subscription',
    stored:{problem:failed?'로그인 필요 — 터미널에서 agy login':null}},
- ]};
+ ]}};
 }

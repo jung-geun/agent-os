@@ -1,3 +1,4 @@
+import {chatPlatformNames} from '@agent-os/contracts/native-chat-channels';
 import {NativeRequester,type NativeRole} from '@agent-os/contracts/native-agent';
 import type {RunRole} from '@agent-os/contracts/run-policy';
 import type {StudioSavedEvent} from '@agent-os/contracts/studio';
@@ -14,7 +15,7 @@ import type {StudioSavedEvent} from '@agent-os/contracts/studio';
 
 /** Whether a requester counted as a manager when its message arrived (the console owner always does). */
 export function wasManager(requester:NativeRequester|null|undefined):boolean{
- return requester?.kind==='owner'||(requester?.kind==='discord'||requester?.kind==='telegram'||requester?.kind==='slack')&&requester.manager;
+ return requester?.kind==='owner'||(requester?.kind==='discord'||requester?.kind==='telegram'||requester?.kind==='slack'||requester?.kind==='googlechat')&&requester.manager;
 }
 /** A requester as stored in an event payload; anything unreadable is unknown (null). */
 export function readRequester(value:unknown):NativeRequester|null{
@@ -53,7 +54,7 @@ export function requesterLabel(requester:NativeRequester|null|undefined):string{
  if(requester.kind==='orchestrator')return '메인 오케스트레이터의 하달 ('+requesterLabel(requester.on)+')';
  if(requester.kind==='discord')return 'Discord 사용자 '+(requester.userId||'(ID 없음)')+(requester.manager?' (관리자)':'');
  if(requester.kind==='mcp')return '🔌 MCP 클라이언트 '+requester.name+(requester.trust==='trusted'?' (신뢰)':'');
- if(requester.kind==='telegram'||requester.kind==='slack')return (requester.kind==='telegram'?'Telegram':'Slack')+' 사용자 '+(requester.userId||'(ID 없음)')+(requester.manager?' (관리자)':'');
+ if(requester.kind==='telegram'||requester.kind==='slack'||requester.kind==='googlechat')return chatPlatformNames[requester.kind]+' 사용자 '+(requester.userId||'(ID 없음)')+(requester.manager?' (관리자)':'');
  return '자동화 '+requester.id;
 }
 
@@ -75,6 +76,8 @@ export interface NativeRunContext {
  runRole?():RunRole;
  /** Executable session transfer cannot reissue the owner authority of a tainted or relayed run. */
  transferBlocked?():boolean;
+ /** Reading or messaging the owner's other conversations: as transferBlocked, but having read one of them does not count (native-safety.ts). */
+ navigationBlocked?():boolean;
  wasSessionTransfer?():Promise<boolean>;
  /** Records that the run saved an artifact (event `artifact.saved`, the chat's card; studio-tools.ts). */
  artifactSaved?(event:StudioSavedEvent):Promise<void>;
@@ -82,4 +85,6 @@ export interface NativeRunContext {
  cwd?:string;
  /** Asks whoever the run works for with the conversation's question card (main runs; an MCP server's elicitation): the answer, or null. */
  ask?(question:unknown,options:{toolCallId:string;signal?:AbortSignal|undefined}):Promise<string|null>;
+ /** A one-time, owner-only confirmation card for the exact artifact delivery. */
+ approveArtifactDelivery?(card:{summary:string;details:string},options:{toolCallId:string;signal?:AbortSignal|undefined}):Promise<boolean>;
 }

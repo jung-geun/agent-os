@@ -5,7 +5,7 @@ import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {exportHtml,exportMarkdown,redactExportAccounts,type ExportInput} from './native-export.ts';
 import {redactSecretText} from './secret-patterns.ts';
-import type {Database} from '@agent-os/db';
+import type {Database,Sql} from '@agent-os/db';
 
 /*
  * Sharing a conversation read-only: a redacted Markdown/HTML export (saved as a local file by the owner) and, only when the owner
@@ -38,12 +38,23 @@ export function redactText(text:string,secrets:readonly string[]=[],home=homedir
  if(home&&home.length>1)out=out.split(home).join('~');
  return out;
 }
+/** Share the export's text redaction without passing any tool payload or model context. */
+export const sharedText=(text:string,secrets:readonly string[]=[])=>withoutAccountEmail(redactText(text,secrets));
+/** What AgentOS itself or another agent put in as a prompt: notices, hand-overs, automation and resumed work. Never the conversation's own words. */
+const injectedText=/^\s*(\[AgentOS|\(다른 대화의 에이전트)/;
+const injectedKey=/^(sessions_send|project-|automation|goal|loop|pane|resume|upgrade-resume|neon-plan|main-handoff|voice-work-)/;
+export interface PromptSource {text:string;key?:unknown;sender?:unknown;requesterKind?:unknown}
+export const injectedPrompt=({text,key,sender,requesterKind}:PromptSource)=>sender==='AgentOS'||requesterKind==='automation'||requesterKind==='orchestrator'
+ ||injectedText.test(text)||typeof key==='string'&&injectedKey.test(key)||text.includes('⟪tool-result ');
+export interface SharedMessage {role:'user'|'assistant';text:string}
+export interface SharedHistory {title:string;messages:SharedMessage[]}
+
 /** The conversation as it is shared: no reasoning, redacted. */
 export function sharedExport(input:ExportInput,format:'md'|'html',secrets:readonly string[]=[]):{body:string;contentType:string;filename:string}{
  const cleaned=redactExportAccounts({...input,events:input.events.filter(event=>event.type!=='message.thinking')});
  const raw=format==='md'?exportMarkdown(cleaned):exportHtml(cleaned);
  const stamp=new Date().toISOString().slice(0,10).replace(/-/g,''),base=(input.session.title.replace(/[\\/:*?"<>|\u0000-\u001f]/g,' ').replace(/\s+/g,' ').trim().slice(0,60)||'chat')+'-'+stamp;
- return {body:withoutAccountEmail(redactText(raw,secrets)),contentType:format==='md'?'text/markdown; charset=utf-8':'text/html; charset=utf-8',filename:base+'.'+format};
+ return {body:sharedText(raw,secrets),contentType:format==='md'?'text/markdown; charset=utf-8':'text/html; charset=utf-8',filename:base+'.'+format};
 }
 
 const hashOf=(token:string)=>createHash('sha256').update(token).digest('hex');
@@ -61,6 +72,35 @@ export class NativeShares {
   const [row]=await this.sql`SELECT id,parent_session_id FROM native_sessions WHERE id=${id}`;
   if(!row)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
   if(row.parent_session_id!=null)throw new AppError('subsession_read_only','하위 세션은 상위 대화에서 공유하세요.',409);
+ }
+ /** Named sharing is a strict projection: only visible top-level messages, never raw events or attachments. */
+ async memberHistory(sql:Sql,sessionId:string,limit?:{rows:number;bytes:number}):Promise<SharedHistory>{
+  if(limit){
+   const [size]=await sql`SELECT
+    (SELECT length(CAST(title AS BLOB)) FROM native_sessions WHERE id=${sessionId}) +
+    COALESCE((SELECT SUM(COALESCE(length(CAST(prompt AS BLOB)),0)+COALESCE(length(CAST(final_text AS BLOB)),0)) FROM native_runs WHERE session_id=${sessionId} AND role='main' AND rewound_at IS NULL),0) +
+    COALESCE((SELECT SUM(length(CAST(e.payload AS BLOB))) FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id=${sessionId} AND r.session_id=${sessionId} AND r.role='main' AND r.rewound_at IS NULL AND e.type IN ('message.final','message.interim')),0) AS bytes,
+    (SELECT COUNT(*) FROM native_runs WHERE session_id=${sessionId} AND role='main' AND rewound_at IS NULL) +
+    (SELECT COUNT(*) FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id=${sessionId} AND r.session_id=${sessionId} AND r.role='main' AND r.rewound_at IS NULL AND e.type IN ('message.final','message.interim')) AS rows`;
+   if(Number(size?.bytes)>limit.bytes||Number(size?.rows)>limit.rows)throw new AppError('member_copy_too_large','저장할 대화가 너무 큽니다.',413);
+  }
+  const [session]=await sql`SELECT title FROM native_sessions WHERE id=${sessionId} AND parent_session_id IS NULL`;
+  if(!session)throw new AppError('not_found','공유 대화를 찾을 수 없습니다.',404);
+  const runs=await sql`SELECT id,idempotency_key,prompt,final_text FROM native_runs WHERE session_id=${sessionId} AND role='main' AND rewound_at IS NULL ORDER BY created_at,rowid`;
+  // One row per message put into a run's prompt: queued first, merged ones later. Any injected part keeps the whole prompt out.
+  const sources=await sql`SELECT e.run_id,json_extract(e.payload,'$.text') AS text,json_extract(e.payload,'$.key') AS key,json_extract(e.payload,'$.sender') AS sender,json_extract(e.payload,'$.requester.kind') AS kind FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id=${sessionId} AND r.session_id=${sessionId} AND r.role='main' AND r.rewound_at IS NULL AND e.type IN ('run.queued','run.merged')`;
+  const injected=new Set(sources.filter(row=>injectedPrompt({text:typeof row.text==='string'?row.text:'',key:row.key,sender:row.sender,requesterKind:row.kind})).map(row=>String(row.run_id)));
+  const replies=await sql`SELECT e.run_id,e.type,json_extract(e.payload,'$.text') AS text FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id=${sessionId} AND r.session_id=${sessionId} AND r.role='main' AND r.rewound_at IS NULL AND e.type IN ('message.final','message.interim') ORDER BY e.seq`;
+  const secrets=this.host.secrets(),clean=(text:string)=>sharedText(text,secrets),byRun=new Map<string,string[]>(),finals=new Set<string>();
+  for(const reply of replies)if(typeof reply.text==='string'&&reply.text){const id=String(reply.run_id),items=byRun.get(id)??[];items.push(reply.text);byRun.set(id,items);if(reply.type==='message.final')finals.add(id);}
+  const messages:SharedMessage[]=[];
+  for(const run of runs){
+   if(typeof run.prompt==='string'&&run.prompt&&!injected.has(String(run.id))&&!injectedPrompt({text:run.prompt,key:run.idempotency_key}))messages.push({role:'user',text:clean(run.prompt)});
+   const texts=byRun.get(String(run.id))??[];
+   if(typeof run.final_text==='string'&&run.final_text&&!finals.has(String(run.id))&&!texts.includes(run.final_text))texts.push(run.final_text);
+   for(const text of texts)messages.push({role:'assistant',text:clean(text)});
+  }
+  return {title:clean(String(session.title)),messages};
  }
  async status(sessionId:string){
   await this.session(sessionId);
