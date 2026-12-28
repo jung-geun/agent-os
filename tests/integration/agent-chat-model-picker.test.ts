@@ -124,13 +124,17 @@ describe.skipIf(chrome===null)('the composer model picker and /usages in a real 
    const panel=cardPage.getByRole('tabpanel',{name:'Gemini, 등록된 계정 2개',exact:true});
    await panel.locator('.account-row',{hasText:'API 계정'}).waitFor();
    const card=panel.locator('.account-row',{hasText:'CLI 계정'});
-   const meter=card.getByRole('meter',{name:'Gemini › Pro (5h) 남은 한도'});
+   const meter=card.getByRole('meter',{name:'5시간 Pro 남은 한도'});
    await meter.waitFor();
    expect(await meter.getAttribute('aria-valuenow')).toBe('71');
-   await card.getByText('71% 남음',{exact:true}).waitFor();
-   await card.getByText('모델 응답 미검증',{exact:true}).waitFor();
-   await card.getByText(/기준 · 모델 응답 시험과 별개/).waitFor();
-   expect(await card.getByRole('button',{name:'새로고침',exact:true}).count()).toBe(1);
+   expect(await meter.getAttribute('aria-valuetext')).toBe('71% 남음');
+   await card.getByText('71%',{exact:true}).waitFor();
+   await card.getByText('미검증',{exact:true}).waitFor();
+   expect(await card.getByText('미검증',{exact:true}).getAttribute('title')).toBe('모델 응답 미검증');
+   // The reading's time and its refresh are one click away, under 상세.
+   await card.getByRole('button',{name:'CLI 계정 상세',exact:true}).click();
+   await panel.getByText(/기준 · 모델 응답 시험과 별개/).waitFor();
+   expect(await panel.getByRole('button',{name:'새로고침',exact:true}).count()).toBe(1);
    expect(await card.locator('.provider-badge').allTextContents()).toContain('Antigravity CLI');
   }finally{await cardPage.close();}
  },30_000);

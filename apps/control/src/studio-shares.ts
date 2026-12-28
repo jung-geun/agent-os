@@ -3,7 +3,7 @@ import {isIP} from 'node:net';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {isStructuredKind,studioHasFrame,type StudioKind} from '@agent-os/contracts/studio';
-import {inviteTokenPrefix,studioFrameIsolation,studioIsolationVerified,StudioShareInput,studioShareLimits,studioSharingLockedMessage,StudioViewerCreate,StudioViewerPatch,ViewerInviteAccept,viewerRoot,ViewerSignIn,viewerTokenPrefix,
+import {inviteTokenPrefix,studioDeliveryDays,studioFrameIsolation,studioIsolationVerified,StudioShareInput,studioShareLimits,studioSharingLockedMessage,StudioViewerCreate,StudioViewerPatch,ViewerInviteAccept,viewerRoot,ViewerSignIn,viewerTokenPrefix,
  type StudioInvite,type StudioLogEntry,type StudioLogType,type StudioShare,type StudioViewerAccount,type ViewerItem} from '@agent-os/contracts/studio-share';
 import type {Database,Sql} from '@agent-os/db';
 
@@ -28,10 +28,20 @@ export interface StudioSharesOptions {
  secret:string;
  /** The owner's password hashing (auth.ts). */
  passwords:PasswordHasher;
- audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;
+ audit?:(type:string,payload:Record<string,unknown>,transaction?:Sql)=>Promise<void>;
  now?:()=>number;
  /** For tests only; Control never passes it (tests/integration/studio-share.test.ts reads main.ts for that). */
  isolation?:typeof studioFrameIsolation;
+}
+/** What the owner approved on the card, and nothing read again later. */
+export interface StudioDelivery {
+ artifactId:string;
+ /** As the card showed it: what the viewer sees, whatever the artifact is renamed to while the card waits or afterwards. */
+ title:string;
+ sessionId:string;
+ viewerId:string;
+ version:number;
+ expiresAt:string;
 }
 export interface ViewerIdentity {sessionId:string;viewerId:string;login:string}
 /** Where a request comes from: `key` for the failure limits, `shown` (coarse) for the log. */
@@ -208,7 +218,7 @@ export class StudioShares {
   const [row]=await sql`SELECT * FROM studio_shares WHERE artifact_id=${artifactId} AND revoked_at IS NULL`;
   if(!row)return null;
   const viewers=await sql`SELECT viewer_id FROM studio_share_viewers WHERE share_id=${row.id} ORDER BY viewer_id`,expiresAt=isoOrNull(row.expires_at);
-  return {id:String(row.id),url:this.options.origin+viewerRoot+'/'+String(row.id),viewerIds:viewers.map(item=>String(item.viewer_id)),expiresAt,expired:expiresAt!==null&&Date.parse(expiresAt)<=this.now(),version:row.version == null?null:Number(row.version),createdAt:iso(row.created_at)};
+  return {id:String(row.id),url:this.options.origin+viewerRoot+'/'+String(row.id),viewerIds:viewers.map(item=>String(item.viewer_id)),expiresAt,...row.delivery_title != null?{messenger:true as const}:{},expired:expiresAt!==null&&Date.parse(expiresAt)<=this.now(),version:row.version == null?null:Number(row.version),createdAt:iso(row.created_at)};
  }
  private async requireArtifact(sql:Sql,id:string):Promise<void>{const [row]=await sql`SELECT id FROM studio_artifacts WHERE id=${z.uuid().parse(id)}`;if(!row)throw missing('아티팩트');}
  async share(artifactId:string):Promise<StudioShare|null>{await this.requireArtifact(this.sql,artifactId);return this.activeShare(this.sql,artifactId);}
@@ -221,6 +231,7 @@ export class StudioShares {
    if(value.version!==null){const [known]=await sql`SELECT version FROM studio_artifact_versions WHERE artifact_id=${artifactId} AND version=${value.version}`;if(!known)throw missing('아티팩트의 버전 '+value.version);}
    for(const id of value.viewerIds){const [known]=await sql`SELECT id FROM studio_viewers WHERE id=${id}`;if(!known)throw missing('열람자 계정');}
    const before=await this.activeShare(sql,artifactId),id=before?.id??randomUUID();
+   if(before?.messenger)throw new AppError('revision_conflict','메신저로 보낸 링크는 변경할 수 없습니다. 먼저 공유를 끄세요.',409);
    if(before)await sql`UPDATE studio_shares SET version=${value.version},expires_at=${value.expiresAt} WHERE id=${id}`;
    else await sql`INSERT INTO studio_shares(id,artifact_id,version,expires_at,created_at) VALUES(${id},${artifactId},${value.version},${value.expiresAt},${this.at()})`;
    await sql`DELETE FROM studio_share_viewers WHERE share_id=${id}`;
@@ -230,6 +241,51 @@ export class StudioShares {
   await this.changed();
   await this.options.audit?.('studio.shared',{artifactId,shareId:share.id,viewers:share.viewerIds.length,version:share.version,expiresAt:share.expiresAt});
   return share;
+ }
+ /** Resolve only the requested, already-set-up viewer. Never issue an invite from a run. */
+ async deliveryViewer(login:string):Promise<{id:string;login:string}>{
+  this.requireOpen();
+  const [row]=await this.sql`SELECT id,login FROM studio_viewers WHERE login=${login} AND password IS NOT NULL AND disabled_at IS NULL`;
+  if(!row)throw missing('로그인 설정을 마친 열람자 계정');
+  return {id:String(row.id),login:String(row.login)};
+ }
+ /** Called only after the owner confirms. Do not edit or silently reuse a manual or previously delivered link. */
+ async createDeliveryShare(delivery:StudioDelivery):Promise<StudioShare>{
+  this.requireOpen();
+  const {artifactId,sessionId,viewerId,version,expiresAt,title}=delivery;
+  if(!title)throw new AppError('invalid_input','승인한 제목이 없습니다.',422);
+  const expiry=Date.parse(expiresAt);
+  if(!Number.isFinite(expiry)||this.at(expiry)!==expiresAt)throw new AppError('invalid_input','만료 시각이 올바르지 않습니다.',422);
+  return this.db.tx(async sql=>{
+   const [artifact]=await sql`SELECT a.id FROM studio_artifacts a JOIN studio_artifact_versions v ON v.artifact_id=a.id
+    WHERE a.id=${artifactId} AND a.session_id=${sessionId} AND a.archived_at IS NULL AND v.version=${version}`;
+   if(!artifact)throw missing('보낼 아티팩트 버전');
+   if((await this.viewer(sql,viewerId)).state!=='active')throw missing('로그인 설정을 마친 열람자 계정');
+   const id=randomUUID(),now=this.now();
+   if(expiry<=now||expiry>now+studioDeliveryDays.max*day)throw new AppError('invalid_input','승인한 만료 시각이 현재 허용 범위를 벗어났습니다.',422);
+   const rows=await sql`INSERT INTO studio_shares(id,artifact_id,version,expires_at,created_at,delivery_title)
+    VALUES(${id},${artifactId},${version},${expiresAt},${this.at(now)},${title}) ON CONFLICT DO NOTHING RETURNING id`;
+   if(!rows.length)throw new AppError('revision_conflict','이 아티팩트에 기존 공유가 있습니다. 공유 창에서 먼저 끄세요.',409);
+   await sql`INSERT INTO studio_share_viewers(share_id,viewer_id) VALUES(${id},${viewerId})`;
+   await this.options.audit?.('studio.shared',{artifactId,shareId:id,viewers:1,version,expiresAt,messenger:true},sql);
+   return (await this.activeShare(sql,artifactId))!;
+  });
+ }
+ /** Recheck the same grant at the connector boundary, including revocation while the send was queued. */
+ async checkDeliveryShare(id:string,delivery:StudioDelivery):Promise<void>{
+  this.requireOpen();
+  const [allowed]=await this.sql`SELECT h.id FROM studio_shares h JOIN studio_share_viewers g ON g.share_id=h.id
+   JOIN studio_viewers v ON v.id=g.viewer_id JOIN studio_artifacts a ON a.id=h.artifact_id
+   WHERE h.id=${id} AND h.delivery_title=${delivery.title} AND h.revoked_at IS NULL AND h.expires_at=${delivery.expiresAt} AND h.expires_at>${this.at()} AND h.version=${delivery.version}
+    AND a.id=${delivery.artifactId} AND a.session_id=${delivery.sessionId} AND a.archived_at IS NULL
+    AND v.id=${delivery.viewerId} AND v.password IS NOT NULL AND v.disabled_at IS NULL`;
+  if(!allowed)throw viewerGone();
+ }
+ /** A failed or ambiguous send revokes only the link it made, never a replacement. */
+ async revokeDeliveryShare(id:string):Promise<void>{
+  const [row]=await this.sql`UPDATE studio_shares SET revoked_at=${this.at()} WHERE id=${id} AND delivery_title IS NOT NULL AND revoked_at IS NULL RETURNING artifact_id`;
+  await this.changed();
+  if(row)await this.options.audit?.('studio.share_revoked',{artifactId:String(row.artifact_id),shareId:id,messenger:true});
  }
  /** For good: sharing again makes another link. */
  async revoke(artifactId:string):Promise<{revoked:boolean}>{
@@ -352,7 +408,7 @@ export class StudioShares {
  /** The version a share shows to this viewer right now, or null: one query, whatever the reason. */
  private async access(sql:Sql,viewerId:string,shareId:string){
   const id=z.uuid().safeParse(shareId).success?shareId:nil;
-  const [row]=await sql`SELECT h.id,h.artifact_id,h.version,h.expires_at,h.revoked_at,a.title,a.kind,a.current_version,g.viewer_id AS granted FROM studio_shares h JOIN studio_artifacts a ON a.id=h.artifact_id LEFT JOIN studio_share_viewers g ON g.share_id=h.id AND g.viewer_id=${viewerId} WHERE h.id=${id}`;
+  const [row]=await sql`SELECT h.id,h.artifact_id,h.version,h.expires_at,h.revoked_at,coalesce(h.delivery_title,a.title) AS title,a.kind,a.current_version,g.viewer_id AS granted FROM studio_shares h JOIN studio_artifacts a ON a.id=h.artifact_id LEFT JOIN studio_share_viewers g ON g.share_id=h.id AND g.viewer_id=${viewerId} WHERE h.id=${id}`;
   const allowed=!!row&&row.granted != null&&row.revoked_at == null&&(row.expires_at == null||time(row.expires_at)>this.now());
   if(!allowed)return null;
   const version=row.version == null?Number(row.current_version):Number(row.version);

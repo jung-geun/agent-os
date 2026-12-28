@@ -1,5 +1,6 @@
 import {afterEach,describe,expect,it} from 'vitest';
 import {createElement} from 'react';
+import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {agentSummaries,formatCost,formatTokens,longestRunning,shortModel,type AgentBarView} from '../../apps/web/src/statusbar-agent-state.ts';
 import {AgentPanel} from '../../apps/web/src/statusbar-agent-panels.tsx';
@@ -10,7 +11,7 @@ import {statusbarFixture} from './statusbar-fixtures.ts';
 const now=Date.parse('2026-12-09T09:30:00.000Z');
 const view=(extra:Partial<AgentBarView>={}):AgentBarView=>({data:statusbarFixture(now),error:null,authorized:true,fetching:false,...extra});
 const text=(html:string)=>html.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ');
-const panel=(item:AgentItemId,bar:AgentBarView,opened:string[]=[],apps:string[]=[])=>renderToStaticMarkup(createElement(AgentPanel,{item,titleId:'t',view:bar,now,actions:{monitor:()=>{},app:(id:string)=>{apps.push(id);},chat:(id:string)=>{opened.push(id);}}}));
+const panel=(item:AgentItemId,bar:AgentBarView,opened:string[]=[],apps:string[]=[])=>renderToStaticMarkup(createElement(QueryClientProvider,{client:new QueryClient()},createElement(AgentPanel,{item,titleId:'t',view:bar,now,actions:{monitor:()=>{},app:(id:string)=>{apps.push(id);},chat:(id:string)=>{opened.push(id);}}})));
 
 describe('agent items of the menu bar',()=>{
  it('formats tokens, cost and model names compactly',()=>{

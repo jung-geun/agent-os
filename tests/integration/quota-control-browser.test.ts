@@ -6,6 +6,7 @@ import {createServer} from 'vite';
 import {chromium,type Browser,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {AppError} from '@agent-os/contracts';
+import {quotaSummary} from '@agent-os/contracts/native-statusbar';
 import type {NativeUsages} from '@agent-os/contracts/native-agent';
 import {openCaution,quotaTime} from '@agent-os/contracts/quota-control';
 import {colorSchemeStorageKey} from '../../apps/web/src/color-scheme.ts';
@@ -14,6 +15,7 @@ import type {RouterConnection} from '../../apps/control/src/native-model-router.
 import {QuotaControlService} from '../../apps/control/src/quota-control.ts';
 import {registerQuotaControlRoutes} from '../../apps/control/src/quota-control-routes.ts';
 import {WindowOpener} from '../../apps/control/src/window-opener.ts';
+import {statusbarFixture} from './statusbar-fixtures.ts';
 import {answer,uuid} from './ui-window-audit-fixtures.ts';
 
 /*
@@ -81,6 +83,9 @@ describe.skipIf(chrome===null)('먼저 쓰기 and 5시간 창 미리 열기 on t
     const reply=await w.app.inject({method:method as 'GET'|'POST',url:url.pathname,...body?{payload:JSON.parse(body) as object}:{}});
     return route.fulfill({status:reply.statusCode,contentType:'application/json',body:reply.body});
    }
+   if(path==='/__status/bar'&&url.pathname==='/api/native-agent/statusbar'){
+    const now=Date.now();return json({...statusbarFixture(now),quota:quotaSummary(usagesOf(w.list),now,{readAt:new Date(now).toISOString()})});
+   }
    if(url.pathname==='/api/owner/session')return json({csrfToken:csrf});
    if(url.pathname==='/api/model-providers')return json(providers);
    if(url.pathname==='/api/model-connections')return json({items:w.list});
@@ -89,7 +94,7 @@ describe.skipIf(chrome===null)('먼저 쓰기 and 5시간 창 미리 열기 on t
    return reply?json(reply.body,reply.status??200):json({error:{code:'unmocked',message:'no fixture'}},404);
   });
   await page.goto(`${base}/audit.html?path=${encodeURIComponent(path)}&width=${width}&height=900${mobile?'&mobile=1':''}`);
-  await page.locator(path==='/task-console'?'.chat-composer textarea':'[data-connection]').first().waitFor({timeout:20_000});
+  await page.locator(path==='/__status/bar'?'.menubar-item[data-group=agent]':path==='/task-console'?'.chat-composer textarea':'[data-connection]').first().waitFor({timeout:20_000});
   return {page,errors,posts};
  }
  /** The 먼저 쓰기 line under an account: the row after the account's own. */
@@ -196,8 +201,7 @@ describe.skipIf(chrome===null)('먼저 쓰기 and 5시간 창 미리 열기 on t
   const {page}=await open(w),state=async()=>flat(await line(page,SPARE).locator('.account-first-waiting').innerText());
   await badge(page,SPARE).waitFor();
   expect(await badge(page,SPARE).textContent()).toBe('먼저 쓰기 대기 · 끌 때까지');
-  expect(await state()).toMatch(/이유 .*한도 소진/);
-  expect(await state()).toContain('다시 쓰는 때 '+quotaTime(fiveReset(w.list[1]!))+' 이후');
+  expect(await state()).toMatch(/이유 5시간 한도 초기화 대기 · \d{2}:\d{2}에 다시 사용/);
   expect(await state()).toContain('대신 쓰는 계정 Claude Max');
   // A refused sign-in has no time to come back at.
   w.list[1]=spare({account:{state:'rejected',checkedAt:new Date().toISOString()}});
@@ -273,6 +277,51 @@ describe.skipIf(chrome===null)('먼저 쓰기 and 5시간 창 미리 열기 on t
   await expect.poll(()=>row.locator('.window-open-what>span').textContent()).toBe('꺼짐');
   expect(posts.at(-1)).toMatchObject({path:'/open/'+MAX,body:{enabled:false}});
   await page.close();await w.app.close();
+ },60_000);
+
+ async function openPopover(w:Control,scheme:'light'|'dark'){
+  const opened=await open(w,{path:'/__status/bar',scheme,width:420,mobile:true}),{page}=opened;
+  const response=page.waitForResponse(res=>new URL(res.url()).pathname==='/api/quota-control');
+  await page.locator('.menubar-item[data-group="agent"]').click();
+  const popover=page.locator('.menubar-popover');
+  await popover.getByRole('tab',{name:'한도',exact:true}).click();
+  await popover.getByRole('heading',{name:'구독 한도',exact:true}).waitFor();
+  return {...opened,popover,status:(await response).status()};
+ }
+ for(const scheme of ['light','dark'] as const)it(`tarsus-quota-popover: toggles a weekly pin by keyboard without overflow in ${scheme}`,async()=>{
+  const spent=spare({five:100});spent.account!.usage!.status='rejected';
+  const w=control([max(),spent,apiKey(),gpt()]),{page,popover,posts,errors}=await openPopover(w,scheme);
+  try{
+   const button=popover.getByRole('button',{name:'먼저 쓰기: Claude 예비 계정',exact:true});
+   await button.waitFor();await button.focus();await page.keyboard.press('Enter');
+   const form=popover.getByRole('form',{name:'Claude 예비 계정 먼저 쓰기'});
+   await expect.poll(()=>focused(page)).toBe('sevenDay');
+   expect(await form.getByRole('radio').count()).toBe(4);
+   expect(posts).toEqual([]);
+   await form.getByRole('radio',{name:'날짜·시각까지'}).check();
+   expect(await popover.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+   await form.getByRole('radio',{name:/이번 주간 한도까지/}).focus();
+   await page.keyboard.press('Space');await page.keyboard.press('Enter');
+   await expect.poll(()=>button.getAttribute('aria-pressed')).toBe('true');
+   await popover.getByText(/5시간 한도 초기화 대기 · \d{2}:\d{2}에 다시 사용/).waitFor();
+   expect(posts).toEqual([{path:'/first',body:{connectionId:SPARE,duration:'sevenDay'},csrf}]);
+   expect(await popover.getByRole('button',{name:/먼저 쓰기: (Claude API 키|ChatGPT Pro)/}).count()).toBe(0);
+   await expect.poll(()=>focused(page)).toBe('먼저 쓰기: Claude 예비 계정');
+   await page.keyboard.press('Enter');
+   await expect.poll(()=>button.getAttribute('aria-pressed')).toBe('false');
+   expect(posts[1]).toEqual({path:'/first/clear',body:{family:'anthropic'},csrf});
+   expect(errors).toEqual([]);
+  }finally{await page.close();await w.app.close();}
+ },60_000);
+
+ it('tarsus-quota-popover: does not show owner controls to a non-owner',async()=>{
+  const w=control([max(),spare()]);w.who.kind='agent';
+  const {page,popover,posts,status}=await openPopover(w,'light');
+  try{
+   expect(status).toBe(403);
+   expect(await popover.getByRole('button',{name:/^먼저 쓰기:/}).count()).toBe(0);
+   expect(posts).toEqual([]);
+  }finally{await page.close();await w.app.close();}
  },60_000);
 
  async function openChat(w:Control,options:{width?:number;scheme?:'light'|'dark';mobile?:boolean}={}){

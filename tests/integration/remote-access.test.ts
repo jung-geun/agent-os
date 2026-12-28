@@ -153,6 +153,10 @@ describe('trusted-proxy identity on a real owner session store',()=>{
   app.post('/api/probe',async request=>auth.requireOwnerMutation(requestHeaders(request)));
   app.get('/api/owner/session',async(request,reply)=>{const response=await auth.handler(new Request(new URL(request.url,origin),{headers:requestHeaders(request)}),authAddresses(request));return reply.code(response.status).send(await response.json());});
   registerRemoteAccessRoutes(app,{remote,auth});
+  // The member page and the public files it loads (collaboration-routes.ts).
+  app.get('/member',async request=>({cookie:request.headers.cookie??null,saw:request.headers['tailscale-user-login']??null}));
+  app.get('/api/member/session',async request=>({cookie:request.headers.cookie??null}));
+  app.get('/assets/index-test.js',async()=>'1');app.get('/icon.svg',async()=>'<svg/>');app.get('/memberships',async()=>'x');
   await app.ready();
  },60_000);
  afterEach(async()=>{await app?.close();await f?.close();await rm(bin,{recursive:true,force:true});});
@@ -203,6 +207,21 @@ describe('trusted-proxy identity on a real owner session store',()=>{
   expect(listed.json<{items:{via:string;identity:string|null;current:boolean}[]}>().items).toEqual(expect.arrayContaining([expect.objectContaining({via:'tailscale',identity:'owner@example.com',current:true}),expect.objectContaining({via:'password'})]));
   expect(events.filter(event=>event.type==='remote_access.login')).toHaveLength(1);
   expect(events.find(event=>event.type==='remote_access.login')?.payload).toMatchObject({via:'tailscale',identity:'owner@example.com',client:'100.100.7.9'});
+ });
+ it('tarsus-member: never signs a member path or a member browser in as the owner, and refuses nobody there',async()=>{
+  await enable({allowlist:['owner@example.com','member@example.com']});
+  for(const login of ['owner@example.com','member@example.com','stranger@example.com'])for(const url of ['/member','/member?x=1','/api/member/session','/assets/index-test.js','/icon.svg']){
+   const response=await app.inject({url,headers:tailnet(login)});
+   expect(response.statusCode,login+' '+url).toBe(200);
+   expect(response.headers['set-cookie'],login+' '+url).toBeUndefined();
+  }
+  expect((await app.inject({url:'/member',headers:tailnet('member@example.com')})).json()).toEqual({cookie:null,saw:null});
+  // A member's browser on an owner path stays signed out, also with an allowlisted identity.
+  const probe=await app.inject({url:'/api/probe',headers:tailnet('member@example.com',{cookie:'agentos_member_session=x.y'})});
+  expect(probe.statusCode).toBe(401);expect(probe.headers['set-cookie']).toBeUndefined();
+  expect(events.filter(event=>event.type==='remote_access.login'||event.type==='remote_access.refused')).toEqual([]);
+  // Only the exact path segment: anything else is an owner path as before.
+  expect((await app.inject({url:'/memberships',headers:tailnet('stranger@example.com')})).statusCode).toBe(403);
  });
  it('refuses a trusted identity that is not on the allowlist with 403',async()=>{
   await enable();

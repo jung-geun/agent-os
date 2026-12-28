@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {NativeUsages,type NativeUsageWindow} from './native-agent.ts';
-import {windowLeft} from './stored-quota.ts';
+import {ownWindows,windowLeft} from './stored-quota.ts';
 
 /**
  * The agent part of the web desktop's top status bar (GET /api/native-agent/statusbar, owner only): what the agent is doing now
@@ -13,13 +13,13 @@ const money=z.number().finite().nonnegative();
 const id=z.string().min(1).max(64);
 
 /** Where a conversation lives: the web console, or a chat channel (Telegram and Slack are stored as Discord sessions with a prefixed ref). */
-export const NativeStatusbarChannel=z.enum(['web','discord','telegram','slack']);
+export const NativeStatusbarChannel=z.enum(['web','discord','telegram','slack','googlechat']);
 export type NativeStatusbarChannel=z.infer<typeof NativeStatusbarChannel>;
-export const nativeStatusbarChannelLabels:Record<NativeStatusbarChannel,string>={web:'웹',discord:'Discord',telegram:'Telegram',slack:'Slack'};
+export const nativeStatusbarChannelLabels:Record<NativeStatusbarChannel,string>={web:'웹',discord:'Discord',telegram:'Telegram',slack:'Slack',googlechat:'Google Chat'};
 /** The channel of a session row: `channel` is 'console' or 'discord'; a Discord-stored session whose ref starts with telegram:/slack: is that platform. */
 export function statusbarChannel(channel:string,externalRef:string|null|undefined):NativeStatusbarChannel{
  if(channel!=='discord')return 'web';
- return externalRef?.startsWith('telegram:')?'telegram':externalRef?.startsWith('slack:')?'slack':'discord';
+ return externalRef?.startsWith('telegram:')?'telegram':externalRef?.startsWith('slack:')?'slack':externalRef?.startsWith('googlechat:')?'googlechat':'discord';
 }
 
 /** A conversation whose main run is running (or waiting its turn). `waiting` counts its further queued messages. */
@@ -92,24 +92,25 @@ export const NativeStatusbarQuery=z.object({waitReasons:z.enum(['0','1']).option
 
 /** Same thresholds as the `/usages` bars: orange from 80% used, red once spent (98%). */
 export const quotaTone=(remaining:number):'ok'|'warn'|'bad'=>remaining<=2?'bad':remaining<=20?'warn':'ok';
-/** "5h", "7d", "7d Opus", "Gemini 7d" → its span ("5h", "7d"). */
+/** "5h", "7d", "7d Opus" → its span ("5h", "7d"). */
 export const windowSpan=(window:Pick<NativeUsageWindow,'label'>)=>/(?:^| )(\d+[hd])(?= |$)/.exec(window.label)?.[1]??window.label.split(' ')[0]!;
-/** A window of a whole account ("5h") or of one quota group of it ("Gemini 5h", the Antigravity CLI): not one model's share ("7d Opus"). */
-const general=(label:string)=>/(?:^| )\d+[hd](?: #\d+)?$/.test(label);
+/** A window of a whole account ("5h"): not one model's share ("7d Opus"). */
+const general=(label:string)=>/^\d+[hd](?: #\d+)?$/.test(label);
 const tighter=(a:NativeQuotaPick|null,b:NativeQuotaPick)=>!a||b.remaining<a.remaining||b.remaining===a.remaining&&(b.resetsAt??Infinity)>(a.resetsAt??Infinity)?b:a;
 /**
  * The bar's quota summary over every signed-in account: the window with the least left (overall, among 5-hour and among 7-day
  * windows; on a tie the one that resets last), and the tone of the tightest. Accounts that were never read leave it unknown.
- * Every quota group of a stored reading (the Antigravity CLI) counts while its value is known (windowLeft); an old, failed or already
- * reset one is left out. For display only: nothing that chooses a model or an account reads this.
+ * A stored reading (the Antigravity CLI) counts with the windows AgentOS uses while their value is known (ownWindows, windowLeft); an old,
+ * failed or already reset one is left out. For display only: nothing that chooses a model or an account reads this.
  */
 export function quotaSummary(usages:NativeUsages|null,now:number,extra:{readAt?:string|null;error?:string|null}={}):NativeStatusbarQuota{
  let fiveHour:NativeQuotaPick|null=null,sevenDay:NativeQuotaPick|null=null,tightest:NativeQuotaPick|null=null,familyFive:NativeQuotaPick|null=null,familySeven:NativeQuotaPick|null=null,accounts=0;
  for(const provider of usages?.providers??[])for(const account of provider.accounts){
   accounts++;
   // An account the provider refused has no windows but nothing left; one never read stays unknown.
-  if(!account.windows.length){if(account.state==='exhausted')tightest=tighter(tightest,{provider:provider.key,providerName:provider.name,connectionId:account.connectionId,account:account.label,label:'거부됨',remaining:0,resetsAt:null});continue;}
-  for(const window of account.windows){
+  const windows=ownWindows(account);
+  if(!windows.length){if(account.state==='exhausted')tightest=tighter(tightest,{provider:provider.key,providerName:provider.name,connectionId:account.connectionId,account:account.label,label:'거부됨',remaining:0,resetsAt:null});continue;}
+  for(const window of windows){
    const remaining=windowLeft(account,window,now);
    if(remaining===null)continue;
    const pick:NativeQuotaPick={provider:provider.key,providerName:provider.name,connectionId:account.connectionId,account:account.label,label:window.label,remaining,resetsAt:window.resetsAt};
@@ -121,7 +122,7 @@ export function quotaSummary(usages:NativeUsages|null,now:number,extra:{readAt?:
  }
  // Model-family windows ("7d Opus") stand for the span only when no account reports a general one.
  fiveHour??=familyFive;sevenDay??=familySeven;
- // A stored reading says its own age beside its account; this is the age of what the overview refreshes.
+ // A stored reading says its own age beside its account (it stays old while the CLI is signed out); this is the age of the others.
  const checkedAt=usages?.providers.flatMap(provider=>provider.accounts.map(account=>account.stored?null:account.checkedAt)).filter((value):value is string=>!!value).sort()[0]??null;
  const tone:NativeQuotaTone=!accounts?'none':tightest?quotaTone(tightest.remaining):'unknown';
  return {tone,fiveHour,sevenDay,tightest,accounts,checkedAt,readAt:extra.readAt??null,error:extra.error??null,pending:false,usages};

@@ -88,10 +88,13 @@ function NewCodeDialog({onClose,onCreate}:{onClose:()=>void;onCreate:(entry:stri
  const submit=(event:FormEvent)=>{event.preventDefault();const parsed=StudioPath.safeParse(value.trim());if(parsed.success)onCreate(parsed.data);else setError(parsed.error.issues.at(-1)!.message);};
  return <UiModal labelledBy={title} size="md" className="studio-dialog" onClose={onClose} initialFocus={input as RefObject<HTMLElement|null>}>
   <h2 id={title}>새 코드</h2>
-  <form onSubmit={submit}><label htmlFor={field}>파일 이름</label><input ref={input} id={field} type="text" list={list} maxLength={studioLimits.pathChars} value={value} placeholder="예: README.md" autoComplete="off" onChange={event=>{setValue(event.target.value);setError('');}}/>
-   <datalist id={list}>{samples.map(name=><option key={name} value={name}/>)}</datalist>
-   <p className="muted studio-note">확장자에 따라 보여 줍니다. .html·.js·.css는 격리된 화면에서 실행하고, .md·.mmd·.puml은 그려서 보여 줍니다.</p>
-   {error&&<p role="alert" className="error">{error}</p>}
+  <form onSubmit={submit}>
+   <div className="ui-modal-body studio-dialog-fields">
+    <label htmlFor={field}>파일 이름</label><input ref={input} id={field} type="text" list={list} maxLength={studioLimits.pathChars} value={value} placeholder="예: README.md" autoComplete="off" onChange={event=>{setValue(event.target.value);setError('');}}/>
+    <datalist id={list}>{samples.map(name=><option key={name} value={name}/>)}</datalist>
+    <p className="muted studio-note">확장자에 따라 보여 줍니다. .html·.js·.css는 격리된 화면에서 실행하고, .md·.mmd·.puml은 그려서 보여 줍니다.</p>
+    {error&&<p role="alert" className="error">{error}</p>}
+   </div>
    <div className="studio-dialog-actions"><button type="button" className="secondary" onClick={onClose}>취소</button><button type="submit" disabled={!value.trim()}>만들기</button></div></form>
  </UiModal>;
 }

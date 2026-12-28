@@ -27,9 +27,11 @@ export function ExportDialog({artifact,content,onClose,onDone}:{artifact:StudioA
  };
  return <UiModal labelledBy={title} size="md" className="studio-dialog" busy={busy !== null||printing} onClose={onClose} initialFocus={first as RefObject<HTMLElement|null>}>
   <h2 id={title}>버전 {content.version} 내보내기</h2>
-  <p className="muted studio-note">파일은 이 브라우저에서 만들어집니다. 매크로, 스크립트, 외부에서 불러오는 내용은 들어가지 않습니다.</p>
-  {error&&<p role="alert" className="error">{error}</p>}
-  <ul className="studio-exports">{exportChoices[artifact.kind].map((choice,index)=><li key={choice.format}><button ref={index?undefined:first} type="button" className="secondary" disabled={busy !== null||printing} onClick={()=>void pick(choice.format)}>{busy===choice.format?'만드는 중…':choice.label}</button><p>{choice.text}</p></li>)}</ul>
+  <div className="ui-modal-body studio-dialog-fields">
+   <p className="muted studio-note">파일은 이 브라우저에서 만들어집니다. 매크로, 스크립트, 외부에서 불러오는 내용은 들어가지 않습니다.</p>
+   {error&&<p role="alert" className="error">{error}</p>}
+   <ul className="studio-exports">{exportChoices[artifact.kind].map((choice,index)=><li key={choice.format}><button ref={index?undefined:first} type="button" className="secondary" disabled={busy !== null||printing} onClick={()=>void pick(choice.format)}>{busy===choice.format?'만드는 중…':choice.label}</button><p>{choice.text}</p></li>)}</ul>
+  </div>
   {printing&&(artifact.kind==='document'||artifact.kind==='slides')&&<StudioPrint kind={artifact.kind} source={source} title={artifact.title} onDone={()=>{setPrinting(false);onDone('인쇄 창을 닫았습니다. “PDF로 저장”을 골랐다면 파일이 저장되었습니다.');}}/>}
  </UiModal>;
 }

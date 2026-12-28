@@ -1,7 +1,7 @@
 import {ExecEvent} from '@agent-os/contracts/native-exec';
 import {toolLine} from '../../scripts/agentos-cli/chat-model.ts';
 import {describe,expect,it} from 'vitest';
-import {externalToolReply,replyAttribution,redactReplyAccounts,sumModelReplies} from '@agent-os/contracts/native-reply';
+import {externalToolReply,replyAttribution,redactReplyAccounts,sumModelReplies,withoutAccountEmail} from '@agent-os/contracts/native-reply';
 import {applyRunStatus,newRunStatus,modelBreakdown} from '@agent-os/contracts/native-run-status';
 
 const route={provider:'provider',model:'request',name:'Requested Model',connectionId:'connection',connectionLabel:'Max (owner@example.invalid)',effort:'medium',turn:2};
@@ -14,6 +14,10 @@ describe('reply attribution',()=>{
   const original={reply:replyAttribution(route,{}),from:{name:'another@example.invalid'}};
   expect(JSON.stringify(redactReplyAccounts(original))).not.toContain('@example.invalid');
   expect(original.reply.connectionLabel).toBe(route.connectionLabel);
+ });
+ it('tarsus-reply: preserves long non-address words and redacts adjacent addresses',()=>{
+  const word='가'.repeat(90_000);
+  expect(withoutAccountEmail(word+' one@example.invalid!two@example.test')).toBe(word+' [계정 주소 숨김][계정 주소 숨김]');
  });
  it('attributes status to the served model and reports multiple models only, not account-only switches',()=>{
   const first=replyAttribution(route,{stopReason:'stop'}),account=replyAttribution({...route,connectionId:'other'},{stopReason:'stop'}),fallback=replyAttribution(route,{responseModel:'served',stopReason:'stop'}),status=newRunStatus();

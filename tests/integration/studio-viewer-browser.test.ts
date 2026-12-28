@@ -12,7 +12,7 @@ import {AppError} from '@agent-os/contracts';
 import {registerStudioRoutes} from '../../apps/control/src/studio-routes.ts';
 import {createAuth} from '../../apps/control/src/auth.ts';
 import {registerStudioShareRoutes} from '../../apps/control/src/studio-share-routes.ts';
-import {StudioShares} from '../../apps/control/src/studio-shares.ts';
+import {StudioShares,viewerAddress} from '../../apps/control/src/studio-shares.ts';
 import {StudioStore} from '../../apps/control/src/studio-store.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {pickInFrame,studioContents,studioNames} from './studio-ui-fixtures.ts';
@@ -26,7 +26,7 @@ const root=fileURLToPath(new URL('../..',import.meta.url)),csrf='csrf-of-this-te
 type Name=keyof typeof studioContents;
 
 describe.skipIf(chrome===null)('artifact windows in a real browser',()=>{
- let f:IntegrationFixture,store:StudioStore,app:FastifyInstance,vite:ViteDevServer,browser:Browser,shares:StudioShares,base:string,dir:string,failNext=0;
+ let f:IntegrationFixture,store:StudioStore,app:FastifyInstance,vite:ViteDevServer,browser:Browser,shares:StudioShares,base:string,dir:string,failNext=0,publicOrigin:string|null=null;
  const contexts:BrowserContext[]=[],sent:{session:string;message:string;idempotencyKey:string}[]=[],created:string[]=[],outside:string[]=[],opened:string[]=[],runs:Record<string,unknown>[]=[],at='2026-12-22T00:00:00.000Z';
  const gate={safari:true,firefox:true};
  const session=(id:string)=>({id,title:'아티팩트',channel:'console',externalRef:null,parentSessionId:null,connectionId:null,model:null,createdAt:at,updatedAt:at});
@@ -38,7 +38,7 @@ describe.skipIf(chrome===null)('artifact windows in a real browser',()=>{
   const principal=async()=>f.owner,mutation=async(headers:Headers)=>{if(headers.get('x-agent-os-csrf')!==csrf)throw new AppError('forbidden','csrf',403);return f.owner;};
   registerStudioRoutes(app,{studio:store,auth:{ownerPrincipal:principal,requireOwnerMutation:mutation} as never});
   shares=new StudioShares({db:f.db,origin:'http://127.0.0.1:4310',secret:f.config.authSecret,passwords:(await createAuth(f.config,f.db)).passwords!,isolation:gate});
-  registerStudioShareRoutes(app,{shares,auth:{ownerPrincipal:principal,requireOwnerMutation:mutation},publicOrigin:()=>null});
+  registerStudioShareRoutes(app,{shares,auth:{ownerPrincipal:principal,requireOwnerMutation:mutation},publicOrigin:()=>publicOrigin});
   app.get('/api/me',async()=>({id:'owner'}));app.get('/api/owner/session',async()=>({csrfToken:csrf}));
   app.post('/api/native-agent/sessions',async(_request,reply)=>{const id=crypto.randomUUID();created.push(id);return reply.code(201).send(session(id));});
   app.post<{Params:{id:string};Body:{message:string;idempotencyKey:string}}>('/api/native-agent/sessions/:id/messages',async(request,reply)=>{
@@ -60,7 +60,7 @@ describe.skipIf(chrome===null)('artifact windows in a real browser',()=>{
    });}}]});
   await vite.listen();base='http://127.0.0.1:'+(vite.httpServer!.address() as AddressInfo).port;
  },120_000);
- afterEach(async()=>{for(const context of contexts.splice(0))await context.close();for(const list of [sent,created,runs,outside,opened])list.length=0;failNext=0;});
+ afterEach(async()=>{for(const context of contexts.splice(0))await context.close();for(const list of [sent,created,runs,outside,opened])list.length=0;failNext=0;publicOrigin=null;gate.firefox=true;});
  afterAll(async()=>{await browser?.close();await vite?.close();await app?.close();await f?.close();if(dir)await rm(dir,{recursive:true,force:true});},60_000);
 
  async function open(path:string,width=1200):Promise<Page>{
@@ -356,8 +356,57 @@ describe.skipIf(chrome===null)('artifact windows in a real browser',()=>{
  it('the chat card shows the title as text and opens the artifact by its id, not by the address in the event',async()=>{
   const page=await open('card'),card=page.locator('.studio-chat-card');
   await card.waitFor();
-  expect(await card.textContent()).toBe('<img src=x> 보고서슬라이드 · 버전 2 · 새 버전열기');
+  expect(await card.textContent()).toBe('<img src=x> 보고서슬라이드 · 버전 2 · 새 버전미리보기열기');
   await card.getByRole('link',{name:'열기'}).click();
   expect(await page.evaluate(()=>(window as unknown as {opened:unknown}).opened)).toEqual([['studio','/studio/00000000-0000-4000-8000-000000000001']]);
  },30_000);
+ it('tarsus-chat: expands only the requested saved version in the existing sandbox at narrow width',async()=>{
+  const {artifact}=await store.create({title:'Fake web',kind:'web',content:'<h1>Version one</h1>'},agent);
+  await store.update(artifact.id,{content:'<h1>Version two</h1><script>top.hacked=1</script>'},agent);
+  await store.update(artifact.id,{content:'<h1>Version three</h1>'},agent);
+  const page=await open('card:'+artifact.id,340),card=page.locator('.studio-chat-card');
+  const preview=card.getByRole('button',{name:'미리보기',exact:true});
+  const requests:string[]=[];page.on('request',request=>{if(request.url().includes('/api/studio/'))requests.push(new URL(request.url()).pathname+new URL(request.url()).search);});
+  await preview.waitFor();expect(requests).toEqual([]);expect(await card.locator('iframe').count()).toBe(0);
+  await preview.click();
+  await stageFrame(page).getByRole('heading',{name:'Version two'}).waitFor();
+  expect(requests).toEqual(['/api/studio/artifacts/'+artifact.id+'/versions/2','/api/studio/artifacts/'+artifact.id+'/frame?version=2']);
+  expect(await card.locator('iframe').getAttribute('sandbox')).toBe('allow-scripts');
+  expect(await ran(page)).toBeUndefined();expect(outside).toEqual([]);
+  expect(await card.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await card.getByRole('button',{name:'미리보기 닫기'}).click();
+  expect(await card.locator('iframe').count()).toBe(0);
+  expect(await preview.getAttribute('aria-expanded')).toBe('false');
+  const missing=await open('card:'+crypto.randomUUID());
+  await missing.getByRole('button',{name:'미리보기',exact:true}).click();
+  await missing.getByRole('alert').filter({hasText:'이 버전을 미리 볼 수 없습니다'}).waitFor();
+  expect(await missing.locator('iframe').count()).toBe(0);
+ },60_000);
+
+ it('tarsus-share: review is read-only, exact to the item, and does not fetch its URL with the gate closed',async()=>{
+  publicOrigin='http://127.0.0.1:4310';
+  const first=await save('web'),other=await save('web');
+  const invite=await shares.createViewer({login:'fake-viewer'});
+  await shares.acceptInvite({token:new URL(invite.url).hash.slice(1),password:'only a test phrase'},viewerAddress('127.0.0.1'));
+  const share=await shares.setShare(first.id,{viewerIds:[invite.viewer.id],version:1,expiresAt:null});
+  const route=(id:string)=>'/studio/'+id+'?shareTo=slack%3AC0FAKE01%2F1234.5678';
+  const page=await open(route(first.id)),review=page.getByRole('dialog',{name:'기존 공유 링크 확인'});
+  await review.getByText('slack:C0FAKE01/1234.5678').waitFor();
+  await review.getByText(/로그인 후 볼 수 있는 열람자: fake-viewer/).waitFor();
+  expect(await review.getByRole('textbox',{name:'공유 링크'}).inputValue()).toBe(share.url);
+  expect(await review.getByRole('tab').count()).toBe(0);
+  expect(await review.getByRole('button',{name:'공유 켜기'}).count()).toBe(0);
+  expect(await review.textContent()).not.toContain(invite.url);
+  const second=await open(route(other.id));await second.getByText('전달할 수 있는 활성 공유 링크가 없습니다.',{exact:false}).waitFor();
+  expect(await second.getByRole('textbox',{name:'공유 링크'}).count()).toBe(0);
+  gate.firefox=false;
+  const locked=await browser.newContext();contexts.push(locked);
+  const closed=await locked.newPage(),linkRequests:string[]=[];
+  closed.on('request',request=>{if(new URL(request.url()).pathname.endsWith('/share'))linkRequests.push(request.url());});
+  await closed.goto(base+'/#'+encodeURIComponent(route(first.id)));
+  await closed.getByText(/Safari와 Firefox에서 안전한지 확인이 끝나지 않았습니다/).waitFor();
+  expect(linkRequests).toEqual([]);
+  expect(await closed.getByRole('textbox',{name:'공유 링크'}).count()).toBe(0);
+ },60_000);
+
 });

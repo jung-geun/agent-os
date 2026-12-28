@@ -86,6 +86,12 @@ export function packageUpdateSettingRows(store:Store){
    read:async()=>periodicCheckOf(await readSettings(store)),
    parse:(input:unknown)=>{const value=typeof input==='string'?({true:true,false:false,on:true,off:false} as Record<string,boolean>)[input.trim().toLowerCase()]:input;if(typeof value!=='boolean')throw invalid('true 또는 false여야 합니다.');return value;},risk:()=>null,
    write:async(value:unknown)=>write({periodicCheck:value as boolean})},
+  {key:'update.onTui',group:'업그레이드',who:'manager' as const,
+   description:'TUI를 열 때 새 버전을 확인하고 자동으로 적용합니다. 진행 중인 작업을 끊어야 하면 미룹니다. update.auto의 주기 설정과 별개이며 소스·컨테이너 설치에서는 쓰지 않습니다.',
+   values:'true | false (기본 true)',
+   read:async()=>(await readSettings(store)).onTui??true,
+   parse:(input:unknown)=>{const value=typeof input==='string'?({true:true,false:false,on:true,off:false} as Record<string,boolean>)[input.trim().toLowerCase()]:input;if(typeof value!=='boolean')throw invalid('true 또는 false여야 합니다.');return value;},risk:()=>null,
+   write:async(value:unknown)=>write({onTui:value as boolean})},
  ];
 }
 

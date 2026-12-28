@@ -260,7 +260,8 @@ export class MessengerProjects implements MessengerDiscovery {
  }
  /** The session already passed the existing connector admission checks. No new permission or conversation routing is granted. */
  private async membership(sql:Sql,ref:string,team?:string){
-  if(ref.includes('#guest:'))return;
+  // Google Chat takes no part in messenger projects: its refs must not read as Discord channels.
+  if(ref.includes('#guest:')||ref.startsWith('googlechat:'))return;
   const platform=ref.startsWith('telegram:')?'telegram':ref.startsWith('slack:')?'slack':'discord';
   const channel=(platform==='discord'?ref:ref.slice(platform.length+1)).split(/[:#]/)[0];
   if(!channel||platform==='telegram'&&!/^-\d+$/.test(channel))return;

@@ -1,5 +1,5 @@
 import {existsSync} from 'node:fs';
-import {execFile} from 'node:child_process';
+import {execFile,spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {cp,lstat,mkdir,mkdtemp,readdir,readFile,realpath,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -100,6 +100,17 @@ describe('agentos update',()=>{
  });
  afterEach(async()=>{await rm(base,{recursive:true,force:true});});
 
+ it('tarsus: update and rollback direct interrupted rescue to the independent launcher',async()=>{
+  await mkdir(join(home,'rescue'));await writeFile(join(home,'rescue','interrupted.json'),'{');
+  for(const args of [['update'],['update','rollback','--yes']]){
+   expect(await agentos(...args)).toBe(1);
+   expect(err.at(-1)).toContain('agentos rescue');
+   expect((await readCurrent(home))?.version).toBe(versions[0]);
+   expect(await readFile(join(home,'private','agent-os.db'),'utf8')).toBe('data of test.1');
+  }
+  expect(calls).toEqual([]);
+ });
+
  it('--check only reports, and up to date is up to date',async()=>{
   expect(await agentos('update','--check')).toBe(0);
   expect(out.join('\n')).toContain('0.1.0-test.1 → 0.1.0-test.2');
@@ -122,6 +133,68 @@ describe('agentos update',()=>{
   expect(backups).toHaveLength(1);
   expect(await readFile(join(home,'private','update-backups',backups[0]!,'agent-os.db'),'utf8')).toBe('data of test.1');
   expect(await lstat(join(home,'releases','0.1.0-test.2.staging-'+process.pid)).then(()=>true,()=>false)).toBe(false);
+ });
+
+ const tuiDeps=async(fetch:FetchLike=fakeFetch)=>({home,root:await realpath(join(home,'current')),io:io(),fetch,run:fakeRun,services,readReleaseUse:readUse,env:{...process.env,AGENTOS_NPM_REGISTRY:'https://registry.test/',AGENTOS_INSTALL_METHOD:'npm'}});
+ it('TUI startup applies the update and execs the new launcher with the original arguments once',async()=>{
+  const {restartUpdatedTui}=await import('../../scripts/agentos-cli/tui-start.ts');
+  const deps=await tuiDeps(),exec=vi.fn(),argv=['tui','settings','--home',home];
+  expect(await restartUpdatedTui(argv,deps,{exec})).toBe(true);
+  expect(exec).toHaveBeenCalledOnce();
+  const [file,args,env]=exec.mock.calls[0]!;
+  expect(file).toBe(process.execPath);expect(args).toEqual([process.execPath,join(home,'current','bin','agentos.mjs'),...argv]);
+  expect((await readCurrent(home))?.version).toBe(versions[1]);
+  expect(calls).toContain('health ok');
+  tags.latest=versions[2]!;
+  expect(await restartUpdatedTui(argv,{...await tuiDeps(),env},{exec})).toBe(false);
+  expect(exec).toHaveBeenCalledOnce();
+ });
+ it('TUI startup opens after a slow or offline release source with one notice',async()=>{
+  const offline:FetchLike=async(_url,init)=>await new Promise((_ok,reject)=>{const timer=setTimeout(()=>reject(new Error('no deadline')),5_000);init?.signal?.addEventListener('abort',()=>{clearTimeout(timer);reject(init.signal?.reason);},{once:true});});
+  const {updateAtTuiStart}=await import('../../scripts/agentos-cli/update.ts');
+  expect(await updateAtTuiStart(await tuiDeps(offline),25)).toBe(false);
+  expect(out).toEqual([]);expect(err).toEqual([expect.stringContaining('지금 버전으로 TUI')]);expect(calls).toEqual([]);
+ });
+ it('TUI startup defers instead of stopping a running job when no generation switch is possible',async()=>{
+  const {DatabaseSync}=await import('node:sqlite'),{updateAtTuiStart}=await import('../../scripts/agentos-cli/update.ts');
+  const path=join(home,'private','agent-os.db');await rm(path);
+  const db=new DatabaseSync(path);
+  db.exec("CREATE TABLE native_runs(id text,state text); INSERT INTO native_runs VALUES('r1','running');");db.close();
+  await writeUpdateSettings(home,{zeroDowntime:'off'});
+  expect(await updateAtTuiStart(await tuiDeps())).toBe(false);
+  expect(out.join(' ')).toContain('자동 적용을 미뤘습니다');expect(calls).toEqual([]);
+ });
+ it('TUI setting off does not look at the source or change update.auto',async()=>{
+  const {updateAtTuiStart}=await import('../../scripts/agentos-cli/update.ts');
+  await writeUpdateSettings(home,{onTui:false,auto:'download'});
+  const fetch=vi.fn(fakeFetch);
+  expect(await updateAtTuiStart(await tuiDeps(fetch))).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();expect(out).toEqual([]);expect(err).toEqual([]);
+  expect(JSON.parse(await readFile(join(home,'private','package-update-settings.json'),'utf8'))).toMatchObject({onTui:false,auto:'download'});
+ });
+ it('TUI leaves source and containers alone',async()=>{
+  const {updateAtTuiStart}=await import('../../scripts/agentos-cli/update.ts');
+  const fetch=vi.fn(fakeFetch),deps=await tuiDeps(fetch);
+  for(const method of ['source','container'])expect(await updateAtTuiStart({...deps,env:{...deps.env,AGENTOS_INSTALL_METHOD:method}})).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();expect(out).toEqual([]);expect(err).toEqual([]);
+ });
+ it('update status shows the last independent rescue result',async()=>{
+  await mkdir(join(home,'rescue'));
+  const line='2026-12-27T00:00:00.000Z 복구 완료: 0.1.60 → 0.1.61';
+  await writeFile(join(home,'rescue','last.json'),JSON.stringify({line}));
+  expect(await agentos('update','status','--json')).toBe(0);
+  expect(JSON.parse(out.join('')).rescue).toBe(line);
+ });
+ it('TUI skips a version rolled back twice, still tries a newer release, and never downgrades',async()=>{
+  const {updateAtTuiStart}=await import('../../scripts/agentos-cli/update.ts');
+  const state=await readState(home);
+  await writeState(home,{...state,rolledBack:{[versions[1]!]:2}});
+  expect(await updateAtTuiStart(await tuiDeps())).toBe(false);expect(calls).toEqual([]);
+  tags.latest=versions[3]!;healthyVersions.add(versions[3]!);
+  expect(await updateAtTuiStart(await tuiDeps())).toBe(true);
+  tags.latest=versions[0]!;
+  expect(await updateAtTuiStart(await tuiDeps())).toBe(false);
+  expect((await readCurrent(home))?.version).toBe(versions[3]);
  });
 
  it('a stop that fails changes nothing and opens admission again; a pause the owner set before stays; a failed reopening says what to do',async()=>{
@@ -249,6 +322,39 @@ describe('agentos update',()=>{
   await record([]);
   await reconcileReadyRelease(home,active.root,{readUse});
   expect(await diskVersions()).toEqual([versions[0]]);
+ });
+
+ it('tarsus-live-release-pins: protects the supervisor behind current and a generation whose physical root differs from its version field',async()=>{
+  const active=(await readCurrent(home))!;
+  const [supervisorVersion,generationVersion,unused]=versions.slice(1) as [string,string,string];
+  for(const version of [supervisorVersion,generationVersion,unused])await cp(join(fixtures,version),releaseRoot(home,version,PACKAGE_NAME),{recursive:true});
+  const oldRoot=releaseRoot(home,supervisorVersion,PACKAGE_NAME);
+  const proc=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{cwd:oldRoot,stdio:'ignore'});
+  const exit=new Promise(resolve=>proc.once('exit',resolve));
+  try{
+   const entry=join(home,'current','scripts','agent-os.ts');
+   // A versioned executable in the record does not identify the release containing the JS entry.
+   const executable=join(releaseRoot(home,generationVersion,PACKAGE_NAME),'node');
+   await writeFile(join(home,'private','supervisor-process.json'),JSON.stringify({pid:proc.pid,home,entry,executable,command:executable+' '+entry}),{mode:0o600});
+   await writeFile(join(home,'private','generations.json'),JSON.stringify({format:1,active:null,draining:[{id:'draining',version:active.version,root:releaseRoot(home,generationVersion,PACKAGE_NAME),port:4312,pid:process.pid,drainStartedAt:new Date().toISOString()}],updatedAt:new Date().toISOString()}));
+   await reconcileReadyRelease(home,active.root,{readUse});
+   expect(await diskVersions()).toEqual([active.version,supervisorVersion,generationVersion]);
+  }finally{proc.kill();await exit;}
+  await rm(join(home,'private','generations.json'));
+  await reconcileReadyRelease(home,active.root,{readUse});
+  expect(await diskVersions()).toEqual([active.version]);
+ });
+
+ it('tarsus-live-release-reinstall: refuses to replace a release hosting the bridge',async()=>{
+  const version=versions[1]!,root=releaseRoot(home,version,PACKAGE_NAME);
+  await cp(join(fixtures,version),root,{recursive:true});
+  const marker=join(root,'live-bridge-marker');await writeFile(marker,'keep');
+  const entry=join(root,'.build','host-bridge','host-bridge');
+  await writeFile(join(home,'private','host-bridge-process.json'),JSON.stringify({pid:process.pid,home,entry,executable:entry,command:entry+' --agent-os-home '+home}),{mode:0o600});
+  expect(await agentos('update','--yes','--json')).toBe(3);
+  expect(JSON.parse(out.at(-1)!)).toMatchObject({state:'deferred',reason:'release_in_use',version});
+  expect(await readFile(marker,'utf8')).toBe('keep');
+  expect((await readCurrent(home))?.version).toBe(versions[0]);
  });
 
  it('downloads a pruned npm version, blocks it for breaking DB changes, then permits an additive migration',async()=>{

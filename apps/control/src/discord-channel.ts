@@ -1,3 +1,4 @@
+import {isMessengerRef} from '@agent-os/contracts/native-chat-channels';
 import {observedNow,type MessengerDiscovery} from './messenger-projects.ts';
 import {deliveryDraft,DeliveryMessageMissing,type DeliveryChunk,type DeliveryRoute} from './channel-delivery.ts';
 import {channelDeadline} from './channel-deadline.ts';
@@ -588,9 +589,9 @@ export class DiscordChannelService {
   if(this.#projects)this.#projectsChanged();
   // Work an upgrade restart stopped continues in its conversation; when that conversation is a Discord channel, it is followed there.
   // Telegram and Slack conversations share the 'discord' session channel with a 'telegram:'/'slack:' ref; their channels follow them.
-  this.#unresumed??=this.agent.onResumed?.(item=>{if(item.channel==='discord'&&item.externalRef&&!/^(telegram|slack):/.test(item.externalRef))void this.#followResumed(item.runId,item.externalRef.split('#')[0]!,item.notice);});
+  this.#unresumed??=this.agent.onResumed?.(item=>{if(item.channel==='discord'&&item.externalRef&&!isMessengerRef(item.externalRef))void this.#followResumed(item.runId,item.externalRef.split('#')[0]!,item.notice);});
   // A message for a Discord conversation sent from outside Discord (the web, an automation) is shown here, and its run followed.
-  this.#unoutside??=this.agent.onOutside?.(item=>{if(item.channel==='discord'&&!/^(telegram|slack):/.test(item.externalRef)&&!item.externalRef.includes('#'))void this.#outside(item).catch(()=>{if(!this.#closed)this.#report('웹에서 보낸 메시지를 Discord에 표시하지 못했습니다.');});});
+  this.#unoutside??=this.agent.onOutside?.(item=>{if(item.channel==='discord'&&!isMessengerRef(item.externalRef)&&!item.externalRef.includes('#'))void this.#outside(item).catch(()=>{if(!this.#closed)this.#report('웹에서 보낸 메시지를 Discord에 표시하지 못했습니다.');});});
   // A question a run of a Discord conversation ends on is shown here with its choices, also when the run was started elsewhere.
   // A question that closed with its run (a confirmation card of a sub-agent that timed out, say) turns its card into the note.
   this.#unclosedAsks??=this.agent.onAskClosed?.(item=>void this.forms.closeAsk(item.askId,item.note).catch(()=>undefined));
@@ -602,7 +603,7 @@ export class DiscordChannelService {
   this.#unasked??=this.agent.onAsked?.(item=>{
    const report=item.askId?this.#reportRuns.get(item.runId):undefined;
    if(report){void this.#liveAsk({...item,externalRef:report.channelId}).catch(()=>{if(!this.#closed)this.#report('보고 채널에 질문 선택지를 올리지 못했습니다.');});return;}
-   if(item.channel==='discord'&&item.externalRef&&!/^(telegram|slack):/.test(item.externalRef))void (item.askId?this.#liveAsk(item):this.#followAsk(item)).catch(()=>{if(!this.#closed)this.#report('Discord에 질문 선택지를 올리지 못했습니다.');});
+   if(item.channel==='discord'&&item.externalRef&&!isMessengerRef(item.externalRef))void (item.askId?this.#liveAsk(item):this.#followAsk(item)).catch(()=>{if(!this.#closed)this.#report('Discord에 질문 선택지를 올리지 못했습니다.');});
   });
   // A conversation's title (a model's, or one chosen in the web or by the agent) is shown on its forum post or thread.
   this.#untitled??=this.agent.onTitled?.(item=>{if(item.channel==='discord'&&item.externalRef&&/^\d{5,25}$/.test(item.externalRef))this.#titlePost(item.externalRef,item.title);});

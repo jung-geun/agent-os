@@ -4,6 +4,7 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {adsenseApiUrl} from '@agent-os/contracts/mcp-connectors';
+import {colabBearer,colabQuotaProject,colabClient,colabErrorText,createColabServer} from './mcp-builtin/colab.ts';
 import {createAdsenseServer} from './mcp-builtin/adsense.ts';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {UnauthorizedError,type OAuthClientProvider} from '@modelcontextprotocol/sdk/client/auth.js';
@@ -12,7 +13,7 @@ import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/st
 import {ReadBuffer,serializeMessage} from '@modelcontextprotocol/sdk/shared/stdio.js';
 import type {Transport} from '@modelcontextprotocol/sdk/shared/transport.js';
 import {ElicitRequestSchema,ErrorCode,McpError,type CallToolResult,type ElicitRequest,type ElicitResult,type GetPromptResult,type JSONRPCMessage,type Prompt,type ReadResourceResult,type Resource,type ResourceTemplate,type Tool} from '@modelcontextprotocol/sdk/types.js';
-import {mcpLimits,type McpServerState,type McpServerStatus,type McpServerStored} from '@agent-os/contracts/mcp-servers';
+import {colabMcpUrl,isColabMcpHost,mcpLimits,type McpServerState,type McpServerStatus,type McpServerStored} from '@agent-os/contracts/mcp-servers';
 import {McpConnectionError,connectionFailure,httpStatusOf} from './mcp-failure.ts';
 import {resolveSecretRecord} from './secret-ref.ts';
 
@@ -130,6 +131,8 @@ export type Elicitor=(params:ElicitRequest['params'],signal:AbortSignal)=>Promis
 export interface RuntimeHooks {
  /** OAuth of a remote server (mcp-oauth.ts): the provider with its stored tokens, or undefined when the server does not use OAuth. */
  authProvider?:(config:McpServerStored)=>OAuthClientProvider|undefined;
+ /** Test seam for Colab; the in-process facade pins the Google URL and headers. */
+ colabFetch?:typeof fetch;
  /** AdSense stays in Control; no OAuth token crosses a process or HTTP boundary except to Google. */
  adsenseToken?:(config:McpServerStored,rejected?:string)=>Promise<string|null>;
  /** Keeps a freshly listed tool list (persisted by mcp-servers.ts so the next start does not have to start the server). */
@@ -141,6 +144,14 @@ export interface RuntimeHooks {
  sweepMs?:number;
 }
 
+function colabConfig(config:McpServerStored){
+ if(config.transport!=='http'||config.url!==colabMcpUrl||config.oauth)throw new Error('Use only the official Colab MCP HTTPS endpoint with a user OAuth bearer and quota project.');
+ const headers=Object.fromEntries(Object.entries(config.headers).map(([key,value])=>[key.toLowerCase(),value]));
+ const bearer=headers.authorization?.match(/^Bearer (\S+)$/i)?.[1],project=headers['x-goog-user-project'];
+ if(!bearer||!project||!colabBearer.safeParse(bearer).success||!colabQuotaProject.safeParse(project).success)
+  throw new Error('Colab needs a user OAuth bearer and an explicit Google Cloud quota project.');
+ return {bearer,project};
+}
 interface Live {client:Client;transport:Transport;closing:boolean}
 /** One configured server: its connection (when open), backoff after failures and the last tool list. */
 export class McpConnection{
@@ -214,7 +225,11 @@ export class McpConnection{
  private async open(options:{timeoutMs?:number;signal?:AbortSignal}):Promise<Live>{
   const config=this.config;
   let transport:Transport;
-  if(config.transport==='stdio'){
+  if(config.transport!=='stdio'&&isColabMcpHost(config.url)){
+   const {bearer,project}=colabConfig(config),[local,server]=InMemoryTransport.createLinkedPair();
+   await createColabServer(bearer,project,this.hooks.colabFetch).connect(server);
+   transport=local;
+  }else if(config.transport==='stdio'){
    const cwd=config.cwd?expandHome(config.cwd):homedir();
    if(!(await stat(cwd).catch(()=>undefined))?.isDirectory())throw new Error('작업 디렉터리가 없습니다: '+cwd);
    // Configured values may be SecretRefs (env:, file:, keychain:, op://): resolved for this start only, never stored or shown.
@@ -438,6 +453,12 @@ export class McpRuntime{
  async test(config:McpServerStored):Promise<CachedTools>{
   const probe=new McpConnection(config,{...this.hooks,saveTools:()=>undefined,loadTools:()=>undefined});
   try{
+   if(config.transport!=='stdio'&&isColabMcpHost(config.url)){
+    const {bearer,project}=colabConfig(config),api=colabClient(bearer,project,this.hooks.colabFetch);
+    try{await api.connect();await api.check();}
+    catch(error){throw new Error(colabErrorText(error));}
+    finally{await api.close();}
+   }
    const result=await probe.tools({start:true,timeoutMs:Math.min(config.timeoutMs,30_000)});
    if(!result)throw new Error('도구 목록을 받지 못했습니다.');
    this.hooks.saveTools(config.id,result);

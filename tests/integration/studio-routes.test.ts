@@ -1,4 +1,5 @@
 import {randomBytes,randomUUID} from 'node:crypto';
+import {Script} from 'node:vm';
 import Fastify,{type FastifyInstance} from 'fastify';
 import {z} from 'zod';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
@@ -150,7 +151,7 @@ describe('studio routes',()=>{
   await call('POST',url+'/versions',change,{content:'<p>v2</p>'});
   const frame=await call('GET',url+'/frame',session);
   expect(frame.statusCode).toBe(200);
-  expect(frame.headers).toMatchObject({'content-type':'text/html; charset=utf-8','content-security-policy':studioFrameCsp,'x-content-type-options':'nosniff','cache-control':'no-store','referrer-policy':'no-referrer'});
+  expect(frame.headers).toMatchObject({'content-type':'text/html; charset=utf-8','content-security-policy':studioFrameCsp,'x-content-type-options':'nosniff','cache-control':'no-store','referrer-policy':'no-referrer','x-dns-prefetch-control':'off','connection-allowlist':'()'});
   // The policy of docs/artifacts.md, whole; what is added only narrows it.
   const directives=studioFrameCsp.split('; ');
   for(const part of ["default-src 'none'","script-src 'unsafe-inline' blob:","style-src 'unsafe-inline'",'img-src data: blob:','font-src data:',"connect-src 'none'","form-action 'none'","base-uri 'none'",'sandbox allow-scripts'])expect(directives).toContain(part);
@@ -163,6 +164,15 @@ describe('studio routes',()=>{
   const status=async(input:Record<string,unknown>)=>(await call('GET','/api/studio/artifacts/'+(await make(input)).artifact.id+'/frame',session)).statusCode;
   expect(await status({kind:'code',content:'print(1)'})).toBe(422);
   expect(await status({kind:'document',content:'{"blocks":[]}'})).toBe(422);
+  // No link element is left in the markup, however it was written, and no closed shadow root (studio-frame.ts); the scripts of ours parse.
+  const hinting='<link rel=preconnect href="https://x.example"><LINK/rel=dns-prefetch href=//x.example><li<link rel=x>nk\nrel=preconnect><li<script defer src="e.js"></script>nk rel=preconnect><link rel=stylesheet href="own.css"><linked-list></linked-list><div><template ShadowRootMode="&#99;losed"></template><template shadowrootmode="open"></template></div><script>const x="<template shadowrootmode=closed>"</script>';
+  const page=(await call('GET','/api/studio/artifacts/'+(await make({content:undefined,files:{'index.html':hinting,'own.css':'p{}','e.js':''}})).artifact.id+'/frame',session)).body;
+  const inner=/ srcdoc="([^"]*)"/.exec(page)![1]!.replaceAll('&quot;','"').replaceAll('&amp;','&'),markup=inner.slice(inner.lastIndexOf('})();</script>'));
+  expect(markup).not.toMatch(/<link[\s/>]/i);
+  expect(markup).toContain('<style>p{}</style>');expect(markup).toContain('<linked-list>');
+  expect(markup.match(/shadowrootmode="?[^\s>]*/gi)).toEqual(['shadowrootmode=open','shadowrootmode="open"','shadowrootmode=open']);
+  expect(inner).toMatch(/^<!doctype html><meta http-equiv="x-dns-prefetch-control" content="off"><script>/);
+  for(const [,code] of inner.matchAll(/<script>([^]*?)<\/script>/g))expect(()=>new Script(code!)).not.toThrow();
   const files={'a.html':'<p>'};
   expect((await call('GET','/api/studio/artifacts/'+StudioSaved.parse((await call('POST','/api/studio/artifacts',change,{title:'c',kind:'code',files})).json()).artifact.id+'/frame',session)).statusCode).toBe(200);
  });

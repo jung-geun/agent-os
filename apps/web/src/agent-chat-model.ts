@@ -442,7 +442,7 @@ export function sideTag(name:NativeCommandName):'always'|'read'|null{
 
 const shortId=(id:string|undefined)=>id?(id.length>8?'…'+id.slice(-6):id):undefined;
 /** The chat platform a channel conversation came from (Telegram and Slack sessions are stored like Discord ones, `origin.platform`). */
-export function originPlatform(origin:NativeOrigin|null|undefined):string{return origin?.platform==='telegram'?'Telegram':origin?.platform==='slack'?'Slack':'Discord';}
+export function originPlatform(origin:NativeOrigin|null|undefined):string{return origin?.platform==='telegram'?'Telegram':origin?.platform==='slack'?'Slack':origin?.platform==='googlechat'?'Google Chat':'Discord';}
 /** One line saying where a chat-channel conversation lives: a DM and with whom, or a server channel, prefixed by the platform; plain "Discord" when unknown. */
 export function originLabel(origin:NativeOrigin|null|undefined):string{
  const platform=originPlatform(origin);

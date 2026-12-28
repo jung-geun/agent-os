@@ -1,3 +1,4 @@
+import {installRescue} from '../rescue-runtime.mjs';
 import {cp,lstat,mkdir,realpath,symlink} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {delimiter,dirname,join,resolve,sep} from 'node:path';
@@ -70,6 +71,7 @@ export async function setupCommand(argv:readonly string[],deps:UpdateDeps):Promi
  }else steps.push('current: '+version+' (이미 설치됨)');
  const registry=await pickRegistry({explicit:values.registry,env}).catch(()=>null);
  await updateState(home,state=>({...state,current:version,registry:values.registry?registry:state.registry??registry,releases:[{version,installedAt:new Date().toISOString()},...state.releases.filter(item=>item.version!==version)].slice(0,20)}));
+ if(!current)await installRescue({home,root,env,seed:true}).catch(()=>false);
  // Configuration (first time) through the release's own agent-os setup.
  const logical=currentLink(home),configured=await exists(join(home,'private','config.json'));
  if(values['no-configure']){
@@ -106,7 +108,7 @@ export async function setupCommand(argv:readonly string[],deps:UpdateDeps):Promi
  if(values['link-cli']&&!cli){
   const link=join(env.HOME??homedir(),'.local','bin','agentos');
   if(await exists(link))io.err(link+'가 이미 있어 바꾸지 않았습니다.');
-  else{await mkdir(join(env.HOME??homedir(),'.local','bin'),{recursive:true});await symlink(join(logical,'bin','agentos.mjs'),link);steps.push('agentos 명령 링크: '+link);}
+  else{if(!await installRescue({home,root,env,launcher:link,seed:true})){await mkdir(join(env.HOME??homedir(),'.local','bin'),{recursive:true});await symlink(join(logical,'bin','agentos.mjs'),link);}steps.push('agentos 명령: '+link);}
  }
  const report={installed:name+'@'+version,home,current:logical+' → '+root,steps,natives,next:next||'agentos up 으로 시작한 뒤 웹 콘솔에서 소유자를 등록하세요.',cliOnPath:Boolean(cli)};
  io.out(values.json?JSON.stringify(report,null,2):['AgentOS '+version+' 설치됨 (홈 '+home+')',...steps.map(line=>'· '+line),'다음: '+(values['install-service']?'서비스가 시작됩니다. ':'agentos up · ')+report.next,

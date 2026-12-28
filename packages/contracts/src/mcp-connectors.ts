@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {McpOAuthState,McpServerName,McpServerState,McpTestResult,McpServerView} from './mcp-servers.ts';
+import {McpOAuthState,colabMcpUrl,McpServerName,McpServerState,McpTestResult,McpServerView} from './mcp-servers.ts';
 
 /*
  * MCP 커넥터 카탈로그 (owner, 2026-12-19: "노션을 mcp로 연결할 수 있는 기능 … Notion, google cloud, gog, google calendar,
@@ -11,7 +11,7 @@ import {McpOAuthState,McpServerName,McpServerState,McpTestResult,McpServerView} 
  * steps). Sources of every address and scope: docs/mcp-connectors.md.
  */
 
-export const McpConnectorId=z.enum(['notion','gog','google-calendar','google-cloud','google-home','afterglow','apple-home','figma','sentry','supabase','linear','cloudflare','stripe','google-workspace','google-ads','adsense']);
+export const McpConnectorId=z.enum(['notion','gog','google-calendar','google-cloud','google-home','afterglow','apple-home','figma','sentry','supabase','linear','cloudflare','stripe','google-workspace','google-ads','adsense','colab']);
 export type McpConnectorId=z.infer<typeof McpConnectorId>;
 
 /** How the server authenticates. */
@@ -147,6 +147,14 @@ export const mcpConnectors:readonly McpConnectorDefinition[]=[
   workspaceProduct('tasks','Tasks',['tasks.readonly'],['tasks'],'할 일과 목록을 읽습니다.','할 일을 만들고 수정할 수 있습니다.'),
   workspaceProduct('people','People',['directory.readonly','userinfo.profile','contacts.readonly'],[],'프로필·연락처·디렉터리를 읽습니다.',''),
  ]},
+ {id:'colab',title:'Google Colab',icon:'Co',category:'cloud',description:'기존 Colab 런타임에서 승인 후 Python 스모크 테스트 또는 작은 합성 데이터 모델을 실행합니다.',variants:[{
+  id:'user-token',title:'공식 MCP · 사용자 액세스 토큰',description:'고정 Google MCP 주소를 사용합니다. 파일 전송이나 새 런타임 생성 없이 기존 런타임만 사용합니다.',kind:'remote',auth:'token-header',url:colabMcpUrl,fields:[
+   {key:'quotaProject',label:'Google Cloud 할당량 프로젝트 ID',kind:'text',required:true},
+   {key:'accessToken',label:'Google 사용자 OAuth 액세스 토큰',kind:'secret',required:true,help:'Bearer 접두사 없이 토큰만 넣으세요. ADC JSON이나 API 키를 넣지 마세요.'},
+  ],requirements:[],defaultName:'colab',recommended:true,manualApproval:true,
+  setup:['API와 MCP가 이미 활성화된 프로젝트를 사용하세요.', '기존 사용자 OAuth 또는 로컬 사용자 ADC에서 받은 단기 액세스 토큰을 넣으세요. 자동 갱신하지 않습니다.', '기존 런타임 할당량을 사용할 수 있습니다. 실행마다 한 번씩 승인해야 합니다.'],
+  docs:{label:'Google Colab MCP 공식 안내',url:'https://developers.google.com/colab/api/reference/mcp'},
+ }]},
  {id:'adsense',title:'Google AdSense',icon:'As',category:'ads',description:'계정·사이트·광고 단위·지급·알림·실적 보고서를 읽습니다. 변경은 지원하지 않습니다.',variants:[{
   id:'builtin',title:'AgentOS 내장 · 읽기 전용',description:'Google AdSense Management API v2를 읽기 전용으로 사용합니다.',kind:'builtin',auth:'oauth-google',url:adsenseApiUrl,scopes:[googleScope('adsense.readonly')],fields:[],requirements:['google-client'],googleApis:['adsense.googleapis.com'],defaultName:'adsense',
   setup:['Google OAuth 클라이언트의 프로젝트에서 AdSense Management API를 켜세요.',googleLogin,'AdSense를 조회할 권한이 있는 계정으로 로그인하세요.'],docs:{label:'AdSense API 공식 안내',url:'https://developers.google.com/adsense/management'},

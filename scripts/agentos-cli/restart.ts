@@ -1,3 +1,4 @@
+import {startupExit} from './startup-failure.ts';
 import {randomUUID} from 'node:crypto';
 import {PrivateStore,type AppConfig} from '../../apps/control/src/config.ts';
 import {readGenerationsFile} from '../control-generations.ts';
@@ -119,7 +120,7 @@ export async function restartCommand(request:RestartRequest,deps:RestartDeps):Pr
   await writeRecord(store,id,{state:'failed',finishedAt:new Date(now()).toISOString(),durationMs,error:step+': '+message}).catch(()=>undefined);
   if(request.json)io.out(JSON.stringify({...result,state:'failed',step,error:message,durationMs,recovery},null,2));
   else{io.err('❌ 다시 시작 실패 ('+step+', '+seconds(durationMs)+'): '+message);io.err('   복구: '+recovery);}
-  return 1;
+  return step==='시작'?startupExit(error):1;
  };
 
  const control=await services.inspectService(config,'control').catch(()=>undefined);

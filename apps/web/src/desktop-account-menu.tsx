@@ -1,4 +1,5 @@
-import {useEffect,useId,useRef,useState,type ReactNode} from 'react';
+import {trackOverlay} from './overlay-placement.ts';
+import {useEffect,useLayoutEffect,useId,useRef,useState,type ReactNode} from 'react';
 import {useQuery} from '@tanstack/react-query';
 import {api} from './api.ts';
 import {DesktopIcon} from './desktop-icons.tsx';
@@ -18,8 +19,12 @@ export interface DesktopAccountMenuProps {
 
 export function DesktopAccountMenu({openSettings,openSystem,beginLogout,notifications}:DesktopAccountMenuProps){
  const ownId=useId(),id=notifications?.popoverId??ownId,heading=ownId+'-heading',notice=ownId+'-notice',badge=notifications?.badge??0;
- const popover=useRef<HTMLDivElement>(null),firstAction=useRef<HTMLButtonElement>(null),errorNotice=useRef<HTMLParagraphElement>(null),inFlight=useRef(false);
+ const trigger=useRef<HTMLButtonElement>(null),popover=useRef<HTMLDivElement>(null),firstAction=useRef<HTMLButtonElement>(null),errorNotice=useRef<HTMLParagraphElement>(null),inFlight=useRef(false);
  const [open,setOpen]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ useLayoutEffect(()=>{
+  const panel=popover.current,button=trigger.current;if(!open||!panel||!button)return;
+  return trackOverlay(panel,button,{onHidden:()=>{if(panel.matches(':popover-open'))panel.hidePopover();}});
+ },[open]);
  const profile=useQuery({queryKey:['owner-profile'],queryFn:()=>api<OwnerProfile>('/api/owner/profile'),enabled:open,retry:false,refetchOnWindowFocus:false,gcTime:0});
  useEffect(()=>{if(error){const node=popover.current;if(node&&!node.matches(':popover-open'))node.showPopover();errorNotice.current?.focus({preventScroll:true});}},[error]);
  function launch(action:()=>void){if(inFlight.current)return;popover.current?.hidePopover();action();}
@@ -44,7 +49,7 @@ export function DesktopAccountMenu({openSettings,openSystem,beginLogout,notifica
  const expiresAt=account?new Date(account.session.expiresAt):null;
  const validExpiration=expiresAt!==null&&Number.isFinite(expiresAt.getTime());
  return <>
-  <button type="button" className="desktop-account-trigger" popoverTarget={id} aria-label={notifications?'소유자 계정과 알림 · '+notifications.label:'소유자 계정 메뉴'} aria-haspopup="dialog" aria-expanded={open} title={notifications?'계정 · 알림 · 설정 · 로그아웃':'소유자 계정 · 설정 · 로그아웃'} data-notifications={notifications?'':undefined}><DesktopIcon name="user" size={18}/><span>계정</span>{badge>0&&<span className="notification-badge desktop-account-badge" aria-hidden="true">{badge>99?'99+':badge}</span>}</button>
+  <button ref={trigger} type="button" className="desktop-account-trigger" popoverTarget={id} aria-label={notifications?'소유자 계정과 알림 · '+notifications.label:'소유자 계정 메뉴'} aria-haspopup="dialog" aria-expanded={open} title={notifications?'계정 · 알림 · 설정 · 로그아웃':'소유자 계정 · 설정 · 로그아웃'} data-notifications={notifications?'':undefined}><DesktopIcon name="user" size={18}/><span>계정</span>{badge>0&&<span className="notification-badge desktop-account-badge" aria-hidden="true">{badge>99?'99+':badge}</span>}</button>
   <div ref={popover} id={id} className="desktop-account-popover" popover="auto" role="dialog" aria-labelledby={heading} aria-describedby={notice} aria-busy={busy} data-notifications={notifications?'':undefined} onToggle={event=>{const visible=event.newState==='open';setOpen(visible);if(visible)(notifications?popover.current:firstAction.current)?.focus({preventScroll:true});}} tabIndex={notifications?-1:undefined}>
    <header className="desktop-account-identity"><span className="desktop-account-avatar"><DesktopIcon name="user" size={24}/></span><div><h2 id={heading}>{account?.user.name||'소유자 계정'}</h2>{(account?.user.displayUsername||account?.user.username||account?.user.email)&&<p>{account.user.displayUsername||account.user.username||account.user.email}</p>}</div></header>
    {profile.isFetching&&!account&&<p className="desktop-account-detail" role="status">계정 정보 확인 중…</p>}

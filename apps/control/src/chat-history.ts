@@ -125,6 +125,8 @@ export async function resolveChat(run:Pick<NativeRunContext,'sessionId'|'role'|'
  // Another chat: named by a main run for its requester only.
  const {requester,taintedBy}=run.authority();
  const requesterPlatform=requester&&requester.kind!=='owner'&&requester.kind!=='automation'&&requester.kind!=='orchestrator'&&requester.kind!=='mcp'?requester.kind:undefined;
+ // Google Chat has no readable history here (google-chat-channel.ts keeps no log and asks for no read scope).
+ if(requesterPlatform==='googlechat')throw fail('Google Chat에서 요청한 작업은 다른 채팅 기록을 읽을 수 없습니다.');
  const fallback=own?.platform??requesterPlatform;
  if(channelArg.toLowerCase()==='dm'){
   if(run.role!=='main')throw fail('하위 에이전트는 상위 대화의 채팅만 읽을 수 있습니다.');

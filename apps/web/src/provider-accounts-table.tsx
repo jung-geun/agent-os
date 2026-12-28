@@ -8,13 +8,13 @@ import {CheckResultView,FixPanel,StateBadge,activityLine} from './connection-gui
 import {SecretStatus} from './secret-input.tsx';
 import {ResetPassRow} from './reset-passes.tsx';
 import {QuotaRow,localTime,quotaMeters} from './provider-quota.tsx';
-import {UsageCell,UsageDetail,accountUsage,type UsageReading} from './provider-token-usage.tsx';
+import {quotaReading} from '@agent-os/contracts/stored-quota';
+import {UsageDetail,accountUsage,costText,usageText,type UsageReading} from './provider-token-usage.tsx';
 import {AccountFirstRow} from './account-first.tsx';
 import type {ModelConnection} from './model-connections.tsx';
 
 /*
- * The connected accounts of one provider as a table: account, kind and plan, state, quota, tokens and cost, last check, actions. A row
- * opens ("상세") into everything else the account has: sign in again, model list, rename, disconnect, reset passes, charts, models.
+ * Each account is a compact heading and its quota windows. Open 상세 for usage charts, last checks and connection actions.
  * Under an account of a provider with several sign-ins stands 먼저 쓰기 (account-first.tsx), always in sight.
  * What needs attention (a broken connection, a failed test, a sign-in under way) shows in a line under the account without opening it.
  */
@@ -50,20 +50,18 @@ function lastChecked(connection:ModelConnection):string|null{
  const times=[connection.account?.checkedAt,connection.account?.usage?.checkedAt,connection.antigravityUsage?.checkedAt,connection.activity?.lastOkAt,connection.activity?.lastFailure?.at,connection.verifiedAt].flatMap(value=>value&&Number.isFinite(Date.parse(value))?[Date.parse(value)]:[]);
  return times.length?localTime(Math.max(...times)):null;
 }
-function QuotaCell({connection,kind,busy,onCheck}:{connection:ModelConnection;kind:ConnectionKindId;busy:boolean;onCheck:()=>void}){
+function QuotaCell({connection,kind,busy,details=false,onCheck}:{connection:ModelConnection;kind:ConnectionKindId;busy:boolean;details?:boolean;onCheck:()=>void}){
  const cli=connection.providerId==='antigravity-cli',usage=connection.account?.usage,now=Date.now();
- if(kind==='local')return <span className="muted">해당 없음 <small>로컬 서버</small></span>;
- // Claude and ChatGPT sign-ins and the Antigravity CLI report quota; other connections have no quota endpoint AgentOS can read.
  const readable=cli||kind==='subscription'&&(['anthropic','openai'].includes(connection.providerId)||Boolean(usage));
- if(!readable)return <span>알 수 없음 <small>{kind==='api'?'API 키는 남은 한도를 알려 주지 않습니다':'이 프로바이더는 한도 조회를 지원하지 않습니다'}</small></span>;
- const {meters,lines}=quotaMeters(connection),read=cli?connection.antigravityUsage:usage;
+ const {meters,lines}=quotaMeters(connection,now),read=cli?connection.antigravityUsage:usage;
+ const reading=cli?quotaReading({stored:{problem:connection.antigravityUsage?.reason??null},checkedAt:read?.checkedAt??null},now):null;
+ if(!readable)return details?<small>{kind==='local'?'로컬 서버 · 공급자 한도 없음':kind==='api'?'API 키는 남은 한도를 알려 주지 않습니다':'이 프로바이더는 한도 조회를 지원하지 않습니다'}</small>:null;
  return <div className="provider-quota">
-  {meters.map((meter,index)=><QuotaRow key={index} meter={meter} now={now}/>)}
-  {lines.map((line,index)=><small key={index}>{line}</small>)}
-  {!meters.length&&!lines.length&&<span>알 수 없음 <small>{cli&&connection.antigravityUsage?.reason?'조회 불가: '+connection.antigravityUsage.reason:read?'프로바이더가 한도를 알려 주지 않음':'아직 확인하지 않음'}</small></span>}
-  {usage?.status&&usage.status!=='allowed'&&<small role="status">{usage.status==='rejected'?'한도에 도달했습니다.':'한도에 가까워졌습니다.'}</small>}
-  {connection.quotaDelay&&<small>갱신 지연 · 재시도 예정 ({clockKst(connection.quotaDelay.at)}: {connection.quotaDelay.reason})</small>}
-  <div className="provider-quota-foot"><button type="button" className="link" disabled={busy} onClick={onCheck} title={connection.providerId==='anthropic'?'Claude 사용량 조회로 현재 한도를 읽습니다 (안 되면 최소 요청 1회)':'프로바이더에서 현재 한도를 읽습니다'}>{read?'새로고침':'사용량 확인'}</button>{read&&<small>{localTime(read.checkedAt)} 기준{cli&&connection.antigravityUsage?.available&&' · 모델 응답 시험과 별개'}</small>}</div>
+  {!details&&meters.map((meter,index)=><QuotaRow key={index} meter={meter} now={now} stale={reading?.state==='stale'}/>)}
+  {details&&lines.map((line,index)=><small key={index}>{line}</small>)}
+  {details&&usage?.status&&usage.status!=='allowed'&&<small role="status">{usage.status==='rejected'?'한도에 도달했습니다.':'한도에 가까워졌습니다.'}</small>}
+  {details&&connection.quotaDelay&&<small>갱신 지연 · 재시도 예정 ({clockKst(connection.quotaDelay.at)}: {connection.quotaDelay.reason})</small>}
+  {details&&<div className="provider-quota-foot"><button type="button" className="link" disabled={busy} onClick={onCheck} title={connection.providerId==='anthropic'?'Claude 사용량 조회로 현재 한도를 읽습니다 (안 되면 최소 요청 1회)':'프로바이더에서 현재 한도를 읽습니다'}>{read?'새로고침':'사용량 확인'}</button>{read&&<small>{localTime(read.checkedAt)} 기준{cli&&' · 모델 응답 시험과 별개'}</small>}</div>}
  </div>;
 }
 
@@ -77,7 +75,7 @@ export interface AccountRowActions {
  onModelAccess?:(connection:ModelConnection,modelId:string)=>Promise<void>;
  onCheck:(connection:ModelConnection,inference:boolean)=>Promise<ConnectionCheckResult|undefined>;
 }
-const columns=7;
+const columns=1;
 function AccountRow({connection,providers,sameAccount,day,week,busy,onAction,onRename,onImport,onNotice,onAddSubscription,onCheck,onModelAccess}:AccountRowActions&{connection:ModelConnection;providers:readonly Provider[]|undefined;sameAccount:number;day:UsageReading;week:UsageReading}){
  const [open,setOpen]=useState(false),[signingIn,setSigningIn]=useState(false),[renaming,setRenaming]=useState<string|null>(null),[check,setCheck]=useState<ConnectionCheckResult|null>(null);
  const detailId=useId(),kind=connectionKind(connection,providers),account=accountSummary(connection,kind);
@@ -101,18 +99,21 @@ function AccountRow({connection,providers,sameAccount,day,week,busy,onAction,onR
   else if(action==='test'||action==='retry'||action==='check_server')void runCheck();
  }
  const attention=signingIn||check||unpaid||problems.length>0||fixCode;
+ const cli=connection.providerId==='antigravity-cli',agy=connection.antigravityUsage;
+ const readNote=cli?quotaReading({stored:{problem:agy?.reason??null},checkedAt:agy?.checkedAt??null},Date.now()):null;
+ const usageNote=kind==='api'?(dayUsage.state==='ok'?usageText(dayUsage)+' 토큰':dayUsage.state==='none'?'사용량 없음':usageText(dayUsage)):kind==='local'?'한도 없음':readNote?.state==='stale'?'오래된 기록':readNote?.state==='failed'?'조회 불가':!quotaMeters(connection).meters.length?'한도 확인 전':null;
  return <Fragment>
   <tr className="account-row" data-connection={connection.id} data-open={open||undefined}>
-   <td data-label="계정" className="account-name"><strong>{connection.label}</strong>{account.who&&<small>{account.who}</small>}</td>
-   <td data-label="종류 · 요금제"><span className="provider-badge">{geminiTransportName(connection.providerId)??kindLabels[kind]}</span>{(account.plan||account.note)&&<small>{account.plan??account.note}</small>}</td>
-   <td data-label="상태">{connection.providerId==='antigravity-cli'&&badge==='unknown'?<span className="provider-state" data-tone="off">모델 응답 미검증</span>:<StateBadge badge={badge}/>}</td>
-   <td data-label="남은 한도"><QuotaCell connection={connection} kind={kind} busy={busy} onCheck={()=>onAction(connection,'usage')}/></td>
-   <td data-label="토큰 · 비용"><UsageCell day={dayUsage} week={weekUsage} kind={kind}/></td>
-   <td data-label="마지막 확인"><span>{checkedAt??'기록 없음'}</span>{last&&<small className="provider-activity">{last}</small>}</td>
-   <td data-label="작업"><div className="account-actions">
-    <button type="button" className="secondary" disabled={busy} onClick={()=>void runCheck()} title="모델 목록을 묻고 짧은 질문 하나를 보내 실제로 답이 오는지 확인합니다">연결 시험</button>
-    <button type="button" className="secondary" aria-expanded={open} aria-controls={open?detailId:undefined} aria-label={connection.label+' 상세'} onClick={()=>setOpen(!open)}>상세 <span aria-hidden="true">{open?'▴':'▾'}</span></button>
-   </div></td>
+   <td><div className="account-line">
+    <strong className="account-name" title={[connection.label,account.who,account.plan??account.note,checkedAt,last,readNote?.text].filter(Boolean).join(' · ')}>{connection.label}</strong>
+    {(account.plan||account.note)&&<small className="account-plan" title={account.plan??account.note}>{account.plan??account.note}</small>}
+    <span className="provider-badge" title={geminiTransportName(connection.providerId)??kindLabels[kind]}>{geminiTransportName(connection.providerId)??kindLabels[kind]}</span>
+    {cli&&badge==='unknown'?<span className="provider-state" data-tone="off" title="모델 응답 미검증">미검증</span>:<StateBadge badge={badge}/>}
+    {usageNote&&<small className="account-inline-note" title={readNote?.text??(kind==='api'?'최근 24시간 · '+costText(kind,dayUsage):undefined)}>{usageNote}</small>}
+    <button type="button" className="secondary account-expand" aria-expanded={open} aria-controls={open?detailId:undefined} aria-label={connection.label+' 상세'} onClick={()=>setOpen(!open)}>상세 <span aria-hidden="true">{open?'▴':'▾'}</span></button>
+   </div>
+   {quotaMeters(connection).meters.length>0&&<QuotaCell connection={connection} kind={kind} busy={busy} onCheck={()=>onAction(connection,'usage')}/>}
+   </td>
   </tr>
   <AccountFirstRow connectionId={connection.id} name={connection.label} columns={columns}/>
   {attention&&<tr className="account-extra" data-extra="attention"><td colSpan={columns}><div className="account-attention">
@@ -124,6 +125,7 @@ function AccountRow({connection,providers,sameAccount,day,week,busy,onAction,onR
   </div></td></tr>}
   {open&&<tr className="account-extra" data-extra="detail" id={detailId}><td colSpan={columns}><div className="account-detail">
    <div className="account-actions">
+    <button type="button" className="secondary" disabled={busy} onClick={()=>void runCheck()} title="모델 목록과 짧은 답변을 시험합니다">연결 시험</button>
     <button type="button" className="secondary" disabled={busy||signingIn} onClick={reconnect}>{claude?connection.plan?.known?'다시 로그인':'Claude 계정으로 로그인':imported?'인증 파일로 다시 연결':'다시 연결'}</button>
     <button type="button" className="secondary" disabled={busy} onClick={()=>onAction(connection,'discover')}>모델 목록 갱신</button>
     {claude&&<button type="button" className="secondary" disabled={busy} onClick={()=>onAction(connection,'inspect')}>계정 다시 확인</button>}
@@ -136,6 +138,8 @@ function AccountRow({connection,providers,sameAccount,day,week,busy,onAction,onR
     {modelAccessState(connection,gated.id).state==='unknown'&&onModelAccess&&<><p>{modelAccessQuotaNotice}</p><button type="button" className="secondary" disabled={busy} onClick={()=>void onModelAccess(connection,gated.id)}>{modelAccessAction}</button></>}
    </div>)}
    {renaming!==null&&<form className="agent-inline" onSubmit={event=>{event.preventDefault();void onRename(connection,renaming).then(()=>setRenaming(null));}}><label>연결 이름<input value={renaming} maxLength={200} required onChange={event=>setRenaming(event.target.value)}/></label><button type="submit" disabled={busy||!renaming.trim()}>저장</button><button type="button" className="secondary" onClick={()=>setRenaming(null)}>취소</button></form>}
+   <div className="account-reading-details"><small>{[account.who,account.plan??account.note,checkedAt?'마지막 확인 '+checkedAt:'마지막 확인 기록 없음',last,readNote?.text].filter(Boolean).join(' · ')}</small>
+    <QuotaCell connection={connection} kind={kind} details busy={busy} onCheck={()=>onAction(connection,'usage')}/></div>
    <UsageDetail day={dayUsage} week={weekUsage} kind={kind}/>
    <dl className="provider-facts">
     <div><dt>연결 정보</dt><dd>{[connection.providerId,connection.methodId,verificationLabel(connection.verification)].join(' · ')}{claude&&!connection.plan?.known&&<small>계정으로 로그인하면 연결 id는 유지한 채 이메일·요금제가 표시됩니다.</small>}{sameAccount>1&&<small>같은 계정의 연결이 {sameAccount}개 있습니다.</small>}</dd></div>
@@ -149,7 +153,6 @@ function AccountRow({connection,providers,sameAccount,day,week,busy,onAction,onR
 export function AccountsTable({label,connections,day,week,...row}:AccountRowActions&{label:string;connections:readonly ModelConnection[];providers:readonly Provider[]|undefined;day:UsageReading;week:UsageReading}){
  const sameAccount=(connection:ModelConnection)=>{const id=connection.account?.organizationId;return id?connections.filter(item=>item.account?.organizationId===id).length:0;};
  return <><table className="account-table"><caption className="visually-hidden">{label}에 연결된 계정</caption>
-  <thead><tr>{['계정','종류 · 요금제','상태','남은 한도','토큰 · 비용','마지막 확인','작업'].map(name=><th key={name} scope="col">{name}</th>)}</tr></thead>
   <tbody>{connections.map(connection=><AccountRow key={connection.id} connection={connection} sameAccount={sameAccount(connection)} day={day} week={week} {...row}/>)}</tbody>
  </table>
  <p className="muted account-note">토큰과 추정 비용은 <strong>이 AgentOS가 기록한 요청 기준</strong>입니다. 프로바이더의 청구액·크레딧 잔액이 아닙니다.</p></>;

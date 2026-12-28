@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {chromium,type Browser,type Page} from 'playwright';
 import {createServer,type ViteDevServer} from 'vite';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
-import {answer,tarsusNewChat,tarsusNewProject,tarsusProjectAnswer,tarsusProjectBinding,tarsusProjectList,tarsusProjectOpened,tarsusProjects,tarsusShowList,uuid} from './ui-window-audit-fixtures.ts';
+import {answer,tarsusNewChat,tarsusNewProject,tarsusProjectAnswer,tarsusProjectList,tarsusProjects,tarsusShowList,uuid} from './ui-window-audit-fixtures.ts';
 
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const shots=process.env.TARSUS_PROJECT_SHOTS??join(root,'.agentos','shots');
@@ -63,14 +63,13 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
      const id=pathname.split('/').at(-1)!;
      if(payload.projectId)ids[id]=payload.projectId;else delete ids[id];
      result={body:payload};
-    }else if(pathname==='/api/projects/sidebar/resolve'){
-     if(payload.cwd==='~')result={body:{state:'neutral',reason:'home'}};
-     else if(payload.cwd==='/tarsus-ambiguous')result={body:{state:'ambiguous',root:payload.cwd,candidates:[tarsusProjectOpened.project]}};
-     else{
-      const created=!list.sidebar.projects.some(item=>item.id===tarsusNewProject.id);
-      if(created)list.sidebar.projects.push(tarsusNewProject);
-      result={body:{...tarsusProjectBinding,created}};
-     }
+    }else if(method==='POST'&&(pathname==='/api/projects'||pathname.startsWith('/api/projects/session/'))){
+     if(payload.name==='tarsus-refused')return route.fulfill({status:409,json:{error:{code:'conflict',message:'프로젝트를 만들지 못했습니다.'}}});
+     const sessionId=pathname.startsWith('/api/projects/session/')?pathname.split('/').at(-1):undefined;
+     const project={...tarsusNewProject,id:sessionId?uuid(31900):tarsusNewProject.id,name:payload.name};
+     list.sidebar.projects.push(project);
+     if(sessionId)ids[sessionId]=project.id;
+     result={status:201,body:project};
     }else if(result&&pathname.endsWith('/sidebar/sessions')){
      if(failFirstStart){failFirstStart=false;return route.fulfill({status:503,json:{error:{code:'test_retry',message:'잠시 뒤 다시 시도하세요.'}}});}
      if(!list.items.some(item=>item.id===tarsusNewChat.id)){
@@ -110,20 +109,16 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
   }finally{await page.close();}
  },60_000);
 
- it('tarsus-creates or reuses a project, moves and removes Discord, then opens a project composer before sending',async()=>{
+ it('tarsus-creates a project without a folder, moves and removes Discord, then opens a project composer before sending',async()=>{
   const {page,changes,errors}=await open(1200,'light',false,true);
   try{
    const newButton=page.getByRole('button',{name:'＋ 새 프로젝트',exact:true});await newButton.click();
    const create=page.getByRole('dialog',{name:'새 프로젝트'});await create.getByLabel('이름').fill(tarsusNewProject.name);
-   const folder=create.getByLabel('작업 폴더');await folder.fill('~');await create.getByRole('button',{name:'만들기'}).click();
-   await create.getByText('이 폴더는 프로젝트에 사용할 수 없습니다.').waitFor();
-   await folder.fill('/tarsus-ambiguous');await create.getByRole('button',{name:'만들기'}).click();
-   await create.getByText('이 폴더를 쓰는 프로젝트가 여러 개 있습니다.').waitFor();
-   await folder.fill('/work/tarsus-repo');await create.getByRole('button',{name:'만들기'}).click();
+   expect(await create.getByLabel('작업 폴더').count()).toBe(0);
+   expect(await create.locator('input[type=file]').count()).toBe(0);
+   await create.getByRole('button',{name:'만들기'}).click();
    await page.locator('.chat-project-name').filter({hasText:tarsusNewProject.name}).waitFor();
-   await newButton.click();await create.getByLabel('이름').fill('tarsus-different');await folder.fill('/work/tarsus-repo');await create.getByRole('button',{name:'만들기'}).click();
-   await page.getByText('이미 연결된 프로젝트를 사용합니다.').waitFor();
-   expect(await page.locator('.chat-project-name').filter({hasText:tarsusNewProject.name}).count()).toBe(1);
+   expect(changes.filter(item=>item.path==='/api/projects').map(item=>item.payload)).toEqual([{name:tarsusNewProject.name}]);
    await (await menu(page,discord)).getByRole('menuitem',{name:'프로젝트로 옮기기'}).click();
    const move=page.getByRole('dialog',{name:'프로젝트로 옮기기'});await move.getByLabel('프로젝트',{exact:true}).selectOption(group2.id);
    await move.getByRole('button',{name:'옮기기',exact:true}).click();
@@ -142,6 +137,26 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
   }finally{await page.close();}
  },60_000);
 
+ it('tarsus-creates a project from the existing session menu and moves the row once',async()=>{
+  const {page,changes,errors}=await open(1200,'light');
+  try{
+   expect(await (await menu(page,'프로젝트 · '+group1.name)).getByRole('menuitem',{name:'이 대화로 프로젝트 만들기…'}).count()).toBe(0);
+   await page.keyboard.press('Escape');
+   await (await menu(page,discord)).getByRole('menuitem',{name:'이 대화로 프로젝트 만들기…'}).click();
+   const dialog=page.getByRole('dialog',{name:'이 대화로 프로젝트 만들기'}),name=dialog.getByLabel('이름');
+   expect(await name.inputValue()).toBe(discord);
+   await name.fill('tarsus-refused');await dialog.getByRole('button',{name:'만들기'}).click();
+   await dialog.getByRole('alert').filter({hasText:'프로젝트를 만들지 못했습니다.'}).waitFor();
+   expect(await name.inputValue()).toBe('tarsus-refused');
+   await name.fill('tarsus-linked');await dialog.getByRole('button',{name:'만들기'}).click();
+   await page.getByRole('list',{name:'tarsus-linked 대화'}).getByText(discord,{exact:true}).waitFor();
+   await assertOne(page,discord);
+   const sessionId=tarsusProjectList.items.find(item=>item.title===discord)!.id;
+   expect(changes.at(-1)).toEqual({method:'POST',path:'/api/projects/session/'+sessionId,payload:{name:'tarsus-linked'}});
+   expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },60_000);
+
  it.each([[1200,'light',false],[1200,'dark',false],[420,'light',false],[420,'dark',false],[390,'dark',true]] as const)('tarsus-fits %ipx in %s mode (phone=%s)',async(width,scheme,mobile)=>{
   const {page,errors}=await open(width,scheme,mobile);
   try{
@@ -154,6 +169,18 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
    expect(await dialog.evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);
    if(mobile)await dialog.getByRole('button',{name:'닫기',exact:true}).tap();else await page.keyboard.press('Escape');
    await dialog.waitFor({state:'detached',timeout:5000});expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },60_000);
+ it('tarsus-creates from the projects app without a working directory input',async()=>{
+  const {page,changes}=await open(1200,'light',false,false,'/projects');
+  try{
+   await page.getByRole('button',{name:'새 프로젝트',exact:true}).click();
+   const form=page.getByRole('form',{name:'새 프로젝트'});
+   expect(await form.getByLabel('작업 폴더',{exact:false}).count()).toBe(0);
+   await form.getByLabel('이름',{exact:true}).fill('tarsus-managed');
+   await form.getByRole('button',{name:'만들기',exact:true}).click();
+   await page.getByText('프로젝트 "tarsus-managed"를 만들었습니다.').waitFor();
+   expect(changes).toEqual([{method:'POST',path:'/api/projects',payload:{name:'tarsus-managed'}}]);
   }finally{await page.close();}
  },60_000);
  it.each(([320,360,480,720,1000,1600] as const).flatMap(width=>(['light','dark'] as const).map(theme=>[width,theme] as const)))('tarsus-project settings and first confirmation fit %ipx in %s',async(width,theme)=>{

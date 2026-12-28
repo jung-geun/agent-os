@@ -50,7 +50,17 @@
 .notification-mode select{min-height:36px;border:1px solid #b9c8d6;border:1px solid light-dark(#b9c8d6,#3c464f);border-radius:6px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));color:inherit}
 .notification-activity{display:flex;align-items:center;gap:8px;margin:10px 0 0!important;padding:7px 10px;border:1px solid #c9d9e7;border:1px solid light-dark(#c9d9e7,#343f48);border-radius:8px;background:#eef5fc;background:light-dark(#eef5fc,#1b252f);font-weight:600}
 .notification-activity-dot{width:7px;height:7px;flex:none;border-radius:50%;background:#2368ad}
-.notification-toasts{position:fixed;z-index:2100;top:calc(var(--desktop-topbar-height,48px) + 8px);right:12px;display:grid;gap:8px;width:min(360px,calc(100vw - 24px));pointer-events:none;color:#253e54;color:light-dark(#253e54,#bdcad6);font:12px/1.5 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif}
+.notification-toasts{position:fixed;z-index:2100;
+ --toast-top:max(calc(var(--desktop-topbar-height,48px) + 8px),calc(var(--visual-inset-top,0px) + 16px));
+ --toast-bottom:calc(16px + max(env(safe-area-inset-bottom,0px),var(--visual-inset-bottom,0px)));
+ --toast-left:calc(12px + max(env(safe-area-inset-left,0px),var(--visual-inset-left,0px)));
+ --toast-right:calc(12px + max(env(safe-area-inset-right,0px),var(--visual-inset-right,0px)));
+ top:var(--toast-top);right:var(--toast-right);width:min(360px,max(0px,calc(100% - var(--toast-left) - var(--toast-right))));
+ max-height:max(0px,calc(100% - var(--toast-top) - var(--toast-bottom)));display:grid;align-content:start;gap:8px;overflow:hidden auto;
+ overscroll-behavior:contain;pointer-events:none;color:#253e54;color:light-dark(#253e54,#bdcad6);font:12px/1.5 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif}
+.web-desktop[data-shell="mobile"] .notification-toasts{top:auto;bottom:var(--toast-bottom);
+ --toast-bottom:calc(16px + max(var(--desktop-taskbar-height),env(safe-area-inset-bottom,0px),var(--visual-inset-bottom,0px)))}
+.notification-toast-copy{max-height:min(9rem,28dvh);overflow:hidden auto}
 .notification-toast{box-sizing:border-box;display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border:1px solid #c9d6e2;border:1px solid light-dark(#c9d6e2,#374047);border-radius:12px;background:#f7f9fbf2;background:light-dark(#f7f9fbf2,#1b1e23f2);box-shadow:0 10px 28px #0b233929;overflow-wrap:anywhere;pointer-events:auto;backdrop-filter:blur(18px);animation:notification-in .18s ease-out}
 .notification-toast[data-tone="warning"]{border-color:#e0c99e;border-color:light-dark(#e0c99e,#4f3f21);background:#fffaf0f2;background:light-dark(#fffaf0f2,#241d0ef2);color:#59401b;color:light-dark(#59401b,#dabe98)}
 .notification-toast[data-tone="error"]{border-color:#efc5ca;border-color:light-dark(#efc5ca,#52373b);background:#fff4f5f2;background:light-dark(#fff4f5f2,#28191bf2)}
@@ -62,6 +72,6 @@
 .notification-toast-close:hover{background:#253e5414}
 .notification-toast :is(button):focus-visible{outline:2px solid #1d71c2;outline-offset:1px}
 @keyframes notification-in{from{opacity:0;transform:translateX(16px)}to{opacity:1;transform:none}}
-@media(max-width:719px){.notification-toasts{right:8px;width:min(360px,calc(100vw - 16px))}.notification-center[popover]{inset:56px 8px auto}.notification-toast-close{width:44px;min-height:44px}.notification-center[popover] button{min-height:44px}}
+@media(max-width:719px){.notification-center[popover]{inset:56px 8px auto}.notification-toast-close{width:44px;min-height:44px}.notification-center[popover] button{min-height:44px}}
 @media(prefers-reduced-motion:reduce){.notification-toast{animation:none}}
 @media(forced-colors:active){.notification-toast,.notification-center[popover]{color:CanvasText;background:Canvas;border-color:CanvasText}.notification-badge{forced-color-adjust:none}.notification-activity-dot{background:Highlight}}

@@ -5,7 +5,7 @@ import {mkdirSync} from 'node:fs';
 import {createServer,type ViteDevServer} from 'vite';
 import {chromium,type Browser,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
-import {answer} from './ui-window-audit-fixtures.ts';
+import {answer,uuid} from './ui-window-audit-fixtures.ts';
 
 /*
  * The chat's session list rows (agent-chat.tsx SessionRow, agent-chat.css "Session list") in Chrome, on the audit fixtures with a few
@@ -40,11 +40,11 @@ describe.skipIf(chrome===null)('session list rows',()=>{
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();});
 
- async function open(width:number,scheme:'light'|'dark',mobile=false):Promise<Page>{
+ async function open(width:number,scheme:'light'|'dark',mobile=false,short=false):Promise<Page>{
   const page=await browser.newPage(mobile
-   ?{viewport:{width,height:844},deviceScaleFactor:2,isMobile:true,hasTouch:true,colorScheme:scheme,locale:'ko-KR',timezoneId:'Asia/Seoul'}
+   ?{viewport:{width,height:short?420:844},...(short?{reducedMotion:'reduce' as const}:{}),deviceScaleFactor:2,isMobile:true,hasTouch:true,colorScheme:scheme,locale:'ko-KR',timezoneId:'Asia/Seoul'}
    :{viewport:{width:1680,height:1000},deviceScaleFactor:2,colorScheme:scheme,locale:'ko-KR',timezoneId:'Asia/Seoul'});
-  await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>'}));
+  await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:`<!doctype html><html lang="ko"><head><meta charset="utf-8">${short?'<meta name="viewport" content="width=device-width, initial-scale=1">':''}</head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>`}));
   await page.route(url=>url.pathname.startsWith('/api/'),async route=>{
    const request=route.request(),url=new URL(request.url());
    if((await request.headerValue('accept'))?.includes('text/event-stream'))return route.fulfill({status:200,contentType:'text/event-stream',body:'retry: 600000\n\n'});
@@ -134,7 +134,7 @@ describe.skipIf(chrome===null)('session list rows',()=>{
   await second.locator('.session-menu>summary').click();
   const menu=second.getByRole('menu',{name:'대화 관리'});
   await menu.waitFor();
-  expect(await menu.getByRole('menuitem').allInnerTexts()).toEqual(['맨 위에 고정','보관함으로 옮기기','읽기 전용 공유 링크…','삭제…']);
+  expect(await menu.getByRole('menuitem').allInnerTexts()).toEqual(['세션 ID 복사','맨 위에 고정','보관함으로 옮기기','멤버에게 공유…','읽기 전용 공유 링크…','삭제…']);
   await page.screenshot({path:`${shots}/${scheme}-${width}-menu.png`,clip:(await sidebar.boundingBox())!});
   await second.locator('.session-menu>summary').click();
   await expect.poll(()=>menu.isVisible()).toBe(false);
@@ -172,6 +172,29 @@ describe.skipIf(chrome===null)('session list rows',()=>{
   await page.close();
  },90_000);
 
+ it('tarsus-session-menu copies parent and child IDs without changing selection',async()=>{
+  const page=await open(1200,'dark');
+  try{
+   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(text:string)=>{Reflect.set(window,'__copiedSessionId',text);}}}));
+   const sidebar=page.locator('.chat-sidebar'),selected=sidebar.locator('.chat-thread[aria-current="true"]');
+   const before=await selected.innerText();
+   const main=sidebar.locator('.chat-row:not([data-sub])').nth(1),button=main.locator('.chat-thread');
+   await button.click({button:'right'});
+   await main.getByRole('menuitem',{name:'세션 ID 복사'}).click();
+   await expect.poll(()=>page.evaluate(()=>Reflect.get(window,'__copiedSessionId'))).toBe(uuid(801));
+   await page.keyboard.press('Escape');
+   expect(await button.evaluate(node=>node===document.activeElement)).toBe(true);
+   const child=sidebar.locator('.chat-row[data-sub]').filter({hasText:'릴리스 노트 링크 검사'});
+   await child.scrollIntoViewIfNeeded();
+   await child.locator('.chat-thread').press('Shift+F10');
+   const options=child.getByRole('menuitem');
+   expect(await options.allInnerTexts()).toEqual(['세션 ID 복사']);
+   await options.click();
+   await expect.poll(()=>page.evaluate(()=>Reflect.get(window,'__copiedSessionId'))).toBe('00000000-0000-4000-8000-000000000899');
+   expect(await selected.innerText()).toBe(before);
+  }finally{await page.close();}
+ },90_000);
+
  it('a touch screen (no hover) keeps ⋯ shown after the symbols, none over another (mobile shell, 390px)',async()=>{
   const page=await open(390,'light',true);
   const rows=await measure(page),mains=rows.filter(row=>!row.sub);
@@ -180,7 +203,7 @@ describe.skipIf(chrome===null)('session list rows',()=>{
    expect(row.summaryOpacity,row.title!).toBe(1);
    expect(row.symbols.right,row.title!).toBeLessThanOrEqual(row.summary!.left+0.5);
   }
-  // Sub-agent rows (no ⋯) keep the same symbol column: the ⋯ place is left empty on them.
+  // Sub-agent rows keep the same symbol column.
   for(const row of rows){
    expect(row.symbolsOpacity,row.title!).toBe(1);
    expect(near(row.symbols.right,mains[0]!.symbols.right),row.title!).toBe(true);
@@ -197,4 +220,17 @@ describe.skipIf(chrome===null)('session list rows',()=>{
   await page.screenshot({path:`${shots}/mobile-390.png`});
   await page.close();
  },90_000);
+ it('tarsus-session-menu remains visible on a short viewport with reduced motion',async()=>{
+  const page=await open(390,'light',true,true);
+  try{
+   const row=page.locator('.chat-sidebar .chat-row').first();await row.scrollIntoViewIfNeeded();
+   await row.locator('.chat-thread').press('Shift+F10');
+   const menu=row.getByRole('menu',{name:'대화 관리'});await menu.waitFor({state:'visible'});
+   const result=await menu.evaluate(el=>{const r=el.getBoundingClientRect();const x=Math.min(innerWidth-1,Math.max(0,r.left+10)),y=Math.min(innerHeight-1,Math.max(0,r.bottom-10));return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,hit:el.contains(document.elementFromPoint(x,y))};});
+   expect(result.left).toBeGreaterThanOrEqual(8);expect(result.right).toBeLessThanOrEqual(382);
+   expect(result.top).toBeGreaterThanOrEqual(8);expect(result.bottom).toBeLessThanOrEqual(412);expect(result.hit).toBe(true);
+   await page.keyboard.press('Escape');expect(await row.locator('.chat-thread').evaluate(el=>el===document.activeElement)).toBe(true);
+  }finally{await page.close();}
+ },90_000);
+
 });

@@ -1,5 +1,5 @@
 import {ProjectSessionOpened,ProjectSidebar} from '@agent-os/contracts/workspace-projects';
-import {MoveProjectDialog,NewProjectDialog,ProjectSection,moveChatProject,type ChatProject} from './agent-chat-projects.tsx';
+import {MoveProjectDialog,NewProjectDialog,ProjectSection,RemoteProjectDialog,moveChatProject,type ChatProject} from './agent-chat-projects.tsx';
 import {refreshCommand,refreshConversation} from './composer-refresh.ts';
 import {useCallback,useEffect,useLayoutEffect,useId,useMemo,useRef,useState,type CSSProperties,type Dispatch,type FormEvent,type KeyboardEvent,type ReactNode,type SetStateAction} from 'react';
 import {keepPreviousData,useQuery,useQueryClient} from '@tanstack/react-query';
@@ -47,7 +47,7 @@ import {NeonPlanStrip,requestNeonPlan,useNeon} from './neon-plan.tsx';
 import {parseNeonCommand} from '@agent-os/contracts/neon-plan';
 import type {NativeQueueMode} from '@agent-os/contracts/native-agent';
 import {AgentDashboard} from './agent-dashboard.tsx';
-import {ImportDialog,SessionMenu} from './agent-chat-session-menu.tsx';
+import {ImportDialog,SessionMenu,showSessionPanel} from './agent-chat-session-menu.tsx';
 import {FoldChevron,SubAgentsIcon} from './agent-chat-sidebar-icons.tsx';
 import {RepoSection} from './agent-chat-repos.tsx';
 import {useAgentNotifications} from './notification-agent-hook.ts';
@@ -407,7 +407,7 @@ function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,
   return groups;
  },[items,questions,sidebar]);
  const [folded,setFolded]=useState<ReadonlySet<string>>(new Set()),listBase=useId();
- const [projectDialog,setProjectDialog]=useState<'new'|NativeSessionSummary|null>(null);
+ const [projectDialog,setProjectDialog]=useState<{kind:'new';item?:NativeSessionSummary}|{kind:'move';item:NativeSessionSummary}|{kind:'remote'}|null>(null);
  // Open (true), fold (false) or flip (undefined) the sub-agents listed under a main session.
  const fold=(id:string,open?:boolean)=>setFolded(before=>{const next=new Set(before),want=open??next.has(id);if(want)next.delete(id);else next.add(id);return next;});
  const renderRow=(item:NativeSessionSummary,orchestrator=false)=>{
@@ -415,7 +415,8 @@ function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,
   const all=subsessions.get(item.id)??[],children=visibleSubsessions(all,selectedId),open=!folded.has(item.id),listId=listBase+'-subs-'+item.id;
   const live=children.filter(subsessionLive).length,group=sidebar?.groups[item.id];
   const actions=sidebar&&!orchestrators.has(item.id)?{
-   move:sidebar.projects.some(project=>project.id!==group)?()=>setProjectDialog(item):undefined,
+   create:()=>setProjectDialog({kind:'new',item}),
+   move:sidebar.projects.some(project=>project.id!==group)?()=>setProjectDialog({kind:'move',item}):undefined,
    remove:group?()=>moveChatProject(item.id,null):undefined,
   }:undefined;
   return <li key={item.id}>
@@ -424,7 +425,7 @@ function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,
     subs={children.length>0?{live,listed:children.length,detached:children.filter(child=>child.detached).length}:undefined}
     menu={<SessionMenu item={item} archived={archiveView} onChanged={onChanged} onDeleted={onDeleted} project={actions}/>}/>
    {open&&children.length>0&&<ul id={listId} className="chat-subsessions" aria-label={item.title+'의 하위 세션'}>
-    {children.map(child=><li key={child.id}><SessionRow item={child} sub asking={questions.has(child.id)} title={subAgentTitle(child.title,prompts.get(child.id))+(child.detached?' · 분리 실행 중':'')} selectedId={selectedId} nowMs={nowMs} onPick={onPick}/></li>)}
+    {children.map(child=><li key={child.id}><SessionRow item={child} sub asking={questions.has(child.id)} title={subAgentTitle(child.title,prompts.get(child.id))+(child.detached?' · 분리 실행 중':'')} selectedId={selectedId} nowMs={nowMs} onPick={onPick} menu={<SessionMenu item={child} archived={archiveView} onChanged={onChanged} onDeleted={onDeleted} copyOnly/>}/></li>)}
    </ul>}
   </li>;
  };
@@ -441,7 +442,7 @@ function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,
   <ul>
    {loading&&<li className="chat-muted chat-list-note">불러오는 중…</li>}
    {sidebar&&<ProjectSection projects={sidebar.projects} members={members} active={active} renderRow={renderRow} starting={startingProject} startError={projectStartError}
-    onNew={()=>setProjectDialog('new')} onStart={onStartProject}/>}
+    onNew={()=>setProjectDialog({kind:'new'})} onRemote={()=>setProjectDialog({kind:'remote'})} onStart={onStartProject}/>}
    {!loading&&(archiveView?!mains.length:!items.length)&&<li className="chat-muted chat-list-note">{archiveView?'보관한 대화가 없습니다.':'아직 세션이 없습니다. 아래에 지시를 보내면 세션이 만들어집니다.'}</li>}
    {!archiveView&&sidebar&&mains.length>0&&<li className="chat-project-category"><h3>개별 대화와 자동화</h3></li>}
    {mains.map(item=>renderRow(item))}
@@ -449,10 +450,11 @@ function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,
   {/* git under the conversations: repositories by computer, their worktrees (agent-chat-repos.tsx); hidden while there is none. */}
   <RepoSection selectedId={repoId} onPick={onPickRepo} onOpenSession={onOpenSession}/>
   <footer><button type="button" className="chat-side-button chat-import-button" title="Claude Code · Codex 세션 파일을 새 대화로 가져옵니다" onClick={onImport}>세션 가져오기</button>{/* AgentOS-wide settings (the agent's defaults, Discord·Telegram·Slack bots, model accounts) are the 설정 app's, not the chat's: this opens it. */}<SettingsLink className="chat-side-button chat-settings-button" title="에이전트·메신저 설정을 설정 앱에서 엽니다">설정 ↗</SettingsLink></footer>
-  {sidebar&&projectDialog==='new'&&<NewProjectDialog onClose={()=>setProjectDialog(null)} onCreated={text=>{setProjectDialog(null);onChanged();onNewProject(text);}}
+  {sidebar&&projectDialog?.kind==='new'&&<NewProjectDialog item={projectDialog.item} onClose={()=>setProjectDialog(null)} onCreated={()=>{setProjectDialog(null);onChanged();onNewProject('프로젝트를 만들었습니다.');}}/>}
+  {sidebar&&projectDialog?.kind==='remote'&&<RemoteProjectDialog onClose={()=>setProjectDialog(null)}
     onOpen={(project,text)=>{setProjectDialog(null);onChanged();onNewProject(text);onStartProject(project,text);}}/>}
-  {sidebar&&projectDialog&&projectDialog!=='new'&&<MoveProjectDialog item={projectDialog} projects={sidebar.projects}
-    current={sidebar.groups[projectDialog.id]} suggested={sidebar.suggestions?.[projectDialog.id]} onClose={()=>setProjectDialog(null)} onMoved={()=>{setProjectDialog(null);onChanged();}}/>}
+  {sidebar&&projectDialog?.kind==='move'&&<MoveProjectDialog item={projectDialog.item} projects={sidebar.projects}
+    current={sidebar.groups[projectDialog.item.id]} suggested={sidebar.suggestions?.[projectDialog.item.id]} onClose={()=>setProjectDialog(null)} onMoved={()=>{setProjectDialog(null);onChanged();}}/>}
  </nav>;
 }
 
@@ -461,13 +463,13 @@ function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,
  * one an automation started, a chat platform, or this computer (console). Derived from the listed fields (traits: native-agent.ts
  * listSessions) only.
  */
-export function sessionKind(item:NativeSessionSummary):{kind:'discord'|'telegram'|'slack'|'local'|'sub'|'worktree'|'project'|'automation'|'mcp';label:string}{
+export function sessionKind(item:NativeSessionSummary):{kind:'discord'|'telegram'|'slack'|'googlechat'|'local'|'sub'|'worktree'|'project'|'automation'|'mcp';label:string}{
  const traits=item.traits??[];
  if(item.parentSessionId!==null)return traits.includes('worktree')?{kind:'worktree',label:'하위 에이전트 · 워크트리 작업'}:{kind:'sub',label:'하위 에이전트'};
  if(traits.includes('project'))return {kind:'project',label:'프로젝트 (오케스트레이터)'};
  if(traits.includes('mcp'))return {kind:'mcp',label:'🔌 외부 에이전트(MCP·A2A)가 맡긴 작업'};
  if(traits.includes('automation'))return {kind:'automation',label:'자동화로 시작된 대화'};
- if(item.channel==='discord'){const platform=item.origin?.platform??'discord';return {kind:platform,label:platform==='telegram'?'Telegram':platform==='slack'?'Slack':'Discord'};}
+ if(item.channel==='discord'){const platform=item.origin?.platform??'discord';return {kind:platform,label:platform==='telegram'?'Telegram':platform==='slack'?'Slack':platform==='googlechat'?'Google Chat':'Discord'};}
  return {kind:'local',label:'로컬 세션 (웹 콘솔)'};
 }
 // One glyph per kind, drawn on a 16px grid so each reads by its shape alone (solid parts are `fill`, lines are strokes): a chat
@@ -481,6 +483,8 @@ export const kindPaths:Record<ReturnType<typeof sessionKind>['kind'],ReactNode>=
  // A paper plane.
  telegram:<path {...solid} d="M14.600 2.200 1.500 7.300c-.600.200-.600.700-.100.900l3.300 1 1.300 4c.100.400.400.500.700.200l1.800-1.700 3.400 2.500c.500.300 1 .100 1.100-.500l2.100-10.200c.200-.800-.300-1.200-.900-.900zM5.500 8.800l6.200-3.900c.300-.200.500 0 .300.200L6.800 9.800l-.200 2.200z" fillRule="evenodd"/>,
  // A hash with round ends.
+ // A speech bubble with two lines.
+ googlechat:<path strokeWidth="1.500" d="M2.500 2.500h11v8.500H7l-3 2.700V11H2.500zM5 5.500h6M5 8h4"/>,
  slack:<path strokeWidth="1.700" d="M6.200 2.500 5 13.500M11 2.500 9.800 13.500M2.500 6h11M2.200 10h11"/>,
  // A browser window: this web console.
  local:<><rect x="1.500" y="2.500" width="13" height="11" rx="2" strokeWidth="1.400"/><path strokeWidth="1.400" d="M1.500 6h13"/><circle cx="4" cy="4.300" r=".7" {...solid}/><circle cx="6.200" cy="4.300" r=".7" {...solid}/></>,
@@ -513,12 +517,22 @@ function SessionRow({item,sub,title,orchestrator=false,asking,selectedId,nowMs,o
  // The sub-agents at work; when none is (only a finished one being read is listed) the listed count, drawn muted.
  const count=subs?subs.live||subs.listed:0,subsLabel=subs?subs.detached?`분리 실행 중 ${subs.detached}개`:subs.live?`실행 중인 하위 에이전트 ${subs.live}개`:`하위 에이전트 ${count}개 (작업 끝남)`:'';
  const tip=[text,full?'⚠ 전체 권한':'',asking?'❓ 답을 기다리는 질문':'',subsLabel,item.channel==='discord'?originLabel(item.origin):'',item.parentSessionId!==null&&item.model?'모델 '+modelLabel(item.model):'',label,work&&last.tone!=='ok'?'마지막 실행 '+last.label:'',relativeTime(item.updatedAt,nowMs)].filter(Boolean).join(' · ');
+ const openMenu=(row:HTMLDivElement)=>{
+  const details=row.querySelector<HTMLDetailsElement>(':scope > .session-menu');
+  if(!details)return;
+  details.open=true;
+  showSessionPanel(details);
+  details.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({preventScroll:true});
+ };
  const keys=(event:KeyboardEvent<HTMLDivElement>)=>{
+  const details=event.currentTarget.querySelector<HTMLDetailsElement>(':scope > .session-menu[open]');
+  if(event.key==='Escape'&&details){event.preventDefault();event.stopPropagation();details.open=false;event.currentTarget.querySelector<HTMLButtonElement>('.chat-thread')?.focus({preventScroll:true});return;}
+  if(menu&&(event.key==='ContextMenu'||(event.shiftKey&&event.key==='F10'))){event.preventDefault();openMenu(event.currentTarget);return;}
   if(!fold||(event.target as HTMLElement).closest('.session-menu'))return;
   if(event.key==='ArrowRight'&&!fold.open){event.preventDefault();fold.onToggle(true);}
   else if(event.key==='ArrowLeft'&&fold.open){event.preventDefault();fold.onToggle(false);}
  };
- return <div className="chat-row" data-sub={sub?'true':undefined} data-menu={menu?'true':undefined} data-fold={fold?'true':undefined} onKeyDown={fold?keys:undefined}>
+ return <div className="chat-row" data-sub={sub?'true':undefined} data-menu={menu?'true':undefined} data-fold={fold?'true':undefined} onKeyDown={fold||menu?keys:undefined} onContextMenu={menu?event=>{if(!(event.target as HTMLElement).closest('.session-menu')){event.preventDefault();openMenu(event.currentTarget);}}:undefined}>
   {/* First in focus order, drawn over the row's left slot (it is where the state dot of a row without sub-agents is). */}
   {fold&&<button type="button" className="chat-fold" aria-expanded={fold.open} aria-controls={fold.open?fold.controls:undefined} data-tone={dot?tone:undefined}
    aria-label={`${text}의 하위 에이전트 ${count}개 ${fold.open?'접기':'펼치기'}`} title={`하위 에이전트 ${fold.open?'접기':'펼치기'} (←/→)`} onClick={()=>fold.onToggle()}><FoldChevron/></button>}

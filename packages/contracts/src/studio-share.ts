@@ -12,12 +12,16 @@ import {StudioKind,studioLimits} from './studio.ts';
  * browsers. While one is false nothing can be shared and every viewer route refuses (StudioShares.open). Change it only by hand, after both
  * engines passed every hostile test AND a security review with the browsers as they are shipped; never from a setting or a request.
  *
- * 2026-12-22: Playwright's WebKit 27.2 and Firefox 157.0 pass all of them. Still false: Playwright's builds are not the shipped Safari and
- * Firefox, and the review of docs/artifacts.md step 5 has not taken place.
+ * 2026-12-28: false. Playwright's WebKit 27.2 and Firefox 157.0 are not the shipped Safari and Firefox, and an independent review kept the
+ * gate closed: until that day the tests saw requests only, not names looked up or connections opened without one (docs/artifacts.md).
  */
 export const studioFrameIsolation:Readonly<Record<'safari'|'firefox',boolean>>={safari:false,firefox:false};
 export const studioIsolationVerified=(isolation:Readonly<Record<'safari'|'firefox',boolean>>=studioFrameIsolation)=>isolation.safari===true&&isolation.firefox===true;
 export const studioSharingLockedMessage='아직 공유를 켤 수 없습니다. 아티팩트를 가두는 프레임이 Safari와 Firefox에서 안전한지 확인이 끝나지 않았습니다.';
+
+/** Reserved server-created approval card; not an ask_user parameter. */
+export const studioDeliveryCardTool='artifact_share';
+export const studioDeliveryDays={default:7,max:30} as const;
 
 export const studioShareLimits={viewers:100,passwordMin:12,passwordMax:128,inviteHours:72,sessionHours:24,idleHours:4,sessionsPerViewer:5,logDays:90,logEntries:4_000,logFailures:1_000,logPage:200} as const;
 
@@ -45,7 +49,7 @@ export type StudioViewerAccount=z.infer<typeof StudioViewerAccount>;
 /** The invite link is in the answer of the request that made it and nowhere else. */
 export const StudioInvite=z.object({viewer:StudioViewerAccount,url:z.string(),expiresAt:z.string()});
 export type StudioInvite=z.infer<typeof StudioInvite>;
-export const StudioShare=z.object({id:z.uuid(),url:z.string(),viewerIds:z.array(z.uuid()),expiresAt:z.string().nullable(),expired:z.boolean(),version:z.number().int().nullable(),createdAt:z.string()});
+export const StudioShare=z.object({id:z.uuid(),url:z.string(),viewerIds:z.array(z.uuid()),expiresAt:z.string().nullable(),expired:z.boolean(),messenger:z.literal(true).optional(),version:z.number().int().nullable(),createdAt:z.string()});
 export type StudioShare=z.infer<typeof StudioShare>;
 export const StudioLogType=z.enum(['sign-in','sign-in-failed','sign-in-locked','sign-out','password-set','opened','refused']);
 export type StudioLogType=z.infer<typeof StudioLogType>;
