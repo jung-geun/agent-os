@@ -1,12 +1,9 @@
-# 프로젝트에 폴더 올리기와 폴더 고르기
+# 프로젝트에 폴더 올리기
 
-채팅 왼쪽 목록의 **프로젝트**에서 쓴다.
+웹 콘솔의 **새 프로젝트**는 폴더를 고르거나 올리지 않아도 됩니다. AgentOS가 작업 공간 아래 `projects/<프로젝트 ID>`에 빈 작업 폴더를 만듭니다. 기존 프로젝트의 작업 폴더는 그대로입니다.
 
-- **새 프로젝트 → 폴더 고르기**: AgentOS 컴퓨터에 있는 폴더를 목록에서 고른다. 파일 탐색기와 같은 목록(`/api/fs/places`, `/api/fs/list`)이라
-  AgentOS 비공개 폴더는 보이기만 하고 열 수 없다. 비공개 폴더가 바로 안에 있는 폴더, 홈, `/`도 고를 수 없다. 경로를 직접 입력해도 된다.
-  프로젝트로 쓸 수 있는 폴더인지는 만들 때 서버가 다시 확인한다.
-- **새 프로젝트 → 폴더 올리기**: 지금 쓰는 컴퓨터의 폴더를 브라우저로 보내 `<에이전트 작업 공간>/project-imports/<이름>`에 새 폴더를 만들고,
-  그 폴더로 프로젝트를 만든다. 이름이 이미 있으면 `-2`, `-3`을 붙인다.
+필요한 파일은 프로젝트를 만든 뒤 채팅 왼쪽 목록에서 올릴 수 있습니다.
+
 - **프로젝트 줄의 올리기 단추**: 고른 폴더를 그 프로젝트의 작업 폴더 안에 같은 이름의 폴더로 넣는다.
 
 올린 뒤에는 원래 폴더와 이어지지 않는다(동기화 없음). 올린 것을 실행하지도 않는다.
@@ -17,7 +14,7 @@
 | 서비스 | `apps/control/src/project-imports.ts` |
 | 경로 | `apps/control/src/project-import-routes.ts` |
 | 브라우저 전송 | `apps/web/src/project-import.ts` |
-| 화면 | `apps/web/src/folder-picker.tsx`, `folder-upload.tsx`, `agent-chat-projects.tsx` |
+| 화면 | `apps/web/src/folder-upload.tsx`, `agent-chat-projects.tsx` |
 | 시험 | `tests/integration/project-import.test.ts`, `project-import-routes.test.ts`, `project-import-browser.test.ts` |
 
 ## 한도
@@ -66,4 +63,4 @@
 실제 소유자의 로그인만 된다. 바꾸는 요청은 기존 origin·CSRF 검사를 통과해야 한다. 에이전트는 모든 경로에서 거절한다(`agent-route-policy.ts`).
 시작·완료·취소는 `project.import.started`, `project.import.committed`, `project.import.discarded`로 기록한다.
 
-작업 공간이 git 저장소 안에 있으면 새 폴더가 그 저장소의 프로젝트로 열리므로(`docs/workspace-projects.md` §2) 새 프로젝트로 올리기를 거절한다.
+기존 API에서 `projectId` 없이 올릴 때는, 새 폴더가 상위 Git 저장소의 프로젝트로 잘못 열리지 않도록 작업 공간이 Git 저장소 안에 있으면 요청을 거절한다.

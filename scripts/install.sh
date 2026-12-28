@@ -241,6 +241,17 @@ write_launcher() {
       return
     fi
   fi
+  # The new package seeds a standalone rescue only for the active release, not a staged update.
+  active="$HOME_DIR/current/scripts/rescue-runtime.mjs"
+  if [ -z "$CLI_PREVIOUS" ] && [ -f "$active" ]; then
+    if child "$NODE" "$active" --install-launcher "$HOME_DIR" "$link"; then
+      say "· agentos 명령: $link"
+      case ":$PATH:" in *":$BIN_DIR:"*) ;; *) PATH_HINT=1 ;; esac
+      return
+    fi
+  fi
+  # Older bundles do not have the independent launcher. Never replace a newer one with their wrapper.
+  if grep -q 'independent rescue v1' "$link" 2>/dev/null; then return; fi
   home_line=""
   [ "$HOME_DIR" = "$DEFAULT_HOME" ] || home_line="AGENT_OS_HOME=\${AGENT_OS_HOME:-'$HOME_DIR'}; export AGENT_OS_HOME"
   cat > "$link.tmp.$$" <<EOF

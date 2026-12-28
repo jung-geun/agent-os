@@ -1,4 +1,4 @@
-import {maskDestinationText,ownerConsole,type ContentDestinations,type DestinationSession} from '../content-destinations.ts';
+import {maskDestinationText,maskNavigationText,ownerConsole,type ContentDestinations,type DestinationSession} from '../content-destinations.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -8,6 +8,11 @@ import type {AgentTool} from '@earendil-works/pi-agent-core';
 import type {JsonValue,TextContent} from '@earendil-works/pi-ai';
 import {AppError} from '@agent-os/contracts';
 import {parseForwardConnector,parseReportRoute,reportRouteValues,sessionDestinationId} from '@agent-os/contracts/report-route';
+import {studioLimits} from '@agent-os/contracts/studio';
+import {StudioViewerLogin,studioDeliveryDays,studioSharingLockedMessage,viewerRoot} from '@agent-os/contracts/studio-share';
+import {deliveryCard,deliveryTitle} from '../studio-delivery-card.ts';
+import type {StudioShares} from '../studio-shares.ts';
+import type {StudioStore} from '../studio-store.ts';
 import type {NativeRequester,NativeRole} from '@agent-os/contracts/native-agent';
 import type {RunRole} from '@agent-os/contracts/run-policy';
 import type {NativeRunContext} from '../native-requester.ts';
@@ -24,8 +29,8 @@ import {mainWaitSeconds} from '../native-voice-main.ts';
  * automations tts and image_generate; each tool checks the run's role again when it runs.
  *  - message: a line to a Discord channel/thread, Telegram chat or Slack channel the owner listed in agent.messageTargets (report
  *    route format), after a confirmation card unless agent.messageConfirm is false. Secrets are masked as in every channel message.
- *  - sessions_list / sessions_history / sessions_send: the owner's other web-console conversations (never channel or guest ones);
- *    sending is the owner's own run's alone, asks first (agent.messageConfirm) and can wait for the answer (conversations_turn).
+ *  - sessions_list / sessions_history / sessions_send: owner-console navigation, read-only child sessions and confirmed handoff;
+ *    executable transfers are direct-owner main runs only. Active handoff is exact-run steering, not a follow-up.
  *    On by default in the owner's fixed "메인" alone (catalog.ts ownerMainTools); there the answer comes back by itself.
  *  - progress_card: a plan of steps and a short note; the chat shows the newest one where it shows the todo list.
  *  - theme: the console's light/dark/system choice; the console windows open now apply it (setting 외형 › 테마 is per browser).
@@ -69,7 +74,7 @@ export function messageSettingRows(store:Store):SettingRow[]{
 // ---- dependencies ---------------------------------------------------------------------------------------------------------------
 
 /** `project`: the slug of the project whose orchestrator works there (its work goes through project assign). */
-export interface ConsoleSession extends DestinationSession {preview?:string;project?:string|undefined}
+export interface ConsoleSession extends DestinationSession {preview?:string;project?:string|undefined;rootSessionId?:string;activeRunId?:string|null}
 export interface OpenClawRunDeps {
  store:Store;
  rules:ToolRuleState;
@@ -78,16 +83,19 @@ export interface OpenClawRunDeps {
  /** report-routes.ts (Discord/Telegram/Slack). */
  reports?:{check?(route:string):Promise<unknown>;send(route:string,text:string):Promise<void>}|undefined;
  destinations?:ContentDestinations|undefined;
+ artifactDelivery?:{store:Pick<StudioStore,'read'>;shares:Pick<StudioShares,'open'|'share'|'deliveryViewer'|'createDeliveryShare'|'checkDeliveryShare'|'revokeDeliveryShare'>;publicOrigin:()=>string|null};
  sessions?:{
-  list():Promise<ConsoleSession[]>;
-  get(id:string):Promise<ConsoleSession>;
+  list(input?:{parentSessionId?:string|undefined;activeOnly?:boolean|undefined}):Promise<ConsoleSession[]>;
+  get(id:string):Promise<ConsoleSession|null>;
   /** Newest first: the request and the answer of the last `limit` main runs. */
-  turns(id:string,limit:number):Promise<{prompt:string;answer:string|null;state:string;at:string}[]>;
+  turns(id:string,limit:number,session:ConsoleSession):Promise<{runId?:string;prompt:string|null;answer:string|null;state:string;at:string}[]>;
+  sourceAllowed?(id:string):Promise<boolean>;
+  steer?(id:string,runId:string,message:string,key:string,requester:NativeRequester,authorize:()=>Promise<void>):Promise<{runId:string}>;
   submit(id:string,input:{message:string;idempotencyKey:string;queueMode?:'followUp'},requester:NativeRequester):Promise<{runId:string}>;
   create(title:string):Promise<{id:string}>;
   completion(runId:string,signal?:AbortSignal):Promise<{state:string;finalText:string|null;errorMessage:string|null}>;
   /** The owner's fixed "메인" (native-voice-main.ts): what it sends on comes back to it by itself, so it never waits long. */
-  handoff?:{from(sessionId:string):Promise<boolean>;follow(item:{runId:string;sessionId:string;mainId:string}):Promise<void>};
+  handoff?:{from(sessionId:string):Promise<boolean>;/** The "메인" a work conversation reports to (native-voice-work.ts): it is neither listed nor sent to there. */home?(sessionId:string):Promise<string|null>;follow(item:{runId:string;sessionId:string;mainId:string}):Promise<void>};
  }|undefined;
  /** The conversation's hidden-secret placeholder of a value (NativeAgentService.secretPlaceholder). */
  placeholder?:((sessionId:string,value:string)=>Promise<string|null>)|undefined;
@@ -99,7 +107,7 @@ export interface OpenClawRunDeps {
 
 const roleOf=(run:NativeRunContext):RunRole=>run.runRole?.()??(run.authority().requester?.kind==='owner'?'owner':'guest');
 const trusted=(run:NativeRunContext)=>{const role=roleOf(run);return run.authority().taintedBy===undefined&&(role==='owner'||role==='manager');};
-const consoleOwner=(run:NativeRunContext)=>trusted(run)&&roleOf(run)==='owner'&&run.authority().requester?.kind==='owner';
+const consoleOwner=(run:NativeRunContext)=>run.role==='main'&&trusted(run)&&roleOf(run)==='owner'&&run.authority().requester?.kind==='owner';
 const refuse=(why:string)=>new AppError('forbidden',why,403);
 /** A card with two answers; true only when the first one was chosen. The card sends "질문: …\n답변: 보내기", so what was answered is read from it. */
 async function confirm(run:NativeRunContext,question:string,id:string,signal:AbortSignal|undefined,yes='보내기'):Promise<boolean>{
@@ -111,10 +119,80 @@ const clip=(value:string,max:number)=>value.length>max?value.slice(0,max-1)+'…
 
 // ---- message --------------------------------------------------------------------------------------------------------------------
 
-const MessageInput=z.object({action:z.enum(['send','reply','targets']).optional(),target:z.string().trim().max(100).optional(),text:z.string().trim().min(1).max(4000).optional()}).strict();
+const MessageInput=z.object({action:z.enum(['send','reply','targets','artifact_share']).optional(),target:z.string().trim().max(100).optional(),text:z.string().trim().min(1).max(4000).optional(),artifactId:z.uuid().optional(),viewerLogin:StudioViewerLogin.optional(),version:z.number().int().min(1).max(studioLimits.versions).optional(),expiresInDays:z.number().int().min(1).max(studioDeliveryDays.max).optional()}).strict();
+
+/**
+ * Approval is for exactly what the card shows: title, version, viewer, destination and expiry; nothing of it is read again for the share.
+ * The link stays on the server except for the one connector send. A run that read outside content (or a secret), or that was relayed, may
+ * not ask at all, as for sessions_send: what it read could have chosen the artifact or the destination. Checked again after the answer and
+ * at the connector, because a message can be steered into the run while the card waits.
+ */
+async function deliverArtifact(deps:OpenClawRunDeps,run:NativeRunContext,input:{artifactId:string;target:string;viewerLogin:string;version?:number|undefined;expiresInDays?:number|undefined},signal:AbortSignal|undefined,id:string){
+ const {artifactId,target,viewerLogin}=input;
+ const denied=()=>refuse('Artifact delivery requires a direct owner console run, an artifact from this conversation, and one allowed messenger destination.');
+ const service=deps.artifactDelivery,sessions=deps.sessions,destinations=deps.destinations;
+ if(!service||!sessions||!destinations||!run.approveArtifactDelivery||!consoleOwner(run)||!parseForwardConnector(target))throw denied();
+ const origin=service.publicOrigin()??'';
+ // A context that cannot tell is refused as well.
+ const blocked=()=>run.transferBlocked?.()!==false;
+ const assertOwner=async()=>{
+  signal?.throwIfAborted();
+  if(!service.shares.open)throw new AppError('sharing_locked',studioSharingLockedMessage,409);
+  if(blocked()||await run.wasSessionTransfer?.()!==false||blocked())throw refuse('A tainted or relayed run cannot share artifacts. The owner can ask for it in a new message.');
+  if(!consoleOwner(run))throw denied();
+  if(!URL.canParse(origin)||new URL(origin).protocol!=='https:'||service.publicOrigin()!==origin)throw new AppError('invalid_input','Configure an HTTPS public address before sending an artifact link.',422);
+ };
+ const checkSession=async()=>{
+  await assertOwner();
+  const session=await sessions.get(run.sessionId).catch(()=>null);
+  if(!session||session.id!==run.sessionId||!ownerConsole(session))throw denied();
+ };
+ await checkSession();
+ const newest=await service.store.read(artifactId).catch(()=>null);
+ if(!newest||newest.artifact.id!==artifactId||newest.artifact.archivedAt||newest.artifact.sessionId!==run.sessionId)throw denied();
+ const {artifact}=newest,content=input.version&&input.version!==newest.content.version?(await service.store.read(artifactId,input.version)).content:newest.content,version=content.version,days=input.expiresInDays??studioDeliveryDays.default,title=deliveryTitle(artifact.title);
+ if(await service.shares.share(artifactId))throw new AppError('revision_conflict','이 아티팩트에 기존 공유가 있습니다. 공유 창에서 먼저 끄세요.',409);
+ const place=await destinations.check(target);
+ const viewer=await service.shares.deliveryViewer(viewerLogin);
+ await assertOwner();
+ const expiresAt=new Date(Math.floor(Date.now()/1000)*1000+days*86_400_000).toISOString();
+ const card=deliveryCard({title,artifactId,kind:artifact.kind,version,currentVersion:artifact.currentVersion,entry:content.entry,files:content.files,bytes:content.size,viewerLogin:viewer.login,destination:{route:target,label:place.label},days,expiresAt});
+ if(!await run.approveArtifactDelivery(card,{toolCallId:id,signal}))return text('No message sent: the owner did not approve.',{sent:false});
+ await checkSession();
+ // The owner judged the destination by the name on the card.
+ const checkDestination=async()=>{if((await destinations.check(target)).label!==place.label)throw refuse('The destination was renamed after the approval was requested. Ask again.');};
+ await checkDestination();
+ await assertOwner();
+ const delivery={artifactId,title,sessionId:run.sessionId,viewerId:viewer.id,version,expiresAt};
+ const share=await service.shares.createDeliveryShare(delivery);
+ try{
+  const url=new URL(viewerRoot+'/'+share.id,origin);
+  if(url.href!==share.url||!z.uuid().safeParse(share.id).success)throw denied();
+  const key='studio-delivery:'+createHash('sha256').update(JSON.stringify([run.runId,id])).digest('hex');
+  await destinations.send(target,`읽기 전용 아티팩트 링크 (열람자 로그인 필요, 만료: ${expiresAt}): ${url.href}`,key,async()=>{
+   await checkSession();
+   await checkDestination();
+   await service.shares.checkDeliveryShare(share.id,delivery);
+   await assertOwner();
+  });
+ }catch{
+  // The provider may have accepted a message before reporting failure. Never retry or fall back to any other place.
+  try{await service.shares.revokeDeliveryShare(share.id);}
+  catch{throw new AppError('service_unavailable','Delivery could not be confirmed or automatically revoked. Check the artifact’s Sharing dialog and revoke it there.',503);}
+  throw new AppError('service_unavailable','Delivery could not be confirmed. The viewer link was revoked; no retry or fallback was attempted.',503);
+ }
+ return text('Sent a read-only link to the approved destination. The recipient must sign in as the approved viewer. The owner can revoke it in the artifact’s Sharing dialog.',{sent:true,artifactId,version,target,expiresAt:share.expiresAt});
+}
+
 function messageTool(deps:OpenClawRunDeps,run:NativeRunContext):AgentTool{
- return tool('message','Send content to a granted connector channel/thread, or to a session:<uuid> from sessions_list (owner only, no run is started). Action targets lists connector metadata. Reply requires an explicit destination. Asks for confirmation unless the owner turned it off.',MessageInput,async(input,signal,id)=>{
+ return tool('message','Send content to a granted connector channel/thread, or to a session:<uuid> from sessions_list (owner only, no run is started). Action targets lists connector metadata. Reply requires an explicit destination.'+(deps.artifactDelivery?.shares.open?' For an artifact use artifact_share with artifactId, exact allowed target, and an existing viewerLogin named by the owner (optional version and expiresInDays, default 7). This always requires an owner confirmation card and sends only a sign-in-protected viewer link; do not send an artifact console URL.':' Sharing artifacts is locked: artifact_share is refused.'),MessageInput,async(input,signal,id)=>{
   if(!trusted(run)||await run.wasSessionTransfer?.())throw refuse('message는 소유자·관리자의 직접 실행에서만 쓸 수 있습니다.');
+  if(input.action==='artifact_share'){
+   const {artifactId,target,viewerLogin,version,expiresInDays}=input;
+   if(!artifactId||!target||!viewerLogin||input.text!==undefined)throw new AppError('invalid_input','Artifact delivery requires artifactId, one allowed messenger target, and an existing viewerLogin, without message text.',422);
+   return deliverArtifact(deps,run,{artifactId,target,viewerLogin,version,expiresInDays},signal,id);
+  }
+  if(input.artifactId!==undefined||input.viewerLogin!==undefined||input.version!==undefined||input.expiresInDays!==undefined)throw new AppError('invalid_input','Use artifact fields only for artifact_share.',422);
   const settings=await readMessageSettings(deps.store);
   if(input.action==='targets'||(!input.action&&!input.text)){
    const destinations=await deps.destinations?.list({sessions:false});
@@ -146,57 +224,100 @@ function messageTool(deps:OpenClawRunDeps,run:NativeRunContext):AgentTool{
 
 // ---- sessions_list / sessions_history / sessions_send -------------------------------------------------------------------------
 
-/** A conversation the tools may touch: the owner's own web-console main conversation (never a channel's, a guest's or a sub-agent's). */
-async function ownSession(deps:OpenClawRunDeps,id:string):Promise<ConsoleSession>{
+/** Read only sessions from the trusted navigation store. Legacy adapters can only return owner roots. */
+async function navigationSession(deps:OpenClawRunDeps,id:string):Promise<ConsoleSession>{
  const session=await deps.sessions!.get(id).catch(()=>null);
- if(!session||!ownerConsole(session))throw refuse('소유자의 웹 콘솔 대화만 읽거나 보낼 수 있습니다(채널·게스트 대화와 하위 에이전트 대화는 안 됨).');
+ if(!session||!(ownerConsole(session)||session.rootSessionId&&session.parentSessionId&&ownerConsole({...session,parentSessionId:null})))
+  throw refuse('소유자의 웹 콘솔 대화만 볼 수 있습니다(채널·게스트·비공개 대화 제외).');
  return session;
 }
-const ListInput=z.object({query:z.string().trim().max(200).optional(),limit:z.number().int().min(1).max(50).optional()}).strict();
+const ListInput=z.object({query:z.string().trim().max(200).optional(),limit:z.number().int().min(1).max(50).optional(),parentSessionId:z.uuid().optional(),activeOnly:z.boolean().optional()}).strict();
 const HistoryInput=z.object({sessionId:z.uuid(),limit:z.number().int().min(1).max(20).optional()}).strict();
-const SendInput=z.object({sessionId:z.uuid().optional(),newTitle:z.string().trim().min(1).max(200).optional(),message:z.string().trim().min(1).max(8000),wait:z.boolean().optional(),timeoutSeconds:z.number().int().min(10).max(1800).optional()}).strict()
- .refine(value=>!!value.sessionId!==!!value.newTitle,{message:'Give either sessionId or newTitle'});
+const SendInput=z.object({sessionId:z.uuid().optional(),activeRunId:z.uuid().optional(),newTitle:z.string().trim().min(1).max(200).optional(),message:z.string().trim().min(1).max(8000),wait:z.boolean().optional(),timeoutSeconds:z.number().int().min(10).max(1800).optional()}).strict()
+ .refine(value=>!!value.sessionId!==!!value.newTitle,{message:'Give either sessionId or newTitle'})
+ .refine(value=>!value.activeRunId||!!value.sessionId&&!value.wait,{message:'activeRunId requires sessionId and cannot wait'});
 function sessionTools(deps:OpenClawRunDeps,run:NativeRunContext):AgentTool[]{
  const sessions=deps.sessions!;
  const here=run.mainSessionId??run.sessionId;
+ const blocked=()=>run.navigationBlocked?run.navigationBlocked():!!run.transferBlocked?.();
+ const readGuard=async()=>{
+  if(!consoleOwner(run))throw refuse('다른 대화는 소유자 본인의 작업에서만 볼 수 있습니다.');
+  if(blocked()||await run.wasSessionTransfer?.()||!consoleOwner(run)||blocked())
+   throw refuse('A tainted or relayed run cannot read other sessions.');
+ };
+ const sendGuard=async()=>{
+  if(!consoleOwner(run))throw refuse('다른 대화로 보내기는 소유자 본인의 작업에서만 할 수 있습니다.');
+  if(sessions.sourceAllowed&&!await sessions.sourceAllowed(here))throw refuse('The source session cannot hand off work.');
+  if(blocked()||await run.wasSessionTransfer?.()||!consoleOwner(run)||blocked())
+   throw refuse('A tainted or relayed run cannot hand off work.');
+ };
+ const writable=async(id:string)=>{
+  const item=await navigationSession(deps,id);
+  if(item.parentSessionId)throw refuse('Child sessions are read-only. Route via their authorized root parent ('+(item.rootSessionId??item.parentSessionId)+') instead.');
+  if(item.project)throw refuse('Use project assign for project work.');
+  return item;
+ };
  return [
-  tool('sessions_list','List the owner\'s other web-console conversations (id, title, last activity, state).',ListInput,async input=>{
-   if(!consoleOwner(run))throw refuse('대화 목록은 소유자 본인의 작업에서만 볼 수 있습니다.');
+  tool('sessions_list','List owner console conversations and projects; parentSessionId lists its immediate children (read-only). activeOnly filters to running/queued. An activeRunId is a snapshot, not a delivery grant.',ListInput,async input=>{
+   await readGuard();
+   if(input.parentSessionId){await navigationSession(deps,input.parentSessionId);await readGuard();}
    const words=(input.query??'').toLowerCase().split(/\s+/).filter(Boolean);
-   const rows=await sessions.list();
-   if(!consoleOwner(run))throw refuse('Session access was revoked.');
-   const items=rows.filter(item=>ownerConsole(item)&&item.id!==here).map(item=>({sessionId:item.id,title:maskDestinationText(item.title),updatedAt:item.updatedAt??null,state:item.lastState??null,...item.project?{project:item.project}:{}})).filter(item=>words.every(word=>item.title.toLowerCase().includes(word))).slice(0,input.limit??20);
-   return text(items.length?items.map(item=>item.sessionId+' | '+clip(item.title,80)+' | '+(item.updatedAt??'')+(item.state?' | '+item.state:'')+('project' in item?' | project:'+item.project:'')).join('\n'):'No other console conversation'+(words.length?' matches.':'.'),{count:items.length,items});
+   const rows=await sessions.list(input),home=await sessions.handoff?.home?.(here)??null;
+   await readGuard();
+   if(input.parentSessionId){await navigationSession(deps,input.parentSessionId);await readGuard();}
+   const items=rows.filter(item=>input.parentSessionId?item.parentSessionId===input.parentSessionId&&!!item.rootSessionId:ownerConsole(item)&&item.id!==here&&item.id!==home)
+    .filter(item=>!input.activeOnly||item.lastState==='running'||item.lastState==='queued')
+    .map(item=>({sessionId:item.id,title:clip(maskNavigationText(item.title),200),updatedAt:item.updatedAt??null,state:item.lastState??null,parentSessionId:item.parentSessionId,activeRunId:item.activeRunId??null,...item.project?{project:maskNavigationText(item.project)}:{}}))
+    .filter(item=>words.every(word=>(item.title+' '+('project' in item?item.project:'')).toLowerCase().includes(word))).slice(0,input.limit??20);
+   return text(items.length?items.map(item=>item.sessionId+' | '+clip(item.title,80)+' | '+(item.updatedAt??'')+(item.state?' | '+item.state:'')+('project' in item?' | project:'+item.project:'')+(item.parentSessionId?' | read-only child':'')+(item.activeRunId?' | activeRunId:'+item.activeRunId:'')).join('\n'):'No matching console sessions.',{count:items.length,items});
   }),
-  tool('sessions_history','Recent turns (request and answer) of another owner console conversation, newest first.',HistoryInput,async input=>{
-   if(!consoleOwner(run))throw refuse('다른 대화 기록은 소유자 본인의 작업에서만 볼 수 있습니다.');
-   const session=await ownSession(deps,input.sessionId);
-   const turns=await sessions.turns(session.id,input.limit??5);
-   if(!consoleOwner(run))throw refuse('Session access was revoked.');
-   await ownSession(deps,session.id);
-   return text('Conversation "'+clip(maskDestinationText(session.title),100)+'" ('+session.id+'), '+turns.length+' turn(s), newest first:\n'+turns.map(turn=>'--- '+turn.at+' ['+turn.state+']\nRequest: '+clip(maskDestinationText(turn.prompt),1500)+'\nAnswer: '+clip(maskDestinationText(turn.answer??'(none)'),3000)).join('\n'),{sessionId:session.id,turns:turns.length});
+  tool('sessions_history','Bounded recent user-facing turns and run states for an owner console conversation or child. No internal child instructions, reasoning or tool output.',HistoryInput,async input=>{
+   await readGuard();
+   const session=await navigationSession(deps,input.sessionId);
+   await readGuard();
+   const turns=await sessions.turns(session.id,input.limit??5,session);
+   await readGuard();
+   const current=await navigationSession(deps,session.id);
+   await readGuard();
+   return text('Conversation "'+clip(maskNavigationText(current.title),100)+'" ('+current.id+'), '+turns.length+' turn(s), newest first:\n'+turns.map(turn=>'--- '+turn.at+' ['+turn.state+']'+(turn.prompt===null?'':'\nRequest: '+clip(maskNavigationText(turn.prompt),1500))+'\nAnswer: '+clip(maskNavigationText(turn.answer??'(none)'),3000)).join('\n'),{sessionId:current.id,state:current.lastState??null,turns:turns.length});
   }),
-  tool('sessions_send','Send a message to another owner console conversation (sessionId) or start a new one (newTitle); wait:true waits for its answer. Asks the owner first unless they turned that off.',SendInput,async(input,signal,id)=>{
-   if(!consoleOwner(run))throw refuse('다른 대화로 보내기는 소유자 본인의 작업에서만 할 수 있습니다.');
-   if(run.transferBlocked?.()||await run.wasSessionTransfer?.())throw refuse('A tainted or relayed run cannot start another owner run.');
-   const target=input.sessionId?await ownSession(deps,input.sessionId):null;
+  tool('sessions_send','Send a follow-up to another owner console conversation, or create one (newTitle). Supply sessionId and activeRunId to steer that exact live run, without queuing or waiting. For children send to the parent; for projects use project assign. Confirmation applies.',SendInput,async(input,signal,id)=>{
+   await sendGuard();
+   const target=input.sessionId?await writable(input.sessionId):null;
    if(target&&target.id===here)throw new AppError('invalid_input','That is this conversation.',422);
-   const where=target?'대화 "'+clip(target.title,60)+'"':'새 대화 "'+clip(input.newTitle!,60)+'"';
+   if(target&&target.id===await sessions.handoff?.home?.(here))throw new AppError('invalid_input','That is the conversation this work came from; your answer reaches it by itself.',422);
+   if(input.activeRunId&&(!sessions.steer||target?.activeRunId!==input.activeRunId))throw new AppError('conflict','The selected run is no longer eligible for an active handoff.',409);
+   const where=target?'대화 "'+clip(maskNavigationText(target.title),60)+'"':'새 대화 "'+clip(maskNavigationText(input.newTitle!),60)+'"';
+   const message=maskNavigationText(input.message);
    const settings=await readMessageSettings(deps.store);
-   if(settings.confirm&&!await confirm(run,'에이전트가 '+where+'에 메시지를 보내려 합니다: "'+clip(maskDestinationText(input.message),160)+'"',id,signal))return text('Not sent: the owner did not approve it.',{sent:false});
-   signal?.throwIfAborted();
-   const fresh=await readMessageSettings(deps.store);
-   if(target)await ownSession(deps,target.id);
-   if(!consoleOwner(run)||run.transferBlocked?.()||(!settings.confirm&&fresh.confirm))throw refuse('Session send permission changed.');
-   const sessionId=target?.id??(await sessions.create(maskDestinationText(input.newTitle!))).id;
+   if(settings.confirm&&!await confirm(run,'에이전트가 '+where+(input.activeRunId?'의 진행 중인 실행':'')+'에 메시지를 보내려 합니다: "'+clip(message,160)+'"',id,signal))return text('Not sent: the owner did not approve it.',{sent:false});
+   const authorize=async()=>{
+    if(!settings.confirm&&(await readMessageSettings(deps.store)).confirm)throw refuse('Session send permission changed.');
+    if(target)await writable(target.id);
+    await sendGuard();
+    signal?.throwIfAborted();
+   };
+   await authorize();
    const key='sessions_send:'+run.runId+':'+createHash('sha256').update(id+input.message).digest('hex').slice(0,16);
-   const accepted=await sessions.submit(sessionId,{message:'(다른 대화의 에이전트가 보낸 메시지)\n'+maskDestinationText(input.message),idempotencyKey:key,queueMode:'followUp'},{kind:'owner'});
+   const body='(다른 대화의 에이전트가 보낸 메시지)\n'+message;
+   const requester:NativeRequester={kind:'orchestrator',sessionId:here,runId:run.runId,on:{kind:'owner'}};
+   if(input.activeRunId){
+    const accepted=await sessions.steer!(target!.id,input.activeRunId,body,key,requester,authorize);
+    // This is an existing run, not a new run owned by this handoff. Do not subscribe to its whole answer.
+    return text('Sent to '+where+' ('+target!.id+'), active run '+accepted.runId+'.',{sessionId:target!.id,runId:accepted.runId,steered:true});
+   }
+   const sessionId=target?.id??(await sessions.create(maskNavigationText(input.newTitle!))).id;
+   await sendGuard();
+   signal?.throwIfAborted();
+   const accepted=await sessions.submit(sessionId,{message:body,idempotencyKey:key,queueMode:'followUp'},requester);
    const main=await sessions.handoff?.from(here)??false,follow=async()=>{if(main)await sessions.handoff!.follow({runId:accepted.runId,sessionId,mainId:here});return main?' Its result comes back to this conversation by itself, once: say it was handed over and end your turn.':'';};
    if(!input.wait)return text('Sent to '+where.replace(/^대화 |^새 대화 /,'')+' ('+sessionId+'), run '+accepted.runId+'.'+await follow(),{sessionId,runId:accepted.runId});
    const seconds=main?Math.min(input.timeoutSeconds??mainWaitSeconds,mainWaitSeconds):input.timeoutSeconds??600,timeout=AbortSignal.timeout(seconds*1000);
    const done=await sessions.completion(accepted.runId,signal?AbortSignal.any([signal,timeout]):timeout).catch(()=>null);
    if(!done)return text('Sent ('+sessionId+', run '+accepted.runId+'); no answer within '+seconds+' s.'+(await follow()||' Read it later with sessions_history.'),{sessionId,runId:accepted.runId,waited:false});
-   return text('Answer from '+sessionId+' ['+done.state+']:\n'+clip(done.finalText??done.errorMessage??'(no text)',6000),{sessionId,runId:accepted.runId,state:done.state});
+   await writable(sessionId);
+   await readGuard();
+   return text('Answer from '+sessionId+' ['+done.state+']:\n'+clip(maskNavigationText(done.finalText??'(no text)'),6000),{sessionId,runId:accepted.runId,state:done.state});
   }),
  ];
 }

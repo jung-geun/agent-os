@@ -45,7 +45,11 @@ if(args.includes('--version')&&!isRelease&&!existsSync(join(home,'current'))){pr
 // 1. Hand over to the active release.
 const current=realOrNull(join(home,'current'));
 const selfInstall=command==='setup'||command==='install';
-if(!process.env.AGENTOS_LAUNCHER_HOP&&current&&current!==root&&!selfInstall&&existsSync(join(current,'bin','agentos.mjs')))
+if(!process.env.AGENTOS_LAUNCHER_HOP&&!isRelease&&!imageInstall&&!selfInstall&&existsSync(join(home,'rescue','rescue.mjs'))){
+ const node=pinnedNode()??process.execPath;
+ run(node,[join(home,'rescue','rescue.mjs'),...args],{AGENT_OS_HOME:home,AGENTOS_NODE_BIN:dirname(node)});
+}
+else if(!process.env.AGENTOS_LAUNCHER_HOP&&current&&current!==root&&!selfInstall&&existsSync(join(current,'bin','agentos.mjs')))
  run(process.execPath,[join(current,'bin','agentos.mjs'),...args],{AGENTOS_LAUNCHER_HOP:'1'});
 // 2. Bootstrap: make this package a release, then continue there.
 else if(selfInstall&&!isRelease&&!process.env.AGENTOS_LAUNCHER_HOP){

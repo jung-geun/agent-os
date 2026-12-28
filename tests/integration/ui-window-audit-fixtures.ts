@@ -471,6 +471,7 @@ const nativeDiscordUsers={users:[
 const nativeDiscord={enabled:true,tokenSet:true,allowedUserIds:['123456789012345678'],allowedChannels:[],state:'ready',botName:'AgentOS 릴리스 도우미 봇',error:null,warning:null,greetings:[],inviteUrl:null};
 const nativeTelegram={enabled:true,tokenSet:true,allowedUserIds:['5123456789','70012345'],managerUserIds:['5123456789'],allowedChats:[{chatId:'-1001234567890',title:'AgentOS 릴리스 준비 팀 그룹 (장기 프로젝트 논의방)',requireMention:true}],state:'ready',botName:'@agentos_release_helper_bot',error:null,warning:null,
  sightings:[{userId:'612345678',name:'모르는 사람 이름이 아주 긴 경우',username:'unknown_person_with_long_name',place:'DM',chatId:null,firstSeen:'2026-12-10T01:00:00.000Z',lastSeen:'2026-12-11T01:00:00.000Z',count:3},{userId:'-1009876543210',name:'허용하지 않은 그룹',username:null,place:'그룹 -1009876543210 (허용되지 않은 그룹)',chatId:'-1009876543210',firstSeen:'2026-12-10T01:00:00.000Z',lastSeen:'2026-12-10T02:00:00.000Z',count:1}]};
+const nativeGoogleChat={enabled:false,appType:'addon',projectNumber:null,audience:null,serviceAccountKeySet:false,serviceAccountEmail:null,allowedUserIds:[],managerUserIds:[],allowedSpaces:[],state:'off',error:null,sightings:[]};
 const nativeSlack={enabled:true,botTokenSet:true,appTokenSet:true,allowedUserIds:['U0OWNER01','U0FRIEND1'],managerUserIds:['U0OWNER01'],allowedChannels:[{channelId:'C0RELEASE1',name:'agentos-릴리스-준비-장기-프로젝트-논의방',requireMention:true}],state:'ready',botName:'@agentos',teamName:'AgentOS 워크스페이스',error:null,warning:null,
  sightings:[{userId:'U0STRANGE1',name:'모르는 사람 이름이 아주 긴 경우',username:'unknown.person.with.long.name',place:'DM',chatId:null,firstSeen:'2026-12-10T01:00:00.000Z',lastSeen:'2026-12-11T01:00:00.000Z',count:2}]};
 const nativePairing={items:[{platform:'slack',userId:'U0STRANGE1',name:'모르는 사람 이름이 아주 긴 경우',username:'unknown.person.with.long.name',place:'DM',code:'482913',createdAt:'2026-12-11T01:00:00.000Z',expiresAt:'2026-12-11T01:10:00.000Z'},{platform:'telegram',userId:'612345678',name:'텔레그램 사용자',username:'tg_user',place:'DM',code:'105827',createdAt:'2026-12-11T01:02:00.000Z',expiresAt:'2026-12-11T01:12:00.000Z'}],lockedUntil:null};
@@ -791,6 +792,7 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/native-agent\/discord$/,()=>nativeDiscord],
  [/^\/api\/native-agent\/telegram$/,()=>nativeTelegram],
  [/^\/api\/native-agent\/slack$/,()=>nativeSlack],
+ [/^\/api\/native-agent\/googlechat$/,()=>nativeGoogleChat],
  [/^\/api\/native-agent\/pairing$/,()=>nativePairing],
  [/^\/api\/browser\/engine$/,()=>browserEngine],
  // The agent's browser, stopped (the chat's 브라우저 view), and the servers the Discord bot could answer in (설정).
@@ -1118,7 +1120,7 @@ const guideAnswer=(_method:string,pathname:string):Answer|null=>pathname==='/api
 const tableConnections=[modelConnections[0]!,
  {id:uuid(732),providerId:'anthropic',label:'Claude Pro (예비 계정)',methodId:'import-oauth',status:'configured',verification:'discovered',createdAt:iso(300),plan:{name:'Claude Pro',known:true,email:'second.owner.with.a.long.address@example.invalid'},account:{state:'ok',checkedAt:iso(9),usage:{checkedAt:iso(9),status:'rejected',fiveHour:{usedPercent:100,resetsAt:Math.round(Date.now()/1000)+3600},sevenDay:{usedPercent:64.5,resetsAt:Math.round(Date.now()/1000)+86400*5}}},quotaDelay:{at:iso(4),reason:'429 요청이 많음'},models:claudeModels},
  {id:uuid(733),providerId:'anthropic',label:'Claude 구독 (아직 읽지 않음)',methodId:'setup-token',status:'configured',verification:'unverified',createdAt:iso(200),account:{state:'ok',checkedAt:iso(20)},models:[],health:{state:'quarantined',code:'provider_server_error',reason:'응답 오류가 이어짐',since:iso(8),until:iso(-20)},issues:[{code:'model_invalid',modelId:'claude-example',message:'모델 정보를 읽지 못해 뺐습니다'}]},
- {id:uuid(731),providerId:'antigravity-cli',label:'Gemini (Antigravity CLI)',methodId:'cli-login',status:'configured',verification:'unverified',createdAt:iso(60),plan:{name:'Antigravity 구독 (CLI)',known:true},models:[],antigravityUsage:{available:true,checkedAt:iso(3),lines:['Gemini models › Gemini Weekly Limit (weekly): 8.4% 남음 · 초기화 '+new Date(Date.now()+4*86400_000).toISOString(),'Gemini models › Five Hour Limit (5h): 71% 남음 · 초기화 '+new Date(Date.now()+7200_000).toISOString(),'Claude and GPT models › Weekly Limit (weekly): 100% 남음','plan: Google AI Pro']}},
+ {id:uuid(731),providerId:'antigravity-cli',label:'Gemini (Antigravity CLI)',methodId:'cli-login',status:'configured',verification:'unverified',createdAt:iso(60),plan:{name:'Antigravity 구독 (CLI)',known:true},models:[],antigravityUsage:{available:true,checkedAt:new Date(Date.now()-180_000).toISOString(),lines:['Gemini models › Gemini Weekly Limit (weekly): 8.4% 남음 · 초기화 '+new Date(Date.now()+4*86400_000).toISOString(),'Gemini models › Five Hour Limit (5h): 71% 남음 · 초기화 '+new Date(Date.now()+7200_000).toISOString(),'Claude and GPT models › Weekly Limit (weekly): 100% 남음','plan: Google AI Pro']}},
  {...modelConnections[2]!},
 ];
 const tableAnswer=(method:string,pathname:string):Answer|null=>pathname==='/api/model-connections'?{body:{items:tableConnections}}:guideAnswer(method,pathname);
@@ -1245,7 +1247,7 @@ export const auditWindows:AuditWindow[]=[
   await tarsusShowList(page);await page.getByRole('button',{name:'＋ 새 프로젝트',exact:true}).click({timeout:5000});await page.locator('.chat-project-dialog[open]').waitFor({timeout:5000});
  }},
  {id:'tarsus-task-console-project-remote',path:'/task-console',answer:tarsusProjectAnswer,prepare:async page=>{
-  await tarsusShowList(page);await page.getByRole('button',{name:'＋ 새 프로젝트',exact:true}).click({timeout:5000});
+  await tarsusShowList(page);
   await page.getByRole('button',{name:'GitHub·GitLab에서 열기'}).click({timeout:5000});await page.getByRole('list',{name:'저장소'}).getByRole('button').first().waitFor({timeout:5000});
  }},
  {id:'tarsus-task-console-project-request',path:'/task-console',answer:tarsusProjectAnswer,prepare:async page=>{
@@ -1336,7 +1338,8 @@ export const auditWindows:AuditWindow[]=[
  {id:'model-connections-errors-local',path:'/model-connections',answer:guideAnswer,prepare:async page=>{
   await page.route(url=>url.pathname===`/api/model-connections/${guideOllamaId}/check`,route=>route.request().method()==='POST'?route.fulfill({json:{ok:false,stage:'models',models:0,code:'provider_network',message:'Ollama 연결 문제(ECONNREFUSED)',checkedAt:iso(0)}}):route.fallback());
   const family=await selectConnectionFamily(/^Ollama,/)(page);
-  await family.getByText(/마지막 실패.*로컬 서버에 연결 안 됨/).waitFor({timeout:5000});
+  await family.locator('.account-name[title*="로컬 서버에 연결 안 됨"]').waitFor({timeout:5000});
+  await family.getByRole('button',{name:/상세$/}).click({timeout:5000});
   await family.getByRole('button',{name:'연결 시험',exact:true}).click({timeout:5000});
   await family.getByRole('group',{name:'해결 방법: 로컬 서버에 연결 안 됨'}).waitFor({timeout:5000});
  }},

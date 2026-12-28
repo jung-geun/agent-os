@@ -136,7 +136,7 @@ Control 안의 **git 중계기**(`apps/control/src/git-relay.ts`)가 이 컴퓨�
 
 ## 저장소를 프로젝트로 열기
 
-채팅 왼쪽 목록의 **새 프로젝트 › GitHub·GitLab에서 열기**에서 등록한 호스트, 저장소, 브랜치를 고르면 저장소를 받아 프로젝트로 연결합니다.
+채팅 왼쪽 목록의 **프로젝트 › Git 열기**에서 등록한 호스트, 저장소, 브랜치를 고르면 저장소를 받아 프로젝트로 연결합니다.
 코드는 `remote-git-workspace.ts`(받기·상태·push), `remote-git-provider.ts`(호스트 API), `remote-git-routes.ts`에 있습니다.
 
 - **되는 소스**: 토큰 방식의 GitHub, GitHub Enterprise, GitLab, 자체 호스팅 GitLab. SSH 키 방식은 호스트 API를 쓸 수 없어 이유만 보여 줍니다.

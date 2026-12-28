@@ -139,11 +139,12 @@ function DiscordLink({item,onNotice,onError}:{item:ProjectSummary;onNotice:(text
 
 function CreateForm({onDone,onError}:{onDone:(name:string)=>void;onError:(text:string)=>void}){
  const cache=useQueryClient(),[busy,setBusy]=useState(false),base=useId();
- const [name,setName]=useState(''),[slug,setSlug]=useState(''),[workDir,setWorkDir]=useState(''),[charter,setCharter]=useState(''),[discord,setDiscord]=useState('');
+ const [name,setName]=useState(''),[slug,setSlug]=useState(''),[charter,setCharter]=useState(''),[discord,setDiscord]=useState('');
  const submit=async(event:FormEvent)=>{
   event.preventDefault();setBusy(true);
   try{
-   const made=await api<{discordError?:string}>('/api/projects',{name:name.trim(),workDir:workDir.trim(),...slug.trim()?{slug:slug.trim()}:{},...charter.trim()?{charter}:{},...discord.trim()?{discordChannel:discord.trim()}:{}});
+   const made=await api<{discordError?:string}>('/api/projects',{name:name.trim(),...slug.trim()?{slug:slug.trim()}:{},...charter.trim()?{charter}:{},...discord.trim()?{discordChannel:discord.trim()}:{}});
+   void cache.invalidateQueries({queryKey:['native-agent','sessions']});
    await cache.invalidateQueries({queryKey:projectsKey});onDone(name.trim());
    if(made?.discordError)onError('프로젝트는 만들었지만 Discord 채널은 연결하지 못했습니다: '+made.discordError);
   }catch(error){onError(errorText(error));}finally{setBusy(false);}
@@ -152,11 +153,11 @@ function CreateForm({onDone,onError}:{onDone:(name:string)=>void;onError:(text:s
   <div className="projects-create-grid">
    <label htmlFor={base+'name'}>이름<input id={base+'name'} value={name} maxLength={projectLimits.nameMax} required onChange={event=>setName(event.target.value)} placeholder="예: 결제 모듈 개편"/></label>
    <label htmlFor={base+'slug'}>slug (선택)<input id={base+'slug'} value={slug} maxLength={40} pattern="[a-z0-9][a-z0-9\-]{1,38}[a-z0-9]" onChange={event=>setSlug(event.target.value)} placeholder="비우면 이름에서 만듭니다"/></label>
-   <label htmlFor={base+'dir'} className="projects-create-wide">작업 폴더 (절대 경로)<input id={base+'dir'} value={workDir} required onChange={event=>setWorkDir(event.target.value)} placeholder="/Users/me/code/my-project"/></label>
    <label htmlFor={base+'discord'}>Discord 채널 (선택)<input id={base+'discord'} value={discord} pattern="[0-9]{5,25}|new" onChange={event=>setDiscord(event.target.value)} placeholder="채널 ID 또는 new"/></label>
    <label htmlFor={base+'charter'} className="projects-create-wide">헌장 (선택: 목표·범위·완료 기준·하지 말 것)<textarea id={base+'charter'} rows={4} value={charter} maxLength={projectLimits.charterMax} onChange={event=>setCharter(event.target.value)}/></label>
   </div>
-  <div className="projects-actions"><button type="submit" disabled={busy||!name.trim()||!workDir.trim()}>{busy?'만드는 중…':'만들기'}</button></div>
+  <p>AgentOS가 작업 폴더를 자동으로 만듭니다.</p>
+  <div className="projects-actions"><button type="submit" disabled={busy||!name.trim()}>{busy?'만드는 중…':'만들기'}</button></div>
  </form>;
 }
 

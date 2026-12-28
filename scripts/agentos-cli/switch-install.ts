@@ -1,3 +1,4 @@
+import {installRescue} from '../rescue-runtime.mjs';
 import {createHash} from 'node:crypto';
 import {chmod,lstat,mkdir,open,readFile,readlink,realpath,rename,rmdir,statfs,stat,symlink,unlink,writeFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
@@ -522,6 +523,7 @@ async function runSwitch(deps:SwitchDeps,host:SwitchHost,options:RunOptions):Pro
    journal.cli={path:plan.cli.path,previous,changed:false};notes.push('agentos 명령: '+plan.cli.path+' 이미 번들을 실행합니다'+(previous?' (install.sh 가 바꾸기 전: '+previous+')':''));
   }
   else notes.push('! '+plan.cli.path+' 는 AgentOS 실행기가 아니어서 그대로 두었습니다. 번들 명령: '+join(plan.bundle.current,'bin','agentos.mjs'));
+  if(plan.cli.state!=='other')await installRescue({home,root:plan.bundle.current,env,launcher:plan.cli.path});
  }catch(error){notes.push('! agentos 명령을 확인하지 못했습니다: '+describe(error));}
  try{
   const settingsPath=join(privateDir,updateSettingsFile);

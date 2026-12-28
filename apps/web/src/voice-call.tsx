@@ -123,16 +123,18 @@ function Wave({level,phase}:{level:()=>number;phase:CallPhase}){
 export function VoiceCallDetails({call}:{call:VoiceCall}){
  return <details className="chat-call-details"><summary>통화 상세</summary><VoiceTurns turns={call.turns}/></details>;
 }
-const ms=(value:number|null)=>value===null?'—':value.toLocaleString('ko-KR')+' ms',khz=(value:number)=>value/1000+' kHz';
+const ms=(value:number|null|undefined)=>value===undefined||value===null?'—':value.toLocaleString('ko-KR')+' ms',khz=(value:number)=>value/1000+' kHz';
 /** What each turn was made with and how long it took: numbers and names only, to find where a delay or a changed voice comes from. */
 export function VoiceTurns({turns}:{turns:readonly VoiceCallTurn[]}){
  if(!turns.length)return <p>아직 말한 차례가 없습니다.</p>;
  return <>
   <p>첫 소리 중앙값 {ms(callMedian(turns.map(turn=>turn.firstAudioMs)))} · 메인 전달 중앙값 {ms(callMedian(turns.map(turn=>turn.handoverMs)))} · 재연결 {turns.at(-1)!.reconnects}번</p>
+  <p>받아쓰기 확정 중앙값 {ms(callMedian(turns.map(turn=>turn.transcriptMs??null)))} · 확정 후 메인 수락 중앙값 {ms(callMedian(turns.map(turn=>turn.acceptanceMs??null)))}</p>
   <ol>{turns.map((turn,index)=>{
    const changes=turnChanges(turns[index-1],turn);
    return <li key={index}>
     <b>첫 소리 {ms(turn.firstAudioMs)} · 메인 전달 {ms(turn.handoverMs)}</b>
+    <span>말 끝 → 확정 {ms(turn.transcriptMs)} · 확정 → 수락 {ms(turn.acceptanceMs)} · 수락 → 첫 소리 {ms(turn.acceptedToAudioMs)}{turn.queueMs!=null?' · 전송 대기 '+ms(turn.queueMs):''}</span>
     <span>{[callEngineNames[turn.engine],turn.model??'모델 모름','목소리 '+(turn.voice||'모름'),'소리 '+(turn.sampleRate?khz(turn.sampleRate):'모름'),'장치 '+(turn.deviceRate?khz(turn.deviceRate):'모름'),'재연결 '+turn.reconnects+'번'].join(' · ')}</span>
     {changes.length>0&&<strong>앞 차례와 다름: {changes.join(', ')}</strong>}
    </li>;

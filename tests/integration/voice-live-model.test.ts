@@ -1,6 +1,6 @@
-import {describe,expect,it} from 'vitest';
+import {afterEach,describe,expect,it,vi} from 'vitest';
 import type {VoiceCallTurn} from '@agent-os/contracts/voice-live';
-import {callMedian,concatFloat,deviceOptions,downsample,encodeWav,floatTo16,geminiActions,geminiToolResponse,insecureNote,LineReader,LiveToolBridge,microphoneConstraints,openAiActions,openAiFunctionOutput,openAiInject,pcm16Base64ToFloat,pickDevice,pipelinePlan,readDeviceChoice,speechLanguage,speechRecognitionError,rms,TurnLog,turnChanges,SampleRing,sinkSupported,toBase64,vadConfig,vadInit,vadStep,writeDeviceChoice,type AgentTurnResult,type DeviceInfo,type VadState} from '../../apps/web/src/voice-live-model.ts';
+import {callMedian,concatFloat,deviceOptions,downsample,encodeWav,floatTo16,geminiActions,geminiToolResponse,insecureNote,LineReader,SpokenOrder,LiveToolBridge,microphoneConstraints,openAiActions,openAiFunctionOutput,openAiInject,pcm16Base64ToFloat,pickDevice,pipelinePlan,readDeviceChoice,speechLanguage,speechRecognitionError,rms,TurnLog,turnChanges,SampleRing,sinkSupported,toBase64,vadConfig,vadInit,vadStep,writeDeviceChoice,type AgentTurnResult,type DeviceInfo,type VadState} from '../../apps/web/src/voice-live-model.ts';
 
 /*
  * The pure parts of the web live voice mode: device lists and choices, the voice activity detector (onset, end of speech, barge-in
@@ -216,6 +216,15 @@ describe('browser speech for the general engine',()=>{
 });
 
 describe('diagnosis of a call',()=>{
+ it('tarsus-voice: keeps unfinished phases unknown and attributes delayed playback to its own turn',()=>{
+  const turns=new Map<number,VoiceCallTurn>(),log=new TurnLog('pipeline',(n,turn)=>turns.set(n,turn));
+  log.ended(1000);const first=log.take(1700);log.queued(first,0);
+  const second=log.take(2000,false);log.recognized(second,2000);
+  log.recognized(first,2500);log.handed(first,2600);log.sound(2700,first);
+  log.queued(second,600);log.handed(second,2750);
+  expect(turns.get(0)).toMatchObject({transcriptMs:1500,acceptanceMs:100,acceptedToAudioMs:100,firstAudioMs:1700});
+  expect(turns.get(1)).toMatchObject({transcriptMs:null,acceptanceMs:750,acceptedToAudioMs:null,firstAudioMs:null,handoverMs:null,queueMs:600});
+ });
  it('measures each turn from the end of the words, and keeps a pause in one turn',()=>{
   const turns=new Map<number,VoiceCallTurn>(),log=new TurnLog('realtime-gemini',(n,turn)=>turns.set(n,turn));
   Object.assign(log.facts,{model:'m1',voice:'Kore',deviceRate:48000});
@@ -224,9 +233,9 @@ describe('diagnosis of a call',()=>{
   // A pause: the same turn, measured from its last word.
   log.started();log.sound(1200);log.ended(1900);
   const mark=log.take(2400);
+  log.recognized(mark,2400);log.handed(mark,2500);
   log.facts.sampleRate=24000;log.sound(2700);log.sound(2900);
-  log.handed(mark,2500);
-  expect([...turns]).toEqual([[0,{engine:'realtime-gemini',model:'m1',voice:'Kore',sampleRate:24000,deviceRate:48000,reconnects:0,firstAudioMs:800,handoverMs:600}]]);
+  expect([...turns]).toEqual([[0,{engine:'realtime-gemini',model:'m1',voice:'Kore',sampleRate:24000,deviceRate:48000,reconnects:0,firstAudioMs:800,handoverMs:600,transcriptMs:500,queueMs:null,acceptanceMs:100,acceptedToAudioMs:200}]]);
   // The next turn begins at once although it is soon; an answer that arrives late still belongs to the turn it was for.
   log.started();log.ended(3000);const second=log.take(3000);
   log.facts.reconnects++;Object.assign(log.facts,{voice:'Puck'});
@@ -240,5 +249,49 @@ describe('diagnosis of a call',()=>{
   expect(turnChanges(undefined,turns.get(0)!)).toEqual([]);
   // Not known is not a change.
   expect(turnChanges({...turns.get(0)!,sampleRate:null},turns.get(0)!)).toEqual([]);
+ });
+});
+
+describe('several spoken requests in a row',()=>{
+ afterEach(()=>{vi.useRealTimers();});
+ /** Requests said `gap` ms apart, recognised in `speech[n]` ms (null: that fails) and accepted in `accept` ms, as the general engine does it. */
+ async function call(speech:readonly (number|null)[],{accept=200,gap=1000,atOnce=2,overlap=true}={}){
+  vi.useFakeTimers();
+  const wait=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms)),from=Date.now(),order=new SpokenOrder(atOnce);
+  const accepted:{n:number;at:number}[]=[],recognised:number[]=[];let busy=0,peak=0;
+  const recognise=async(n:number)=>{
+   peak=Math.max(peak,++busy);
+   try{await wait(speech[n]??300);if(speech[n]===null)throw new Error('failed');recognised.push(n);}finally{busy--;}
+  };
+  const jobs=speech.map(async(_ms,n)=>{
+   await wait(n*gap);
+   const place=order.enter(),words=overlap&&place.ahead?order.recognise(()=>recognise(n)).then(()=>true,()=>false):null;
+   try{
+    await place.before;
+    if(words?!await words:!await recognise(n).then(()=>true,()=>false))return;
+    await wait(accept);accepted.push({n,at:Date.now()-from});
+   }finally{place.leave();}
+  });
+  await vi.runAllTimersAsync();await Promise.all(jobs);
+  return {order:accepted.map(item=>item.n),last:accepted.at(-1)?.at,recognised,peak};
+ }
+ it('hands them over as they were said although later ones are recognised first',async()=>{
+  const result=await call([2500,4000,300,300,300]);
+  expect(result.order).toEqual([0,1,2,3,4]);
+  expect(result.recognised.indexOf(2)).toBeLessThan(result.recognised.indexOf(1));
+ });
+ it('goes on after a failure, in order, and gives its place back',async()=>{
+  expect((await call([2500,null,900,null,300,300])).order).toEqual([0,2,4,5]);
+  expect((await call([null,300,300])).order).toEqual([1,2]);
+ });
+ it('never recognises more than its bound besides the first',async()=>{
+  const result=await call(Array(8).fill(5000),{gap:10});
+  expect(result.peak).toBe(3);expect(result.order).toEqual([0,1,2,3,4,5,6,7]);
+ });
+ it('simulated: four requests a second apart wait for one recognition, not for four',async()=>{
+  const speech=[2000,2000,2000,2000];
+  // 2 s to recognise, 0.2 s to accept: the last is said at 3 s.
+  expect((await call(speech,{overlap:false})).last).toBe(8800);
+  expect((await call(speech)).last).toBe(5200);
  });
 });

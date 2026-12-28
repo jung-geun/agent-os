@@ -1,11 +1,11 @@
 import {spawn,type ChildProcess} from 'node:child_process';
 import {existsSync,readFileSync} from 'node:fs';
-import {chmod,copyFile,cp,mkdir,mkdtemp,readFile,readdir,realpath,rename,rm,symlink,unlink,writeFile} from 'node:fs/promises';
+import {chmod,copyFile,cp,mkdir,mkdtemp,readFile,readdir,realpath,rename,rm,stat,symlink,unlink,writeFile} from 'node:fs/promises';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {withUpdateLock} from '../../scripts/agentos-cli/package-release.ts';
+import {readState,withCurrentRelease,withUpdateLock,writeState} from '../../scripts/agentos-cli/package-release.ts';
 import {afterEach,beforeEach,describe,expect,it} from 'vitest';
 
 /*
@@ -76,10 +76,12 @@ describe.runIf(existsSync(bridge)).each(implementations)('supervisor process (%s
   for(const name of ['ps','lsof'])for(const dir of ['/bin','/usr/bin','/usr/sbin'])if(existsSync(join(dir,name))&&!existsSync(join(tools,name)))await symlink(join(dir,name),join(tools,name));
   return tools;
  }
- async function start(env:Record<string,string>={}){
+ async function start(env:Record<string,string>={},routed=false){
   const base=join(home,'current');output='';
-  child=spawn(process.execPath,['--preserve-symlinks-main','--import',join(base,'node_modules/tsx/dist/loader.mjs'),join(base,'scripts/agent-os.ts'),'up','--foreground','--home',home],
-   {cwd:base,env:{PATH:await programs(),HOME:home,TMPDIR:process.env.TMPDIR??tmpdir(),AGENTOS_SUPERVISOR:implementation,...env},stdio:['ignore','pipe','pipe']});
+  const source=routed?await realpath(base):base;
+  child=spawn(process.execPath,[...(routed?[]:['--preserve-symlinks-main']),'--import',join(source,'node_modules/tsx/dist/loader.mjs'),
+   ...(routed?[join(source,'scripts/supervisor-runner.ts'),home]:[join(source,'scripts/agent-os.ts'),'up','--foreground','--home',home])],
+   {cwd:source,env:{PATH:await programs(),HOME:home,TMPDIR:process.env.TMPDIR??tmpdir(),AGENTOS_SUPERVISOR:implementation,...routed?{AGENT_OS_SUPERVISOR_MODE:'standalone'}:{},...env},stdio:['ignore','pipe','pipe']});
   for(const stream of [child.stdout!,child.stderr!])stream.on('data',data=>{output+=data;});
   return child;
  }
@@ -100,7 +102,7 @@ describe.runIf(existsSync(bridge)).each(implementations)('supervisor process (%s
  },60_000);
  afterEach(async()=>{
   child?.kill('SIGKILL');
-  for(const name of ['generations.json','control-process.json','host-bridge-process.json'])try{const value=await json(name);for(const pid of [value.pid,value.active?.pid,...(value.draining??[]).map((item:{pid:number})=>item.pid)])if(pid)process.kill(pid,'SIGKILL');}catch{/* gone */}
+  for(const name of ['generations.json','control-process.json','host-bridge-process.json','supervisor-process.json'])try{const value=await json(name);for(const pid of [value.pid,value.active?.pid,...(value.draining??[]).map((item:{pid:number})=>item.pid)])if(pid)process.kill(pid,'SIGKILL');}catch{/* gone */}
   await new Promise(resolve=>setTimeout(resolve,100));await rm(home,{recursive:true,force:true,maxRetries:5});
  });
 
@@ -171,6 +173,55 @@ describe.runIf(existsSync(bridge)).each(implementations)('supervisor process (%s
   const control=(await whoami()).pid;process.kill(control,'SIGKILL');
   await until(async()=>(await whoami()).pid!==control,60_000,'Control from the new release');
  },300_000);
+
+ for(const crash of [false,'adopting','ready'] as const)it.runIf(implementation==='node')('tarsus-standalone-handover: '+(crash?'falls back after SIGKILL while '+crash:'replaces the supervisor without replacing the listener'),async()=>{
+  const runner=await start({},true);await ready();
+  const old=(await json('supervisor-process.json')).pid as number,router=(await json('supervisor-router-process.json')).pid as number;
+  expect(router).toBe(runner.pid);expect(old).not.toBe(router);
+  const lease=await stat(priv('supervisor.lock')),bridgePid=(await json('host-bridge-process.json')).pid;
+  const oldControl=await whoami();
+  const version='0.1.56';
+  await updating(async()=>{
+   await release(version);
+   if(crash){
+    const file=join(root(version),'scripts/services.ts'),source=await readFile(file,'utf8');
+    const changed=crash==='adopting'
+     ?source.replace('  if(probation){',"  if(probation){\n   await store.set('test-adopting-pid',String(process.pid));process.kill(process.pid,'SIGKILL');")
+     :source.replace("   if(!await routerCommand({op:'ready'})", "   await store.set('test-adopting-pid',String(process.pid));setTimeout(()=>process.kill(process.pid,'SIGKILL'),200).unref();\n   if(!await routerCommand({op:'ready'})");
+    expect(changed).not.toBe(source);await writeFile(file,changed);
+   }
+   const reply=await (await requestSwitch(version))();expect(reply.outcome).toBe('promoted');
+   expect((await json('supervisor-process.json')).pid).toBe(old);
+   expect((await json('generations.json')).draining).toMatchObject([{pid:oldControl.pid}]);
+   await current(version);
+   const state=withCurrentRelease(await readState(home),version);
+   await writeState(home,{...state,successfulRuns:[version],last:{at:new Date().toISOString(),from:version,to:version,outcome:'up_to_date',error:null}});
+  });
+  const active=await whoami();expect(active.version).toBe(version);
+  const stream=await fetch('http://127.0.0.1:'+port+'/stream',{signal:AbortSignal.timeout(100_000)}),reader=stream.body!.getReader();
+  try{
+   expect(new TextDecoder().decode((await reader.read()).value)).toContain(version);
+   await until(async()=>{
+    const status=await json('supervisor-handover.json'),owner=await json('supervisor-process.json');
+    return (crash?status.state==='failed'&&status.reason.includes('계속 실행'):status.state==='complete')&&owner.pid!==old&&alive(owner.pid);
+   },90_000,'supervisor replacement or fallback completes');
+   const owner=await json('supervisor-process.json');
+   expect(owner.command).toContain(join(root(crash?'0.1.55':version),'scripts/agent-os.ts'));
+   expect(alive(old)).toBe(false);
+   if(crash)expect(alive(Number(await readFile(priv('test-adopting-pid'),'utf8')))).toBe(false);
+   expect((await stat(priv('supervisor.lock'))).ino).toBe(lease.ino);
+   expect((await json('supervisor-router-process.json')).pid).toBe(router);
+   expect((await json('host-bridge-process.json')).pid).toBe(bridgePid);
+   expect(await whoami()).toEqual(active);
+   expect(new TextDecoder().decode((await reader.read()).value)).toContain(version);
+   const base=join(home,'current');
+   const duplicate=spawn(process.execPath,['--preserve-symlinks-main','--import',join(base,'node_modules/tsx/dist/loader.mjs'),join(base,'scripts/agent-os.ts'),'up','--foreground','--home',home],
+    {cwd:base,env:{PATH:await programs(),HOME:home,TMPDIR:process.env.TMPDIR??tmpdir(),AGENTOS_SUPERVISOR:'node'},stdio:'ignore'});
+   expect(await new Promise(resolve=>duplicate.once('exit',resolve))).toBe(1);
+   expect((await json('supervisor-process.json')).pid).toBe(owner.pid);
+  }finally{await reader.cancel().catch(()=>{});}
+  await end();expect(existsSync(priv('supervisor.lock'))).toBe(false);
+ },180_000);
 
  it('goes back when the new version does not start, dies after promotion, or stops answering (five checks)',async()=>{
   await start();await ready();const old=await whoami();

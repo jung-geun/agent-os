@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
-import {ActiveHours,FirstChange,OpenChange,QuotaControlOverview,firstDurationOf,firstStateText,openCaution,type FirstView,type QuotaControlAccount} from '@agent-os/contracts/quota-control';
+import {ActiveHours,FirstChange,OpenChange,QuotaControlOverview,firstDurationOf,firstStateText,fiveHourFirstWait,openCaution,type FirstView,type QuotaControlAccount} from '@agent-os/contracts/quota-control';
 import type {Database} from '@agent-os/db';
 import type {AccountFirst} from './account-first.ts';
 import {accountTier,firstEligible,whyOf,type AccountBalancer,type LiveBalancerSettings} from './native-account-balancer.ts';
@@ -55,7 +55,12 @@ export class QuotaControlService {
   const rows=weighed(connection),row=rows.find(item=>item.connectionId===connection.id);
   if(connection.account?.state==='rejected'||connection.account?.state==='expired')return waiting('로그인이 거절됨 · 다시 로그인 필요',null,other(rows));
   if(!row)return waiting('쓸 수 있는 모델이 없음');
-  if(row.blocked!==null||row.weight<=0)return waiting(whyOf({...row,recoverAt:null},Date.now()),row.recoverAt,other(rows));
+  if(row.blocked!==null||row.weight<=0){
+   const fiveReset=fiveHourWindow(connection)?.resetsAt;
+   const reason=row.blocked==='exhausted'&&fiveReset!==undefined&&row.recoverAt===fiveReset*1000
+    ?fiveHourFirstWait:whyOf({...row,recoverAt:null},Date.now());
+   return waiting(reason,row.recoverAt,other(rows));
+  }
   return {...base,state:'active',reason:null,recoverAt:null,standIn:null};
  }
  async overview():Promise<QuotaControlOverview>{
@@ -143,7 +148,7 @@ const isOff=(value:string|null)=>value===null||/^(off|끄기|끔)$/i.test(value.
 export function quotaControlSettingRows(service:QuotaControlService){
  const base={group:'모델 계정 분산',who:'owner' as const,ownerClientOnly:true};
  return [
-  {...base,key:'models.accountFirst',description:'먼저 쓰기: 프로바이더마다 구독 계정 하나를 초기화 시각과 관계없이 먼저 씁니다. 그 계정을 다 쓰거나 로그인이 끊기면 다른 구독으로 넘어가고, 다시 쓸 수 있으면 돌아옵니다. API 키는 고를 수 없습니다. 소유자의 설정 화면과 CLI에서만 바꿀 수 있습니다.',
+  {...base,key:'models.accountFirst',description:'먼저 쓰기: 프로바이더마다 구독 계정 하나를 초기화 시각과 관계없이 먼저 씁니다. 그 계정을 다 쓰거나 로그인이 끊기면 다른 구독으로 넘어가고, 다시 쓸 수 있으면 돌아옵니다. API 키는 고를 수 없습니다. 소유자의 설정 화면, 구독 한도 팝오버와 CLI에서만 바꿀 수 있습니다.',
    values:'{"<연결 id 또는 라벨·이메일>": "5h"(이번 5시간 창까지) | "7d"(이번 주간까지) | "on"(끌 때까지) | 날짜·시각 | null(끄기)}',
    read:async()=>(await service.overview()).first.map(item=>({provider:item.family,connectionId:item.connectionId,label:item.label,duration:item.duration,until:item.until,state:firstStateText(item)})),
    parse:async(input:unknown):Promise<FirstWrite>=>{

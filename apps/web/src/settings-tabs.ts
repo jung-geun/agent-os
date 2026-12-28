@@ -100,7 +100,7 @@ export function agentGroupsOf<T extends {key:string}>(tab:AgentTabId,items:reado
 /** 설정 › 고급 설정: the catalogue's groups gathered into a few tabs. A group no tab names (a new one) is under 기타. */
 export const catalogueTabs=[
  {id:'agent',label:'에이전트',summary:'작업 구간(턴 제한)과 에이전트 동작. 자주 쓰는 것은 설정 › 에이전트에 탭으로 나뉘어 있습니다.',words:'agent turns 턴 모델 계정 분산 음성 브라우저 도구',groups:['작업 구간(체크포인트)','에이전트','모델 계정 분산','음성','브라우저','컴퓨터 사용','도구','CLI 에이전트','스킬 워크숍','프로젝트·오케스트레이터']},
- {id:'messengers',label:'메신저',summary:'Discord·Telegram·Slack 봇의 켜기, 허용 사용자와 채널.',words:'discord telegram slack 봇 채널',groups:['Discord','Telegram','Slack']},
+ {id:'messengers',label:'메신저',summary:'Discord·Telegram·Slack·Google Chat 봇의 켜기, 허용 사용자와 채널.',words:'discord telegram slack google chat googlechat 구글 챗 봇 채널',groups:['Discord','Telegram','Slack']},
  {id:'security',label:'보안',summary:'허용 목록 밖 사람(guest), 신뢰할 수 없는 내용, 호스트 승인 정책.',words:'safety guest 안전 호스트 host 승인',groups:['안전(guest·인젝션·유출)','호스트']},
  {id:'automation',label:'자동화',summary:'자동화 켜기·끄기, 웹훅, 정리와 기억 정리, 활동 기록.',words:'automation hooks 웹훅 housekeeping dream 활동',groups:['자동화','웹훅','정리','기억 정리','활동']},
  {id:'network',label:'연결',summary:'원격 접속 주소, 원격 VM, 웹 검색 백엔드.',words:'remote 원격 vm 웹 검색 web search',groups:['원격 접속','원격 VM','웹 검색']},

@@ -1,11 +1,11 @@
-import {projectCategories} from './project-sidebar.ts';
+import {assertMovableSession,projectCategories,writeSidebarGroup} from './project-sidebar.ts';
 import {createHash,randomUUID} from 'node:crypto';
-import {resolve} from 'node:path';
-import {realpath,stat} from 'node:fs/promises';
+import {join,resolve} from 'node:path';
+import {lstat,mkdir,realpath,rmdir,stat} from 'node:fs/promises';
 import {AppError} from '@agent-os/contracts';
 import type {NativeAccepted,NativeDirectRequester,NativeRequester,NativeTier} from '@agent-os/contracts/native-agent';
 import type {RunRole} from '@agent-os/contracts/run-policy';
-import {Project,ProjectAssignment,ProjectCheckChange,ProjectReportRouteChange,ProjectCreate,ProjectDetail,ProjectList,ProjectStateChange,ProjectRunDefaults,ProjectRunSettings,ProjectSummary,projectLimits,slugFrom,type ProjectAccess,type ProjectCheck,type ProjectCost,type ProjectReportInput,type ProjectState} from '@agent-os/contracts/projects';
+import {Project,ProjectAssignment,ProjectCheckChange,ProjectReportRouteChange,ManagedProjectCreate,ProjectCreate,ProjectDetail,ProjectList,ProjectStateChange,ProjectRunDefaults,ProjectRunSettings,ProjectSummary,projectLimits,slugFrom,type ProjectAccess,type ProjectCheck,type ProjectCost,type ProjectReportInput,type ProjectState} from '@agent-os/contracts/projects';
 import type {Database,Sql} from '@agent-os/db';
 import {cachedProjectSettings,readProjectSettings,type ProjectSettings} from './project-setting-rows.ts';
 import {readRequester,requesterLabel} from './native-requester.ts';
@@ -301,9 +301,36 @@ export class ProjectService {
   if(actor.requester?.kind!=='owner'||actor.tool)await this.options.notifyOwner?.('📁 새 프로젝트 "'+project.name+'"('+slug+')가 만들어졌습니다 — '+requesterLabel(actor.requester)+(actor.tool?'의 요청으로 메인 에이전트가':'이(가)')+' 만들었습니다. 작업 폴더 '+workDir+'. 웹의 프로젝트 앱에서 볼 수 있습니다.').catch(error=>this.options.onError?.(error));
   return project;
  }
+ /** The web creates a fresh directory; grouping an existing session changes only its sidebar affiliation. */
+ async createManaged(input:unknown,actor:ProjectActor,sessionId?:string):Promise<Project>{
+  if(actor.role!=='owner'||actor.requester?.kind!=='owner'||actor.tool)throw forbidden('소유자만 웹에서 프로젝트를 만들 수 있습니다.');
+  await this.enabled();
+  const value=ManagedProjectCreate.parse(input),id=randomUUID();
+  if(sessionId)await assertMovableSession(this.db.sql,sessionId);
+  const workspace=await realpath((await this.options.workspace()).root),root=join(workspace,'projects');
+  const workDir=await this.checkWorkDir(join(root,id));
+  await this.checkWorkDir(root);
+  await mkdir(root,{mode:0o700}).catch(error=>{if(error.code!=='EEXIST')throw error;});
+  if(!(await lstat(root)).isDirectory()||await realpath(root)!==root){
+   throw new AppError('invalid_input','관리형 프로젝트 폴더는 실제 작업 공간 안의 디렉터리여야 합니다.',422);
+  }
+  await mkdir(workDir,{mode:0o700});
+  try{
+   await this.db.tx(async sql=>{
+    if(sessionId)await assertMovableSession(sql,sessionId);
+    await this.insertProject(sql,{...value,workDir},workDir,actor,id);
+    if(sessionId)await writeSidebarGroup(sql,sessionId,id);
+   });
+  }catch(error){
+   // Only remove the empty directory we allocated, never files that may have been added to it.
+   await rmdir(workDir).catch(cleanup=>this.options.onError?.(cleanup));
+   throw error;
+  }
+  return this.finishCreation(id,actor);
+ }
  /** Preparation is outside the write transaction; channel creation and origin binding commit together. */
  async messengerProjectFolder(){await this.enabled();return this.checkWorkDir((await this.options.workspace()).root);}
- async insertProject(sql:Sql,value:ProjectCreate,workDir:string,actor:ProjectActor){
+ async insertProject(sql:Sql,value:ProjectCreate,workDir:string,actor:ProjectActor,id=randomUUID()){
   let slug=value.slug??slugFrom(value.name);
   if(!value.slug){
    const taken=new Set((await sql`SELECT slug FROM projects`).map(row=>String(row.slug)));
@@ -311,7 +338,7 @@ export class ProjectService {
   }
   const [clash]=await sql`SELECT id FROM projects WHERE slug=${slug}`;
   if(clash)throw new AppError('conflict','이미 있는 프로젝트 slug입니다: '+slug,409);
-  const id=randomUUID(),sessionId=randomUUID(),now=new Date().toISOString(),createdBy=actor.requester?JSON.stringify(actor.requester):null;
+  const sessionId=randomUUID(),now=new Date().toISOString(),createdBy=actor.requester?JSON.stringify(actor.requester):null;
   await sql`INSERT INTO native_sessions(id,title,channel,updated_at) VALUES(${sessionId},${clip('프로젝트 · '+value.name,200)},'console',${now})`;
   await sql`INSERT INTO projects(id,slug,name,charter,work_dir,repo,vault_project,session_id,worker_tier,max_workers,access,state,created_by,created_at,updated_at)
    VALUES(${id},${slug},${value.name},${value.charter??''},${workDir},${value.repo??null},${'proj-'+slug},${sessionId},${value.workerTier??'standard'},${value.maxWorkers??projectLimits.maxWorkers},${value.access??'managers'},'active',${createdBy},${now},${now})`;

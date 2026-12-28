@@ -1,6 +1,8 @@
+import {QuotaAccountFirst,useStatusbarFirst} from './statusbar-account-first.tsx';
 import {formatActiveTime,formatElapsed,quotaTone,type NativeStatusbar,type NativeStatusbarTokenTotals} from '@agent-os/contracts/native-statusbar';
-import type {NativeUsageAccount} from '@agent-os/contracts/native-agent';
-import {quotaReading,windowView} from '@agent-os/contracts/stored-quota';
+import {antigravitySharedQuotaLabel} from '@agent-os/contracts/antigravity-gemini';
+import type {NativeUsageAccount,NativeUsageWindow} from '@agent-os/contracts/native-agent';
+import {ownWindows,quotaReading,windowView} from '@agent-os/contracts/stored-quota';
 import {Footer,Hero,Row,type MenubarActions} from './menubar-panels.tsx';
 import type {AgentItemId} from './menubar-state.ts';
 import {channelLabel,elapsedLabel,formatCost,formatTokens,longestRunning,resetLabel,shortModel,tokenTotal,type AgentBarView} from './statusbar-agent-state.ts';
@@ -57,35 +59,54 @@ function Meter({remaining,label,pace}:{remaining:number;label:string;pace?:Quota
  const tone=pace?.state==='fast'&&quotaTone(remaining)==='ok'?'warn':quotaTone(remaining);
  return <span className="statusbar-meter quota-meter" data-tone={tone} data-pace={pace?.state} role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={remaining} aria-valuetext={remaining+'% 남음'+(pace?' · '+paceText(pace):'')} title={pace?paceText(pace):undefined}><i style={{width:remaining+'%'}}/>{pace&&<b className="quota-marker" style={{left:pace.markerPercent+'%'}} aria-hidden="true"/>}</span>;
 }
-/** What stands under an account's windows, or instead of them: how old a stored reading is, that it failed, or that none was made. */
-function ReadingNote({account,now}:{account:NativeUsageAccount;now:number}){
- const reading=quotaReading(account,now);
- const text=reading.text||(account.windows.length?'':account.connectionKind==='local'?'로컬 서버 · 공급자 한도 없음':account.state==='exhausted'?'프로바이더가 거부했습니다.':'아직 한도를 읽지 않았습니다.');
- return text?<small className="statusbar-empty" data-reading={reading.state}>{text}</small>:null;
+/** Complete reading annotations stay available without taking another row. */
+function readingNote(account:NativeUsageAccount,now:number){
+ return quotaReading(account,now).text||(account.windows.length?'':account.connectionKind==='local'?'로컬 서버 · 공급자 한도 없음':account.state==='exhausted'?'프로바이더가 거부했습니다.':'아직 한도를 읽지 않았습니다.');
 }
-/** " · Claude·GPT 7d" for a pick of one quota group; '' for an account's plain "5h" or "7d". */
-const pickGroup=(label:string)=>/ /.test(label)?' · '+label:'';
+function QuotaWindow({account,window,now}:{account:Pick<NativeUsageAccount,'label'|'checkedAt'|'stored'>;window:NativeUsageWindow;now:number}){
+ const {left,value,reset}=windowView(account,window,now),pace=left===null||account.stored&&window.windowSeconds===null?null:quotaPace(window,now);
+ const brief=window.resetsAt===null?'초기화 미상':reset.startsWith('초기화됨')?'초기화됨':reset;
+ return <div className="statusbar-window" data-unknown={left===null?true:undefined}>
+  <span title={window.label}>{window.label}</span>
+  {left===null?<span className="statusbar-meter" aria-hidden="true"/>:<Meter remaining={left} label={account.label+' '+window.label+' 남은 한도'} pace={pace}/>}
+  <b className={left===null?undefined:'statusbar-tone'} data-tone={left===null?undefined:quotaTone(left)}>{value}</b>
+  <small title={reset}>{brief}</small>
+ </div>;
+}
 function QuotaBody({data,titleId,now,authorized}:{data:NativeStatusbar;titleId:string;now:number;authorized:boolean}){
  const quota=data.quota,tight=quota.tightest,usages=quota.usages;
+ const firsts=useStatusbarFirst(authorized&&!!usages,now);
  const summary=([['5시간',quota.fiveHour],['7일',quota.sevenDay]] as const).filter(([,pick])=>pick);
  return <>
   <Hero item="quota" titleId={titleId} title="구독 한도" subtitle={tight?'가장 빠듯한 곳 · '+tight.providerName+' '+tight.label:quota.tone==='none'?'로그인된 구독이 없습니다':quota.pending?'한도를 읽는 중':'아직 읽지 않았습니다'}>
    {tight?<strong className="menubar-hero-value statusbar-tone" data-tone={quotaTone(tight.remaining)}>{tight.remaining}<small>%</small></strong>:<strong className="menubar-hero-value" data-unavailable="true">{quota.tone==='none'?'없음':'확인 전'}</strong>}
   </Hero>
-  {summary.length>0&&<dl className="menubar-card menubar-rows">
-   {summary.map(([label,pick])=><Row key={label} label={label+' 남음'}><span className="statusbar-tone" data-tone={quotaTone(pick!.remaining)}>{pick!.remaining}%</span><small>{pick!.providerName} · {pick!.account}{pickGroup(pick!.label)}{resetLabel(pick!.resetsAt,now)?' · '+resetLabel(pick!.resetsAt,now):''}</small></Row>)}
-  </dl>}
+  {summary.length>0&&<div className="menubar-card statusbar-quota-summary" aria-label="기간별 가장 빠듯한 한도">
+   {summary.flatMap(([label,pick])=>pick?[<span key={label} title={[label+' 남음',pick.providerName,pick.account,pick.label,resetLabel(pick.resetsAt,now)].filter(Boolean).join(' · ')}>{label} <b className="statusbar-tone" data-tone={quotaTone(pick.remaining)}>{pick.remaining}%</b></span>]:[])}
+  </div>}
   {usages?.providers.map(provider=><section key={provider.key} className="menubar-card statusbar-quota" aria-label={provider.name}>
    <h3>{provider.name}</h3>
-   <ul>{provider.accounts.map(account=><li key={account.connectionId}>
-    <div className="statusbar-account"><span title={account.label}>{account.label}</span>{account.plan&&<small>{account.plan}</small>}{account.preferred&&<em>다음 실행</em>}{account.cooling&&<em data-tone="warn">잠시 쉼</em>}{account.issue&&<em data-tone="bad" title={account.issue}>연결 문제</em>}</div>
-    {account.why&&provider.accounts.length>1&&<small className="statusbar-empty statusbar-account-why" title={account.why}>{account.why}{account.share!==undefined?' · '+account.share+'%':''}</small>}
-    {account.issue&&<small className="statusbar-empty">{account.issue}</small>}
-    {account.connectionKind==='api'&&authorized?<ApiAccountUsage connectionId={account.connectionId} compact/>:<>{account.windows.map(window=>{
-     const {left,value,reset}=windowView(account,window,now),pace=left===null||account.stored&&window.windowSeconds===null?null:quotaPace(window,now);
-     return <div key={window.key} className="statusbar-window-wrap"><div className="statusbar-window" data-stored={account.stored?true:undefined}><span>{window.label}</span>{left===null?<span className="statusbar-meter" aria-hidden="true"/>:<Meter remaining={left} label={account.label+' '+window.label+' 남은 한도'} pace={pace}/>}<b className={left===null?undefined:'statusbar-tone'} data-tone={left===null?undefined:quotaTone(left)}>{value}</b><small>{reset}</small></div>{pace&&<small className="quota-pace-text" data-pace={pace.state}>{paceText(pace)}</small>}</div>;
-    })}<ReadingNote account={account} now={now}/></>}
-   </li>)}</ul>
+   <ul>{provider.accounts.map(account=>{
+    const api=account.connectionKind==='api'&&authorized,note=api?'':readingNote(account,now),windows=ownWindows(account);
+    const why=[account.why,account.share!=null?'분배 '+account.share+'%':null].filter(Boolean).join(' · ');
+    return <li key={account.connectionId}>
+     <div className="statusbar-account">
+      <span title={[account.label,account.plan,why,note].filter(Boolean).join(' · ')}>{account.label}</span>
+      {account.plan&&<small title={account.plan}>{account.plan}</small>}
+      {account.preferred&&<em>다음 실행</em>}{account.cooling&&<em data-tone="warn">잠시 쉼</em>}{account.issue&&<em data-tone="bad" title={account.issue}>연결 문제</em>}
+      {api?<ApiAccountUsage connectionId={account.connectionId} compact/>:note&&(!windows.length||quotaReading(account,now).state!=='fresh')&&<small className="statusbar-account-note" title={note} data-reading={quotaReading(account,now).state}>{note}</small>}
+      {firsts&&<QuotaAccountFirst {...firsts} connectionId={account.connectionId} name={account.label}/>}
+     </div>
+     {windows.map(window=><QuotaWindow key={window.key} window={window} account={account} now={now}/>)}
+    </li>;
+   })}
+   {provider.sharedQuota&&(()=>{
+    const shared={label:antigravitySharedQuotaLabel,checkedAt:provider.sharedQuota.checkedAt,stored:{problem:null}};
+    return <li className="statusbar-shared-quota"><div className="statusbar-account"><span title={quotaReading(shared,now).text}>{shared.label}</span></div>
+     {provider.sharedQuota.windows.map(window=><QuotaWindow key={window.key} account={shared} window={window} now={now}/>)}
+    </li>;
+   })()}
+   </ul>
   </section>)}
   {quota.error&&<p className="menubar-note" data-attention="true">한도를 새로 읽지 못했습니다: {quota.error}</p>}
  </>;

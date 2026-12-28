@@ -89,7 +89,7 @@ const flush=()=>new Promise<void>(resolve=>setImmediate(resolve));
 const usageAnswer=usage;
 afterEach(()=>vi.unstubAllEnvs());
 for(const [name,usage,expected] of [
- ['fresh',{available:true,checkedAt:new Date().toISOString(),lines:['Gemini Models › Weekly Limit (weekly): 98.2% 남음 · 초기화 '+new Date(Date.now()+76*3_600_000+60_000).toISOString(),'Claude and GPT models › Five Hour Limit (5h): 100% 남음']},['Gemini 7d ██████████ 98.2% 남음 · 3d 4h 뒤 초기화','Claude·GPT 5h ██████████ 100.0% 남음 · 초기화 시각 알 수 없음','방금 읽음']],
+ ['fresh',{available:true,checkedAt:new Date().toISOString(),lines:['Gemini Models › Weekly Limit (weekly): 98.2% 남음 · 초기화 '+new Date(Date.now()+76*3_600_000+60_000).toISOString(),'Claude and GPT models › Five Hour Limit (5h): 100% 남음']},['7d ██████████ 98.2% 남음 · 3d 4h 뒤 초기화','방금 읽음']],
  ['old',{available:true,checkedAt:new Date(Date.now()-3*3_600_000).toISOString(),lines:['Gemini Models › Weekly Limit (weekly): 100% 남음']},['오래된 기록 (3시간 전)']],
  ['failed',{available:false,checkedAt:new Date().toISOString(),lines:[],reason:'secret words of the CLI'},['한도를 읽지 못했습니다 (방금)']],
 ] as const)it(`shows a ${name} Antigravity reading in /status and keeps the CLI's own words out`,async()=>{
@@ -105,7 +105,8 @@ for(const [name,usage,expected] of [
   status.enter();await flush();
   const text=stripAnsi(status.render(140,60).lines.join('\n'));
   for(const value of expected)expect(text).toContain(value);
-  if(name!=='fresh')expect(text).not.toMatch(/Gemini 7d|\b0\.0% 남음/);
+  expect(text).not.toContain('Claude·GPT');
+  if(name!=='fresh')expect(text).not.toMatch(/7d █|\b0\.0% 남음/);
  }finally{delete stored.antigravityUsage;}
 });
 for(const width of [60,120]){

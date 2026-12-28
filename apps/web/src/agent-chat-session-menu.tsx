@@ -1,11 +1,15 @@
+import {NamedShareForm} from './collaboration-settings.tsx';
 import {useEffect,useRef,useState} from 'react';
 import type React from 'react';
+import {createPortal} from 'react-dom';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {z} from 'zod';
 import type {NativeSessionSummary} from '@agent-os/contracts/native-agent';
 import {api} from './api.ts';
 import {messageOf} from './agent-chat-settings.tsx';
+import {useVisualViewportInsets} from './visual-viewport-insets.ts';
 import './agent-chat-session-menu.css';
+import {trackOverlay,untrackOverlay} from './overlay-placement.ts';
 
 /*
  * Session management in the web chat's list: a row menu (pin, archive, read-only share link, delete), the archive view and the import
@@ -17,26 +21,54 @@ const Candidates=z.object({items:z.array(z.object({path:z.string(),source:z.enum
 const Imported=z.object({items:z.array(z.object({path:z.string(),sessionId:z.string().optional(),skipped:z.string().optional(),turns:z.number().optional(),tools:z.number().optional()}))});
 const base=(id:string)=>'/api/native-agent/sessions/'+encodeURIComponent(id);
 
-export function SessionMenu({item,archived,onChanged,onDeleted,project}:{project?:{move:(()=>void)|undefined;remove:(()=>Promise<unknown>)|undefined}|undefined;item:NativeSessionSummary;archived:boolean;onChanged:()=>void;onDeleted:(id:string)=>void}){
- const menu=useRef<HTMLDetailsElement>(null),[confirming,setConfirming]=useState(false),[error,setError]=useState(''),[sharing,setSharing]=useState(false);
+/** Open synchronously for context-menu and keyboard focus, before the details toggle task runs. */
+export function showSessionPanel(details:HTMLDetailsElement){
+ const panel=details.querySelector<HTMLElement>(':scope > ul'),trigger=details.querySelector<HTMLElement>('summary');
+ if(!panel||!trigger)return;
+ if(!panel.matches(':popover-open'))panel.showPopover();
+ const close=()=>{details.open=false;};
+ trackOverlay(panel,trigger,{onHidden:close,closeOnOutsideScroll:close});
+}
+
+export function SessionMenu({item,archived,onChanged,onDeleted,project,copyOnly=false}:{copyOnly?:boolean;project?:{create?:()=>void;move:(()=>void)|undefined;remove:(()=>Promise<unknown>)|undefined}|undefined;item:NativeSessionSummary;archived:boolean;onChanged:()=>void;onDeleted:(id:string)=>void}){
+ const menu=useRef<HTMLDetailsElement>(null),[confirming,setConfirming]=useState(false),[error,setError]=useState(''),[sharing,setSharing]=useState(false),[named,setNamed]=useState(false);
+ useEffect(()=>{const panel=menu.current?.querySelector<HTMLElement>(':scope > ul');return()=>{if(panel)untrackOverlay(panel);};},[]);
+ const [copied,setCopied]=useState(false),[copyFailed,setCopyFailed]=useState(false);
+ const copy=async()=>{setCopied(false);setCopyFailed(false);try{await navigator.clipboard.writeText(item.id);setCopied(true);}catch{setCopyFailed(true);}};
  const close=()=>{if(menu.current)menu.current.open=false;setConfirming(false);};
  const run=async(action:()=>Promise<unknown>,after:()=>void=onChanged)=>{setError('');try{await action();after();close();}catch(reason){setError(messageOf(reason));}};
- return <details ref={menu} className="session-menu" onToggle={()=>{if(!menu.current?.open){setConfirming(false);setError('');}}} onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget)&&!sharing)close();}}>
+ const toggle=(event:React.SyntheticEvent<HTMLDetailsElement>)=>{
+  if(event.target!==event.currentTarget)return;
+  const details=event.currentTarget,panel=details.querySelector<HTMLElement>(':scope > ul'),trigger=details.querySelector<HTMLElement>('summary');
+  if(!panel||!trigger)return;
+  if(details.open){
+   showSessionPanel(details);
+  }else{untrackOverlay(panel);if(panel.matches(':popover-open'))panel.hidePopover();setConfirming(false);setError('');setCopied(false);setCopyFailed(false);}
+ };
+ return <details ref={menu} className="session-menu" onToggle={toggle} onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget)&&!sharing&&!named)close();}}>
   <summary aria-label={item.title+' 메뉴'} title="대화 관리">⋯</summary>
-  <ul role="menu" aria-label="대화 관리">
+  <ul popover="auto" role="menu" aria-label="대화 관리" onToggle={event=>{if(!event.currentTarget.matches(':popover-open')&&menu.current?.open)close();}}>
+   <li role="none"><button type="button" role="menuitem" onClick={()=>void copy()}>세션 ID 복사</button></li>
+   {copied&&<li role="status" className="session-menu-copy">복사했습니다.</li>}
+   {!copyOnly&&<>
    {!archived&&<li role="none"><button type="button" role="menuitem" onClick={()=>void run(()=>api(base(item.id)+'/pin',{value:!item.pinnedAt},'PUT'))}>{item.pinnedAt?'고정 해제':'맨 위에 고정'}</button></li>}
+   {!archived&&project?.create&&<li role="none"><button type="button" role="menuitem" onClick={()=>{close();menu.current?.querySelector('summary')?.focus();project.create?.();}}>이 대화로 프로젝트 만들기…</button></li>}
    {!archived&&project?.move&&<li role="none"><button type="button" role="menuitem" onClick={()=>{close();menu.current?.querySelector('summary')?.focus();project.move?.();}}>프로젝트로 옮기기</button></li>}
    {!archived&&project?.remove&&<li role="none"><button type="button" role="menuitem" onClick={()=>{if(project.remove)void run(project.remove);}}>프로젝트에서 빼기</button></li>}
    <li role="none"><button type="button" role="menuitem" onClick={()=>void run(()=>api(base(item.id)+'/archive',{value:!archived},'PUT'))}>{archived?'보관 해제':'보관함으로 옮기기'}</button></li>
+   <li role="none"><button type="button" role="menuitem" onClick={()=>{setNamed(true);close();}}>멤버에게 공유…</button></li>
    <li role="none"><button type="button" role="menuitem" onClick={()=>{setSharing(true);close();}}>읽기 전용 공유 링크…</button></li>
    <li role="none">{confirming
     ?<span className="session-menu-confirm" role="alertdialog" aria-label="삭제 확인"><span>하위 세션·첨부·기록 파일까지 지우며 되돌릴 수 없습니다.</span>
       <button type="button" className="danger" onClick={()=>void run(()=>api(base(item.id)+'?confirm=1',undefined,'DELETE'),()=>onDeleted(item.id))}>삭제</button>
       <button type="button" onClick={()=>setConfirming(false)}>취소</button></span>
     :<button type="button" role="menuitem" className="danger" onClick={()=>setConfirming(true)}>삭제…</button>}</li>
+   </>}
    {error&&<li role="alert" className="session-menu-error">{error}</li>}
+   {copyFailed&&<li className="session-menu-error"><span role="alert">자동으로 복사하지 못했습니다. 아래 ID를 직접 복사하세요.</span><input readOnly aria-label="세션 ID" value={item.id} onFocus={event=>event.currentTarget.select()}/></li>}
   </ul>
   {sharing&&<ShareDialog item={item} onClose={()=>setSharing(false)}/>}
+  {named&&createPortal(<DialogFrame label="멤버에게 공유" title="멤버에게 공유" onClose={()=>setNamed(false)}><NamedShareForm id={item.id}/></DialogFrame>,document.body)}
  </details>;
 }
 
@@ -45,17 +77,20 @@ const hours=[{value:1,label:'1시간'},{value:24,label:'24시간'},{value:168,la
  * The frame of a session dialog: a dimmed backdrop (a click on it closes), Esc closes, the title row with × stays at the top while
  * the body scrolls (a long list never pushes the close button out of view).
  */
-function DialogFrame({label,title,onClose,busy=false,className='',children,closeRef}:{label:string;title:string;onClose:()=>void;busy?:boolean;className?:string;children:React.ReactNode;closeRef?:React.Ref<HTMLButtonElement>}){
+function DialogFrame({label,title,onClose,busy=false,className='',children,actions,closeRef}:{label:string;title:string;onClose:()=>void;busy?:boolean;className?:string;children:React.ReactNode;actions?:React.ReactNode;closeRef?:React.Ref<HTMLButtonElement>}){
+ const [layer,setLayer]=useState<HTMLDivElement|null>(null);
+ useVisualViewportInsets(layer);
  useEffect(()=>{
   const key=(event:KeyboardEvent)=>{if(event.key==='Escape'&&!busy){event.preventDefault();onClose();}};
   window.addEventListener('keydown',key);return ()=>window.removeEventListener('keydown',key);
  },[onClose,busy]);
- return <div className="session-dialog-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget&&!busy)onClose();}}>
+ return createPortal(<div ref={setLayer} className="session-dialog-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget&&!busy)onClose();}}>
   <div className={'session-dialog '+className} role="dialog" aria-modal="true" aria-label={label}>
    <header><strong>{title}</strong><button type="button" ref={closeRef} onClick={onClose} aria-label="닫기" title={busy?'가져오는 중에도 닫을 수 있습니다(진행 중인 가져오기는 서버에서 끝까지 진행)':'닫기 (Esc)'}>×</button></header>
    <div className="session-dialog-body">{children}</div>
+   {actions&&<footer className="session-dialog-actions">{actions}</footer>}
   </div>
- </div>;
+ </div>,document.body);
 }
 function ShareDialog({item,onClose}:{item:NativeSessionSummary;onClose:()=>void}){
  const cache=useQueryClient(),[ttl,setTtl]=useState(24),[fresh,setFresh]=useState<{path:string;expiresAt:string}|null>(null),[error,setError]=useState('');
@@ -92,7 +127,7 @@ export function ImportDialog({onClose,onImported}:{onClose:()=>void;onImported:(
   }catch(reason){setMessage(messageOf(reason));}
   finally{setBusy(null);}
  };
- return <DialogFrame label="세션 가져오기" title="세션 가져오기" className="import" onClose={onClose} closeRef={first}>
+ return <DialogFrame label="세션 가져오기" title="세션 가져오기" className="import" onClose={onClose} closeRef={first} actions={<button type="button" className="secondary" onClick={onClose}>{busy?'닫기':'취소'}</button>}>
   <p className="session-dialog-note">Claude Code(<code>~/.claude/projects</code>)와 Codex(<code>~/.codex/sessions</code>)의 세션 파일을 새 대화로 가져옵니다. 메시지와 도구 호출 요약만 옮기며 원본은 읽기만 합니다.</p>
   {list.isPending&&<p className="chat-muted">찾는 중…</p>}
   {list.error&&<p role="alert" className="session-menu-error">{messageOf(list.error)}</p>}
@@ -108,6 +143,5 @@ export function ImportDialog({onClose,onImported}:{onClose:()=>void;onImported:(
    <input value={path} onChange={event=>setPath(event.target.value)} placeholder="파일이나 폴더의 전체 경로" aria-label="가져올 파일 또는 폴더 경로"/><button type="submit" disabled={busy!==null||!path.trim()}>가져오기</button>
   </form>
   {message&&<p role="status">{message}</p>}
-  <footer className="session-dialog-actions"><button type="button" className="secondary" onClick={onClose}>{busy?'닫기':'취소'}</button></footer>
  </DialogFrame>;
 }

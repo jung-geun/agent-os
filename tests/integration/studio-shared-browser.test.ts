@@ -18,7 +18,10 @@ import {studioContents,studioNames} from './studio-ui-fixtures.ts';
  * from the invite to the artifact, what the browser sends, and what stays on the screen when access ends.
  */
 const chrome=()=>chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):Promise.reject(new Error('no Chrome')));
-const engines:readonly (readonly [string,Browser|null])[]=await Promise.all(([['chromium',chrome],['webkit',()=>webkit.launch({headless:true})],['firefox',()=>firefox.launch({headless:true})]] as const).map(async([name,start])=>[name,await start().catch(()=>null)] as const));
+const wanted=(process.env.STUDIO_ENGINES??'').split(',').map(name=>name.trim()).filter(Boolean);
+const engines:readonly (readonly [string,Browser|null])[]=await Promise.all(([['chromium',chrome],['webkit',()=>webkit.launch({headless:true})],['firefox',()=>firefox.launch({headless:true})]] as const).map(async([name,start])=>[
+ name,wanted.length&&!wanted.includes(name)?null:await start().catch((error:unknown)=>{if(wanted.includes(name))throw error;return null;}),
+] as const));
 const wait=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 const root=fileURLToPath(new URL('../..',import.meta.url));
 

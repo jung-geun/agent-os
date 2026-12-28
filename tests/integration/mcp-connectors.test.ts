@@ -89,10 +89,10 @@ describe('pieces of the catalog',()=>{
   expect(connectorToolPolicy(undefined)).toBe('approval');
  });
  it('names every catalog entry the owner asked for, with the researched addresses and scopes',()=>{
-  expect(mcpConnectors.map(item=>item.id)).toEqual(['figma','sentry','supabase','linear','cloudflare','stripe','google-workspace','adsense','google-ads','notion','gog','google-calendar','google-cloud','google-home','afterglow','apple-home']);
+  expect(mcpConnectors.map(item=>item.id)).toEqual(['figma','sentry','supabase','linear','cloudflare','stripe','google-workspace','colab','adsense','google-ads','notion','gog','google-calendar','google-cloud','google-home','afterglow','apple-home']);
   const urls=mcpConnectors.flatMap(item=>item.variants.flatMap(variant=>variant.url?[variant.url]:[]));
   expect(urls).toEqual(['http://127.0.0.1:3845/mcp','https://mcp.sentry.dev/mcp','https://mcp.supabase.com/mcp','https://mcp.linear.app/mcp/readonly','https://mcp.cloudflare.com/mcp','https://mcp.stripe.com/',
-   ...['gmail','drive','docs','sheets','slides','calendar','chat','tasks'].map(id=>`https://${id}mcp.googleapis.com/mcp/v1self`),'https://people.googleapis.com/mcp/v1','https://adsense.googleapis.com/v2','https://mcp.notion.com/mcp' ,'https://calendarmcp.googleapis.com/mcp/v1','https://bigquery.googleapis.com/mcp','https://compute.googleapis.com/mcp','https://home.googleapis.com/mcp']);
+   ...['gmail','drive','docs','sheets','slides','calendar','chat','tasks'].map(id=>`https://${id}mcp.googleapis.com/mcp/v1self`),'https://people.googleapis.com/mcp/v1','https://colaboratory.googleapis.com/mcp','https://adsense.googleapis.com/v2','https://mcp.notion.com/mcp' ,'https://calendarmcp.googleapis.com/mcp/v1','https://bigquery.googleapis.com/mcp','https://compute.googleapis.com/mcp','https://home.googleapis.com/mcp']);
   expect(mcpConnectors.find(item=>item.id==='google-home')!.variants[0]!.scopes).toEqual(['https://www.googleapis.com/auth/home.platform.v2']);
  });
 });

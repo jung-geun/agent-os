@@ -11,6 +11,7 @@ import {doctor} from './doctor.ts';
 import {up,down,status,supervise,installService,uninstallService,operator,inspectService,configuredHostEnvironment,imageEnvironment,appendServiceLog,gatewayConfiguration,ownedWorkQuiescent,activeWorkSummary,repoRoot} from './services.ts';
 import {resolveEntry} from './entry-command.ts';
 import {entryNodeFlags} from './install-root.ts';
+import {routedSupervisor} from './supervisor-handover.ts';
 import {execRustSupervisor} from './rust-supervisor.ts';
 import {resetPassword} from './reset-password.ts';
 import {upgradeCommand} from './upgrade.ts';
@@ -48,6 +49,10 @@ export async function main(args=process.argv.slice(2)){
 }
 /** Becomes the Rust supervisor when that is chosen and there (scripts/rust-supervisor.ts); the TypeScript one otherwise, saying why. */
 async function superviseChosen(config:AppConfig){
+ if(routedSupervisor()){
+  try{await supervise(config);}finally{if(process.connected)process.disconnect?.();}
+  return;
+ }
  const choice=await execRustSupervisor(config,repoRoot,configuredHostEnvironment(config,{...imageEnvironment(),AGENT_OS_HOME:config.home,AGENT_OS_CONTROL_URL:'http://127.0.0.1:'+config.controlPort}));
  const entry=resolveEntry(repoRoot,'scripts/agent-os.ts');
  // Service files name the TypeScript entry (supervisorArgumentsFor): a package goes on as compiled JavaScript, without tsx and esbuild.

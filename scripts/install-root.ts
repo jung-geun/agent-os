@@ -31,3 +31,13 @@ export function entryNodeFlags(root:string,resolve:(path:string)=>string=realpat
  const bare=root.endsWith(sep)&&root.length>1?root.slice(0,-1):root;
  try{return resolve(bare)===bare?[]:['--preserve-symlinks-main'];}catch{return [];}
 }
+
+/** Login definitions outlive the caller's release. A checkout or release of another home keeps its own path. */
+export function serviceInstallRoot(root:string,home:string):string{
+ const current=join(home,'current');
+ const bare=join(root),releases=join(home,'releases')+sep;
+ if(bare===current)return current;
+ if(!bare.startsWith(releases))return root;
+ const parts=bare.slice(releases.length).split(sep);
+ return parts[1]==='lib'&&parts[2]==='node_modules'&&(parts.length===4||parts.length===5&&parts[3]?.startsWith('@'))?current:root;
+}

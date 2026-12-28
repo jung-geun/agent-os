@@ -11,7 +11,7 @@ import type {RolePolicy,RunRole} from '@agent-os/contracts/run-policy';
 export interface ChannelRoster{isAllowed(userId:string):boolean;isManager(userId:string):boolean}
 /** The live trust of an MCP client (mcp-agent.ts): null when its token is revoked, expired or unknown. */
 export interface McpRoster{trust(clientId:string):'standard'|'trusted'|null}
-export type ChannelRosters=Partial<Record<'discord'|'telegram'|'slack',ChannelRoster>>&{mcp?:McpRoster};
+export type ChannelRosters=Partial<Record<'discord'|'telegram'|'slack'|'googlechat',ChannelRoster>>&{mcp?:McpRoster};
 
 /** Highest first. system ranks below manager (it never changes settings) and above member (automations keep memory/sub-agents). */
 const roleOrder:readonly RunRole[]=['owner','manager','system','member','guest'];

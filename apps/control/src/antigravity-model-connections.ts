@@ -13,7 +13,7 @@ import type {AuthService} from './auth.ts';
 import {requestHeaders} from './settings.ts';
 import {parseModelRequest} from './model-auth-validation.ts';
 import {ModelConnectionService} from './model-connections.ts';
-import {AntigravityGemini,agyModelName,type AntigravityOptions} from './antigravity-gemini.ts';
+import {AntigravityGemini,agyModelName,type AntigravityOptions,type AgyPromptContext} from './antigravity-gemini.ts';
 import type {AgyReplyTools} from './antigravity-mcp.ts';
 import type {LoginAuthority} from './model-auth-flows.ts';
 
@@ -27,7 +27,7 @@ import type {LoginAuthority} from './model-auth-flows.ts';
 
 /** `connectionId`: the connection that advertises the model; null with the `reason` otherwise. */
 export type NeonPlanner={connectionId:string;label:string;reason:null}|{connectionId:null;label:string|null;reason:string};
-type StreamAuthority={signal:AbortSignal;assertCurrent:()=>Promise<void>};
+type StreamAuthority={signal:AbortSignal;assertCurrent:()=>Promise<void>;agyPrompt?:AgyPromptContext};
 const Rename=z.object({name:z.string().trim().min(1).max(200)}).strict();
 
 /** Keep the raw advertised IDs on disk. Canonicalize only the public model catalog. */
@@ -121,7 +121,7 @@ export class AntigravityModelConnectionService extends ModelConnectionService {
   }
   await authority.assertCurrent();
   authority.signal.throwIfAborted();
-  const events=this.antigravity.stream({modelId:model.id,cliModelId,context:parsed.context as never,signal:authority.signal,plan,replyTools});
+  const events=this.antigravity.stream({modelId:model.id,cliModelId,context:parsed.context as never,signal:authority.signal,plan,replyTools,promptContext:authority.agyPrompt});
   try{
    for await(const event of this.watched(connectionId,spec.providerId,model.id,events,authority.signal)){await authority.assertCurrent();if(reportProgress||!isAgyProgress(event))yield event;}
   }finally{await events.return(undefined);}
@@ -201,13 +201,16 @@ export class AntigravityModelConnectionService extends ModelConnectionService {
   }
   return {ok:true,stage:'done',models:items.length,model:model.id,ms:Date.now()-started,checkedAt:checkedAt()};
  }
- /** The quota lines `agy usage --json` gives, kept with the connection ("조회 불가" with a reason when it cannot be read). */
+ /** The owner's 새로고침: the quota lines `agy usage --json` gives, kept with the connection ("조회 불가" with a reason when it cannot be read). */
  override async usage(id:string,authority:LoginAuthority,options?:{withoutRequest?:boolean}){
   const mine=await this.mine(id);if(!mine)return super.usage(id,authority,options);
   await authority.assertCurrent();
   const usage=await this.antigravity.readUsage();
   return {...await this.item({...mine,usage}),antigravityUsage:usage} as never;
  }
+ /** The automatic reading of the same lines (AntigravityGemini.refreshUsage), used by integration tests and direct callers. True when one was made. */
+ async refreshStoredUsage(id:string):Promise<boolean>{return await this.mine(id)?this.antigravity.refreshUsage():false;}
+ override async close(){await this.antigravity.close();await super.close();}
  override async inspect(id:string,authority:LoginAuthority){
   const mine=await this.mine(id);if(!mine)return super.inspect(id,authority);
   await authority.assertCurrent();

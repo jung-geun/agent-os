@@ -86,6 +86,40 @@ describe('먼저 쓰기: 고르는 규칙',()=>{
   expect(await picks(balancer,[urgent(),small({five:100,fiveReset:0.5})])).toEqual([B]);
  });
 
+ it('tarsus-quota-first: keeps a weekly pin through a rejected 5-hour reading and beats the fallback conversation affinity at reset',async()=>{
+  const store=memory(),clock={now:start},balancer=new AccountBalancer({store,now:()=>clock.now});
+  const pin=small({five:100}),usage=pin.account!.usage!;
+  usage.status='rejected'; // The stored Claude OAuth reading, not a rejected login.
+  const list=[urgent(),pin,key()],end=at(160)*1000,reset=at(2)*1000;
+  await balancer.setFirst(pin,{connectionId:B,duration:'sevenDay'});
+  clock.now=reset-1;
+  expect(await balancer.pick(list,opus,{session:'same chat',runId:'fallback'})).toMatchObject({connection:{id:A}});
+  expect((await balancer.firsts()).anthropic).toMatchObject({connectionId:B,until:new Date(end).toISOString()});
+  clock.now=reset;
+  expect(await balancer.pick(list,opus,{session:'same chat',runId:'fallback'})).toMatchObject({connection:{id:A},reason:'sticky'});
+  expect(await balancer.pick(list,opus,{session:'same chat',runId:'next message'})).toMatchObject({connection:{id:B},reason:'first'});
+  expect(await balancer.pick(list,opus,{runId:'new child'})).toMatchObject({connection:{id:B},reason:'first'});
+  expect(JSON.parse(store.files.get(accountFirstFile)!).anthropic).toMatchObject({connectionId:B,duration:'sevenDay'});
+  const full=small({five:100,seven:100});full.account!.usage!.status='rejected';
+  expect(await balancer.pick([urgent(),full,key()],opus)).toMatchObject({connection:{id:A}});
+  clock.now=end;
+  expect((await balancer.firsts()).anthropic).toBeUndefined();
+ });
+
+ it('tarsus-quota-first: waits for an explicit runtime reset even without window utilization headers',async()=>{
+  const clock={now:start},balancer=new AccountBalancer({now:()=>clock.now}),list=[urgent(),small(),key()];
+  await balancer.setFirst(list[1]!,{connectionId:B,duration:'manual'});
+  const reset=start+hour;
+  balancer.limited(B,{model:opus.model,provider:'anthropic',login:true,fallbackMs:15*60_000,
+   facts:{at:start,status:429,headersSeen:true,resetsAt:reset,
+    headers:{'anthropic-ratelimit-unified-status':'rejected','anthropic-ratelimit-unified-representative-claim':'five_hour'}}});
+  clock.now=reset-1;
+  expect(await balancer.pick(list,opus,{session:'same chat'})).toMatchObject({connection:{id:A}});
+  clock.now=reset;
+  expect(await balancer.pick(list,opus,{session:'same chat'})).toMatchObject({connection:{id:B},reason:'first'});
+  expect((await balancer.firsts()).anthropic).toMatchObject({connectionId:B,until:null});
+ });
+
  it('never opens a new way to a pay-per-use key',async()=>{
   const balancer=new AccountBalancer({now:()=>start});
   await expect(balancer.setFirst(key(),{connectionId:C,duration:'manual'})).rejects.toMatchObject({code:'invalid_input'});
@@ -269,7 +303,7 @@ describe('구독 한도 제어: 소유자 API·설정·CLI',()=>{
     accounts:[{connectionId:A,provider:'Anthropic',canFirst:true,fiveHour:{usedPercent:10,resetsAt:new Date(at(2)*1000).toISOString()},open:{support:'documented',enabled:false}},{connectionId:B,canFirst:true},{connectionId:D,canFirst:false,open:{support:'unsupported'}}]});
    expect(first.json().accounts).toHaveLength(3);
    w.list[1]=small({five:100});
-   expect((await app.inject({url:'/api/quota-control'})).json().first[0]).toMatchObject({state:'waiting',reason:expect.stringContaining('한도 소진'),recoverAt:new Date(at(2)*1000).toISOString(),standIn:{connectionId:A}});
+   expect((await app.inject({url:'/api/quota-control'})).json().first[0]).toMatchObject({state:'waiting',reason:'5시간 한도 초기화 대기',recoverAt:new Date(at(2)*1000).toISOString(),standIn:{connectionId:A}});
    w.list[1]={...small(),status:'disconnected'};
    expect((await app.inject({url:'/api/quota-control'})).json().first[0]).toMatchObject({state:'waiting',reason:'로그인이 끊겨 있음',standIn:{connectionId:A}});
    w.list[1]={...small(),account:{state:'rejected'}};
