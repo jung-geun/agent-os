@@ -4,7 +4,7 @@ import {spokenCallKey} from './native-chat-answer.ts';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {AppError} from '@agent-os/contracts';
 import {requireOwner} from '@agent-os/contracts/security';
-import {VoiceCallTiming,VoiceMainExchange,voiceUtterance,VoiceLiveConnectRequest,VoiceLiveEarlyRequest,VoiceLiveTokenRequest,VoiceLiveTranscriptRequest,VoiceLiveTurnRequest,VoiceLiveUsageReport,voiceLiveLimits,voiceLiveSdpLimit,type VoiceLiveEarly,type VoiceLiveTurnEvent} from '@agent-os/contracts/voice-live';
+import {VoiceCallTiming,VoiceMainExchange,voiceUtterance,VoiceLiveConnectRequest,VoiceLiveEarlyRequest,VoiceLiveTokenRequest,VoiceLiveTranscribeRequest,VoiceLiveTranscriptRequest,VoiceLiveTurnRequest,VoiceLiveUsageReport,voiceLiveLimits,voiceLiveSdpLimit,type VoiceLiveEarly,type VoiceLiveTurnEvent} from '@agent-os/contracts/voice-live';
 import {currentAgentAuthority} from './agent-principal.ts';
 import type {AuthService} from './auth.ts';
 import {requestHeaders} from './settings.ts';
@@ -34,6 +34,7 @@ const madeWith=(clip:Clip)=>({model:(clip.model??clip.backend).slice(0,120),voic
  *  GET, POST /api/native-agent/voice/live/timing the turns of the last calls for 통화 상세 (names and numbers, no words or sound)
  *  POST /api/native-agent/voice/live/early       "말하는 도중 시작": a held (read-only) run on the words so far, or cancel it
  *  POST /api/native-agent/voice/live/transcript  legacy client only; new calls use turn / exchange
+ *  POST /api/native-agent/voice/live/transcribe  the words of one finished utterance, nothing else (said while an earlier one is still handed over)
  *  POST /api/native-agent/voice/live/turn        one spoken turn → the chat session's agent; answers with an NDJSON stream of VoiceLiveTurnEvent
  */
 export function registerVoiceLiveRoutes(app:FastifyInstance,{live,agent,auth}:{live:VoiceLive;agent:LiveRouteAgent;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>}){
@@ -50,13 +51,17 @@ export function registerVoiceLiveRoutes(app:FastifyInstance,{live,agent,auth}:{l
   return agent.ensureVoiceMain(ownerId);
  };
  const audioLimit=Math.ceil(voiceLiveLimits.audioBytes/3)*4+64*1024;
- const transcribe=async(audio:{data:string;mimeType:string})=>{
+ const transcribe=async(audio:{data:string;mimeType:string},gone?:AbortSignal)=>{
   const data=Buffer.from(audio.data,'base64');
   if(data.byteLength>voiceLiveLimits.audioBytes)throw new AppError('too_large','한 번에 보낼 수 있는 음성은 '+voiceLiveLimits.utteranceSeconds+'초 정도까지입니다.',413);
   // Its own time limit (a local whisper may be slow), not the page's connection: words said just before hanging up still count.
   const limit=AbortSignal.timeout(120_000);
-  try{return await live.transcribe(data,audio.mimeType,limit);}
-  catch(error){if(limit.aborted)throw new AppError('voice_failed','받아쓰기가 너무 오래 걸려 멈췄습니다. 다시 말하거나 메인에 글로 보내세요.',504);throw error;}
+  try{return await live.transcribe(data,audio.mimeType,gone?AbortSignal.any([limit,gone]):limit);}
+  catch(error){
+   if(gone?.aborted)throw new AppError('cancelled','받아쓰기를 기다리던 화면이 닫혔습니다.',409);
+   if(limit.aborted)throw new AppError('voice_failed','받아쓰기가 너무 오래 걸려 멈췄습니다. 다시 말하거나 메인에 글로 보내세요.',504);
+   throw error;
+  }
  };
  const newSession=async(text:string)=>(await agent.createSession({title:text.replace(/\s+/g,' ').slice(0,60)||'라이브 음성'})).id;
  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/native-agent/voice/live'))reply.header('cache-control','no-store');return payload;});
@@ -128,6 +133,17 @@ export function registerVoiceLiveRoutes(app:FastifyInstance,{live,agent,auth}:{l
   if(!sessionId){sessionId=await newSession(input.lines.find(line=>line.who==='user')?.text??'라이브 음성');created=true;}
   const recorded=await agent.recordNote(sessionId,liveTranscriptNote(input.engine,input.lines),{key:'voice-transcript:'+input.idempotencyKey,kind:'voice'});
   return {sessionId,created,recorded};
+ });
+ // Free of effects: the words go back to the page, which hands them over in the order they were said (/turn with its idempotency key).
+ app.post('/api/native-agent/voice/live/transcribe',{bodyLimit:audioLimit},async(request,reply)=>{
+  await owner(request,true);
+  const {audio}=VoiceLiveTranscribeRequest.parse(request.body);
+  // Nobody is left to hand the words over when the page goes away.
+  const gone=new AbortController();
+  reply.raw.once('close',()=>gone.abort());
+  const text=(await live.transcribeAhead(()=>transcribe(audio,gone.signal))).trim();
+  if(!text)throw new AppError('voice_empty','말소리를 알아듣지 못했습니다.',422);
+  return {text};
  });
  app.post('/api/native-agent/voice/live/turn',{bodyLimit:audioLimit},async(request,reply)=>{
   const ownerId=await owner(request,true);

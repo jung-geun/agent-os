@@ -12,7 +12,8 @@ import { authSchema, type Database, type Sql } from '@agent-os/db';
 import { z } from 'zod';
 import { GRANT_CLAIM, OAuthGrants, oauthScopes } from './oauth.ts';
 import { PrivateStore, type AppConfig } from './config.ts';
-import { LoginSecurity, sessionAdmission, sessionAdmitted, type LoginAuthContext } from './login-security.ts';
+import { LoginSecurity, memberSessionAdmission, sessionAdmission, sessionAdmitted, type LoginAuthContext } from './login-security.ts';
+import {CollaborationAccounts,collaborationClosed,collaborationOpened,memberPasswordLimiter,memberLoginPath,memberSecurityPath} from './collaboration-accounts.ts';
 import type { FastifyRequest } from 'fastify';
 
 const Username=z.string().min(3).max(30).regex(/^[a-zA-Z0-9_.]+$/);
@@ -60,7 +61,10 @@ function createBetterAuth(config:AppConfig,db:Database,grants:OAuthGrants){
   emailAndPassword:{enabled:true,disableSignUp:true,minPasswordLength:12,maxPasswordLength:128,revokeSessionsOnPasswordReset:true},
   session:{cookieCache:{enabled:false}},
   advanced:{useSecureCookies:config.origin.startsWith('https:'),defaultCookieAttributes:{httpOnly:true,sameSite:'lax',secure:config.origin.startsWith('https:')},database:{generateId:()=>randomUUID()}},
-  databaseHooks:{user:{create:{before:async()=>{throw new AppError('forbidden','Owner accounts are created only through local bootstrap',403);}}},session:{create:{before:async session=>{await grants.assertOwner(session.userId);await sessionGate(db,session.userId);return {data:session};}}}},
+  databaseHooks:{user:{create:{before:async()=>{throw new AppError('forbidden','Owner accounts are created only through local bootstrap',403);}}},session:{create:{before:async session=>{if(memberSessionAdmission.getStore()===session.userId){
+   const [member]=await db.sql`SELECT 1 FROM collaboration_members WHERE user_id=${session.userId} AND enabled`;
+   if(!member)throw new AppError('forbidden','사용할 수 없는 멤버 계정입니다.',403);
+  }else{await grants.assertOwner(session.userId);await sessionGate(db,session.userId);}return {data:session};}}}},
   plugins:[username({minUsernameLength:3,maxUsernameLength:30,usernameValidator:value=>/^[a-zA-Z0-9_.]+$/.test(value),immutableUsername:true}),jwt(),mcp({resource:config.origin+'/mcp',loginPage:'/sign-in',consentPage:'/consent',scopes:oauthScopes,allowDynamicClientRegistration:true,allowUnauthenticatedClientRegistration:true,clientRegistrationDefaultApplicationType:'infer',
    postLogin:{page:'/consent',shouldRedirect:async context=>(await grants.reserve(context.user.id,context.session.id,context.scopes)).state!=='active',consentReferenceId:context=>grants.reference(context.user.id,context.session.id,context.scopes)},
    customAccessTokenClaims:info=>({[GRANT_CLAIM]:z.uuid().parse(info.referenceId)}),
@@ -88,10 +92,14 @@ export interface AuthService {
  /** False outside password mode: trusted-proxy identity (remote-access.ts) must not skip the second factor. */
  proxySignInAllowed?():Promise<boolean>;
 }
-export async function createAuth(config:AppConfig,db:Database,options:{now?:()=>number}={}):Promise<AuthService>{
+export async function createAuth(config:AppConfig,db:Database,options:{now?:()=>number}={}):Promise<AuthService & {members:CollaborationAccounts}>{
  await privateSecret(config,'recovery-secret',true);
  const grants=new OAuthGrants(db,config.authSecret),auth=createBetterAuth(config,db,grants);
- const security=new LoginSecurity({db,config,keyMaterial:(await privateSecret(config,'login-secrets-key',true))!,authContext:async()=>(await (auth as unknown as {$context:Promise<LoginAuthContext>}).$context),store:new PrivateStore(config.privateDir),...options.now?{now:options.now}:{}});
+ const securityDeps={db,config,keyMaterial:(await privateSecret(config,'login-secrets-key',true))!,authContext:async()=>(await (auth as unknown as {$context:Promise<LoginAuthContext>}).$context),store:new PrivateStore(config.privateDir),...options.now?{now:options.now}:{}};
+ const limitPasswordWork=memberPasswordLimiter();
+ const security=new LoginSecurity(securityDeps),memberSecurity=new LoginSecurity({...securityDeps,member:true,limitPasswordWork});
+ const members=new CollaborationAccounts(db,config,value=>limitPasswordWork(async()=>(await auth.$context).password.hash(value)),options.now);
+
  let recoveryLock:Promise<unknown>=Promise.resolve();
  const csrf=(sessionId:string)=>createHmac('sha256',config.authSecret).update('owner-csrf:'+sessionId).digest('base64url');
  const origin=(headers:Headers)=>{if(headers.get('origin')!==config.origin||headers.get('sec-fetch-site')==='cross-site')throw new AppError('forbidden','Same-origin owner request required',403);};
@@ -110,7 +118,22 @@ export async function createAuth(config:AppConfig,db:Database,options:{now?:()=>
     const localOrigin='http://127.0.0.1:'+config.controlPort;
     if(!loopback(context.remoteAddress)||request.headers.get('host')!==new URL(localOrigin).host||request.headers.get('origin')!==localOrigin||request.headers.get('sec-fetch-site')==='cross-site'||[...request.headers.keys()].some(name=>name==='forwarded'||name==='x-real-ip'||name.startsWith('x-forwarded-')))throw new AppError('forbidden','Owner setup and recovery require a direct loopback host and origin, never the public proxy',403);
    }else boundary(request,!['/api/auth/oauth2/token','/api/auth/oauth2/register','/api/auth/oauth2/introspect','/api/auth/oauth2/revoke'].includes(path)&&!path.includes('/.well-known/'));
+   if(path.startsWith('/api/member/')&&!await collaborationOpened(db.sql))throw collaborationClosed();
    const body=['GET','HEAD'].includes(request.method)?{}:await requestBody(request.clone());
+   if(path==='/api/member/accept'&&request.method==='POST'){
+    members.sameOrigin(request.headers);return json(await members.accept(body),201);
+   }
+   if(path.startsWith(memberLoginPath+'/')){
+    members.sameOrigin(request.headers);return await memberSecurity.handleLogin(request,path,body,context);
+   }
+   if(path===memberSecurityPath||path.startsWith(memberSecurityPath+'/')){
+    const mutate=request.method!=='GET'&&request.method!=='HEAD';
+    const run=async()=>memberSecurity.handleOwner(request,path,body,await members.session(request.headers,mutate),context);
+    return mutate?await db.tx(run):await run();
+   }
+   if(path==='/api/member/logout'&&request.method==='POST'){
+    const response=json({signedOut:true});response.headers.append('set-cookie',await members.signOut(request.headers));return response;
+   }
    // Local login-security recovery (agentos auth …): direct loopback + the 0600 recovery-secret proof, like /api/owner/recover.
    // Every action except status consumes the proof (rotated before the change runs); one recovery runs at a time.
    if(path==='/api/owner/recover-login'&&request.method==='POST'){
@@ -194,7 +217,7 @@ export async function createAuth(config:AppConfig,db:Database,options:{now?:()=>
   }catch(error){if(error instanceof AppError){const response=json({error:{code:error.code,message:error.message,retryable:error.retryable}},error.status);const retry=(error.details as {retryAfterSeconds?:unknown}|undefined)?.retryAfterSeconds;if(typeof retry==='number')response.headers.set('retry-after',String(retry));return response;}if(error instanceof z.ZodError||error instanceof SyntaxError)return json({error:{code:'invalid_input',message:'Invalid authentication request',retryable:false}},422);throw error;}
  }
  const passwords={hash:async(password:string)=>(await auth.$context).password.hash(password),verify:async(input:{hash:string;password:string})=>(await auth.$context).password.verify(input)};
- return {auth,grants,security,passwords,proxySignInAllowed:()=>security.proxySignInAllowed(),ownerPrincipal,requireOwnerMutation,handler,protectMcp:next=>{
+ return {auth,grants,security,members,passwords,proxySignInAllowed:()=>security.proxySignInAllowed(),ownerPrincipal,requireOwnerMutation,handler,protectMcp:next=>{
   const failure=(error:AppError)=>{const response=json({error:{code:error.code,message:error.message,retryable:error.retryable}},error.status);if(error.status===401)response.headers.set('www-authenticate','Bearer resource_metadata="'+config.origin+'/.well-known/oauth-protected-resource/mcp", error="invalid_token"');return response;};
   const protectedHandler=requireMcpAuth(auth,async(request,claims)=>{try{return await next(request,await grants.principal(claims),claims);}catch(error){if(error instanceof AppError)return failure(error);throw error;}},{resource:config.origin+'/mcp',requiredScopes:['knowledge:read'],challengeScopes:['knowledge:read']});
   return async request=>{try{boundary(request);return await protectedHandler(request);}catch(error){if(error instanceof AppError)return failure(error);throw error;}};

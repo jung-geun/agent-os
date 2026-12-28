@@ -40,12 +40,13 @@ describe.skipIf(chrome===null)('live voice overlay in a real browser',()=>{
   engines:{pipeline:{ok:true},'realtime-openai':{ok:false,reason:'OpenAI 구독 로그인 연결만 있습니다. 실시간 음성(Realtime/Live)은 구독 로그인으로는 쓸 수 없고 OpenAI API 키 연결이 필요합니다.'},'realtime-gemini':{ok:true},'gpt-live':{ok:true}},
   pipeline:{stt:['openai'],tts:'openai'},voices:{openai:['marin','cedar'],gemini:['Kore','Puck'],gptLive:['marin','noeul'],pipeline:['alloy','nova']},mintsLeft:6,
  });
- async function open(width:number,options:{sink?:boolean;burst?:boolean|'held';legacyEarlyStart?:boolean;delayPipeline?:boolean;server?:{stt:string[];tts:string|null};speech?:'fake'|'none';gemini?:'unmarked'|'silent'|'diagnostics'}={}){
+ async function open(width:number,options:{sink?:boolean;burst?:boolean|'held';legacyEarlyStart?:boolean;delayPipeline?:boolean;holdFirstAudio?:Promise<void>;pushToTalk?:boolean;server?:{stt:string[];tts:string|null};speech?:'fake'|'none';gemini?:'unmarked'|'silent'|'diagnostics'}={}){
   const context=await browser.newContext({viewport:{width,height:900}});
   contexts.push(context);
   const page=await context.newPage();
   Object.assign(state,{puts:[],turns:[],tokens:0,reconnects:[],connects:[],usage:[],transcripts:[],early:[]});
   let current=status();
+  if(options.pushToTalk)current={...current,settings:{...current.settings,pushToTalk:true}};
   if(options.legacyEarlyStart)current={...current,settings:{...current.settings,earlyStart:true} as typeof current.settings};
   if(options.server)current={...current,engines:{...current.engines,pipeline:options.server.stt.length&&options.server.tts?{ok:true}:{ok:false,reason:'OpenAI·Gemini API 키가 없고 이 컴퓨터의 Whisper도 없습니다.'} as {ok:boolean}},pipeline:options.server} as typeof current;
   await page.addInitScript(({sink,burst,speech,gemini})=>{
@@ -193,6 +194,7 @@ describe.skipIf(chrome===null)('live voice overlay in a real browser',()=>{
   await page.route('**/api/native-agent/voice/live/turn',async route=>{
    const body=route.request().postDataJSON() as Record<string,unknown>;state.turns.push(body);
    if(body.audio){
+    if(state.turns.length===1)await options.holdFirstAudio;
     // The pipeline: what was heard, the answer as sentences with their audio (a short silent WAV each), then the end.
     const wav=(()=>{const bytes=new Uint8Array(44+4800),view=new DataView(bytes.buffer);const text=(at:number,value:string)=>{for(let index=0;index<value.length;index++)bytes[at+index]=value.charCodeAt(index);};text(0,'RIFF');view.setUint32(4,36+4800,true);text(8,'WAVEfmt ');view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,1,true);view.setUint32(24,24000,true);view.setUint32(28,48000,true);view.setUint16(32,2,true);view.setUint16(34,16,true);text(36,'data');view.setUint32(40,4800,true);return Buffer.from(bytes).toString('base64');})();
     const lines=[{type:'transcript',text:'오늘 일정 알려줘'},{type:'session',sessionId:session,created:true},{type:'run',runId:'7a1b2c3d-1111-4222-8333-000000000002',steered:false},{type:'sentence',index:0,text:'오늘은 회의가 두 개 있습니다.'},{type:'audio',index:0,mimeType:'audio/wav',data:wav,backend:'openai'},{type:'sentence',index:1,text:'오후 세 시에 시작합니다.'},{type:'audio',index:1,mimeType:'audio/wav',data:wav,backend:'openai'},{type:'final',state:'succeeded',text:'오늘은 회의가 두 개 있습니다. 오후 세 시에 시작합니다.'}];
@@ -507,6 +509,138 @@ describe.skipIf(chrome===null)('live voice overlay in a real browser',()=>{
   await expect.poll(()=>state.turns.map(turn=>turn.text),{timeout:4000}).toEqual(['첫 번째 일정 알려줘','두 번째 일정 알려줘']);
   await page.getByRole('button',{name:'종료'}).click();
  },45000);
+
+ it('tarsus-voice: starts listening before the initial main journal poll resolves',async()=>{
+  const page=await open(900,{server:{stt:[],tts:null},speech:'fake'});
+  const {promise,resolve}=Promise.withResolvers<void>();let polling=false;
+  await page.route('**/api/native-agent/voice/live/updates?*',async route=>{polling=true;await promise;await route.fallback();},{times:1});
+  try{
+   await page.getByRole('button',{name:'시작',exact:true}).click();
+   await expect.poll(()=>polling).toBe(true);
+   await page.waitForFunction(()=>Reflect.get(window,'__recognitions').some((item:{started:boolean})=>item.started),{},{timeout:4000});
+   await page.evaluate(()=>Reflect.get(window,'__recognitions')[0].say('회의 일정 알려줘'));
+   await expect.poll(()=>state.turns.map(turn=>turn.text)).toEqual(['회의 일정 알려줘']);
+   await page.getByRole('button',{name:'종료'}).click();
+  }finally{resolve();}
+ },45000);
+
+ it('tarsus-voice: rearms capture while a slow server transcript is pending, but submits the next finalized audio only once and in order',async()=>{
+  const {promise,resolve}=Promise.withResolvers<void>();
+  const page=await open(900,{pushToTalk:true,holdFirstAudio:promise});
+  try{
+   await page.getByRole('button',{name:'시작',exact:true}).click();
+   await page.locator('.voice-live-state[data-state="listening"]').waitFor();
+   // Deliver enough fake audio for a valid turn, then finalize it by releasing push-to-talk.
+   const utterance=async()=>{
+    await page.keyboard.down('Space');
+    await page.locator('.voice-live-state[data-state="hearing"]').waitFor();
+    await page.waitForTimeout(500);
+    await page.keyboard.up('Space');
+   };
+   await utterance();
+   await expect.poll(()=>state.turns.length).toBe(1);
+   await utterance();
+   await page.locator('.voice-live-state[data-state="thinking"]').waitFor();
+   expect(state.turns).toHaveLength(1);
+   resolve();
+   await expect.poll(()=>state.turns.length).toBe(2);
+   expect(state.turns.map(turn=>turn.audio)).toEqual([expect.any(Object),expect.any(Object)]);
+   expect(new Set(state.turns.map(turn=>turn.idempotencyKey)).size).toBe(2);
+   await page.locator('.voice-live-state[data-state="listening"]').waitFor();
+   await page.getByRole('button',{name:'종료'}).click();
+   expect(state.turns).toHaveLength(2);
+  }finally{resolve();}
+ },45000);
+
+ describe('several requests in a row',()=>{
+  type Words={text:string}|{status:number;code:string;message:string};
+  const say=async(page:Page)=>{
+   await page.keyboard.down('Space');
+   await page.locator('.voice-live-state[data-state="hearing"]').waitFor();
+   await page.waitForTimeout(500);
+   await page.keyboard.up('Space');
+   await page.locator('.voice-live-state:not([data-state="hearing"])').waitFor();
+  };
+  /** Push-to-talk with server speech. The first request is held in its own turn; `words[n]` answer the ones said after it. */
+  async function talk(words:(Promise<Words>|Words)[]){
+   const page=await open(900,{pushToTalk:true}),head=Promise.withResolvers<void>(),seen={asked:0,busy:0,peak:0,order:[] as number[]};
+   await page.route('**/api/native-agent/voice/live/transcribe',async route=>{
+    const body=route.request().postDataJSON() as {audio:{mimeType:string}},n=seen.asked++;
+    expect(Object.keys(body)).toEqual(['audio']);expect(body.audio.mimeType).toBe('audio/wav');expect(route.request().headers()['x-agent-os-csrf']).toBe('t');
+    seen.peak=Math.max(seen.peak,++seen.busy);
+    const answer=await words[n]!;seen.busy--;seen.order.push(n);
+    return 'text' in answer?route.fulfill({json:answer}):route.fulfill({status:answer.status,json:{error:{code:answer.code,message:answer.message}}});
+   });
+   await page.route('**/api/native-agent/voice/live/turn',async route=>{
+    const body=route.request().postDataJSON() as Record<string,unknown>,n=state.turns.push(body);
+    if(n===1)await head.promise;
+    const lines=[...body.audio?[{type:'transcript',text:'소리로 온 말 '+n}]:[],{type:'session',sessionId:session,created:false},{type:'run',runId:'7a1b2c3d-1111-4222-8333-'+String(n).padStart(12,'0'),steered:false},{type:'final',state:'succeeded',text:'했습니다.'}];
+    return route.fulfill({status:200,contentType:'application/x-ndjson',body:lines.map(line=>JSON.stringify(line)).join('\n')+'\n'});
+   });
+   await page.getByRole('button',{name:'시작',exact:true}).click();
+   await page.locator('.voice-live-state[data-state="listening"]').waitFor();
+   return {page,head,seen};
+  }
+  const handed=()=>state.turns.map(turn=>turn.text??'(소리)');
+  const keysOnce=()=>expect(new Set(state.turns.map(turn=>turn.idempotencyKey)).size).toBe(state.turns.length);
+
+  it('tarsus-voice: recognises later ones meanwhile, at most two, and hands over in the order they were said',async()=>{
+   const slow=Promise.withResolvers<Words>(),{page,head,seen}=await talk([slow.promise,{text:'그거 말고 내일 일정'},{text:'아까 말한 건 취소해'}]);
+   for(let n=0;n<4;n++)await say(page);
+   // The third and fourth are known before the second; nothing passes the first, nor then the second.
+   await expect.poll(()=>seen.order).toEqual([1,2]);
+   expect(handed()).toEqual(['(소리)']);
+   head.resolve();await page.waitForTimeout(400);
+   expect(handed()).toEqual(['(소리)']);
+   slow.resolve({text:'회의 자료 정리해 줘'});
+   await expect.poll(handed,{timeout:8000}).toEqual(['(소리)','회의 자료 정리해 줘','그거 말고 내일 일정','아까 말한 건 취소해']);
+   keysOnce();expect(seen.peak).toBe(2);
+   // Speaking again cut only the playback of the earlier ones; the last one is captioned and answered aloud.
+   expect(state.turns.map(turn=>[turn.speak,turn.acceptedOnly??false])).toEqual([[true,false],[false,true],[false,true],[true,false]]);
+   await page.locator('.voice-live-captions li[data-who="user"]').filter({hasText:'아까 말한 건 취소해'}).waitFor();
+   await page.waitForTimeout(500);expect(state.turns).toHaveLength(4);
+   await page.getByRole('button',{name:'종료'}).click();
+  },45000);
+
+  it('tarsus-voice: a failed one is told and skipped; one the server had no place for goes as sound in its own turn',async()=>{
+   const {page,head}=await talk([{status:422,code:'voice_failed',message:'음성을 글자로 바꾸지 못했습니다 (시험).'},{status:429,code:'rate_limited',message:'동시에 받아쓸 수 있는 수를 넘었습니다.'},{text:'마지막 요청'}]);
+   for(let n=0;n<4;n++)await say(page);
+   expect(handed()).toEqual(['(소리)']);
+   head.resolve();
+   await expect.poll(handed,{timeout:8000}).toEqual(['(소리)','(소리)','마지막 요청']);
+   keysOnce();
+   await page.getByText('음성을 글자로 바꾸지 못했습니다 (시험).').waitFor();
+   expect(await page.getByText('동시에 받아쓸 수 있는 수를 넘었습니다.').count()).toBe(0);
+   await page.getByRole('button',{name:'종료'}).click();
+  },45000);
+
+  it('tarsus-voice: hanging up keeps the finished requests, once and in order',async()=>{
+   const slow=Promise.withResolvers<Words>(),{page,head}=await talk([slow.promise,{text:'셋째 요청'}]);
+   for(let n=0;n<3;n++)await say(page);
+   await page.getByRole('button',{name:'종료'}).click();
+   await page.getByRole('button',{name:'시작',exact:true}).waitFor();
+   head.resolve();slow.resolve({text:'둘째 요청'});
+   await expect.poll(handed,{timeout:8000}).toEqual(['(소리)','둘째 요청','셋째 요청']);
+   await page.waitForTimeout(500);expect(state.turns).toHaveLength(3);keysOnce();
+  },45000);
+
+  it('tarsus-voice: asks again under the same key when the connection fails before the acceptance is heard',async()=>{
+   const page=await open(900,{server:{stt:[],tts:null},speech:'fake'}),keys:unknown[]=[];
+   await page.route('**/api/native-agent/voice/live/turn',async route=>{
+    keys.push((route.request().postDataJSON() as {idempotencyKey:string}).idempotencyKey);
+    return keys.length===1?route.abort('connectionreset'):route.fallback();
+   });
+   await page.getByRole('button',{name:'시작',exact:true}).click();
+   await page.waitForFunction(()=>Reflect.get(window,'__recognitions').some((item:{started:boolean})=>item.started));
+   const words=(text:string)=>page.evaluate(value=>Reflect.get(window,'__recognitions')[0].say(value),text);
+   await words('첫 번째 일정 알려줘');await expect.poll(()=>keys.length).toBe(1);await words('두 번째 일정 알려줘');
+   await expect.poll(()=>keys.length,{timeout:5000}).toBe(3);
+   expect(keys[1]).toBe(keys[0]);expect(keys[2]).not.toBe(keys[0]);
+   expect(handed()).toEqual(['첫 번째 일정 알려줘','두 번째 일정 알려줘']);
+   await page.waitForTimeout(1000);expect(keys).toHaveLength(3);
+   await page.getByRole('button',{name:'종료'}).click();
+  },45000);
+ });
 
  it('says so when neither the server nor the browser can recognise or speak',async()=>{
   const page=await open(900,{server:{stt:[],tts:null},speech:'none'});

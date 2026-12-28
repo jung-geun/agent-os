@@ -5,7 +5,7 @@ import {providerInventory} from '../../packages/providers/src/catalog.ts';
 import {accountKinds,connectRoute,offersKind,optionUsable,providerAccountOptions} from '../../apps/web/src/provider-account-kinds.ts';
 import {connectionFamilies} from '../../apps/web/src/model-connection-families.ts';
 import {ProviderLogo,monogram} from '../../apps/web/src/provider-logos.tsx';
-import {QuotaRow,antigravityMeter,quotaMeters,tightestQuota} from '../../apps/web/src/provider-quota.tsx';
+import {QuotaRow,antigravityMeter,quotaLine,quotaMeters,tightestQuota} from '../../apps/web/src/provider-quota.tsx';
 import {TokenChart,UsageCell,accountUsage,costText,usageText} from '../../apps/web/src/provider-token-usage.tsx';
 import {usageStatsFixture} from './usage-stats-fixtures.ts';
 
@@ -55,8 +55,15 @@ describe('quota windows',()=>{
   expect(antigravityMeter('Gemini models › Pro (5h): 71% 남음 · 초기화 '+later)).toEqual({name:'Gemini models › Pro (5h)',left:71,resetsAt:Date.parse(later)});
   expect(antigravityMeter('Gemini › Pro (5h): 0% 남음')).toEqual({name:'Gemini › Pro (5h)',left:0});
   expect(antigravityMeter('plan: Google AI Pro')).toBeNull();
-  expect(quotaMeters({antigravityUsage:{available:true,lines:['plan: Pro','A (5h): 8.4% 남음'],checkedAt:later}})).toEqual({meters:[{name:'A (5h)',left:8.4}],lines:['plan: Pro']});
+  expect(quotaMeters({antigravityUsage:{available:true,lines:['plan: Pro','A (5h): 8.4% 남음'],checkedAt:later}})).toEqual({meters:[{name:'5시간 A',left:8.4}],lines:['plan: Pro']});
   expect(quotaMeters({antigravityUsage:{available:false,lines:[],reason:'x',checkedAt:later}})).toEqual({meters:[],lines:[]});
+ });
+ it('names the Gemini windows of the CLI as those of the other accounts, and keeps its Claude·GPT group out of the bars and the tightest',()=>{
+  const reset=(hours:number)=>new Date(Math.round(now/1000)*1000+hours*3600_000).toISOString();
+  const connection={antigravityUsage:{available:true,checkedAt:new Date(now-60_000).toISOString(),lines:['Gemini Models › Weekly Limit Remaining (weekly): 98.2% 남음 · 초기화 '+reset(76),'Gemini Models › Five Hour Limit Remaining (5h): 71% 남음 · 초기화 '+reset(4),'Claude and GPT models › Weekly Limit Remaining (weekly): 1% 남음']}};
+  expect(quotaMeters(connection,now)).toEqual({meters:[{name:'5시간',left:71,resetsAt:Date.parse(reset(4))},{name:'7일',left:98.2,resetsAt:Date.parse(reset(76))}],lines:[]});
+  expect(tightestQuota([connection],now)).toMatchObject({name:'5시간',left:71});
+  expect(quotaLine(connection,now)).toMatch(/^5시간 71% 남음 \(.+ 초기화\) · 7일 98\.2% 남음 \(.+ 초기화\)$/);
  });
  it('draws what is left as a bar with the reset time, and an unknown reset as unknown',()=>{
   const html=renderToStaticMarkup(createElement(QuotaRow,{meter:{name:'5시간',left:37.5,resetsAt:Date.parse(later)},now}));

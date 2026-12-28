@@ -1,3 +1,4 @@
+import {supervisorUpdateStatus} from './supervisor-status.ts';
 import {constants,realpathSync} from 'node:fs';
 import {access,lstat,readFile,readdir,statfs} from 'node:fs/promises';
 import {homedir} from 'node:os';
@@ -240,6 +241,15 @@ export async function runDoctor(options:DoctorOptions):Promise<DoctorReport>{
   add({id:'service:'+state.name,group:'서비스',title,state:state.own===false?'warn':'ok',
    detail:'실행 중 (pid '+state.record.pid+(state.name==='supervisor'?', '+(supervisorImplementation(state.record.command)==='rust'?'Rust':'TypeScript'):'')+(state.record.supervision?', '+(state.record.supervision==='standalone'?'백그라운드':linux?'systemd/포그라운드':'LaunchAgent/포그라운드'):'')+')'+(state.own===false?' — 다른 설치('+installOf(state.record.entry)+')에서 시작됨':'')});
  }
+ if(installMethod==='npm')await guard('supervisor-update','서비스','Supervisor 릴리스',async()=>{
+  const {readCurrent}=await import('./package-release.ts');
+  const report=await supervisorUpdateStatus(home,await readCurrent(home),{platform,env});
+  const startup=report.running?.startup;
+  const started=startup?' · '+startup.kind+(startup.restarts===null?' (자동 재시작 확인 불가)':startup.restarts?' (자동 재시작)':' (자동 재시작 없음)'):'';
+  add({id:'supervisor-update',group:'서비스',title:'Supervisor 릴리스',state:report.handover?.state==='failed'||report.handover?.state==='deferred'?'warn':'info',
+   detail:(report.running?.version??'실제 버전 미확인')+started+(report.handover?' — '+report.handover.reason:'')});
+  if(report.hostBridge?.reason)add({id:'host-bridge-update',group:'서비스',title:'Host bridge 릴리스',state:'info',detail:(report.hostBridge.version??'실제 버전 미확인')+' — '+report.hostBridge.reason});
+ });
  if(ownInstall===false)add({id:'install',group:'서비스',title:'설치 위치',state:'warn',detail:'이 홈의 서비스는 '+installOf(foreignRoot??'')+'에서 시작되었습니다. 지금 agentos는 '+root+'에서 실행 중이라 서비스 시작·재시작·업그레이드 복구는 하지 않습니다. 그 설치의 agentos를 쓰세요.'+(installMethod==='npm'?' 이 릴리스 번들 설치로 옮기려면: agentos switch-install --dry-run':'')});
  add({id:'control:health',group:'서비스',title:'Control 응답 (/api/health)',state:health.ok?'ok':'error',
   detail:'127.0.0.1:'+port+' — '+health.detail+(!health.ok&&!controlAlive&&health.status>0?' (다른 프로그램이 이 포트를 쓰고 있습니다. 끄지 않으니 직접 확인하세요)':''),

@@ -1,4 +1,4 @@
-import {Suspense,createContext,lazy,useCallback,useContext,useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
+import {Suspense,createContext,lazy,useCallback,useContext,useEffect,useLayoutEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {useQuery,useQueryClient,type QueryClient} from '@tanstack/react-query';
 import {z} from 'zod';
 import type {HousekeepingNotice} from '@agent-os/contracts/housekeeping';
@@ -16,6 +16,7 @@ import {reloadLabels} from './upgrade-progress.ts';
 import {onUpgradeWindow,openUpgradeWindow,upgradeChangedAt,upgradeLabel,upgradeOutcomeStates,upgradeProposerLabels,upgradeStateLabels,upgradeTitle,useUpgradeStatus} from './agent-upgrade-status.ts';
 import {McpApprovalCards,useMcpApprovalCount} from './mcp-approvals.tsx';
 import {updateNoticeKey,updateSettingsPath,type UpdateNoticeView} from './plugins/agent-update/status.ts';
+import {useVisualViewportInsets} from './visual-viewport-insets.ts';
 import './notification-center.css';
 
 const HostApprovals=z.object({items:z.array(z.object({id:z.uuid(),actor:ShellActor,method:z.string(),path:z.string(),body:z.json(),state:z.string(),expiresAt:z.iso.datetime(),scopeEligible:z.boolean(),executionKind:z.enum(['owner-replay','computer-retry','ssh-retry'])}))});
@@ -264,9 +265,15 @@ function UpgradeSection({pending,manual,now,onOpen}:{pending:readonly UpgradePro
  </section>;
 }
 interface ToastView {toast:ToastEntry;source:string;time:string;title:string;body:string;tone:string;target:string|null;notification:CenterNotification|null}
-/** macOS-style banners under the menu bar. Pending approvals stay until handled or dismissed; dismissing keeps the notification in the center. */
+/** Banners under the desktop menu bar or just above the mobile tab bar. Pending approvals stay until handled or dismissed; dismissing keeps the notification in the center. */
 export function NotificationToasts(){
- const center=useContext(Context);
+ const center=useContext(Context),[stack,setStack]=useState<HTMLElement|null>(null),hovered=useRef(false);
+ useVisualViewportInsets(stack);
+ // Removing a focused toast need not fire blur. Recompute after queue changes as well as on interaction.
+ useLayoutEffect(()=>{
+  if(!center.toasts.length)hovered.current=false;
+  center.pause(hovered.current||!!stack?.contains(document.activeElement));
+ },[stack,center.toasts,center.pause]);
  if(!center.enabled)return null;
  const entries=center.toasts.flatMap((toast):ToastView[]=>{
   if(toast.id.startsWith('approval:shell:')){const item=center.approvals.shell.find(entry=>'approval:shell:'+entry.id===toast.id);return item?[{toast,source:toastSources[item.executionKind],time:'만료 '+new Date(item.expiresAt).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'}),title:shellTitle(item),body:actorLabels[item.actor.kind]+' · 정확한 요청을 확인한 뒤 결정하세요.',tone:'warning',target:'notification-approval-'+item.id,notification:null}]:[];}
@@ -276,9 +283,11 @@ export function NotificationToasts(){
   const notification=center.items.find(item=>item.id===toast.id);
   return notification?[{toast,source:notification.source,time:relativeTime(notification.at,center.now),title:notification.title,body:notification.body+(notification.note?' '+notification.note:''),tone:notification.tone,target:null,notification}]:[];
  });
- return <section className="notification-toasts" aria-label="새 알림" aria-live="polite" aria-relevant="additions text" aria-atomic="false" onPointerEnter={()=>center.pause(true)} onPointerLeave={()=>center.pause(false)} onFocus={()=>center.pause(true)} onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))center.pause(false);}}>
+ return <section ref={setStack} className="notification-toasts" aria-label="새 알림" aria-live="polite" aria-relevant="additions text" aria-atomic="false"
+  onPointerEnter={()=>{hovered.current=true;center.pause(true);}} onPointerLeave={event=>{hovered.current=false;center.pause(event.currentTarget.contains(document.activeElement));}}
+  onFocus={()=>center.pause(true)} onBlur={event=>{center.pause(hovered.current||event.currentTarget.contains(event.relatedTarget as Node|null));}}>
   {entries.map(entry=><article key={entry.toast.id} className="notification-toast" data-tone={entry.tone} data-persistent={entry.toast.remaining===null||undefined}>
-   <div><span className="notification-meta"><span>{entry.source}</span><span>{entry.time}</span></span><strong>{entry.title}</strong><p>{entry.body}</p>
+   <div><div className="notification-toast-copy"><span className="notification-meta"><span>{entry.source}</span><span>{entry.time}</span></span><strong>{entry.title}</strong><p>{entry.body}</p></div>
     <div className="notification-actions">{entry.target&&<button type="button" onClick={()=>{center.dismissToast(entry.toast.id);center.reveal(entry.target!);}}>검토하기</button>}{entry.notification?.target&&<button type="button" onClick={()=>{center.dismissToast(entry.toast.id);center.open(entry.notification!);}}>열기</button>}</div>
    </div>
    <button type="button" className="notification-toast-close" aria-label={entry.title+' 알림 닫기 · 알림 센터에는 남습니다'} onClick={()=>center.dismissToast(entry.toast.id)}><DesktopIcon name="close" size={16}/></button>

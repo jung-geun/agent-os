@@ -1,0 +1,2 @@
+.chat-toolbar-tooltip{position:fixed;z-index:2147483647;box-sizing:border-box;max-width:min(320px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto;padding:6px 9px;border-radius:6px;background:#20242b;color:#fff;font-size:12px;line-height:1.4;overflow-wrap:anywhere;box-shadow:0 3px 12px #0004}
+@media(prefers-reduced-motion:reduce){.chat-toolbar-tooltip{animation:none;transition:none}}

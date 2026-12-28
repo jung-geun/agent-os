@@ -18,5 +18,5 @@ document.documentElement.setAttribute('data-color-scheme','light');
 createRoot(document.getElementById('root')!).render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false,refetchOnWindowFocus:false}}})}>
  <WebDesktopContext.Provider value={desktop}><WebWindowContext.Provider value={{id:'w',app:'studio',active:true,acceptingInput:true,setTitle:title=>{document.title=title;},registerCloseGuard:guard=>{guards.add(guard);return()=>{guards.delete(guard);};}}}>
   <div className="web-desktop app-shell" data-theme="harbor" style={{display:'block'}}><div className="desktop-window-content" style={{height:'100vh',overflow:'auto'}}>
-   {start==='card'?<ArtifactCard saved={{artifactId:'00000000-0000-4000-8000-000000000001',version:2,title:'<img src=x> 보고서',kind:'slides',action:'updated',path:'https://evil.example/'}}/>:<MemoryRouter initialEntries={[start]}><AppRoutes/></MemoryRouter>}
+   {start.startsWith('card')?<ArtifactCard saved={{artifactId:start.split(':')[1]??'00000000-0000-4000-8000-000000000001',version:2,title:'<img src=x> 보고서',kind:start==='card'?'slides':'web',action:'updated',path:'https://evil.example/'}}/>:<MemoryRouter initialEntries={[start]}><AppRoutes/></MemoryRouter>}
   </div></div></WebWindowContext.Provider></WebDesktopContext.Provider></QueryClientProvider>);

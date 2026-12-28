@@ -123,6 +123,7 @@ export function SignIn(){
    <h1 id="signin-heading">{heading}</h1>
    <p className="os-login-description">{description}</p>
    {body}
+   {!bootstrap&&!oauthQuery&&<p className="os-login-form-help"><a href="/member">멤버로 로그인</a></p>}
   </section>
   <footer className="os-login-footer"><svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="4" y="8" width="12" height="9" rx="2"/><path d="M6.5 8V5.5a3.5 3.5 0 0 1 7 0V8"/></svg><span>개인 작업 환경 · 소유자 전용</span></footer>
  </main>;

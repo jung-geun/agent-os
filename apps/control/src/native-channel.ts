@@ -33,7 +33,7 @@ export interface NativeChannelGateway {
   * caller shows the answer only to the asker. Resolves null when the message is not a side command, so it goes to submitExternal.
   * `/model` alone also carries `choices` (a channel shows them as a form), `/usages` its `usages` overview.
   */
- side?(input:{channel:'discord';externalRef:string;message:string;/** Who asked (Discord user id and name): `/resume` continues the conversation for them. */userId?:string|undefined;sender?:string|undefined;/** Telegram or Slack (absent: Discord): whose manager list `userId` is checked against. */platform?:'telegram'|'slack'|undefined}):Promise<NativeSideAnswer|null>;
+ side?(input:{channel:'discord';externalRef:string;message:string;/** Who asked (Discord user id and name): `/resume` continues the conversation for them. */userId?:string|undefined;sender?:string|undefined;/** Telegram or Slack (absent: Discord): whose manager list `userId` is checked against. */platform?:'telegram'|'slack'|'googlechat'|undefined}):Promise<NativeSideAnswer|null>;
  /**
   * `/resume` without a value: the sessions this channel can switch to (its own first, then other recent ones), and the switch itself
   * (the channel is rebound to the chosen session like `/new` rebinds it to a fresh one). Optional: Discord only.

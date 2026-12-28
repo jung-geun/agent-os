@@ -77,24 +77,46 @@ const quotaSpans:readonly {test:RegExp;label:string;seconds:number}[]=[
  {test:/week|seven|\b7 ?-?d/i,label:'7d',seconds:604_800},{test:/five|\b5 ?-?h/i,label:'5h',seconds:18_000},
  {test:/month|thirty|\b30 ?-?d/i,label:'30d',seconds:2_592_000},{test:/daily|\b(1 ?-?d|24 ?-?h)/i,label:'1d',seconds:86_400},
 ];
-const quotaNoise=/\b(gemini|claude|gpt|and|models?|limits?|quota|standard|weekly|week|monthly|month|daily|days?|hour(?:ly)?|hours|five|seven|thirty|\d+ ?-?[hd])\b|한도|[›()+/·-]/gi;
-/** The CLI's quota name as a short label: "Claude and GPT models › Weekly Limit (weekly)" → "Claude·GPT 7d". Words it does not know are kept. */
-export function antigravityWindowLabel(name:string):{label:string;seconds:number|null}{
- const group=[['Gemini',/gemini/i],['Claude',/claude/i],['GPT',/gpt/i]] as const;
- const family=group.filter(([,test])=>test.test(name)).map(([label])=>label).join('·');
+const quotaNoise=/\b(gemini|claude|gpt|and|models?|limits?|quota|remaining|left|standard|weekly|week|monthly|month|daily|days?|hour(?:ly)?|hours|five|seven|thirty|\d+ ?-?[hd])\b|한도|[›()+/·-]/gi;
+const quotaVendors=[['Claude',/claude/i],['GPT',/gpt/i]] as const;
+/** What a quota name of the CLI is about: its vendor group, its span, and the words neither of them explains. */
+function readQuotaName(name:string){
  // The CLI's own window field (in the last parentheses) says more than the words of the bucket's name.
  const field=/\(([^()]*)\)$/.exec(name)?.[1]??'',span=quotaSpans.find(item=>item.test.test(field))??quotaSpans.find(item=>item.test.test(name));
- const rest=name.replace(quotaNoise,' ').replace(/\s+/g,' ').trim().slice(0,18).trim();
- return {label:([family,rest,span?.label].filter(Boolean).join(' ')||'한도').slice(0,36),seconds:span?.seconds??null};
+ return {gemini:/gemini/i.test(name),vendors:quotaVendors.filter(([,test])=>test.test(name)).map(([label])=>label).join('·'),span,rest:name.replace(quotaNoise,' ').replace(/\s+/g,' ').trim().slice(0,18).trim()};
 }
-/** The windows of a stored reading in the shape `/usages` uses (NativeUsageWindow), in the CLI's order. Lines without a percentage are left out. */
+/** The key of a window of a quota group this connection's runs never use (ownWindows in stored-quota.ts leaves those out). */
+export const antigravityOtherKey='agy-other-';
+/**
+ * The windows of a stored reading in the shape `/usages` uses (NativeUsageWindow), named as the other accounts name theirs: "Gemini Models ›
+ * Weekly Limit Remaining (weekly)" is "7d", a quota of one Gemini model "5h Pro". AgentOS runs only Gemini through the CLI, so any
+ * other group ("Claude·GPT 7d") keeps its name, carries `antigravityOtherKey` and comes last. Lines without a percentage are left out.
+ */
 export function antigravityWindows(usage:AntigravityUsage|undefined):{key:string;label:string;usedPercent:number;resetsAt:number|null;windowSeconds:number|null}[]{
- const used=new Map<string,number>();
- return (usage?.available?usage.lines:[]).flatMap((line,index)=>{
-  const meter=antigravityMeter(line);if(!meter)return [];
-  const {label,seconds}=antigravityWindowLabel(meter.name),same=(used.get(label)??0)+1;used.set(label,same);
-  return [{key:'agy-'+(index+1),label:same>1?label+' #'+same:label,usedPercent:Math.round((100-meter.left)*10)/10,resetsAt:meter.resetsAt===undefined?null:Math.round(meter.resetsAt/1000),windowSeconds:seconds}];
- }).slice(0,12);
+ const rows=(usage?.available?usage.lines:[]).flatMap((line,index)=>{const meter=antigravityMeter(line);return meter?[{index,meter,...readQuotaName(meter.name)}]:[];});
+ const named=rows.some(row=>row.gemini),used=new Map<string,number>();
+ return rows.map(({index,meter,gemini,vendors,span,rest})=>{
+  const other=named?!gemini:vendors!=='';
+  const label=((other?[vendors,rest,span?.label]:[span?.label,rest]).filter(Boolean).join(' ')||'한도').slice(0,36),same=(used.get(label)??0)+1;used.set(label,same);
+  return {key:(other?antigravityOtherKey:'agy-')+(index+1),label:same>1?label+' #'+same:label,usedPercent:Math.round((100-meter.left)*10)/10,resetsAt:meter.resetsAt===undefined?null:Math.round(meter.resetsAt/1000),windowSeconds:span?.seconds??null};
+ }).sort((a,b)=>Number(a.key.startsWith(antigravityOtherKey))-Number(b.key.startsWith(antigravityOtherKey))||(a.windowSeconds??Infinity)-(b.windowSeconds??Infinity)||0).slice(0,12);
+}
+
+/** A single shared subscription bucket, displayed under both vendors but never used by AgentOS. */
+export const antigravitySharedQuotaLabel='Antigravity 공유 한도';
+export const antigravitySharedQuotaFamilies=[{key:'anthropic',name:'Claude'},{key:'openai',name:'OpenAI'}] as const;
+export function antigravitySharedWindows(usage:AntigravityUsage|undefined){
+ return antigravityWindows(usage).filter(window=>window.key.startsWith(antigravityOtherKey)&&window.label.startsWith('Claude·GPT '))
+  .map(window=>({...window,label:window.label.slice('Claude·GPT '.length)}));
+}
+
+/** How old the stored reading may get before Control reads it again by itself: the cadence of the other subscriptions. */
+export const antigravityUsageMaxAgeMs=10*60_000;
+/** Whether the reading should be made again: none yet, too old (or from a clock far ahead), or a displayed window was reset since. */
+export function antigravityUsageDue(usage:AntigravityUsage|undefined,now:number):boolean{
+ const at=usage?Date.parse(usage.checkedAt):NaN;
+ if(!Number.isFinite(at)||now-at>antigravityUsageMaxAgeMs||at-now>5*60_000)return true;
+ return antigravityWindows(usage).some(window=>window.resetsAt!==null&&window.resetsAt*1000>at&&window.resetsAt*1000<=now);
 }
 
 export const AntigravityConnection=z.object({
@@ -129,6 +151,6 @@ export const antigravityCapabilities:readonly {item:string;support:'yes'|'partia
  {item:'이미지 입력',support:'no',note:'텍스트만 넘깁니다. 이미지는 개수만 적고 뺍니다.'},
  {item:'effort(추론 강도)',support:'partial',note:'CLI가 모델 목록에 표시한 강도만 선택할 수 있습니다.'},
  {item:'온도·최대 토큰',support:'no',note:'CLI의 기본값을 씁니다.'},
- {item:'남은 한도 조회',support:'partial',note:'agy usage 가 알려 주는 만큼 표시합니다. 읽지 못하면 "조회 불가".'},
+ {item:'남은 한도 조회',support:'partial',note:'AgentOS를 쓰는 동안 agy usage 로 약 10분마다 읽어, 알려 주는 만큼 표시합니다. 읽지 못하면 "조회 불가".'},
  {item:'자동 선택',support:'no',note:'Gemini는 기본으로 자동 선택에서 빠져 있습니다. 직접 고르거나 설정 › 모델 등급에서 Gemini 칸을 켜야 쓰입니다.'},
 ];

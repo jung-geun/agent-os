@@ -387,10 +387,40 @@ export class LiveToolBridge {
 }
 const clip=(text:string)=>text.length>3000?text.slice(0,3000)+'…':text;
 
+// ---- Several requests in a row ----
+
+/**
+ * The order in which spoken requests are handed over: the order in which they were said ("그거 취소해" must follow what it is about).
+ * Only recognising their words overlaps, at most `atOnce` at a time and first come, first served.
+ */
+export class SpokenOrder {
+ private last=Promise.resolve();private open=0;private busy=0;
+ private readonly waiting:(()=>void)[]=[];
+ constructor(private readonly atOnce:number){}
+ /** The next place. `ahead`: an earlier request is not handed over yet; `before` resolves when it is, or failed; `leave` lets the next one go. */
+ enter():{ahead:boolean;before:Promise<void>;leave:()=>void}{
+  const before=this.last,ahead=this.open>0;
+  const {promise,resolve}=Promise.withResolvers<void>();
+  this.last=promise;this.open++;
+  let left=false;
+  return {ahead,before,leave:()=>{if(left)return;left=true;this.open--;resolve();}};
+ }
+ async recognise<T>(job:()=>Promise<T>):Promise<T>{
+  if(this.busy<this.atOnce)this.busy++;
+  else await new Promise<void>(resolve=>this.waiting.push(resolve));
+  try{return await job();}
+  finally{const next=this.waiting.shift();if(next)next();else this.busy--;} // The place passes on without being free in between.
+ }
+}
+
 // ---- Diagnosis of a call: numbers and names per turn, never words or sound ----
 
 export type VoiceFacts=Pick<VoiceCallTurn,'model'|'voice'|'sampleRate'|'deviceRate'|'reconnects'>;
-export interface TurnMark {n:number;turn:VoiceCallTurn;endedAt:number;/** Its words are complete: the next end of speech is another turn. */taken:boolean}
+export interface TurnMark {
+ n:number;turn:VoiceCallTurn;endedAt:number|null;transcriptAt:number|null;acceptedAt:number|null;soundAt:number|null;
+ /** Its words are complete: the next end of speech is another turn. */
+ taken:boolean;
+}
 /** Speech that goes on within this time is the same turn (the engines' detectors end it at shorter pauses). */
 const turnGapMs=1500;
 const callMs=(value:number)=>value>=0&&value<=300_000?Math.round(value):null;
@@ -400,22 +430,44 @@ export class TurnLog {
  readonly facts:VoiceFacts={model:null,voice:null,sampleRate:null,deviceRate:null,reconnects:0};
  constructor(private readonly engine:VoiceCallTurn['engine'],private readonly emit?:(n:number,turn:VoiceCallTurn)=>void){}
  private tell(mark:TurnMark){this.emit?.(mark.n,{...mark.turn});}
+ private newMark(endedAt:number|null){
+  return {n:++this.n,turn:{engine:this.engine,...this.facts,firstAudioMs:null,handoverMs:null,transcriptMs:null,queueMs:null,acceptanceMs:null,acceptedToAudioMs:null},endedAt,transcriptAt:null,acceptedAt:null,soundAt:null,taken:false};
+ }
  /** The owner speaks again: a sound from now on does not answer what was said before. */
  started(){this.waiting=false;}
  /** The owner's words ended at `at`. */
  ended(at:number){
-  if(!this.current||this.current.taken||at-this.current.endedAt>=turnGapMs)this.current={n:++this.n,turn:{engine:this.engine,...this.facts,firstAudioMs:null,handoverMs:null},endedAt:at,taken:false};
-  this.current.endedAt=at;this.waiting=this.current.turn.firstAudioMs===null;
+  if(!this.current||this.current.taken||this.current.endedAt===null||at-this.current.endedAt>=turnGapMs)this.current=this.newMark(at);
+  this.current.endedAt=at;this.waiting=this.current.soundAt===null;
   this.tell(this.current);
  }
- /** The voice became audible; what it was made with is known by now. */
- sound(at:number){
-  if(!this.waiting||!this.current)return;
-  this.waiting=false;Object.assign(this.current.turn,this.facts,{firstAudioMs:callMs(at-this.current.endedAt)});this.tell(this.current);
+ /** The voice became audible (or the provider's nearest signal); pipeline playback identifies its own turn. */
+ sound(at:number,mark=this.waiting?this.current:null){
+  if(!mark||mark.soundAt!==null)return;
+  if(mark===this.current)this.waiting=false;
+  mark.soundAt=at;
+  Object.assign(mark.turn,this.facts,{firstAudioMs:mark.endedAt===null?null:callMs(at-mark.endedAt),acceptedToAudioMs:mark.acceptedAt===null?null:callMs(at-mark.acceptedAt)});
+  this.tell(mark);
  }
- /** The words of the turn are complete; `handed` belongs to it whatever is said meanwhile. */
- take(at:number):TurnMark{if(!this.current||this.current.taken)this.ended(at);this.current!.taken=true;return this.current!;}
- handed(mark:TurnMark,at:number){if(mark.turn.handoverMs===null){mark.turn.handoverMs=callMs(at-mark.endedAt);this.tell(mark);}}
+ /** The words/capture are complete. Do not invent an end-of-speech timestamp if a provider only supplies text. */
+ take(at:number,estimateEnd=true):TurnMark{
+  if(!this.current||this.current.taken){
+   if(estimateEnd)this.ended(at);
+   else{this.current=this.newMark(null);this.waiting=true;this.tell(this.current);}
+  }
+  this.current!.taken=true;return this.current!;
+ }
+ queued(mark:TurnMark,ms:number){mark.turn.queueMs=callMs(ms);this.tell(mark);}
+ recognized(mark:TurnMark,at:number){
+  if(mark.transcriptAt!==null)return;
+  mark.transcriptAt=at;mark.turn.transcriptMs=mark.endedAt===null?null:callMs(at-mark.endedAt);this.tell(mark);
+ }
+ handed(mark:TurnMark,at:number){
+  if(mark.acceptedAt!==null)return;
+  mark.acceptedAt=at;mark.turn.handoverMs=mark.endedAt===null?null:callMs(at-mark.endedAt);
+  mark.turn.acceptanceMs=mark.transcriptAt===null?null:callMs(at-mark.transcriptAt);
+  this.tell(mark);
+ }
 }
 export const callMedian=(values:readonly (number|null)[]):number|null=>{
  const sorted=values.filter((value):value is number=>value!==null).sort((a,b)=>a-b),mid=Math.floor(sorted.length/2);

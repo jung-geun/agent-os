@@ -11,7 +11,7 @@ export class RunStatusSource {
  #usages:NativeUsages|null=null;
  #readAt=0;
  #reading:Promise<void>|undefined;
- constructor(readonly agent:NativeChannelGateway,readonly options:{platform?:'telegram'|'slack'|undefined;ttlMs?:number;now?:()=>number}={}){}
+ constructor(readonly agent:NativeChannelGateway,readonly options:{platform?:'telegram'|'slack'|'googlechat'|undefined;ttlMs?:number;now?:()=>number}={}){}
  /** Starts a reading of the overview when the kept one is old; does not wait for it. */
  warm(ref:string){
   const now=(this.options.now??Date.now)();

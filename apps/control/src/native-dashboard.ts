@@ -39,7 +39,7 @@ export function shapeDashboard(input:{now:number;since:number;active:(Row&{doing
  const bySession=new Map<string,NativeDashboardWork>();
  for(const row of mains){const item=work(row),old=bySession.get(item.sessionId);if(!old||order(item,old)<0)bySession.set(item.sessionId,item);}
  const empty=():NativeDashboardChannel=>({active:0,finished:0,failed:0,lastAt:null});
- const channels:Record<NativeStatusbarChannel,NativeDashboardChannel>={web:empty(),discord:empty(),telegram:empty(),slack:empty()};
+ const channels:Record<NativeStatusbarChannel,NativeDashboardChannel>={web:empty(),discord:empty(),telegram:empty(),slack:empty(),googlechat:empty()};
  const touch=(channel:NativeStatusbarChannel,at:number)=>{if(Number.isFinite(at)&&(!channels[channel].lastAt||at>Date.parse(channels[channel].lastAt!)))channels[channel].lastAt=iso(at);};
  for(const item of bySession.values()){channels[item.channel].active++;touch(item.channel,Date.parse(item.startedAt??item.createdAt));}
  const endedInDay=input.ended.filter(row=>row.role==='main'&&row.finished>=input.since&&row.state!=='queued'&&row.state!=='running');

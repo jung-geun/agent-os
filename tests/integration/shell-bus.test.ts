@@ -34,7 +34,9 @@ test('all production registrars are classified, including dynamic and inline rou
   const found=new Set<string>();app.addHook('onRoute',route=>{for(const method of Array.isArray(route.method)?route.method:[route.method])found.add((method==='HEAD'?'GET':method)+' '+route.url);});
   // Business services are never invoked: collect the actual production registration functions, including scoped/dynamic routes.
   const unused:any=new Proxy(function(){},{get:(_target,name)=>name==='then'?undefined:unused,apply:()=>unused});
-  const services=new Proxy({sharedToken:false,origin:f.config.origin,config:f.config,db:f.db,port:f.config.controlPort,token:'route-inventory'} as Record<string,unknown>,{get:(target,name)=>typeof name==='string'&&Object.hasOwn(target,name)?target[name]:unused});
+  // The task OAuth routes register only for a real resource URL (mcp-agent.ts), so their policy rows are checked too.
+  const clients=new Proxy({oauthResource:'https://agentos.example/mcp/agent'} as Record<string,unknown>,{get:(target,name)=>typeof name==='string'&&Object.hasOwn(target,name)?target[name]:unused});
+  const services=new Proxy({clients,handler:async()=>{},sharedToken:false,origin:f.config.origin,config:f.config,db:f.db,port:f.config.controlPort,token:'route-inventory'} as Record<string,unknown>,{get:(target,name)=>typeof name==='string'&&Object.hasOwn(target,name)?target[name]:unused});
   const mainUrl=new URL('../../apps/control/src/main.ts',import.meta.url),source=await readFile(mainUrl,'utf8');let registrarCount=0;
   // Specifiers are selected from the composition import registry at runtime, so newly added registrars cannot escape this guard.
   for(const declaration of source.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g)){

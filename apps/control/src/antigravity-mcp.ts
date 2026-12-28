@@ -8,6 +8,7 @@ import {CallToolRequestSchema,ListToolsRequestSchema,isInitializeRequest,isJSONR
 
 export interface AgyReplyTools {
  tools:Tool[];
+ instructions?:string;
  call(name:string,args:Record<string,unknown>,signal:AbortSignal,timeToWrapUp:()=>number):Promise<CallToolResult>;
 }
 

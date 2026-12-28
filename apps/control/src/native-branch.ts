@@ -5,8 +5,24 @@ import type {AgentMessage} from '@earendil-works/pi-agent-core';
 import {AppError} from '@agent-os/contracts';
 import {parseNativeCommand,type NativeAttachment} from '@agent-os/contracts/native-agent';
 import {NativeBranchSwitchRequest,NativeBranchSwitchResult,NativeBranchTree,NativeForkRequest,NativeRewindRequest,NativeRewindResult,branchNumber,rewindOptions,type NativeForkOrigin,type NativeRewindFile} from '@agent-os/contracts/native-branch';
-import type {Database} from '@agent-os/db';
+import type {SharedHistory} from './native-share.ts';
+import type {Database,Sql} from '@agent-os/db';
 import {summaryNote} from './native-compaction.ts';
+
+export const memberCopyLimits={bytes:256*1024,count:32,messages:512} as const;
+/** Caller holds a write transaction across authorization, deduplication and quota enforcement. */
+export async function forkReadableHistory(sql:Sql,memberId:string,history:SharedHistory){
+ const {title}=history,messages=history.messages.map(({role,text})=>({role,text}));
+ if(messages.length>memberCopyLimits.messages||Buffer.byteLength(JSON.stringify({title,messages}))>memberCopyLimits.bytes)
+  throw new AppError('member_copy_too_large','저장할 대화가 너무 큽니다.',413);
+ const [existing]=await sql`SELECT id FROM collaboration_copies WHERE member_id=${memberId} AND title=${title} AND messages=${sql.json(messages)} ORDER BY created_at,id LIMIT 1`;
+ if(existing)return {id:String(existing.id),title};
+ const [usage]=await sql`SELECT count(*) AS total FROM collaboration_copies WHERE member_id=${memberId}`;
+ if(Number(usage?.total)>=memberCopyLimits.count)throw new AppError('member_copy_limit','저장할 수 있는 대화 수를 초과했습니다.',409);
+ const id=randomUUID();
+ await sql`INSERT INTO collaboration_copies(id,member_id,title,messages) VALUES(${id},${memberId},${title},${sql.json(messages)})`;
+ return {id,title};
+}
 
 /**
  * Branches of a main conversation: fork/clone, rewind (conversation, optionally code) and the file checkpoints rewind restores.

@@ -157,10 +157,12 @@ export class NativeStatusbarService {
  private async readQuota():Promise<NativeStatusbarQuota>{
   const now=this.now();
   if(!this.quota||now-this.quota.at>=(this.options.quotaCacheMs??60_000)){
-   this.quotaReading??=(async()=>{
+   const overview=async()=>{
     try{const usages=await this.options.usages();this.quota={at:this.now(),usages:usages??null,readAt:iso(this.now()),error:null};}
     catch(error){this.quota={at:this.now(),usages:this.quota?.usages??null,readAt:this.quota?.readAt??null,error:message(error)};}
-    finally{this.quotaReading=undefined;}
+   };
+   this.quotaReading??=(async()=>{
+    try{await overview();}finally{this.quotaReading=undefined;}
    })();
    if(!this.quota){const {promise,resolve}=Promise.withResolvers<void>(),timer=setTimeout(resolve,this.options.quotaWaitMs??4_000);await Promise.race([this.quotaReading,promise]);clearTimeout(timer);}
   }

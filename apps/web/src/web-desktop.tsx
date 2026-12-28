@@ -1,3 +1,4 @@
+import {trackOverlay,untrackOverlay} from './overlay-placement.ts';
 import {MainVoiceContext,useVoiceCall,VoiceCallBar,VoiceCallButton,VoiceCallDetails} from './voice-call.tsx';
 import {memo,useCallback,useEffect,useLayoutEffect,useMemo,useReducer,useRef,useState,type CSSProperties,type Dispatch,type MouseEvent,type PointerEvent} from 'react';
 import {MemoryRouter,useLocation,useNavigate,useNavigationType} from 'react-router';
@@ -129,6 +130,19 @@ export function WebDesktop(){
  return <OwnerDesktop key={session.data.principal.id} ownerId={session.data.principal.id} agent={!!session.data.agent}/>;
 }
 function OwnerDesktop({ownerId,agent}:{ownerId:string;agent:boolean}){
+ // NotificationCenter owns its markup; track only its panel here, not its toasts.
+ useEffect(()=>{
+  let panel:HTMLElement|null=null;
+  const toggle=(event:Event)=>{
+   const target=event.target;if(!(target instanceof HTMLElement)||target.id!==notificationPanelId||!target.matches('.notification-anchor > .notification-center[popover]'))return;
+   if(target.matches(':popover-open')){
+    const trigger=target.parentElement?.querySelector<HTMLElement>(':scope > .notification-bell');if(!trigger)return;
+    panel=target;trackOverlay(target,trigger,{onHidden:()=>{if(target.matches(':popover-open'))target.hidePopover();}});
+   }else{untrackOverlay(target);if(panel===target)panel=null;}
+  };
+  document.addEventListener('toggle',toggle,true);
+  return()=>{document.removeEventListener('toggle',toggle,true);if(panel)untrackOverlay(panel);};
+ },[]);
  const [clientId]=useState(()=>crypto.randomUUID()),[legacy]=useState(()=>agent?{seed:null,keys:[] as string[]}:legacyDesktop(ownerId));
  const shared=useSharedDesktop(clientId,{seed:()=>legacy.seed,onSeedSettled:()=>{for(const key of legacy.keys){try{localStorage.removeItem(key);}catch{/* The server document is authoritative either way. */}}},onUnauthorized:()=>window.location.assign('/sign-in'),onEvent:feedScreenOverlay});
  const doc=shared.view.document,submitShared=shared.submit,publishCursor=shared.cursor;

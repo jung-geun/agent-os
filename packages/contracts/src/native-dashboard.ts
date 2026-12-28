@@ -41,7 +41,7 @@ export const NativeDashboard=z.object({
  questions:z.array(NativeDashboardQuestion).max(20),
  errors:z.array(NativeDashboardError).max(5),
  recent:z.array(NativeDashboardEnded).max(30),
- channels:z.object({web:NativeDashboardChannel,discord:NativeDashboardChannel,telegram:NativeDashboardChannel,slack:NativeDashboardChannel}).strict(),
+ channels:z.object({web:NativeDashboardChannel,discord:NativeDashboardChannel,telegram:NativeDashboardChannel,slack:NativeDashboardChannel,googlechat:NativeDashboardChannel.default({active:0,finished:0,failed:0,lastAt:null})}).strict(),
 }).strict();
 export type NativeDashboard=z.infer<typeof NativeDashboard>;
 

@@ -336,7 +336,7 @@ describe.skipIf(chrome===null)('the composer voice call in a real browser',()=>{
   expect(await row.innerText()).toMatch(/일반 · gpt-4o-mini-tts · 목소리 alloy · 소리 24 kHz · 장치 [\d.]+ kHz · 재연결 0번/);
   await page.getByRole('button',{name:'음성 대화 끝내기'}).click();
   await expect.poll(()=>timings.length).toBe(1);
-  expect(timings[0]!.turns[0]).toEqual({engine:'pipeline',model:'gpt-4o-mini-tts',voice:'alloy',sampleRate:24000,deviceRate:expect.any(Number),reconnects:0,firstAudioMs:expect.any(Number),handoverMs:expect.any(Number)});
+  expect(timings[0]!.turns[0]).toEqual({engine:'pipeline',model:'gpt-4o-mini-tts',voice:'alloy',sampleRate:24000,deviceRate:expect.any(Number),reconnects:0,firstAudioMs:expect.any(Number),handoverMs:expect.any(Number),transcriptMs:expect.any(Number),queueMs:expect.any(Number),acceptanceMs:expect.any(Number),acceptedToAudioMs:expect.any(Number)});
   // Nothing that was said leaves with it.
   expect(JSON.stringify(timings)).not.toMatch(/디스크/);
   expect(await details.locator('li').first().isVisible()).toBe(true);

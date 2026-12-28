@@ -2,7 +2,7 @@ import {sameAstraRoute} from '@agent-os/contracts/openai-model-access';
 import {findCatalogModel} from '@agent-os/contracts/model-catalog';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
-import {confirmedSpentWindows,family,liveWindow as live,modelRefusalOf,needsPayment,payPerUse,quotaWindows as windows,rankAccounts,spentWindows,type Choice,type RouterConnection} from './native-model-router.ts';
+import {confirmedSpentWindows,family,liveWindow as live,modelRefusalOf,needsPayment,payPerUse,quotaWindows as windows,rankAccounts,spentWindows,usageRejected,type Choice,type RouterConnection} from './native-model-router.ts';
 import {quarantined,reauthenticationRequired} from './provider-health.ts';
 import {accountFirstOf,firstLive,readAccountFirsts,writeAccountFirst,type AccountFirst,type AccountFirsts} from './account-first.ts';
 import {rankDrain,type DrainWindow} from './account-drain-rank.ts';
@@ -183,12 +183,11 @@ export function urgency(connection:RouterConnection,now:number,endsAt?:number,mo
 function block(connection:RouterConnection,now:number,cooling:ReadonlyMap<string,number>,model?:string):{reason:'exhausted'|'cooling'|'quarantined'|'billing';recoverAt:number|null}|null{
  // An API key without credit fails every request until the owner pays; resting 15 minutes and trying again only repeats it.
  if(needsPayment(connection))return {reason:'billing',recoverAt:null};
- const usage=connection.account?.usage;
  let reason:'exhausted'|'cooling'|'quarantined'|null=null,recoverAt:number|null=0;
  // A broken connection (or this model on it) is set aside until its quarantine ends or a request on it succeeds.
  if(quarantined(connection,model,now)){reason='quarantined';recoverAt=connection.health?.until?Date.parse(connection.health.until):null;}
- if(connection.account?.state==='rejected'||usage?.status==='rejected'){reason='quarantined';recoverAt=null;}
  const spent=spentWindows(connection,model,now);
+ if(connection.account?.state==='rejected'||usageRejected(connection,now)&&!spent.length){reason='quarantined';recoverAt=null;}
  if(spent.length){
   reason='exhausted';
   if(recoverAt!==null)recoverAt=spent.some(window=>window.resetsAt===undefined)?null:Math.max(recoverAt,...spent.map(window=>window.resetsAt!*1000));

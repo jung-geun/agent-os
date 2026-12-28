@@ -1,3 +1,5 @@
+import {sumFor} from '../../../scripts/rescue-runtime.mjs';
+export {sumFor} from '../../../scripts/rescue-runtime.mjs';
 import {createHash} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {mkdir,open,readFile,rename,unlink} from 'node:fs/promises';
@@ -90,15 +92,6 @@ export async function listBundleReleases(options:{env?:NodeJS.ProcessEnv;fetch?:
   if(items.length>=limit)break;
  }
  return {repo,items};
-}
-
-/** The sha256 SHA256SUMS lists for `name` (`<hex>  name` or `<hex> *name`), or null. */
-export function sumFor(sums:string,name:string):string|null{
- for(const line of sums.split('\n')){
-  const match=/^([a-f0-9]{64})\s+\*?(\S+)\s*$/i.exec(line.trim());
-  if(match&&match[2]===name)return match[1]!.toLowerCase();
- }
- return null;
 }
 
 /**

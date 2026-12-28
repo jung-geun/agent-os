@@ -69,8 +69,17 @@ export const VoiceLiveAvailability = z.object({
   /** Why it cannot be used (no key, only a subscription login …), shown on the screen. */
   reason: z.string().max(400).optional(),
 }).strict();
-/** Spoken input bounds: one utterance of the pipeline (16 kHz mono WAV is ~32 KB/s). */
-export const voiceLiveLimits = Object.freeze({ utteranceSeconds: 60, audioBytes: 2 * 1024 * 1024, textChars: 4000, contextChars: 4000 });
+/**
+ * Spoken input bounds: one utterance of the pipeline (16 kHz mono WAV is ~32 KB/s). `transcribeAtOnce`: utterances a page has recognised
+ * ahead of their turn at the same time, besides the one being handed over (a browser opens only six HTTP/1.1 connections to a host).
+ */
+export const voiceLiveLimits = Object.freeze({ utteranceSeconds: 60, audioBytes: 2 * 1024 * 1024, textChars: 4000, contextChars: 4000, transcribeAtOnce: 2 });
+/** One finished utterance (WAV/WebM/Ogg) in base64. */
+export const VoiceLiveAudio = z.object({ data: z.string().min(1).max(Math.ceil(voiceLiveLimits.audioBytes / 3) * 4 + 8).regex(/^[A-Za-z0-9+/]+={0,2}$/), mimeType: z.string().max(60) }).strict();
+
+/** The words of one finished utterance and nothing else: no conversation, no run, no record. The words are handed over with a turn. */
+export const VoiceLiveTranscribeRequest = z.object({ audio: VoiceLiveAudio }).strict();
+export const VoiceLiveTranscribe = z.object({ text: z.string().trim().min(1) }).strict();
 
 /** Realtime voice is billed by session time: minutes recorded per engine since AgentOS started counting (GPT-Live: the provider's billable seconds). */
 export const VoiceLiveUsageTotals = z.array(z.object({ engine: z.string(), model: z.string(), sessions: z.number().int().nonnegative(), seconds: z.number().nonnegative(), active: z.number().int().nonnegative() }).strict());
@@ -105,7 +114,7 @@ export const VoiceLiveEarlyRequest = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('start'), sessionId: z.uuid().nullable(), idempotencyKey: z.string().min(8).max(120),
     text: z.string().trim().max(voiceLiveLimits.textChars).optional(),
-    audio: z.object({ data: z.string().min(1).max(Math.ceil(voiceLiveLimits.audioBytes / 3) * 4 + 8).regex(/^[A-Za-z0-9+/]+={0,2}$/), mimeType: z.string().max(60) }).strict().optional(),
+    audio: VoiceLiveAudio.optional(),
   }).strict(),
   z.object({ action: z.literal('cancel'), sessionId: z.uuid(), runId: z.uuid() }).strict(),
 ]);
@@ -150,7 +159,7 @@ export const VoiceLiveTurnRequest = z.object({
   acceptedOnly:z.boolean().optional(),
   text: z.string().trim().max(voiceLiveLimits.textChars).optional(),
   /** One utterance (WAV/WebM/Ogg) in base64; transcribed with the voice.stt backend. */
-  audio: z.object({ data: z.string().min(1).max(Math.ceil(voiceLiveLimits.audioBytes / 3) * 4 + 8).regex(/^[A-Za-z0-9+/]+={0,2}$/), mimeType: z.string().max(60) }).strict().optional(),
+  audio: VoiceLiveAudio.optional(),
   /** Make speech for the answer (pipeline); false only streams text (a realtime engine speaks itself). */
   speak: z.boolean().default(true),
   idempotencyKey: z.string().min(8).max(120),
@@ -256,6 +265,11 @@ export const VoiceCallTurn=z.object({
  reconnects:z.number().int().min(0).max(10_000),
  /** From the end of the owner's words: to the first sound, and until the main conversation has the request. */
  firstAudioMs:callMs,handoverMs:callMs,
+ /** New milestones are optional so older stored calls remain readable. All are browser-observed, not provider CPU time. */
+ transcriptMs:callMs.optional(), // Speech end → final transcript observed (includes endpointing and, for server STT, queue and transport).
+ queueMs:callMs.optional(), // Finalized capture → its turn POST may start (waiting behind prior utterances).
+ acceptanceMs:callMs.optional(), // Final transcript observed → run acceptance observed.
+ acceptedToAudioMs:callMs.optional(), // Run acceptance observed → first sound, if sound did not precede acceptance.
 }).strict();
 export type VoiceCallTurn=z.infer<typeof VoiceCallTurn>;
 export const VoiceCallTiming=z.object({id:z.uuid(),turns:z.array(VoiceCallTurn).max(100)}).strict();

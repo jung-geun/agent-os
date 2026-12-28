@@ -7,7 +7,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {UpdateSettings,updateSettingsFile,zeroDowntimeDefaults} from '@agent-os/contracts/npm-package';
 import {PrivateStore,type AppConfig} from '../apps/control/src/config.ts';
 import {GenerationClient,generationToken} from '../apps/control/src/control-generation.ts';
-import {ControlRouter} from './control-router.ts';
+import {ControlRouter,type RouterTarget} from './control-router.ts';
 import {GenerationSwitcher,SwitchRequest,generationDefaults,generationsFileName,newGenerationId,readGenerationsFile,switchRequestFile,switchResultFile,type GenerationDeps,type GenerationProcess,type GenerationsFile,type SwitchReply} from './control-generations.ts';
 import {entryNodeFlags} from './install-root.ts';
 import {entryMatches,resolveEntry} from './entry-command.ts';
@@ -55,6 +55,11 @@ export async function generationMode(config:Pick<AppConfig,'privateDir'>,root:st
 }
 
 /** What the supervisor hands in (scripts/services.ts): environment, process identity and the control record. */
+export interface GenerationRouter {
+ listen():Promise<unknown>;
+ setTarget(target:RouterTarget|null):void|Promise<void>;
+ close(force?:boolean):Promise<void>;
+}
 export interface GenerationHost {
  config:AppConfig;
  /** The supervisor's own install root (where a first generation starts from). */
@@ -65,19 +70,20 @@ export interface GenerationHost {
  recordControl(pid:number,entry:string):Promise<void>;
  log(line:string):Promise<void>|void;
  mode:GenerationMode;
+ router?:GenerationRouter;
 }
 
 const emptyState=():GenerationsFile=>({format:1,active:null,draining:[],updatedAt:new Date().toISOString()});
 
 export class GenerationSupervisor {
- readonly router:ControlRouter;
+ readonly router:GenerationRouter;
  readonly store:PrivateStore;
  readonly client:GenerationClient;
  switcher:GenerationSwitcher|undefined;
  #listening=false;#switching:Promise<void>|null=null;#drains=new Map<string,Promise<void>>();#handled=new Set<string>();
  constructor(readonly host:GenerationHost){
   this.store=new PrivateStore(host.config.privateDir);
-  this.router=new ControlRouter({port:host.config.controlPort,onError:error=>void host.log('router error: '+(error instanceof Error?error.message:String(error)))});
+  this.router=host.router??new ControlRouter({port:host.config.controlPort,onError:error=>void host.log('router error: '+(error instanceof Error?error.message:String(error)))});
   this.client=new GenerationClient(()=>generationToken(this.store));
  }
  get switching(){return this.#switching!==null;}
@@ -167,10 +173,16 @@ export class GenerationSupervisor {
   }
   this.switcher.state={...state,active,draining:state.draining.filter(item=>draining.some(live=>live.id===item.id))};
   await this.store.set(generationsFileName,JSON.stringify({...this.switcher.state,updatedAt:new Date().toISOString()}));
-  this.router.setTarget({id:active.id,port:active.port});
+  await this.router.setTarget({id:active.id,port:active.port});
   await this.#record(active);
   for(const item of this.switcher.state.draining)this.#watchDrain(item);
   return active;
+ }
+ /** Handover probation: read and verify only. No forced recovery, promotion, service start or stop. */
+ async adopt(verify:(target:RouterTarget)=>Promise<boolean>){
+  const state=await readGenerationsFile(this.host.config.privateDir),active=state?.active;
+  if(!state||!active||state.draining.length||!await this.alive(active)||!await this.health(active.port)||!await verify({id:active.id,port:active.port}))throw new Error('Could not adopt the live Control generation');
+  this.switcher=new GenerationSwitcher(this.deps(),state);this.#listening=true;
  }
  /** One supervisor round: the active generation still runs (else ensure()), and a switch request is taken up. */
  async tick(){

@@ -20,7 +20,8 @@ import {connectionFamilies,connectionFamilyId,splitFamilies,tileColumns,tileTarg
 import {accountKind,connectRoute,optionUsable,providerAccountOptions,type AccountKindId} from './provider-account-kinds.ts';
 import {AccountsTable,connectionKind,connectionProblems,type ConnectionAction} from './provider-accounts-table.tsx';
 import {ProviderLogo} from './provider-logos.tsx';
-import {QuotaFill,tightestQuota} from './provider-quota.tsx';
+import {antigravitySharedQuotaFamilies,antigravitySharedQuotaLabel,antigravitySharedWindows} from '@agent-os/contracts/antigravity-gemini';
+import {ProviderSharedQuota,QuotaFill,tightestQuota} from './provider-quota.tsx';
 import {useUsageReading} from './provider-token-usage.tsx';
 import {ProviderReportDisclosure} from './provider-report-disclosure.tsx';
 import {GeminiBillingPanel} from './gemini-billing-panel.tsx';
@@ -140,6 +141,7 @@ function moveFocus(event:KeyboardEvent<HTMLButtonElement>,index:number):number|u
 const badgeOrder:readonly ConnectionBadge[]=['auth','error','quota','model','unknown','ok','off'];
 /** A registered provider: accounts, the state that needs attention most, and the least quota left. */
 function TileFacts({id,family,providers}:{id:string;family:Family;providers:readonly Provider[]|undefined}){
+ if(!family.connections.length)return <span className="provider-tile-facts" id={id}>{antigravitySharedQuotaLabel}</span>;
  const kinds=family.connections.map(connection=>connectionKind(connection,providers)),badges=family.connections.map((connection,index)=>connectionBadge(connection,kinds[index]));
  const worst=badgeOrder.find(badge=>badges.includes(badge))??'unknown',same=badges.filter(badge=>badge===worst).length,quota=tightestQuota(family.connections,Date.now());
  return <span className="provider-tile-facts" id={id}>
@@ -176,7 +178,12 @@ const modeKinds=new Map<string,AccountKindId>([['api','api_key'],['subscription'
 export function ModelConnectionsSettings() {
  const cache=useQueryClient();const catalog=useQuery({queryKey:['model-providers'],queryFn:()=>api<{version:string;items:Provider[]}>('/api/model-providers')});
  // Control checks stored Claude tokens in the background after the first list; look again a few times until it has answered.
- const connections=useQuery({queryKey:['model-connections'],queryFn:()=>api<{items:ModelConnection[]}>('/api/model-connections'),refetchInterval:query=>query.state.dataUpdateCount<6&&query.state.data?.items.some(item=>item.status==='configured'&&item.providerId==='anthropic'&&!item.account)?2000:false});
+ const connections=useQuery({queryKey:['model-connections'],queryFn:()=>api<{items:ModelConnection[]}>('/api/model-connections'),refetchInterval:query=>{
+  const items=query.state.data?.items??[];
+  if(query.state.dataUpdateCount<6&&items.some(item=>item.status==='configured'&&item.providerId==='anthropic'&&!item.account))return 2000;
+  // Only re-read the saved snapshot; Control's leader owns the actual CLI refresh.
+  return items.some(item=>item.status==='configured'&&item.providerId==='antigravity-cli')?60_000:false;
+ }});
  const day=useUsageReading('24h'),week=useUsageReading('7d');
  const flowPanel=useRef<HTMLDivElement>(null),advancedPanel=useRef<HTMLDetailsElement>(null),addPanel=useRef<HTMLHeadingElement>(null);
  const [flowSecret,setFlowSecret]=useState<string>(),[flowId,setFlowId]=useState(''),[flowPending,setFlowPending]=useState(false),[requestBusy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
@@ -186,7 +193,17 @@ export function ModelConnectionsSettings() {
  const [visited,setVisited]=useState<ReadonlySet<string>>(()=>new Set());
  const requestedProvider=params.get('provider')??undefined,requestedMode=params.get('mode')??'',initialKind=modeKinds.get(requestedMode);
  const families=useMemo(()=>connectionFamilies(catalog.data?.items??[],connections.data?.items??[]),[catalog.data,connections.data]);
- const {registered,addable}=useMemo(()=>splitFamilies(families),[families]);
+ const sharedUsage=connections.data?.items.find(item=>item.status==='configured'&&item.providerId==='antigravity-cli')?.antigravityUsage;
+ const hasShared=antigravitySharedWindows(sharedUsage).length>0;
+ const {registered,addable}=useMemo(()=>{
+  const lists=splitFamilies(families);
+  if(!hasShared)return lists;
+  for(const {key,name} of antigravitySharedQuotaFamilies){
+   if(!lists.registered.some(family=>family.id===key))lists.registered.push(families.find(family=>family.id===key)??{id:key,label:name,providers:[],connections:[]});
+  }
+  // Keep empty providers in the add picker as well: the shared quota is not a connection.
+  return lists;
+ },[families,hasShared]);
  const supported=useMemo(()=>catalog.data?.items.filter(connectRoute),[catalog.data]);
  const configured=useMemo(()=>(connections.data?.items??[]).filter(item=>item.status==='configured'),[connections.data]);
  const requested=requestedProvider?families.find(family=>family.id===connectionFamilyId(requestedProvider)):undefined;
@@ -240,7 +257,8 @@ export function ModelConnectionsSettings() {
    return <section key={family.id} className="provider-panel" role="tabpanel" id={id+'-panel'} aria-labelledby={id+'-tab'} tabIndex={0} hidden={!shown}>
     {(shown||visited.has(family.id))&&<>
      <div className="provider-panel-head"><h4>{family.label} 계정</h4>{family.providers.length>0&&<button type="button" className="secondary" disabled={busy} onClick={()=>openAdd(family.id)}>계정 추가</button>}</div>
-     <AccountsTable label={family.label} connections={family.connections} providers={catalog.data?.items} day={day} week={week} {...actions}/>
+     {family.connections.length>0&&<AccountsTable label={family.label} connections={family.connections} providers={catalog.data?.items} day={day} week={week} {...actions}/>}
+     {hasShared&&antigravitySharedQuotaFamilies.some(({key})=>key===family.id)&&<ProviderSharedQuota usage={sharedUsage}/>}
      <FirstHint connectionIds={family.connections.map(item=>item.id)}/>
      {shown&&<ProviderReports familyId={family.id}/>}
      {shown&&ollamaPanel(family)}

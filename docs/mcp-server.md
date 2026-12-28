@@ -151,6 +151,76 @@ Claude Code는 아래 헤더의 환경 변수를 실행 시 확장합니다. 토
 **일반 MCP 클라이언트** — 전송 방식은 Streamable HTTP, URL은 위와 같습니다. 클라이언트의 비밀 헤더 설정에서
 `Authorization: Bearer <AOS_MCP_TOKEN>`을 지정하세요. JSON 스키마와 환경 변수 치환 지원 여부는 제품마다 다릅니다.
 
+## 선택 사항: 태스크 MCP OAuth
+
+정적 Bearer 토큰 설정은 그대로 사용할 수 있습니다. OAuth를 추가하려면 **Control 프로세스**에
+`AGENTOS_MCP_AGENT_OAUTH=1`을 설정하고 재시작한 뒤, 기존 **설정 → 외부 에이전트 연결 → MCP**에서 MCP를 켜세요.
+OAuth 자체는 네트워크 범위를 열지 않습니다. 접속 주소로는 Control의 기본 origin(로컬 루프백 HTTP 또는
+설정된 HTTPS origin)의 `/mcp/agent`만 사용하세요. 다른 주소 별칭에서는 정적 토큰을 사용하세요.
+프록시를 사용한다면 경로를 재작성하지 말고 `/mcp/agent/oauth/*`,
+`/.well-known/oauth-protected-resource/mcp/agent`, `/.well-known/oauth-authorization-server/mcp/agent/oauth`도
+같은 Control로 전달하세요. HTTPS를 종료하는 신뢰된 프록시는 `X-Forwarded-Proto: https`를 자체 설정해야 합니다. 프록시의 액세스 로그·추적에서 OAuth 쿼리, 요청 본문, `Authorization`/쿠키,
+응답 본문과 `Location`을 수집하지 마세요.
+
+- 기본 범위는 `agent:read`(자기 태스크만 읽기)입니다. `agent`는 작업도 할 수 있지만, 소유자가 동의 화면에서 기존 절대 작업
+  디렉터리를 직접 승인해야 하고 각 작업 생성 시 `cwd`를 지정해야 합니다. 디렉터리 제한은 작업 위치 제한이며 별도 샌드박스는
+  아닙니다. OAuth 클라이언트는 항상 표준 신뢰이며, 소유자 전용 권한·자동 모드·확인 카드 승인 권한을 얻지 못합니다.
+- `/mcp` 지식 OAuth 및 다른 외부 에이전트 연결과 발급자/대상/토큰을 공유하지 않습니다. OAuth의 액세스 토큰은 한 시간 후 만료되며
+  리프레시 토큰은 없습니다. 다시 연결하려면 다시 승인해야 하며 새 승인은 새 태스크 클라이언트입니다(이전 태스크는 소유자가 확인).
+  즉시 폐기하려면 기존 외부 MCP 클라이언트 목록에서 해당 `OAuth · task-…` 항목을 폐기하거나 클라이언트의 서버 폐기 기능을 쓰세요.
+  OAuth 옵션을 끄거나 MCP를 끄면 이 연결로 요청할 수 없습니다.
+- MCP의 RFC 9728/8414 탐색, RFC 8707 `resource`, 인증 코드 + S256 PKCE, RFC 7591 동적 등록, RFC 7009 폐기를 사용합니다.
+  공개 네이티브 클라이언트(`none`)와 포트가 명시된 루프백 HTTP 콜백만 등록할 수 있습니다. 숫자 루프백은 호스트·경로를 고정하고
+  콜백 포트 변경을 허용합니다. `localhost`는 등록된 URI와 정확히 일치해야 합니다. 외부 콜백, CIMD 가져오기, 클라이언트 비밀 및
+  클라이언트 자격 증명 플로우는 지원하지 않습니다. 첫 토큰 발급 전 등록은 IP당 8개까지 유지합니다. 10분 내에 연결을 끝내지 않거나
+  등록 공간이 차면 오래된 미완료 등록이 사라질 수 있습니다. 첫 발급을 마친 등록은 최대 24시간 동안 유지되며, Control 재시작 시 사라집니다.
+  만료 후 클라이언트가 기존 등록을 계속 쓰면 로컬 MCP OAuth 등록을 지우고 새로 등록하세요. 소유자 로그인 전 동의 페이지가 열리면 같은 브라우저의 새 탭에서
+  로그인하고 원래 페이지를 새로고침하세요.
+
+다음은 각 제품의 **공식 문서에 따른 설정 예시**입니다. AgentOS는 가짜 클라이언트와 MCP SDK로만 검증했으며 Codex CLI, Claude
+Code, OMP 제품 자체의 AgentOS OAuth 연결은 **미검증**입니다. 특히 설치 버전에 따라 동적 등록과 두 단계의 `resource` 지원이
+필요합니다. 연결이 안 되면 위 정적 토큰 방식을 사용하세요. 아래 `.invalid` 주소는 운영 주소가 아닌 예시입니다.
+
+**Codex CLI** — [공식 MCP 설정](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)과
+[설정 키](https://learn.chatgpt.com/codex/config-reference)를 참고해 `~/.codex/config.toml`에 추가하세요.
+`bearer_token_env_var`는 OAuth 설정에서 빼세요. 예시는 읽기 전용이며 작업이 필요하면 `scopes = ["agent", "agent:read"]`로 요청하세요.
+
+```toml
+[mcp_servers.agentos_tasks]
+url = "https://agentos.example.invalid/mcp/agent"
+scopes = ["agent:read"]
+```
+
+```sh
+codex mcp login agentos_tasks
+```
+
+**Claude Code** — [공식 MCP OAuth 안내](https://code.claude.com/docs/en/mcp#authenticate-with-remote-mcp-servers)에 따라
+Bearer 헤더 없이 서버를 추가하고 로그인하세요. 기본 챌린지는 읽기 전용입니다. 설치 버전에서 작업 범위를 요청할 수 없으면 작업용
+정적 토큰을 사용하세요. 대화형 세션의 `/mcp`에서도 로그인할 수 있습니다.
+
+```sh
+claude mcp add --transport http agentos-tasks https://agentos.example.invalid/mcp/agent
+claude mcp login agentos-tasks
+```
+
+**oh-my-pi (`omp`, can1357)** — [공식 OMP MCP 설정](https://github.com/can1357/oh-my-pi/blob/main/docs/mcp-config.md)에 따라
+`~/.omp/agent/mcp.json`(또는 프로젝트 `.omp/mcp.json`)에 병합하고 OMP의 대화형 세션에서 `/mcp reauth agentos-tasks`를 실행하세요.
+작업이 필요하면 `oauth.scope`에 `agent agent:read`를 요청하세요. 정적 토큰으로 전환할 때는 `oauth`를 제거하고 저장된 OAuth 인증을
+`/mcp unauth agentos-tasks`로 지운 뒤 `headers`에 `"Authorization": "Bearer ${AGENTOS_MCP_TOKEN}"` 참조만 넣으세요.
+
+```json
+{
+  "mcpServers": {
+    "agentos-tasks": {
+      "type": "http",
+      "url": "https://agentos.example.invalid/mcp/agent",
+      "oauth": { "scope": "agent:read" }
+    }
+  }
+}
+```
+
 ## 연결 확인 및 HTTP 오류
 
 설정 화면의 확인 버튼은 **현재 브라우저 주소**에서 검사합니다. 외부 컴퓨터에서 실패하면 **그 컴퓨터**에서 실행하세요. 아래 명령은

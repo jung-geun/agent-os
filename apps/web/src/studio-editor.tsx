@@ -122,7 +122,7 @@ function LeaveDialog({onStay,onKeep,onDrop}:{onStay:()=>void;onKeep:()=>void;onD
  const title=useId(),text=useId(),stay=useRef<HTMLButtonElement>(null);
  return <UiModal labelledBy={title} describedBy={text} size="md" className="studio-dialog" onClose={onStay} initialFocus={stay as RefObject<HTMLElement|null>}>
   <h2 id={title}>저장하지 않은 편집</h2>
-  <p id={text}>아직 새 버전으로 저장하지 않은 변경이 있습니다. 초안으로 두면 이 탭에서 다시 열 때 이어서 편집할 수 있습니다.</p>
+  <p className="ui-modal-body studio-dialog-fields" id={text}>아직 새 버전으로 저장하지 않은 변경이 있습니다. 초안으로 두면 이 탭에서 다시 열 때 이어서 편집할 수 있습니다.</p>
   <div className="studio-dialog-actions"><button type="button" className="danger" onClick={onDrop}>변경 버리기</button><button type="button" className="secondary" onClick={onKeep}>초안으로 두고 나가기</button><button ref={stay} type="button" onClick={onStay}>계속 편집</button></div>
  </UiModal>;
 }

@@ -1,8 +1,9 @@
+import {trackOverlay} from './overlay-placement.ts';
 import {createContext,useCallback,useContext,useEffect,useId,useLayoutEffect,useMemo,useRef,useState,type KeyboardEvent,type ReactNode} from 'react';
 import {useMetricsDemand,useSystemMetrics} from './system-metrics-query.tsx';
 import {useStandaloneControl} from './standalone-control.tsx';
 import {requestMetricTab,tabKeyTarget,type MetricTabKey} from './system-metrics-tabs.ts';
-import {agentItemsExpanded,isAgentItem,menubarGroupOf,menubarItemIds,menubarLayout,menubarSummaries,popoverLeft,type HostConnectionInput,type MenubarItemId,type MenubarItemSummary,type MenubarLayout,type MetricsView,type Readiness} from './menubar-state.ts';
+import {agentItemsExpanded,isAgentItem,menubarGroupOf,menubarItemIds,menubarLayout,menubarSummaries,type HostConnectionInput,type MenubarItemId,type MenubarItemSummary,type MenubarLayout,type MetricsView,type Readiness} from './menubar-state.ts';
 import {MenubarGlyph,MenubarPanel,type MenubarActions} from './menubar-panels.tsx';
 import {useWebDesktop,type WebAppId} from './web-desktop-context.tsx';
 import {useAgentBar,useTicker} from './statusbar-agent-query.tsx';
@@ -68,17 +69,13 @@ export function MenubarStatusProvider({health,healthError,openApp,mobile=false,c
  useLayoutEffect(()=>{
   const node=popover.current;if(!node)return;
   if(open===null){if(node.matches(':popover-open'))node.hidePopover();return;}
+  const trigger=triggers.get(triggerKey(layout,agentExpanded,open));
+  if(!trigger){close(false);return;}
   if(!node.matches(':popover-open'))node.showPopover();
-  const place=()=>{
-   const trigger=triggers.get(triggerKey(layout,agentExpanded,open));if(!trigger)return;
-   const rect=trigger.getBoundingClientRect(),viewport=document.documentElement.clientWidth,top=Math.round(rect.bottom+6);
-   node.style.top=top+'px';node.style.left=Math.round(popoverLeft(rect.left+rect.width/2,node.offsetWidth,viewport))+'px';node.style.maxHeight='calc(100dvh - '+(top+12)+'px)';
-  };
-  place();
+  const dispose=trackOverlay(node,trigger,{align:'center',onHidden:()=>close(false)});
   if(focusOnOpen.current){focusOnOpen.current=false;node.focus({preventScroll:true});}
-  window.addEventListener('resize',place);
-  return()=>window.removeEventListener('resize',place);
- },[open,layout,agentExpanded,triggers]);
+  return dispose;
+ },[open,layout,agentExpanded,triggers,close]);
  // Escape always returns focus to the item that opened the popover.
  useEffect(()=>{
   if(open===null)return;
@@ -103,6 +100,9 @@ const entryKey=(entry:Entry)=>entry.kind==='item'?entry.item.id:entry.key;
 export function MenubarStatusItems(){
  const {open,layout,agentExpanded,popoverId,view,connection,health,agent,now,show,close,openRef,triggers}=useMenubar();
  const agentItems=agentSummaries(agent,now),systemItems=menubarSummaries(view,connection,health),[focusIndex,setFocusIndex]=useState(0);
+ const hoverTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
+ const cancelHover=()=>{if(hoverTimer.current!==null)clearTimeout(hoverTimer.current);hoverTimer.current=null;};
+ useEffect(()=>()=>cancelHover(),[]);
  const pressed=useRef<{id:string;wasOpen:boolean}|null>(null),last=useRef<{system:MenubarItemId;agent:MenubarItemId}>({system:'cpu',agent:'agent'});
  if(open){if(isAgentItem(open))last.current.agent=open;else last.current.system=open;}
  const entries:Entry[]=[
@@ -129,8 +129,9 @@ export function MenubarStatusItems(){
   {entries.map((entry,index)=>{
    const key=entryKey(entry),opened=isOpen(entry),common={ref:register(key),type:'button' as const,className:'menubar-item','aria-haspopup':'dialog' as const,'aria-expanded':opened,'aria-controls':popoverId,tabIndex:index===focusable?0:-1,
     onFocus:()=>setFocusIndex(index),onKeyDown:(event:KeyboardEvent<HTMLButtonElement>)=>move(event,index),
-    onPointerEnter:(event:{pointerType:string})=>{if(event.pointerType==='mouse'&&openRef.current!==null&&!opened)show(target(entry),'switch');},
-    onPointerDown:()=>press(key,opened),onClick:(event:{detail:number})=>activate(entry,event.detail)};
+    onPointerEnter:(event:{pointerType:string})=>{cancelHover();if(event.pointerType==='mouse'&&openRef.current!==null&&!opened){const previous=openRef.current;hoverTimer.current=setTimeout(()=>{hoverTimer.current=null;if(openRef.current===previous)show(target(entry),'switch');},180);}},
+    onPointerLeave:cancelHover,
+    onPointerDown:()=>{cancelHover();press(key,opened);},onClick:(event:{detail:number})=>activate(entry,event.detail)};
    const separator=entry.kind==='item'&&entry.item.id==='cpu'||entry.kind==='group'&&entry.key===singleTrigger;
    const node=entry.kind==='item'
     ?<button key={key} {...common} data-item={entry.item.id} data-group={isAgentItem(entry.item.id)?'agent':'system'} data-state={entry.item.state} data-tone={entry.item.tone} aria-label={entry.item.accessibleName} title={entry.item.id==='disk'?entry.item.accessibleName:undefined}>

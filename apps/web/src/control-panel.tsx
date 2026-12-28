@@ -43,7 +43,7 @@ const keywords:Readonly<Record<string,string>>={
  execution:'limits limits.maxRuns maxSandboxes cpu memory 메모리 동시 위임',
  'agentos-settings':'agentos_settings agentos 설정 turn 턴 작업 구간 agent channel browser 카탈로그 전체 키',
  environment:'env env.platform origin 데이터 루트 플랫폼',
- update:'update update.channel update.auto upgrade.autoRelease npm 버전 릴리스 agent-update 업그레이드 업데이트 자동 업데이트 되돌리기 다운그레이드 롤백 rollback 변경 내용 릴리스 노트 승인 제안',
+ update:'update update.channel update.auto update.onTui upgrade.autoRelease npm 버전 릴리스 agent-update 업그레이드 업데이트 자동 업데이트 되돌리기 다운그레이드 롤백 rollback 변경 내용 릴리스 노트 승인 제안',
  plugins:'plugin plugins 개발 모드 권한',
  'tools-skills':'mcp server stdio http 도구 연결 테스트 skill 스킬 워크숍',
  'web-search':'webSearch web_search gemini perplexity openai claude brave 검색 백엔드',

@@ -1,3 +1,4 @@
+import {trackOverlay,untrackOverlay} from './overlay-placement.ts';
 import {gatedModels,isOpenAIChatGPT,modelAccessAction,modelAccessQuotaNotice,modelAccessState,modelAccessText} from '@agent-os/contracts/openai-model-access';
 import {refreshChoice} from './composer-refresh.ts';
 import {AntigravityEffortAliases} from '@agent-os/contracts/antigravity-gemini';
@@ -73,17 +74,10 @@ export const opening=(event:{newState?:string;nativeEvent?:Event}):boolean=>((ev
  */
 export function placeAbove(event:ToggleEvent<HTMLElement>,buttonId:string,align:'left'|'right'='right'){
  const button=document.getElementById(buttonId),el=event.currentTarget;
- // Hidden (by CSS, `[data-placed]`) from opening until it has its place, so it never shows in a corner first.
- if(!opening(event)){delete el.dataset.placed;return;}
- if(!button){el.dataset.placed='';return;}
- el.style.removeProperty('--popover-room');
- const box=button.getBoundingClientRect(),above=box.top-16,below=innerHeight-box.bottom-16,up=above>=el.offsetHeight||above>=below;
- el.style.setProperty('--popover-room',Math.max(120,(up?above:below)-14)+'px');
- const left=align==='left'?box.left:box.right-el.offsetWidth;
- el.style.left=Math.max(8,Math.min(left,innerWidth-el.offsetWidth-8))+'px';
- el.style.bottom=up?(innerHeight-box.top+8)+'px':'auto';
- el.style.top=up?'auto':(box.bottom+8)+'px';
- el.dataset.placed='';
+ if(!opening(event)){untrackOverlay(el);return;}
+ if(!button)return;
+ const close=()=>{if(el.matches(':popover-open'))el.hidePopover();};
+ trackOverlay(el,button,{side:'above',align,onHidden:close,closeOnOutsideScroll:close});
 }
 
 /** What tells a provider's accounts apart: "계정 자동 분산" for several, else the account's own label or plan. */
