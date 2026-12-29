@@ -133,12 +133,13 @@ export async function restartCommand(request:RestartRequest,deps:RestartDeps):Pr
  await writeRecord(store,id,{state:'requested',source:request.source,reason,by:request.by??null,mode,resume:request.resume,requestedAt:new Date(started).toISOString()}).catch(()=>undefined);
 
  // 1. prepare: the agent's work is stopped and recorded by every generation.
- const prepared:PrepareReply[]=[];let prepareFailed:string|null=null;
+ const prepared:PrepareReply[]=[],attempted:RestartTarget[]=[];let prepareFailed:string|null=null;
  if(control){
   const targets=await (deps.targets??(running=>defaultTargets(config,running)))(control);
   const prepare=deps.prepare??defaultPrepare(config),waitMs=request.waitSeconds*1000;
   say(request.graceful?'진행 중 작업이 끝나길 기다립니다 (최대 '+request.waitSeconds+'초)…':'진행 중 작업을 멈추고 기록합니다…');
   for(const target of targets){
+   attempted.push(target);
    try{const reply=await prepare(target,{action:'prepare',id,mode,resume:request.resume,reason,source:request.source,...request.graceful?{waitMs}:{}},request.graceful?waitMs+120_000:90_000);prepared.push(reply);}
    catch(error){prepareFailed=target.label+': '+describe(error);say('⚠️ 작업 기록 실패 ('+prepareFailed+') — 이 세대의 진행 중 작업은 재시작 뒤 자동으로 이어지지 않을 수 있습니다.');}
   }
@@ -155,7 +156,7 @@ export async function restartCommand(request:RestartRequest,deps:RestartDeps):Pr
   if(current&&!services.ownedWorkQuiescent(current)){
    io.out('진행 중인 격리 작업: '+services.activeWorkSummary(current));
    stopActive=(await io.ask('이 작업을 취소하고 다시 시작하려면 STOP을 입력하세요 (그 밖의 입력은 취소): '))==='STOP';
-   if(!stopActive){await cancelPrepared();io.out('다시 시작하지 않았습니다. 기록한 작업은 바로 이어서 진행합니다.');await writeRecord(store,id,{state:'cancelled',finishedAt:new Date(now()).toISOString()}).catch(()=>undefined);return 1;}
+   if(!stopActive){await cancelPrepared();await services.operator(config,'resume').catch(()=>undefined);io.out('다시 시작하지 않았습니다. 기록한 작업은 바로 이어서 진행합니다.');await writeRecord(store,id,{state:'cancelled',finishedAt:new Date(now()).toISOString()}).catch(()=>undefined);return 1;}
   }
  }
  say('AgentOS를 멈춥니다…');
@@ -184,9 +185,8 @@ export async function restartCommand(request:RestartRequest,deps:RestartDeps):Pr
  return 0;
 
  async function cancelPrepared(){
-  if(!prepared.length||!control)return;
-  const targets=await (deps.targets??(running=>defaultTargets(config,running)))(control).catch(()=>[] as RestartTarget[]);
   const prepare=deps.prepare??defaultPrepare(config);
-  for(const target of targets)await prepare(target,{action:'cancel',id},30_000).catch(()=>undefined);
+  // An HTTP timeout can hide a successful prepare; cancel every target we attempted.
+  for(const target of attempted)await prepare(target,{action:'cancel',id},30_000).catch(()=>undefined);
  }
 }

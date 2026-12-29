@@ -5,13 +5,13 @@
  * Event names and their data fields are listed in packages/contracts/src/automation.ts (automationEvents, automationEventFields).
  */
 export interface AutomationEventOrigin {automationId:string;depth:number;contentScoped?:boolean}
-export interface AutomationBusEvent {event:string;data:Record<string,unknown>;at:string;origin?:AutomationEventOrigin|undefined}
+export interface AutomationBusEvent {event:string;data:Record<string,unknown>;at:string;origin?:AutomationEventOrigin|undefined;untrusted?:true}
 type Listener=(event:AutomationBusEvent)=>void;
 const listeners=new Set<Listener>();
 
-export function publish(event:string,data:Record<string,unknown>={},origin?:AutomationEventOrigin){
+export function publish(event:string,data:Record<string,unknown>={},origin?:AutomationEventOrigin,untrusted=false){
  if(!listeners.size)return;
- const item:AutomationBusEvent={event,data,at:new Date().toISOString(),...origin?{origin}:{}};
+ const item:AutomationBusEvent={event,data,at:new Date().toISOString(),...origin?{origin}:{},...untrusted?{untrusted:true}:{}};
  for(const listener of [...listeners]){
   queueMicrotask(()=>{try{listener(item);}catch{/* a subscriber's failure never reaches the publisher */}});
  }

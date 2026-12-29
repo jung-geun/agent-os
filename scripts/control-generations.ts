@@ -52,7 +52,7 @@ export async function readGenerationsFile(privateDir:string):Promise<Generations
 export type SwitchResult=
  |{outcome:'promoted';active:GenerationProcess;draining:GenerationProcess;moved:number}
  |{outcome:'rolled_back';reason:string;stage:'start'|'health'|'promote'|'watch'};
-export type DrainResult={outcome:'retired'|'suspended'|'exited';ownedAtEnd:number;resumed?:number};
+export type DrainResult={outcome:'retired'|'suspended'|'exited'|'reactivated';ownedAtEnd:number;resumed?:number};
 
 export const newGenerationId=(version:string)=>('g-'+version.replace(/[^A-Za-z0-9.]/g,'-').slice(0,24)+'-'+randomBytes(4).toString('hex'));
 
@@ -134,8 +134,10 @@ export class GenerationSwitcher {
   const started=entry?Date.parse(entry.drainStartedAt):this.now();
   let idleSince:number|null=null,owned=0;
   for(;;){
+   if(this.state.active?.id===old.id)return {outcome:'reactivated',ownedAtEnd:owned};
    if(!await this.deps.alive(old)){await this.forget(old);return {outcome:'exited',ownedAtEnd:owned};}
    const status=await this.status(old).catch(()=>null);
+   if(this.state.active?.id===old.id||status?.state==='active')return {outcome:'reactivated',ownedAtEnd:owned};
    owned=status?status.ownedRuns+status.queuedRuns:owned;
    if(status&&owned===0){
     idleSince??=this.now();
@@ -144,9 +146,11 @@ export class GenerationSwitcher {
    if(this.now()-started>=limits.maxDrainMs){
     this.log(old.id+' reached the longest drain with '+owned+' run(s): suspending them for '+(this.state.active?.id??'?'));
     await this.deps.call(old.port,'suspend',{upgradeId:options.upgradeId??'generation-'+old.id,graceMs:limits.suspendGraceMs},180_000).catch(error=>this.log('suspend failed: '+(error instanceof Error?error.message:String(error))));
+    if(this.state.active?.id===old.id)return {outcome:'reactivated',ownedAtEnd:owned};
     let resumed=0;
     const active=this.state.active;
     if(active)resumed=(await this.deps.call<{resumed:number}>(active.port,'adopt',{result:'succeeded'},60_000).catch(()=>({resumed:0}))).resumed;
+    if(this.state.active?.id===old.id)return {outcome:'reactivated',ownedAtEnd:owned};
     await this.deps.stop(old);await this.forget(old);
     return {outcome:'suspended',ownedAtEnd:owned,resumed};
    }

@@ -129,7 +129,9 @@ describe('forced restart and automatic resume',()=>{
   const merged=JSON.parse((await f.store.get('native-agent-resume.json'))!);
   expect(merged.runs.map((run:{runId:string})=>run.runId)).toEqual(['old-run']);
   expect(merged.queued).toEqual(['old-queued']);
-  // Another restart's record is replaced.
+  // A different owner cannot overwrite a prepared restart; after cancelling it, a new one can proceed.
+  await expect(agent.drainForRestart({upgradeId:'r-5555',kind:'restart'},{graceMs:10,settleMs:10})).rejects.toMatchObject({status:409});
+  await agent.cancelDrain('r-4444');
   await agent.drainForRestart({upgradeId:'r-5555',kind:'restart'},{graceMs:10,settleMs:10});
   expect(JSON.parse((await f.store.get('native-agent-resume.json'))!)).toMatchObject({upgradeId:'r-5555',runs:[],queued:[]});
  },60000);
