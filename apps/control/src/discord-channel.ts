@@ -1894,7 +1894,7 @@ export class DiscordChannelService {
   await this.#callback(connection,interaction,{type:6});
   const send=async(path:string,body:Record<string,unknown>,method?:'PATCH')=>{const response=await this.#rest(connection,`/webhooks/${this.#applicationId??connection.session?.botId}/${interaction.token}${path}`,{...body,allowed_mentions:{parse:[]}},connection.controller.signal,method);await response.body?.cancel();};
   try{
-   const answer=await this.agent.side({channel:'discord',externalRef:project?project.link.channelId:channelId,message:'/continue',userId:user,sender:interactionName(interaction)??undefined});
+   const answer=await this.agent.side({channel:'discord',externalRef:project?projectRef(project.link):channelId,message:'/continue',userId:user,sender:interactionName(interaction)??undefined});
    connection.controller.signal.throwIfAborted();
    const text=answer?.text??'이어서 진행하지 못했습니다.';
    if(text.startsWith('이어서 진행하지 못했습니다'))await send('',{content:this.#mask(connection,text).slice(0,1900),flags:64});
