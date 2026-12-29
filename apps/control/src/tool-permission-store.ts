@@ -1,3 +1,5 @@
+import {isDeepStrictEqual} from 'node:util';
+import {z} from 'zod';
 import {randomBytes} from 'node:crypto';
 import {isAbsolute} from 'node:path';
 import {AppError} from '@agent-os/contracts';
@@ -63,6 +65,32 @@ export class ToolRules {
   const rule=this.#rules.find(item=>item.id===id);
   if(!rule)throw new AppError('not_found','허용 규칙을 찾지 못했습니다.',404);
   return {...rule};
+ }
+ /** Canonical editable rule values; generated IDs and use counters are not approval inputs. */
+ async values(){
+  return (await this.list()).map(({tool,pattern,exact,effect,scope,scopeId,note})=>({tool,pattern,...exact?{exact}:{},effect,scope,scopeId,...note?{note}:{}}));
+ }
+ static parseValues(input:unknown){
+  const values=z.array(ToolRuleInput).max(toolRuleLimits.rules).parse(input).map(value=>{
+   const written=value.rule?parseToolRuleText(value.rule):{tool:value.tool!,pattern:value.pattern!,exact:value.exact};
+   if(!written)throw invalid('규칙을 읽지 못했습니다.');
+   const rule=normalizeRule(written);
+   if(value.effect==='allow'&&neverAllowedByRule(rule.tool==='edit'?'write_file':rule.tool))throw invalid(rule.tool+'은(는) 항상 허용할 수 없는 도구입니다.');
+   return {...rule,effect:value.effect,scope:value.scope,scopeId:value.scope==='global'?null:value.scopeId??null,...value.note?{note:value.note}:{}};
+  });
+  if(new Set(values.map(({tool,pattern,exact,effect,scope,scopeId})=>JSON.stringify([tool,pattern,exact,effect,scope,scopeId]))).size!==values.length)throw invalid('같은 규칙이 두 번 들어 있습니다.');
+  return values;
+ }
+ async replaceValues(input:unknown,expected:unknown){
+  await this.ready();
+  const next=ToolRules.parseValues(input),prior=await this.values();
+  if(!isDeepStrictEqual(prior,expected))throw new AppError('conflict','규칙이 바뀌었습니다. 다시 요청하세요.',409);
+  const now=new Date().toISOString();
+  this.#rules=next.map(value=>{
+   const previous=this.#rules.find((_rule,index)=>isDeepStrictEqual(prior[index],value));
+   return previous??ToolRule.parse({...value,id:'tr-'+randomBytes(5).toString('hex'),createdAt:now,createdBy:'소유자 (설정 승인)',lastUsedAt:null,uses:0});
+  });
+  await this.#save();
  }
  /** Adds a rule (or returns the same one when it is already there with this effect and scope). */
  async add(input:unknown,createdBy:string,scopeLabel?:string):Promise<ToolRule>{

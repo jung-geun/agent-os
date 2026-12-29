@@ -1,7 +1,7 @@
 import {mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {afterEach,beforeEach,describe,expect,it} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {DiscordChannelService} from '../../apps/control/src/discord-channel.ts';
 import {PrivateStore} from '../../apps/control/src/config.ts';
@@ -72,6 +72,14 @@ describe('AgentOS settings from Discord',()=>{
  it('a Discord manager\'s change to the Discord settings waits until the reply is posted, then applies',async()=>{
   await start();
   discord.message('SET discord.allowedUserIds ["'+OWNER+'","'+MEMBER+'","666666666"]');
+  const a=agent!;
+  let sessionId:string|undefined;
+  await vi.waitFor(async()=>{
+   sessionId=(await a.listSessions()).items.find(item=>item.channel==='discord')?.id;
+   expect(sessionId&&a.questions.open(sessionId).some(ask=>ask.question.call?.tool==='agentos_settings')).toBe(true);
+  },{timeout:10000});
+  const card=a.questions.open(sessionId!).find(ask=>ask.question.call?.tool==='agentos_settings')!;
+  await a.submit(sessionId!,{message:'질문: '+card.question.question+'\n답변: 승인',idempotencyKey:'owner-approval'});
   await reply('예약했습니다: discord.allowedUserIds');
   await agent!.whenIdle();
   await until(()=>service!.status().allowedUserIds.includes('666666666'),'allowed list applied');
