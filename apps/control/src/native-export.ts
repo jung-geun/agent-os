@@ -113,7 +113,7 @@ export function buildTurns({runs,events}:ExportInput):Turn[]{
    }
    case 'tool.start':{
     const name=String(payload.name),id=String(payload.toolCallId);
-    if(name==='todo_write'){const list=NativeTodoList.safeParse(payload.input);if(list.success)turn.todos=list.data.todos;break;}
+    if(name==='todo_write'){const list=NativeTodoList.safeParse(payload.input);if(list.success)turn.todos=list.data.todos.length?list.data.todos:null;break;}
     const question=name==='ask_user'?NativeQuestion.safeParse(payload.input):undefined;
     if(question?.success){turn.steps.push({kind:'say',text:questionText(question.data)});break;}
     const step:Step&{kind:'tool'}={kind:'tool',name,detail:toolDetail(name,payload.input),state:'running',summary:''};

@@ -13,8 +13,8 @@ import {editKey,emptyEditor,layoutEditor,type Editor,type Key} from './tui-input
  */
 
 /** `setup`: the setup wizard (tui-setup.ts); `tasks`: sub-agents and background jobs (← ←); `logs`: only in the stand-alone `agentos logs`. */
-export type ScreenId='chat'|'settings'|'logs'|'setup'|'models'|'status'|'tasks';
-export const screenLabels:Record<ScreenId,string>={chat:'대화',settings:'설정',logs:'로그',setup:'설정 마법사',models:'모델 등급',status:'상태',tasks:'작업·에이전트'};
+export type ScreenId='chat'|'settings'|'logs'|'setup'|'models'|'status'|'tasks'|'task-pipeline';
+export const screenLabels:Record<ScreenId,string>={chat:'대화',settings:'설정',logs:'로그',setup:'설정 마법사',models:'모델 등급',status:'상태',tasks:'작업·에이전트','task-pipeline':'작업 목록'};
 export interface Cursor {row:number;col:number}
 export interface Rendered {lines:string[];cursor?:Cursor|null|undefined}
 export interface Screen {

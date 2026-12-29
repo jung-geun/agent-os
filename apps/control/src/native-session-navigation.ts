@@ -1,37 +1,28 @@
+import {ownerNavigationEligible} from './owner-navigation-scope.ts';
+import {listPipeline} from './native-task-pipeline.ts';
 import type {Database} from '@agent-os/db';
 import type {NativeAgentService} from './native-agent.ts';
 import type {ConsoleSession,OpenClawRunDeps} from './native-tools-openclaw/run-tools.ts';
-
-// This is not the console sidebar: no previews, saved transcripts, attachments, or event payloads
-// leave this projection. Check the entire session for foreign ingress, not just the newest event.
-const eligible = `s.channel='console' AND s.external_ref IS NULL AND s.archived_at IS NULL
- AND s.title NOT LIKE '🔌 %' AND s.title NOT LIKE 'API · %'
- AND NOT EXISTS (SELECT 1 FROM native_runs r WHERE r.session_id=s.id AND r.idempotency_key LIKE 'mcp:%')
- AND NOT EXISTS (SELECT 1 FROM project_sessions ps WHERE ps.session_id=s.id AND ps.origin_id IS NOT NULL)
- AND NOT EXISTS (SELECT 1 FROM native_events e WHERE e.session_id=s.id AND e.type IN ('run.queued','run.steered','run.merged')
-  AND (json_extract(e.payload,'$.origin') IS NOT NULL OR (json_extract(e.payload,'$.requester.kind') IS NOT NULL
-   AND NOT (json_extract(e.payload,'$.requester.kind')='owner' OR (json_extract(e.payload,'$.requester.kind')='orchestrator'
-    AND coalesce(json_extract(e.payload,'$.requester.on.kind'),'')='owner')))))`;
 
 const noPrivate=`NOT EXISTS (SELECT 1 FROM project_private_contexts pc WHERE pc.session_id=s.id)`;
 const scope = `WITH RECURSIVE scope(id, parent_session_id, root, project, private, safe_title, depth) AS (
  SELECT s.id,NULL,s.id,p.slug,NOT ${noPrivate},p.name,0 FROM native_sessions s
  LEFT JOIN project_sessions ps ON ps.session_id=s.id
  LEFT JOIN projects p ON p.id=coalesce(s.project_id,ps.project_id)
- WHERE s.parent_session_id IS NULL AND s.voice_owner_id IS NULL AND ${eligible}
+ WHERE s.parent_session_id IS NULL AND s.voice_owner_id IS NULL AND ${ownerNavigationEligible()}
  AND (p.id IS NULL OR p.state<>'archived')
  AND (${noPrivate} OR p.session_id=s.id)
  AND ($1 IS NULL OR s.id=$1)
  UNION ALL
  SELECT s.id,s.parent_session_id,scope.root,scope.project,0,NULL,scope.depth+1 FROM scope JOIN native_sessions s ON s.parent_session_id=scope.id
- WHERE $1 IS NOT NULL AND scope.depth<20 AND NOT scope.private AND ${noPrivate} AND ${eligible}
+ WHERE $1 IS NOT NULL AND scope.depth<20 AND NOT scope.private AND ${noPrivate} AND ${ownerNavigationEligible()}
 )`;
 
 // Use the same predicate inside the enqueue transaction and immediately before admitting a steer.
 export async function writableNavigationSession(sql:Database['sql'],id:string,source=false){
  const [row]=await sql.unsafe(`SELECT 1 FROM native_sessions s WHERE s.id=$1 AND s.parent_session_id IS NULL
   AND ($2=1 OR s.voice_owner_id IS NULL) AND s.project_id IS NULL AND NOT EXISTS (SELECT 1 FROM project_sessions ps WHERE ps.session_id=s.id)
-  AND ${noPrivate} AND ${eligible}`, [id,source?1:0]);
+  AND ${noPrivate} AND ${ownerNavigationEligible()}`, [id,source?1:0]);
  return !!row;
 }
 
@@ -91,7 +82,7 @@ export function sessionNavigation(db:Database){
 export function sessionNavigationTools(db:Database,agent:NativeAgentService):NonNullable<OpenClawRunDeps['sessions']>{
  const navigation=sessionNavigation(db);
  return {
-  ...navigation,sourceAllowed:id=>writableNavigationSession(db.sql,id,true),turns:(_id,limit,session)=>navigation.turns(session,limit),handoff:agent.mainHandoff,
+  ...navigation,tasks:input=>listPipeline(db,input,true),sourceAllowed:id=>writableNavigationSession(db.sql,id,true),turns:(_id,limit,session)=>navigation.turns(session,limit),handoff:agent.mainHandoff,
   create:title=>agent.createSession({title}),submit:(id,input,requester)=>agent.submit(id,input,requester,true),
   completion:(id,signal)=>agent.completion(id,signal),steer:(id,run,message,key,requester,authorize)=>agent.steerNavigation(id,run,message,key,requester,authorize),
  };
