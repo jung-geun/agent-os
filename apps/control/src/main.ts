@@ -825,7 +825,7 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>googleChat.close());aw
   const cookies=response.headers.getSetCookie();if(cookies.length)reply.header('set-cookie',cookies);
   return reply.send(Buffer.from(await response.arrayBuffer()));
  };
- const memberShares=new CollaborationShares(db,nativeAgent.shares);
+ const memberShares=new CollaborationShares(db,nativeAgent.shares,hostPrivate);
  app.addHook('preClose',async()=>{memberShares.disconnect();});
  registerCollaborationAccountRoutes(app,{auth:ownerAuth,handler:authRoute,onDisable:id=>memberShares.disconnect(id)});
  registerCollaborationShareRoutes(app,{auth:ownerAuth,shares:memberShares});

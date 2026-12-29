@@ -1,4 +1,4 @@
-import {useEffect,useState,type FormEvent} from 'react';
+import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import type {LoginStepResult,SecondFactorMethod} from '@agent-os/contracts/login-security';
 import {api,isAuthError} from './api.ts';
@@ -8,8 +8,8 @@ import './collaboration.css';
 
 type Conversation={id:string;title:string};
 type Shared=Conversation&{mode:'watch'|'copy'};
-type History={title:string;messages:{role:'user'|'assistant';text:string}[]};
-const explanation='멤버는 아직 메시지를 보내거나 에이전트를 실행할 수 없습니다. 개인별 실행 환경과 모델 사용 방식이 준비되면 사용할 수 있습니다.';
+type History={title:string;executionEnabled?:boolean;messages:{role:'user'|'assistant';text:string}[]};
+const explanation='소유자가 실행을 허용한 경우 내 복사본에서만 텍스트로 대화를 이어갈 수 있습니다.';
 const errorText=(value:unknown)=>value instanceof Error?value.message:'요청을 처리하지 못했습니다.';
 const authPath='/api/member/login/';
 const initialInvite=location.pathname==='/member'?new URLSearchParams(location.hash.slice(1)).get('invite'):null;
@@ -89,9 +89,30 @@ function MemberConversations({onLogout}:{onLogout:()=>void}){
    <section><h2>내 복사본</h2>{list.data?.copies.length?<ul>{list.data.copies.map(item=><li key={item.id}><button type="button" aria-pressed={id===item.id&&copy===true} onClick={()=>open(item.id,true)}>{item.title}</button></li>)}</ul>:<p>복사본이 없습니다.</p>}</section>
   </div>
   {error&&<p className="collab-error" role="alert">{error}</p>}
-  {history&&<section aria-label="읽기 전용 대화"><div className="collab-row"><h2>{history.title}</h2>{!copy&&allowed&&<button type="button" disabled={copying} onClick={()=>void makeCopy()}>복사해서 이어가기</button>}</div>
-   <p>{copy?'읽기 전용 복사본':'지켜보기 · 입력하거나 승인할 수 없습니다.'}</p>
+  {history&&<section aria-label={copy?"내 복사본":"읽기 전용 대화"}><div className="collab-row"><h2>{history.title}</h2>{!copy&&allowed&&<button type="button" disabled={copying} onClick={()=>void makeCopy()}>복사해서 이어가기</button>}</div>
+   <p>{copy?(history.executionEnabled?'텍스트 전용 복사본 · 도구나 첨부는 사용할 수 없습니다.':'읽기 전용 복사본'):'지켜보기 · 입력하거나 승인할 수 없습니다.'}</p>
    {history.messages.map((item,index)=><article className="collab-message" key={index}><strong>{item.role==='user'?'사용자':'에이전트'}</strong><p>{item.text}</p></article>)}
+   {copy&&id&&history.executionEnabled&&<CopyComposer key={id} id={id} onResult={setHistory}/>}
   </section>}
  </>;
+}
+
+function CopyComposer({id,onResult}:{id:string;onResult:(value:History)=>void}){
+ const [text,setText]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ const pending=useRef<AbortController|null>(null);
+ useEffect(()=>()=>pending.current?.abort(),[]);
+ async function send(event:FormEvent<HTMLFormElement>){
+  event.preventDefault();if(pending.current||!text.trim())return;
+  const controller=new AbortController();pending.current=controller;setError('');setBusy(true);
+  try{
+   const history=await api<History>('/api/member/copies/'+id+'/messages',{text},'POST',controller.signal);
+   if(!controller.signal.aborted){onResult(history);setText('');}
+  }catch(reason){if(!controller.signal.aborted)setError(errorText(reason));}
+  finally{pending.current=null;if(!controller.signal.aborted)setBusy(false);}
+ }
+ return <form className="collab-form" onSubmit={event=>void send(event)}>
+  <label>복사본에 보낼 메시지<textarea required maxLength={4000} rows={3} value={text} disabled={busy} onChange={event=>setText(event.target.value)}/></label>
+  <button disabled={busy||!text.trim()}>{busy?'응답을 기다리는 중…':'메시지 보내기'}</button>
+  {error&&<p className="collab-error" role="alert">{error}</p>}
+ </form>;
 }
