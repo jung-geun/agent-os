@@ -54,6 +54,7 @@ export const SharedDesktopApp = z.enum([
   'external-agents',
   'agent-screen',
   'task-console',
+  'task-pipeline',
   'model-connections',
   'meet',
   'usage-stats',
@@ -75,7 +76,7 @@ const pinnable = new Set<SharedDesktopApp>(SHARED_DESKTOP_PINNABLE_APPS);
  * Apps whose backing APIs are owner-only for agent principals. Agent screen
  * principals see them as placeholders and cannot change them.
  */
-export const SHARED_DESKTOP_OWNER_ONLY_APPS: readonly SharedDesktopApp[] = ['external-agents', 'agent-screen', 'task-console', 'model-connections', 'meet', 'docker', 'macos-vm', 'activity', 'usage-stats', 'automations', 'tools-skills', 'projects', 'file-explorer', 'disk-explorer', 'studio'];
+export const SHARED_DESKTOP_OWNER_ONLY_APPS: readonly SharedDesktopApp[] = ['external-agents', 'agent-screen', 'task-console', 'task-pipeline', 'model-connections', 'meet', 'docker', 'macos-vm', 'activity', 'usage-stats', 'automations', 'tools-skills', 'projects', 'file-explorer', 'disk-explorer', 'studio'];
 const ownerOnly = new Set<SharedDesktopApp>(SHARED_DESKTOP_OWNER_ONLY_APPS);
 
 /** Default dock pins (visible launcher apps only); reused by the web client and the seed converter. */
@@ -87,6 +88,7 @@ export const DEFAULT_SHARED_PATHS: Readonly<Record<SharedDesktopApp, string>> = 
   'external-agents': '/external-agents',
   'agent-screen': '/agent-screen',
   'task-console': '/task-console',
+  'task-pipeline': '/tasks',
   'model-connections': '/model-connections',
   meet: '/meet',
   'control-panel': '/agent-settings',
@@ -157,6 +159,7 @@ function routeSharedApp(pathname: string): SharedDesktopApp | null {
   if (pathname === '/workspace' || pathname === '/openclaw' || pathname === '/external-agents') return 'external-agents';
   if (pathname === '/macos-vm') return 'macos-vm';
   if (pathname === '/agent-screen') return 'agent-screen';
+  if (pathname === '/tasks') return 'task-pipeline';
   if (pathname === '/task-console') return 'task-console';
   if (pathname === '/meet') return 'meet';
   if (pathname === '/model-connections') return 'model-connections';

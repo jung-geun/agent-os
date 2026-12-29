@@ -1,0 +1,7 @@
+.task-pipeline{padding:1rem 1.25rem;max-width:75rem;margin:auto}
+.task-pipeline h2{margin-top:1.5rem;font-size:1.1rem}
+.task-pipeline ul{list-style:none;padding:0}
+.task-pipeline-item{padding:.75rem 0;border-block-start:1px solid color-mix(in srgb,currentColor 18%,transparent);overflow-wrap:anywhere}
+.task-pipeline-item p{margin:.3rem 0}
+.task-pipeline-badge,.task-pipeline-meta{font-size:.85em;opacity:.85}
+.task-pipeline-actions{display:flex;align-items:baseline;flex-wrap:wrap;gap:.65rem;margin:.5rem 0}

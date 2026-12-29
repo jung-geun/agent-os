@@ -39,12 +39,12 @@ export function localDigest(messages:readonly AgentMessage[],previous:string|und
   // Only a successful todo_write result makes the corresponding list current.
   if(message.role==='toolResult'&&message.toolName==='todo_write'&&!message.isError){
    const call=todoCalls.get(message.toolCallId);
-   if(call)todos=call;
+   if(call!==undefined)todos=call;
   }
   if(message.role==='assistant')for(const block of blocks){
    if(block?.type!=='toolCall'||block.name!=='todo_write'||!Array.isArray(block.arguments?.todos))continue;
    const items=block.arguments.todos.flatMap((item:{content?:unknown;status?:unknown}|null)=>typeof item?.content==='string'&&typeof item.status==='string'?[`- [${item.status}] ${item.content}`]:[]);
-   if(items.length)todoCalls.set(block.id,items.join('\n'));
+   if(items.length||!block.arguments.todos.length)todoCalls.set(block.id,items.join('\n'));
   }
  }
  const paths=(entries:string[],limit:number)=>{

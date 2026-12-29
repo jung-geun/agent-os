@@ -24,7 +24,7 @@ OpenClaw(v2026.12.15)의 기본 도구 70개(`docs/gateway/config-tools/tool-pol
 2. `agent.toolsDeny`에 걸리면 꺼짐(항상 이김).
 3. `agent.toolProfile`이 포함하거나 `agent.toolsAllow`에 걸리면 켜짐, 아니면 꺼짐.
 4. 공급자가 필요한 도구(tts, image_generate)는 그 공급자가 없으면 꺼짐(도구·스킬 앱에 이유 표시).
-5. 예외 하나: 소유자의 고정된 **메인** 대화에서 소유자가 직접 시작한 실행은 기본 프로필(`agentos`)에서도 `sessions_list`·`sessions_history`·`sessions_send`를 받는다(`catalog.ts` `ownerMainTools`, [voice-calls.md](voice-calls.md)). 다른 대화·채널·자동화·관리자·외부 클라이언트·하위 에이전트는 그대로 꺼져 있다. `agent.toolsDeny`, 도구·스킬 앱의 끄기, 소유자가 고른 더 좁은 프로필(`minimal`)은 메인에서도 이긴다. 보내기 전 확인 카드(`agent.messageConfirm`)도 그대로다.
+5. 예외 하나: 소유자의 고정된 **메인** 대화에서 소유자가 직접 시작한 실행은 기본 프로필(`agentos`)에서도 `sessions_list`·`sessions_history`·`sessions_send`와 AgentOS 전용 `tasks_list`를 받는다(`catalog.ts` `ownerMainTools`, [voice-calls.md](voice-calls.md)). 다른 대화·채널·자동화·관리자·외부 클라이언트·하위 에이전트는 그대로 꺼져 있다. `agent.toolsDeny`, 도구·스킬 앱의 끄기, 소유자가 고른 더 좁은 프로필(`minimal`)은 메인에서도 이긴다. 보내기 전 확인 카드(`agent.messageConfirm`)도 그대로다.
 
 켜진 도구가 선택 도구(`native-prompt.ts` `optionalTools`)면 처음엔 빠져 있고 `tool_search`로 찾아 불러온다(`agent.eagerTools`에 넣으면 처음부터).
 꺼진 도구는 모델에 보이지 않고 `tool_search`로도 찾거나 불러올 수 없다. 그다음 역할 정책(run-policy)·권한 모드·서브 에이전트 정의의 제한이 지금처럼 더 좁힌다.
@@ -73,6 +73,7 @@ OpenClaw(v2026.12.15)의 기본 도구 70개(`docs/gateway/config-tools/tool-pol
 | `view_image` | 로컬 PNG·JPEG·GIF·WebP(5 MB 이하, 파일 머리 바이트로 판별)를 이미지로 모델에 | read | 모두(게스트는 대화 전용이면 없음) | 없음 |
 | `code_execution` | python·node·bash 조각을 `<작업 폴더>/.tmp/code-execution/<id>`에서 실행 후 폴더 삭제. exec와 같은 OS 격리(sandbox-exec/Landlock)·Docker/경량 VM 설정, 기본 30초·최대 120초. exec 거부 규칙의 명령이 코드에 있으면 거절. 비밀값 자리표시자는 실제 값으로 바꾸지 않음(코드가 밖으로 보낼 수 있어서) | exec | 소유자·관리자·자동화, 멤버는 격리 켜졌을 때만 | exec처럼 |
 | `message` | `agent.messageTargets`에 있는 Discord 채널/스레드·Telegram 채팅·Slack 채널로 한 줄(보고 경로와 같은 전송·비밀값 가림) | network | 소유자·관리자 | **기본 확인**(`agent.messageConfirm`) + 외부 내용 뒤 안전 확인 |
+| `tasks_list` | 소유자의 미완료 작업 검색(AgentOS 전용, 최대 12개) | read | 소유자 | 없음 |
 | `sessions_list` | 소유자의 다른 웹 콘솔 대화 목록(채널·게스트·하위 대화 제외) | read | 소유자·관리자 | 없음 |
 | `sessions_history` | 그 대화의 최근 요청·답 | read | 소유자·관리자 | 없음 |
 | `sessions_send` | 다른 소유자 대화(또는 `newTitle`로 새 대화)에 메시지, `wait:true`면 답까지 기다림(OpenClaw `conversations_turn`) | admin | **소유자 본인 실행만** | **기본 확인** |
