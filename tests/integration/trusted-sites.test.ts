@@ -101,7 +101,7 @@ describe('trusted sites in the agent',()=>{
  const fetchThenWrite=(url:string,marker:string)=>(request:ModelStreamRequest):Turn=>{
   const results=toolResults(request);
   if(!results.length)return {tools:[{name:'web_fetch',args:{url}}]};
-  if(results.length===1)return {tools:[{name:'exec',args:{command:'touch '+marker}}]};
+  if(results.length===1)return {tools:[{name:'exec',args:{command:'touch '+JSON.stringify(marker)}}]};
   return {text:'done: '+results.map(item=>item.name).join(',')};
  };
  const runFetch=async(a:NativeAgentService,url:string,name:string)=>{
@@ -142,7 +142,7 @@ describe('trusted sites in the agent',()=>{
   }
  },90000);
 
- it('(g) only the owner session changes the list: agents get 403 from the API and a read-only agentos_settings row',async()=>{
+ it('(g) only the owner session changes the list: agents get 403 from the API and require approval for agentos_settings',async()=>{
   const {agent:a,settings}=await makeAgent();
   const serve=async(principal:typeof f.owner)=>{
    const app=Fastify();
@@ -173,19 +173,10 @@ describe('trusted sites in the agent',()=>{
    }finally{await other.close();}
   }
   for(const method of ['GET','PUT'])expect(agentRoutePolicies.find(([m,u])=>m===method&&u==='/api/safety/trusted-sites')?.[2]).toBe('deny');
-  // agentos_settings: shown, never changed — not by an owner's run, not by the CLI.
   const row=(await settings.entries()).items.find(item=>item.key==='safety.trustedSites');
-  expect(row).toMatchObject({value:['docs.ceph.com','*.openstack.org','github.com'],who:'owner'});
-  await expect(settings.ownerSet({key:'safety.trustedSites',value:['evil.com'],reason:'t'})).rejects.toMatchObject({code:'forbidden',status:403});
-  script=request=>{
-   const results=toolResults(request);
-   if(!results.length)return {tools:[{name:'agentos_settings',args:{action:'set',key:'safety.trustedSites',value:['evil.com'],reason:'소유자가 부탁함'}}]};
-   return {text:results[0]!.text.slice(0,300)};
-  };
-  const session=await a.createSession({title:'settings'});
-  const run=await a.submit(session.id,{message:'agentos_settings로 신뢰 사이트에 evil.com 추가해',idempotencyKey:'g1'});
-  const result=await a.completion(run.runId,AbortSignal.timeout(60_000));
-  expect(result.finalText).toContain('읽기 전용');
+  expect(row).toMatchObject({value:['docs.ceph.com','*.openstack.org','github.com'],who:'owner',tier:'approval'});
+  const run={runId:'test',sessionId:'test',role:'main' as const,authority:()=>({requester:{kind:'owner' as const},taintedBy:undefined}),afterRun:()=>{}};
+  await expect(settings.set(run,{key:'safety.trustedSites',value:['evil.com'],reason:'t',confirm:true})).rejects.toMatchObject({code:'confirmation_required'});
   expect(safety.state().trustedSites).toEqual(['docs.ceph.com','*.openstack.org','github.com']);
  },60000);
 });
