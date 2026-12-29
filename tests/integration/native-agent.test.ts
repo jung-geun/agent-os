@@ -66,7 +66,7 @@ describe('native Pi agent service',()=>{
 
   it('applies effort and fast mode to the next requests only where the model supports them',async()=>{
    const model=scriptedModel(()=>finalAnswer('ok'),[nativeSpec,fastSpec]),service=await make(model),session=await service.createSession({});
-   expect(await answer(service,session.id,'/effort high')).toContain('지원하지 않아');
+   expect(await answer(service,session.id,'/effort high')).toContain('추론 강도는');
    expect(await answer(service,session.id,'/fast on')).toContain('효과가 없습니다');
    expect(await answer(service,session.id,'/effort turbo')).toContain('중 하나입니다');
    await finish(service,(await send(service,session.id,'anthropic 모델로')).runId);
