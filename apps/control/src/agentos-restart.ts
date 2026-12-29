@@ -53,10 +53,10 @@ export const RestartWebRequest=z.object({resume:z.boolean().optional(),graceful:
 type Sql=(strings:TemplateStringsArray,...values:unknown[])=>Promise<Record<string,unknown>[]>;
 /** The part of NativeAgentService a restart drives. */
 export interface RestartAgent {
- drainForRestart(info:{upgradeId:string;kind:'restart';reason?:string},options:{graceMs?:number;settleMs?:number;resume?:boolean}):Promise<{suspended:number;queued:number;text:string;children?:number}>;
- cancelDrain():Promise<void>;
- pause():Promise<void>;
- resume():Promise<void>;
+ drainForRestart(info:{upgradeId:string;kind:'restart';reason?:string},options:{graceMs?:number;settleMs?:number;resume?:boolean;requireWait?:boolean}):Promise<{suspended:number;queued:number;text:string;children?:number}>;
+ cancelDrain(id:string):Promise<void>;
+ pause(id:string,ttl:number):Promise<void>;
+ isWaitingForRestart(id:string):boolean;
  liveRunCount():number;
 }
 export interface RestartDeps {
@@ -128,26 +128,27 @@ export class RestartService {
  async prepare(input:z.input<typeof RestartPrepare>){
   const request=RestartPrepare.parse(input);
   if(this.preparing)throw new AppError('conflict','다시 시작 준비가 이미 진행 중입니다.',409);
+  let waiting=false;
   const work=(async()=>{
    const before=await this.work().catch(()=>({running:0,children:0,queued:0}));
    if(request.mode==='graceful'){
-    await this.deps.agent.pause();
-    const until=this.now()+(request.waitMs??this.deps.waitMs??300_000);
-    while(this.deps.agent.liveRunCount()>0&&this.now()<until)await delay(this.deps.pollMs??500);
+    const waitMs=request.waitMs??this.deps.waitMs??300_000;
+    await this.deps.agent.pause(request.id,waitMs+30_000);waiting=true;
+    const until=this.now()+waitMs;
+    while(this.deps.agent.isWaitingForRestart(request.id)&&this.deps.agent.liveRunCount()>0&&this.now()<until)await delay(this.deps.pollMs??500);
    }
-   const result=await this.deps.agent.drainForRestart({upgradeId:request.id,kind:'restart',reason:request.reason},{graceMs:this.deps.graceMs??(request.mode==='graceful'?10_000:3_000),settleMs:this.deps.settleMs??8_000,resume:request.resume});
+   const result=await this.deps.agent.drainForRestart({upgradeId:request.id,kind:'restart',reason:request.reason},{graceMs:this.deps.graceMs??(request.mode==='graceful'?10_000:3_000),settleMs:this.deps.settleMs??8_000,resume:request.resume,requireWait:request.mode==='graceful'});
    const children=result.children??0;
    await this.record(request.id,{state:'prepared',preparedAt:this.iso(),suspended:result.suspended,children,queued:result.queued},{source:request.source,reason:request.reason,by:null,mode:request.mode,resume:request.resume,requestedAt:this.iso()}).catch(error=>this.deps.onError?.(error));
    await this.deps.audit('agentos.restart',{phase:'prepared',id:request.id,source:request.source,reason:request.reason,mode:request.mode,resume:request.resume,before,suspended:result.suspended,children,queued:result.queued}).catch(error=>this.deps.onError?.(error));
    return {id:request.id,resume:request.resume,suspended:result.suspended,children,queued:result.queued,text:result.text};
   })();
   this.preparing=work;
-  try{return await work;}finally{this.preparing=null;}
+  try{return await work;}catch(error){if(waiting)await this.deps.agent.cancelDrain(request.id).catch(problem=>this.deps.onError?.(problem));throw error;}finally{this.preparing=null;}
  }
  /** The services were not stopped after all: the stopped work continues at once and new work is admitted again. */
  async cancel(id:string){
-  await this.deps.agent.cancelDrain();
-  await this.deps.agent.resume();
+  await this.deps.agent.cancelDrain(id);
   await this.record(id,{state:'cancelled',finishedAt:this.iso()}).catch(error=>this.deps.onError?.(error));
   await this.deps.audit('agentos.restart',{phase:'cancelled',id}).catch(error=>this.deps.onError?.(error));
   return {id,state:'cancelled' as const};

@@ -313,7 +313,7 @@ describe('board with the fake model and real native runs',()=>{
   await second.resumeAfterRestart('succeeded');
   expect(await f.db.sql`SELECT run_id FROM native_agent_board_waits`).toHaveLength(1);
   expect(next.requests).toHaveLength(0);
-  await second.pause();
+  await second.pauseForOperator();
   const store=new AgentBoards(f.db,{mask:redactSecretText,role:()=> 'owner',event:()=>{}});
   const actor:BoardActor={sessionId:session.id,runId:main.runId,parentRunId:null,role:'owner',authority:[owner],nonce:'abc',tainted:false,readSecret:false,accept:async()=>{}};
   await store.post(actor,boardPost('one notice after the drain',[String(worker!.session_id)]));

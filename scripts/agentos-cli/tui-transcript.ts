@@ -128,7 +128,7 @@ export function renderTranscript(model:ChatModel,options:TranscriptOptions):stri
   }
   for(const sub of children(run.id))if(!shownChildren.has(sub.id))child(sub,indent+'  ');
   if(run.streaming.trim()){gap();text(run.streaming,undefined,indent,paint('muted',ui('● ')));}
-  if(main&&(run.state==='failed'||run.state==='interrupted'||run.state==='cancelled'))out.push(indent+paint('warn',ui('⚠ ')+runStateText(run.state)+(run.errorMessage?': '+clip(run.errorMessage,Math.max(8,width-20)):'')+ui(' — F5 또는 /resume 으로 이어서 진행')));
+  if(main&&(run.state==='failed'||run.state==='interrupted'||run.state==='cancelled'))out.push(indent+paint('warn',ui('⚠ ')+runStateText(run.state)+(run.errorMessage?': '+clip(run.errorMessage,Math.max(8,width-20)):'')+ui(' — F5 또는 /continue 로 이어서 진행')));
  };
  const mains=model.runs.filter(run=>run.parentRunId===null||!ids.has(run.parentRunId));
  // When following output, skip only entire older turns. Each nonempty prompt (or orphan child)

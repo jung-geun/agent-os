@@ -1,3 +1,4 @@
+import {activeMaintenanceMarker} from '../../apps/control/src/operator.ts';
 import {saveHandover} from '../supervisor-handover.ts';
 import {supervisorUpdateStatus} from './supervisor-status.ts';
 import {hasRescueJournal,installRescue} from '../rescue-runtime.mjs';
@@ -433,7 +434,7 @@ async function runUpdate(deps:UpdateDeps,request:UpdateRequest,progress:UpdatePr
  }
  const services=deps.services??defaultServices(home,run,env);
  const pausedFile=join(home,'private','operator-paused');
- const intentionallyStopped=async()=>await lstat(pausedFile).then(()=>true,()=>false);
+ const intentionallyStopped=async()=>Boolean(await activeMaintenanceMarker(new PrivateStore(join(home,'private'))));
  if(tui&&(await intentionallyStopped()||!deps.services&&!await lstat(join(home,'private','config.json')).then(()=>true,()=>false))){
   const message='Control이 멈춰 있거나 설정되지 않아 '+target.version+' 자동 적용을 미뤘습니다. 지금 버전으로 TUI를 엽니다.';
   await progress?.finish('deferred',message);io.out(message);return 3;
@@ -627,14 +628,23 @@ async function runUpdate(deps:UpdateDeps,request:UpdateRequest,progress:UpdatePr
   if(holdForRuns){const busy=await activeAgentRuns(home);if(busy)return await defer(busy,refused,true);}
  }
  // 4b. Switch: stop (old code), snapshot, link, start (new code), health.
- if(wasRunning){progress?.stage('restart');await progress?.flush();step('서비스 정지 ('+current.version+') …');const pausedBefore=await lstat(join(home,'private','operator-paused')).then(()=>true,()=>false);try{await services.stop(current.root);}catch(error){
+ if(wasRunning){progress?.stage('restart');await progress?.flush();step('서비스 정지 ('+current.version+') …');const pausedBefore=await intentionallyStopped();try{await services.stop(current.root);}catch(error){
   // `down` pauses admission first: without this a failed stop leaves AgentOS running but refusing all new work (2026-12-25).
   let resumed='';
   if(!pausedBefore&&services.resume)try{await services.resume(current.root);resumed=' 서비스는 다시 작업을 받습니다.';}catch(problem){resumed=' 새 작업 접수를 다시 열지 못했습니다. 터미널에서 agentos up 을 실행하세요 ('+describe(problem).split('\n')[0]+').';}
   await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:describe(error).slice(0,1000)}}));throw new Error(describe(error)+'\n아무것도 바꾸지 않았습니다 (새 릴리스는 '+newRoot+'에 준비됨).'+resumed+' 진행 중인 작업이 끝난 뒤 다시 하세요.');}}
- const snapshot=await snapshotDatabase(home,current.version,now());
- if(snapshot)step('데이터베이스 스냅샷: '+snapshot.dir);
- await switchCurrent(home,target.version,current.name);
+ let snapshot:Awaited<ReturnType<typeof snapshotDatabase>>;
+ try{
+  snapshot=await snapshotDatabase(home,current.version,now());
+  if(snapshot)step('데이터베이스 스냅샷: '+snapshot.dir);
+  await switchCurrent(home,target.version,current.name);
+ }catch(error){
+  // The link swap is atomic. If it did not happen, no migration has run; restart the known old release.
+  if(wasRunning&&await readCurrent(home).then(active=>active?.version===current.version,()=>false)){
+   try{await services.start(current.root);}catch(problem){throw new Error(describe(error)+'\n이전 버전을 다시 시작하지 못했습니다. 디스크를 확인하고 agentos up 을 실행하세요: '+describe(problem),{cause:error});}
+  }
+  throw error;
+ }
  step('current → '+target.version);
  let failure:string|null=null;
  if(startAndCheck){

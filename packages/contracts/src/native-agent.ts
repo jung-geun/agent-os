@@ -401,6 +401,7 @@ export type NativeTodo=z.infer<typeof NativeTodo>;
 export type NativeTodoList=z.infer<typeof NativeTodoList>;
 
 export const NativeStatus=z.object({
+ maintenance:z.object({reason:z.string(),expiresAt:z.number().nullable(),retryable:z.boolean().optional()}).nullable().optional(),
  config:NativeConfig,
  environment:NativeEnvironment,
  /** Why a message cannot be accepted right now, or null when the agent is ready. */

@@ -1,3 +1,4 @@
+import type {RemoteWatchList} from '@agent-os/contracts/remote-watch';
 import {useId,useState} from 'react';
 import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {defaultProtectedBranches,gitHostKeyTrouble,gitSourceKindInfo,gitSourceKinds,type GitHostKeys,type GitSourceKind,type GitSourceList,type GitSourceView} from '@agent-os/contracts/git-sources';
@@ -129,6 +130,23 @@ function SourceCard({source,onChanged}:{source:GitSourceView;onChanged:()=>void}
  </article>;
 }
 
+function RemoteWatchSettings(){
+ const action=useAction();
+ const query=useQuery({queryKey:['git-remote-watch'],queryFn:()=>api<RemoteWatchList>('/api/git-sources/watch'),refetchInterval:15_000});
+ return <section className="gts-card"><h3>PR/MR·CI 원격 감시</h3>
+  <p className="muted">발견한 GitHub·GitLab 저장소의 상태만 읽습니다. 처음 확인한 기존 상태는 알리지 않습니다.</p>
+  {query.isPending?<p>불러오는 중…</p>:query.isError?<p role="alert">감시 상태를 불러오지 못했습니다.</p>:query.data.items.length===0?<p>감시할 저장소가 없습니다.</p>:<ul className="gts-recent">{query.data.items.map(row=><li key={row.id} className="gts-wrap">
+   <label><input type="checkbox" checked={row.enabled} disabled={action.busy} onChange={event=>{
+    const enabled=event.currentTarget.checked;
+    void action.run(async()=>{await api('/api/git-sources/watch/'+row.id,{enabled},'PATCH');await query.refetch();});
+   }}/> {row.host}/{row.repository}</label><div className="muted">{row.provider} · {!row.connected?'연결 끊김':row.enabled?'감시 중':'꺼짐'} · 열린 요청 {row.open}개
+    {row.lastCheckedAt&&' · 마지막 확인 '+when(row.lastCheckedAt)}{row.nextCheckAt&&' · 다음 확인 '+when(row.nextCheckAt)}</div>
+   {row.error&&<div className="error">{row.error}</div>}
+  </li>)}</ul>}
+  {action.error&&<p role="alert" className="error">{action.error}</p>}
+ </section>;
+}
+
 export function GitSourcesSettings(){
  const list=useQuery(gitSourcesQuery),cache=useQueryClient();
  const [adding,setAdding]=useState<'login'|'manual'|null>(null);
@@ -142,6 +160,7 @@ export function GitSourcesSettings(){
   {adding==='login'&&<LoginWizard sources={data.items} onSaved={changed} onClose={()=>setAdding(null)} onManual={()=>setAdding('manual')}/>}
   {adding==='manual'&&<AddForm onSaved={()=>{setAdding(null);changed();}}/>}
   <div className="gts-list">{data.items.length?data.items.map(item=><SourceCard key={item.id} source={item} onChanged={changed}/>):<p className="muted">등록한 Git 소스가 없습니다.</p>}</div>
+  <RemoteWatchSettings/>
   {data.recent.length>0&&<section className="gts-card"><h3>최근 사용</h3><ul className="gts-recent">{data.recent.slice(0,15).map((entry,index)=><li key={entry.at+index} className="gts-wrap">{when(entry.at)} · {entry.source??'?'} · {entry.operation??entry.action}{entry.path&&<> · {entry.path}</>} · <span className={entry.outcome==='denied'||entry.outcome==='failed'?'error':'gts-ok'}>{outcomeLabel[entry.outcome]??entry.outcome}</span>{entry.reason&&<> · {entry.reason}</>}</li>)}</ul></section>}
  </div>;
 }
