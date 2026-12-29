@@ -7,7 +7,8 @@ const forumProblems={denied:'봇에 채널 관리 권한이 없어 작업 포럼
 export function discordLine(item:Pick<ProjectSummary,'discord'>):string{
  const link=item.discord;
  if(!link)return '연결 안 됨';
- return '채널 '+link.channelId+' · '+(link.forumId?'작업 포럼 '+link.forumId:link.forumProblem?forumProblems[link.forumProblem]:'작업 포럼 확인 중');
+ if(link.categoryId)return '카테고리 '+link.categoryId;
+ return '기존 채널 '+link.legacyChannelId+' · '+(link.forumId?'작업 포럼 '+link.forumId:link.forumProblem?forumProblems[link.forumProblem]:'작업 포럼 확인 중');
 }
 
 export function ProjectCardView({item,expanded=false,now,configuration,connection,children}:{item:ProjectSummary;expanded?:boolean;now?:number;configuration?:ReactNode;connection?:ReactNode;children?:ReactNode}){
