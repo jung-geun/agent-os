@@ -6,7 +6,7 @@ import type {ReactNode} from 'react';
 
 /*
  * Icons of the MCP connector cards and dialogs. Only vetted official brand assets are used; other services retain neutral shapes.
- * Every icon is a 40×40 tile; `connected` adds a green check badge at its corner (the 연결됨 mark of the cards).
+ * Every icon is a 40×40 tile; `connected` adds a green check badge except on brand assets, keeping their clear space unobstructed.
  * The tiles keep their own light fill in both themes (like app icons), with a border token so they stand off a dark window.
  */
 
@@ -48,6 +48,6 @@ const shapes:Record<ConnectorIconId,ReactNode>={
 export function ConnectorIcon({id,connected=false,size=40}:{id:ConnectorIconId;connected?:boolean;size?:number}){
  return <span className={'conn-icon'+(connected?' is-connected':'')} style={{width:size,height:size}} aria-hidden="true">
   <svg viewBox="0 0 40 40" width={size} height={size} focusable="false">{shapes[id]}</svg>
-  {connected&&id!=='figma'&&<svg className="conn-icon-badge" viewBox="0 0 16 16" width={Math.round(size*.42)} height={Math.round(size*.42)} focusable="false"><circle cx="8" cy="8" r="7.2" fill="#1e8e3e" stroke="#fff" strokeWidth="1.6"/><path d="M4.8 8.2 7 10.3l4.2-4.6" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>}
+  {connected&&!['figma','linear','supabase'].includes(id)&&<svg className="conn-icon-badge" viewBox="0 0 16 16" width={Math.round(size*.42)} height={Math.round(size*.42)} focusable="false"><circle cx="8" cy="8" r="7.2" fill="#1e8e3e" stroke="#fff" strokeWidth="1.6"/><path d="M4.8 8.2 7 10.3l4.2-4.6" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>}
  </span>;
 }
