@@ -175,6 +175,11 @@ describe('a project\'s Discord channel and its "<channel>-task" forum',()=>{
   // A message in the worker's post steers that worker (the usual board), under the project's access.
   say(post.id,'테스트도 추가해',MEMBER);
   await until(()=>said(post.id).includes('관리자만'),'a member refused in the worker post');
+  host.list[0]!.categoryId=CATEGORY;host.changed();
+  discord.channelInfo.set('4343434343',{guild:GUILD,name:'agent-os-task',type:15});
+  discord.send(0,'CHANNEL_UPDATE',{id:'4343434343',guild_id:GUILD,name:'agent-os-task',type:15,parent_id:null});
+  discord.message('<@'+BOT+'> 이어서 해줘',{channel_id:post.id,guild_id:GUILD,author:{id:OWNER},mentions:[{id:BOT}]});
+  await until(()=>said(post.id).includes('원래 프로젝트에 연결되어 있지 않습니다'),'an old worker post refused after its forum leaves the category');
  });
 
  it('takes a post somebody writes in the task forum as work of the project: shown in that post, which keeps its own name',async()=>{
