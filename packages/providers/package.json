@@ -1,5 +1,6 @@
 {
   "name": "@agent-os/providers",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "exports": {

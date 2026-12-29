@@ -141,3 +141,7 @@ pnpm agent-os install-cli   # ~/.local/bin/agentos のリンクを作成
 ---
 
 韓国語の [README.md](README.md) を翻訳したものです。原文の基準日: 2026-12-17。
+
+## ライセンス
+
+[MIT](LICENSE)。同梱の外部ライブラリと商標は、それぞれのライセンスと権利に従います。

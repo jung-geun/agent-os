@@ -46,7 +46,7 @@ export const devOnlyScripts=new Set(['build-npm-package.ts','build-js.ts','build
  * scripts/sync-dev-branch.sh). */
 export const devOnlyInfra=new Set(['host-tools','native-exec-sandbox','os','vz','docker-bake.hcl','docker','github','agentos-go','disk-scan']);
 /** Root files that go in. */
-export const rootFiles=['README.md','CHANGELOG.md','DEPLOYMENT.md','tsconfig.json'] as const;
+export const rootFiles=['LICENSE','README.md','CHANGELOG.md','DEPLOYMENT.md','tsconfig.json'] as const;
 /** Front-end libraries: compiled into apps/web/dist, never imported at run time. */
 const webOnly=new Set(['react','react-dom','react-router','@tanstack/react-query','@xterm/xterm','@xterm/addon-fit','highlight.js','@mermaid-js/tiny']);
 /** Bundled (not on the public registry): name → vendor tarball relative to the repository or ~/code/agent-os. */
@@ -172,7 +172,7 @@ export async function generatePackageJson(options:{root?:string;name?:string;ver
  const packageJson:Record<string,unknown>={
   name,version:options.version,
   description:'AgentOS — 내 컴퓨터에서 도는 개인 에이전트 OS (macOS·Linux 네이티브 에디션)',
-  license:rootPackage.license??'UNLICENSED',
+  license:rootPackage.license??'MIT',
   type:'module',
   bin:{agentos:'bin/agentos.mjs'},
   engines:{node:rootPackage.engines?.node??'>=24.22.1 <25'},
@@ -296,7 +296,7 @@ async function writePlatformPackage(out:string,name:string,version:string,platfo
  const required=nativeBinaries[platform].filter(binary=>(binary.required||binary.file==='job-runner'||binary.file==='agentos-diskscan')&&missing.includes(binary.file));
  if(required.length)throw new Error(platform+': 필수 네이티브 도우미가 빌드되지 않았습니다: '+required.map(binary=>binary.file).join(', '));
  const [os,cpu]=platform.split('-') as [string,string];
- await writeFile(join(dir,'package.json'),JSON.stringify({name:packageName,version,description:'AgentOS native helpers for '+platform+' (installed by '+name+')',license:'UNLICENSED',os:[os],cpu:[cpu],
+ await writeFile(join(dir,'package.json'),JSON.stringify({name:packageName,version,description:'AgentOS native helpers for '+platform+' (installed by '+name+')',license:'MIT',os:[os],cpu:[cpu],
   files:['bin','manifest.json'],scripts:{prepublishOnly:'node -e "process.exit(process.env.AGENTOS_PUBLISH===\'1\'?0:1)"'},publishConfig:{access:'public'}},null,2)+'\n');
  const manifest:PlatformManifest={format:PACKAGE_MANIFEST_FORMAT,name:packageName,version,platform,builtAt:new Date().toISOString(),files:await hashTree(dir)};
  await writeFile(join(dir,'manifest.json'),JSON.stringify(manifest,null,1)+'\n');

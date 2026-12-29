@@ -6,7 +6,7 @@ import {z} from 'zod';
 import {AppError,type Principal} from '@agent-os/contracts';
 import {requireOwner} from '@agent-os/contracts/security';
 import {SshHostName} from '@agent-os/contracts/remote-hosts';
-import {REMOTE_VM_AGENT_PREFIX,REMOTE_VM_CREDENTIAL_DEFAULT_DAYS,REMOTE_VM_DEFAULT_MAX_CREATED,RemoteVmAccountInput,RemoteVmCredentialInput,RemoteVmAccountRemove,RemoteVmAccountPatch,RemoteVmAgentManage,RemoteVmAgentManagePatch,RemoteVmConnectInput,RemoteVmCreateInput,RemoteVmDeleteInput,RemoteVmFloatingIpInput,RemoteVmId,RemoteVmName,RemoteVmPowerInput,RemoteVmProvider,RemoteVmSshAccessInput,RemoteVmSshCidr,remoteVmAgentManageDefaults,remoteVmProviderLabels,type RemoteVmAccountView,type RemoteVmAgentConnectResult,type RemoteVmAgentManageView,type RemoteVmConnectResult,type RemoteVmOptions,type RemoteVmView} from '@agent-os/contracts/remote-vm';
+import {REMOTE_VM_AGENT_PREFIX,REMOTE_VM_CREDENTIAL_DEFAULT_DAYS,REMOTE_VM_DEFAULT_MAX_CREATED,RemoteVmAccountInput,RemoteVmCredentialInput,RemoteVmAccountRemove,RemoteVmAccountPatch,RemoteVmAgentManage,RemoteVmAgentManagePatch,RemoteVmConnectInput,RemoteVmCreateInput,RemoteVmDeleteInput,RemoteVmFloatingIpInput,RemoteVmId,RemoteVmName,RemoteVmPowerInput,RemoteVmProvider,RemoteVmSshAccessInput,RemoteVmSshCidr,remoteVmAgentManageDefaults,remoteVmProviderLabels,type RemoteVmAccountView,type RemoteVmAgentConnectResult,type RemoteVmAgentManageView,type RemoteVmConnectResult,type RemoteVmOptions,type RemoteVmTopology,type RemoteVmView} from '@agent-os/contracts/remote-vm';
 import {appendEvent,type Database} from '@agent-os/db';
 import type {PrivateStore} from './config.ts';
 import {describeSecret,resolveSecret} from './secret-ref.ts';
@@ -431,6 +431,12 @@ export class RemoteVmService{
   const records=new Map(state.vms.filter(item=>item.accountId===account.id).map(item=>[item.vmId,item]));
   const current=state.accounts.find(item=>item.id===account.id)??account,view=this.view(current,state);
   return {vms:vms.map(vm=>this.vmView(vm,records.get(vm.id),aliases,current)),created:view.created,maxCreated:current.maxCreated,agentCreated:view.agentCreated,agentManage:view.agentManage};
+ }
+ /** Owner: the port-and-cable picture of an OpenStack account's networks. Only reads; no record, event or provider change. */
+ async topology(owner:Principal,id:string):Promise<RemoteVmTopology>{
+  requireOwner(owner);const account=await this.account(id);
+  if(account.provider!=='openstack')throw new AppError('invalid_input','네트워크 연결은 OpenStack 계정에서만 볼 수 있습니다',422);
+  return (await this.driver(account)).topology!();
  }
  async createOptions(owner:Principal,id:string):Promise<RemoteVmOptions&{billingWarning:string;loginUserNote:string}>{
   requireOwner(owner);return this.optionsOf(await this.account(id));
