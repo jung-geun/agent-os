@@ -1,3 +1,4 @@
+import {activeMaintenanceMarker,removeMaintenanceMarker,transientMaintenanceMarker} from '../apps/control/src/operator.ts';
 import {spawn} from 'node:child_process';
 import {constants} from 'node:fs';
 import {open,mkdir,mkdtemp,readdir,lstat,realpath,readFile,rename,rm,unlink,chmod,copyFile} from 'node:fs/promises';
@@ -239,13 +240,13 @@ export async function createBackup(config:AppConfig,destination:string,stopActiv
  await assertPath(dirname(target),true);await mkdir(target,{mode:0o700});await assertPath(target,true);
  if(!await inspectService(config,'control'))throw new Error('Start control before backup so all writers can be explicitly quiesced');
  const retainedHost=await retainedNativeHostState(config.home,config.privateDir);
- const store=new PrivateStore(config.privateDir),previousPause=await store.get('operator-paused'),previousStatus=await operator(config);const resumeAfter=previousStatus.accepting&&previousPause===undefined;let stopped=false,shutdownStarted=false,pauseStarted=false;
+ const store=new PrivateStore(config.privateDir),previousPause=await activeMaintenanceMarker(store),previousStatus=await operator(config);const resumeAfter=previousStatus.accepting&&previousPause===undefined;const lease=await transientMaintenanceMarker('backup');let stopped=false,shutdownStarted=false,pauseStarted=false;
  try{
   if(!await controlDatabasePresent(config))throw new Error('Control database is absent; nothing consistent can be backed up');
   const custody=new Database(config.databasePath);
   let {image,mem0Image,agentVolumes,unallocatedVolumes,desktop,main,runtime,voiceCaptureStopped}=await (async()=>{try{return await withNativeBackupCustody(custody,config.mainExecution,async()=>{
   await assertBackupComputerStorageAbsent(custody,config.home);
-  pauseStarted=true;await pauseSupervision(config,'backup');await quiesceForShutdown(config,stopActive);await assertRetiredMediaStopped(config);const voiceCaptureStopped=true;
+  pauseStarted=true;await pauseSupervision(config,previousPause??lease);await quiesceForShutdown(config,stopActive);await assertRetiredMediaStopped(config);const voiceCaptureStopped=true;
   const image=await imageId('agent-os-agent:0.1.0',dockerEnv),mem0Image=await imageId('agent-os-mem0:0.1.0',dockerEnv),agentVolumes:Manifest['volumes']=[],unallocatedVolumes:NonNullable<Manifest['unallocated_volumes']>=[];
   let desktop:{state:'unallocated'}|Omit<Extract<z.infer<typeof BackupDesktop>,{state:'stored'}>,'sha256'>={state:'unallocated'};
   let main:MainSandboxRecord|undefined;
@@ -337,7 +338,7 @@ export async function createBackup(config:AppConfig,destination:string,stopActiv
   else if(pauseStarted&&(!shutdownStarted||stopped)){
    if(previousPause!==undefined)await store.set('operator-paused',previousPause);
    else if(stopped)await store.set('operator-paused','backup-prior-maintenance');
-   else await unlink(join(config.privateDir,'operator-paused')).catch(error=>{if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;});
+   else await removeMaintenanceMarker(store,lease);
    if(!stopped&&resumeAfter&&await inspectService(config,'control'))await operator(config,'resume');
   }
  }

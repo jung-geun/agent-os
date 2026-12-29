@@ -1,3 +1,4 @@
+import {activeMaintenanceMarker,removeMaintenanceMarker,transientMaintenanceMarker} from '../apps/control/src/operator.ts';
 import {StartupFailure} from './agentos-cli/startup-failure.ts';
 import {spawn} from 'node:child_process';
 import {constants} from 'node:fs';
@@ -152,7 +153,7 @@ export function ownedWorkQuiescent(state:z.infer<typeof OperatorStatus>){return 
 export function activeWorkSummary(state:z.infer<typeof OperatorStatus>){const runs=state.active_runs.map(run=>'isolated '+run.id+' ('+run.state+')');if(state.retiredMedia?.state!=='settled')runs.push('retired media settlement unconfirmed');return runs.join(', ');}
 export async function quiesceForShutdown(config:AppConfig,stopActive:boolean){
  let state:z.infer<typeof OperatorStatus>;try{state=await operator(config,'quiesce');}catch(error){if(!stopActive)throw error;state=await operator(config,'stop-active');}
- if(!ownedWorkQuiescent(state)&&!stopActive)throw new Error('Active work: '+activeWorkSummary(state)+'. Admission remains closed; finish work or rerun with --stop-active. Use up to resume.');
+ if(!ownedWorkQuiescent(state)&&!stopActive)throw new Error('Active work: '+activeWorkSummary(state)+'. Finish work or rerun with --stop-active. Use up to resume if admission is still paused.');
  if(!ownedWorkQuiescent(state)){await operator(config,'stop-active');const until=Date.now()+120000;do{state=await operator(config);if(ownedWorkQuiescent(state))break;await delay(250);}while(Date.now()<until);}
  if(!ownedWorkQuiescent(state))throw new Error('Owned operations are not quiescent; services remain running. '+activeWorkSummary(state));
  return state;
@@ -165,7 +166,7 @@ export async function awaitControl(config:AppConfig){
   try{state=await operator(config);break;}catch{await delay(500);}
  }
  if(!state)throw new StartupFailure('Authenticated control status timed out; inspect private/control.log');
- if(!state.accepting){if(await new PrivateStore(config.privateDir).get('operator-paused'))throw new Error('Operator maintenance is active; admission was not resumed');state=await operator(config,'resume');}
+ if(!state.accepting){if(await activeMaintenanceMarker(new PrivateStore(config.privateDir)))throw new Error('Operator maintenance is active; admission was not resumed');state=await operator(config,'resume');}
  while(Date.now()<deadline){
   if(!await inspectService(config,'control'))throw new StartupFailure('Control exited during reconciliation; inspect private/control.log');
   try{const ready=await fetch('http://127.0.0.1:'+config.controlPort+'/health/ready',{redirect:'error',signal:AbortSignal.timeout(5000)});if(ready.ok){const current=await operator(config);if(current.accepting)return current;}}catch{}
@@ -200,24 +201,24 @@ export async function prepareServices(config:AppConfig,isOwner:()=>boolean):Prom
  requireSupportedNodeRuntime();
  if(await new PrivateStore(config.privateDir).get('main-restore-pending'))throw new Error('Native Main restore rebinding is incomplete. No services were started; resolve the native public-CLI relocation failure before removing private/main-restore-pending. Never edit native SQLite/transcripts or reuse source-home paths.');
  const store=new PrivateStore(config.privateDir);await store.create('maintenance-token',randomBytes(48).toString('base64url'));const memory=(await prepareMem0Secrets(store)).configured;
- if(!isOwner()||await store.get('operator-paused'))throw new Error('Supervisor no longer has startup authority');
+ if(!isOwner()||await activeMaintenanceMarker(store))throw new Error('Supervisor no longer has startup authority');
  const program=programOnPath('docker'),docker=program&&(memory||await dockerEngineAvailable(config)),notes:string[]=[];
  if(memory&&!program)notes.push('docker is not on PATH: Mem0 is not started');
  if(docker&&memory)await renderCompose(config,memory);
  if(!await controlDatabasePresent(config)&&(await readPrivateConfig(config.home)).postgresPort!==undefined)throw new Error('Pre-SQLite installation: Control data is still in its PostgreSQL database. No services were started and no empty database was substituted; convert it with scripts/migrate-postgres-to-sqlite.ts first.');
  const db=new Database(config.databasePath);try{await db.migrate();await db.tx(async sql=>{const [seeded]=await sql`SELECT key FROM settings WHERE key='deployment_limits_initialized'`;if(!seeded){await sql`UPDATE scheduler_limits SET max_runs=${config.maxRuns},max_sandboxes=${config.maxSandboxes},max_tree_depth=${config.maxDepth},max_root_children=${config.maxChildren},agent_cpu_millicores=${config.cpu*1000},agent_memory_bytes=${config.memoryMiB*1048576},revision=revision+1 WHERE singleton=true`;await sql`INSERT INTO settings(key,value) VALUES('deployment_limits_initialized',${sql.json(true)})`;}});}finally{await db.close();}
- if(!isOwner()||await store.get('operator-paused'))throw new Error('Supervisor no longer has startup authority');
+ if(!isOwner()||await activeMaintenanceMarker(store))throw new Error('Supervisor no longer has startup authority');
  if(memory&&docker){const mem0=await compose(config,['--profile','memory','ps','-q','mem0']);if(!mem0.trim())await assertPortAvailable(config.mem0Port);await compose(config,['--profile','memory','up','-d','--wait','mem0']);await setupMem0(config,store);}
- if(!isOwner()||await store.get('operator-paused'))throw new Error('Supervisor no longer has startup authority');
+ if(!isOwner()||await activeMaintenanceMarker(store))throw new Error('Supervisor no longer has startup authority');
  const gateway=gatewayConfiguration(config);
  try{await prepareGateway(gateway);await startGateway(gateway,{verifyReady:async paths=>{await createSandboxRuntime({gateway:config.gatewayUrl,tlsDir:paths.tlsDir});}});}
  catch(error){if(program)throw error;notes.push('docker is not on PATH and the sandbox gateway did not start: '+(error instanceof Error?error.message:String(error)));}
- if(!isOwner()||await store.get('operator-paused'))throw new Error('Supervisor no longer has startup authority');
+ if(!isOwner()||await activeMaintenanceMarker(store))throw new Error('Supervisor no longer has startup authority');
  return {memory,...notes.length?{note:notes.join('; ')}:{}};
 }
 async function upServices(config:AppConfig,isOwner:()=>boolean,generations?:GenerationSupervisor){
  const store=new PrivateStore(config.privateDir),{memory}=await prepareServices(config,isOwner);
- await startService(config,'host-bridge');await awaitBridge(config);if(!isOwner()||await store.get('operator-paused'))throw new Error('Supervisor no longer has startup authority');if(generations)await generations.ensure();else{if(!await inspectService(config,'control'))await assertPortAvailable(config.controlPort);await startService(config,'control');}if(!isOwner()||await store.get('operator-paused'))throw new Error('Supervisor no longer has startup authority');await awaitControl(config);
+ await startService(config,'host-bridge');await awaitBridge(config);if(!isOwner()||await activeMaintenanceMarker(store))throw new Error('Supervisor no longer has startup authority');if(generations)await generations.ensure();else{if(!await inspectService(config,'control'))await assertPortAvailable(config.controlPort);await startService(config,'control');}if(!isOwner()||await activeMaintenanceMarker(store))throw new Error('Supervisor no longer has startup authority');await awaitControl(config);
  return {memory:memory?'configured':'not_configured',...(await operator(config))};
 }
 export async function up(config:AppConfig){
@@ -270,7 +271,7 @@ export function supervisorReporter(config:AppConfig,options:{standalone?:boolean
 let supervisorPid=process.pid;
 export function actForSupervisor(pid:number){supervisorPid=pid;}
 export async function pauseSupervision(config:AppConfig,reason:string){
- const store=new PrivateStore(config.privateDir);await store.set('operator-paused',reason);const until=Date.now()+120000;
+ const store=new PrivateStore(config.privateDir);await store.setAtomic('operator-paused',reason);const until=Date.now()+120000;
  while(Date.now()<until){const owner=await inspectService(config,'supervisor');if(!owner||owner.pid===supervisorPid)return;const state=await store.get('supervisor-state.json');if(state){try{const saved=z.object({pid:z.number(),started:z.string(),paused:z.boolean()}).parse(JSON.parse(state));if(saved.pid===owner.pid&&saved.started===owner.started&&saved.paused)return;}catch(error){if(!(error instanceof SyntaxError))throw error;}}await delay(100);}
  throw new Error('Supervisor has not acknowledged maintenance; services remain running');
 }
@@ -281,7 +282,9 @@ export async function pauseSupervision(config:AppConfig,reason:string){
  */
 export const serviceStopPause='supervisor-stop';
 export async function down(config:AppConfig,stopActive:boolean,reason='down'){
- await pauseSupervision(config,reason);
+ const store=new PrivateStore(config.privateDir),prior=await activeMaintenanceMarker(store),lease=await transientMaintenanceMarker(reason);
+ try{
+ await pauseSupervision(config,prior??lease);
  if(await inspectService(config,'control'))await quiesceForShutdown(config,stopActive);
  const supervisor=await inspectService(config,'supervisor');if(supervisor?.supervision==='standalone'&&supervisor.pid!==supervisorPid)await stopService(config,'supervisor');
  await stopOwnedSandboxes(config);await assertRetiredMediaStopped(config);await stopDrainingGenerations(config,stopActive);await stopService(config,'control');await clearGenerations(config);await stopService(config,'host-bridge');
@@ -292,7 +295,17 @@ export async function down(config:AppConfig,stopActive:boolean,reason='down'){
  if(await controlDatabasePresent(config)){
   const db=new Database(config.databasePath);try{if(await mainSandboxRecord(db.sql)){const gateway=await inspectGateway(gatewayConfiguration(config));if(gateway.state!=='running')throw new Error('Historical sandbox custody cannot be inspected; owned effectors are stopped but shared dependencies retained');const runtime=await createSandboxRuntime({gateway:config.gatewayUrl,tlsDir:gateway.paths.tlsDir});await new RetiredMainFence(db,config,runtime).assertStopped();}}finally{await db.close();}
  }else if((await inspectGateway(gatewayConfiguration(config))).state==='running')throw new Error('Ownership database unavailable; owned effectors are stopped but shared gateway custody is retained');
- await stopGateway(gatewayConfiguration(config));if(await composeAvailable(config))await compose(config,['--profile','memory','stop']);return {state:'stopped',volumes:'retained'};
+ await stopGateway(gatewayConfiguration(config));if(await composeAvailable(config))await compose(config,['--profile','memory','stop']);
+ if(await store.get('operator-paused')===lease)await store.setAtomic('operator-paused',reason);
+ return {state:'stopped',volumes:'retained'};
+ }catch(error){
+  // Don't reopen a hold created by a different operation, or start something we already stopped.
+  if(!prior&&await inspectService(config,'control').catch(()=>undefined)){
+   await removeMaintenanceMarker(store,lease).catch(()=>undefined);
+   if(!await activeMaintenanceMarker(store).catch(()=>true))await operator(config,'resume').catch(()=>undefined);
+  }
+  throw error;
+ }
 }
 /**
  * Generation mode: generations still finishing their runs after a zero-downtime update are quiesced and stopped too (down stops the
@@ -359,21 +372,21 @@ async function superviseOwned(config:AppConfig,report:ReturnType<typeof supervis
  try{
   if(await inspectService(config,'supervisor'))throw new Error('A live supervisor acquired ownership first');await recordProcess(config,'supervisor',process.pid);owned=await inspectService(config,'supervisor');let last=Date.now(),initialized=false;
   if(probation){
-   if(stopping||await store.get('operator-paused'))throw new Error('Supervisor adoption interrupted');
+   if(stopping||await activeMaintenanceMarker(store))throw new Error('Supervisor adoption interrupted');
    const mode=await generationMode(config,repoRoot);
    if(!mode.on||!await inspectService(config,'host-bridge'))throw new Error('Live services could not be adopted');
    generations=generationHost(config,report,mode);
    await generations.adopt(target=>routerCommand({op:'adopt',target}));
-   if(stopping||await store.get('operator-paused'))throw new Error('Supervisor adoption interrupted');
-   if(!await routerCommand({op:'ready'})||stopping||await store.get('operator-paused'))throw new Error('Supervisor adoption interrupted');
+   if(stopping||await activeMaintenanceMarker(store))throw new Error('Supervisor adoption interrupted');
+   if(!await routerCommand({op:'ready'})||stopping||await activeMaintenanceMarker(store))throw new Error('Supervisor adoption interrupted');
    initialized=true;probation=false;
   }
   // Started again by the service manager after it stopped us (reboot, logout, systemctl stop): resume. An operator `down` stays.
-  if(await store.get('operator-paused')===serviceStopPause)await unlink(join(config.privateDir,'operator-paused')).catch(error=>{if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;});
+  if(await activeMaintenanceMarker(store)===serviceStopPause)await unlink(join(config.privateDir,'operator-paused')).catch(error=>{if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;});
   while(!stopping){
    try{
     const current=await inspectService(config,'supervisor');if(current?.pid!==process.pid||current.started!==owned?.started){withdrawn=true;break;}
-    const paused=Boolean(await store.get('operator-paused')),lastError=report.lastError();await store.set('supervisor-state.json',JSON.stringify({pid:process.pid,started:owned?.started,paused,...generations?{generations:1}:{},implementation:'node',...lastError?{lastError}:{}}));if(paused){await delay(2000);continue;}
+    const paused=Boolean(await activeMaintenanceMarker(store)),lastError=report.lastError();await store.set('supervisor-state.json',JSON.stringify({pid:process.pid,started:owned?.started,paused,...generations?{generations:1}:{},implementation:'node',...lastError?{lastError}:{}}));if(paused){await delay(2000);continue;}
     const now=Date.now(),woke=now-last>15000;last=now;
     if(!initialized||programOnPath('docker')&&(await inspectGateway({home:config.home,privateDir:config.privateDir,port:config.gatewayPort})).state==='stopped'){
      if(initialized&&await inspectService(config,'control'))await operator(config,'quiesce');if(stopping)break;
@@ -391,8 +404,8 @@ async function superviseOwned(config:AppConfig,report:ReturnType<typeof supervis
      if(!initialized)await report.info('services ready: Control on 127.0.0.1:'+config.controlPort+(generations?' (router → generation '+generations.switcher?.state.active?.id+')':''));initialized=true;
     }else{
      if(woke&&await inspectService(config,'control')){await operator(config,'quiesce');if(stopping)break;await awaitControl(config);}
-     if(generations&&!stopping&&!await store.get('operator-paused')){const before=generations.switcher?.state.active?.id;await generations.tick();if(generations.switcher?.state.active?.id!==before)await awaitControl(config);}
-     for(const name of ['host-bridge','control'] as const){if(stopping||await store.get('operator-paused'))break;if(name==='control'&&generations)continue;if(!await inspectService(config,name)){if(name==='host-bridge'&&await inspectService(config,'control'))await operator(config,'quiesce');if(stopping||await store.get('operator-paused'))break;await report.attempt('restarting '+name);await startService(config,name);if(name==='host-bridge')await awaitBridge(config);if(stopping||await store.get('operator-paused'))break;if(await inspectService(config,'control'))await awaitControl(config);}}
+     if(generations&&!stopping&&!await activeMaintenanceMarker(store)){const before=generations.switcher?.state.active?.id;await generations.tick();if(generations.switcher?.state.active?.id!==before)await awaitControl(config);}
+     for(const name of ['host-bridge','control'] as const){if(stopping||await activeMaintenanceMarker(store))break;if(name==='control'&&generations)continue;if(!await inspectService(config,name)){if(name==='host-bridge'&&await inspectService(config,'control'))await operator(config,'quiesce');if(stopping||await activeMaintenanceMarker(store))break;await report.attempt('restarting '+name);await startService(config,name);if(name==='host-bridge')await awaitBridge(config);if(stopping||await activeMaintenanceMarker(store))break;if(await inspectService(config,'control'))await awaitControl(config);}}
     }
     // A cold start can validate an offline switch. The drain-set change also retries deferred pruning under the update lock.
     const release=await readCurrent(config.home);
@@ -417,7 +430,7 @@ async function superviseOwned(config:AppConfig,report:ReturnType<typeof supervis
    }catch(error){await report.failure(error instanceof Error?error.message:'Owned service recovery failed; services retained');}
    if(!stopping)await delay(2000);
   }
-  if(!withdrawn&&!transferring&&!probation&&!await store.get('operator-paused')&&await store.get('supervisor-handoff')!==String(process.pid)&&await inspectService(config,'control')){const state=await operator(config,'quiesce');if(ownedWorkQuiescent(state))await down(config,false,serviceStopPause);else console.error('Admission paused; active or unknown work retained. Explicit down --stop-active is required.');}
+  if(!withdrawn&&!transferring&&!probation&&!await activeMaintenanceMarker(store)&&await store.get('supervisor-handoff')!==String(process.pid)&&await inspectService(config,'control')){const state=await operator(config,'quiesce');if(ownedWorkQuiescent(state))await down(config,false,serviceStopPause);else console.error('Admission paused; active or unknown work retained. Explicit down --stop-active is required.');}
  }finally{
   process.off('SIGTERM',stop);process.off('SIGINT',stop);
   process.off('disconnect',withdraw);
@@ -519,9 +532,9 @@ async function installSystemdService(config:AppConfig,host:ServiceHost){
   return result('updated',{restart:'The running supervisor still uses the previous unit; apply it with systemctl --user restart agentos.service when no work is running'});
  }
  await writeUnit(dir,path,unit,hostHome(host));
- const store=new PrivateStore(config.privateDir),paused=await store.get('operator-paused');let handedOff=false;
+ const store=new PrivateStore(config.privateDir),paused=await activeMaintenanceMarker(store);let handedOff=false;
  try{
-  if(existing){await pauseSupervision(config,'supervisor-handoff');await store.set('supervisor-handoff',String(existing.pid));await stopService(config,'supervisor');handedOff=true;}
+  if(existing){await pauseSupervision(config,await transientMaintenanceMarker('supervisor-handoff'));await store.set('supervisor-handoff',String(existing.pid));await stopService(config,'supervisor');handedOff=true;}
   if(paused===undefined)await unlink(join(config.privateDir,'operator-paused')).catch(error=>{if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;});else await store.set('operator-paused',paused);
   await systemctlChecked(host,['daemon-reload']);await systemctlChecked(host,['enable',systemdUnitName]);await systemctlChecked(host,['start',systemdUnitName],60000);
   return result(current===undefined?'installed':current===unit?'unchanged':'updated');
@@ -568,8 +581,8 @@ export async function installService(config:AppConfig,host:ServiceHost={}){
  if((host.platform??process.platform)==='linux')return installSystemdService(config,host);
  const existing=await inspectService(config,'supervisor');if(existing&&existing.supervision!=='standalone')throw new Error('An existing foreground/LaunchAgent supervisor owns this home; no second supervisor was installed');
  const dir=join(process.env.HOME!,'Library/LaunchAgents');await mkdir(dir,{recursive:true});if(await realpath(dir)!==resolve(dir))throw new Error('LaunchAgents path must not contain symlinks');const path=join(dir,launchAgentFile);const plist=renderLaunchAgent(config,{PATH:process.env.PATH??'/usr/bin:/bin:/usr/sbin:/sbin',HOME:process.env.HOME!});const fd=await open(path,'wx',0o600);try{await fd.writeFile(plist);await fd.sync();}finally{await fd.close();}
- const store=new PrivateStore(config.privateDir),paused=await store.get('operator-paused');let handedOff=false;
- try{if(existing){await pauseSupervision(config,'supervisor-handoff');await store.set('supervisor-handoff',String(existing.pid));await stopService(config,'supervisor');handedOff=true;}if(paused===undefined)await unlink(join(config.privateDir,'operator-paused')).catch(error=>{if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;});else await store.set('operator-paused',paused);await checked('/bin/launchctl',['bootstrap','gui/'+process.getuid!(),path]);return {path,supervision:'launchagent',main:'retained'};}
+ const store=new PrivateStore(config.privateDir),paused=await activeMaintenanceMarker(store);let handedOff=false;
+ try{if(existing){await pauseSupervision(config,await transientMaintenanceMarker('supervisor-handoff'));await store.set('supervisor-handoff',String(existing.pid));await stopService(config,'supervisor');handedOff=true;}if(paused===undefined)await unlink(join(config.privateDir,'operator-paused')).catch(error=>{if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;});else await store.set('operator-paused',paused);await checked('/bin/launchctl',['bootstrap','gui/'+process.getuid!(),path]);return {path,supervision:'launchagent',main:'retained'};}
  catch(error){if(paused===undefined)await unlink(join(config.privateDir,'operator-paused')).catch(()=>{});else await store.set('operator-paused',paused);if(handedOff&&!await inspectService(config,'supervisor'))await startService(config,'supervisor');throw error;}
 }
 export async function uninstallService(config:AppConfig,host:ServiceHost={}){if((host.platform??process.platform)==='linux')return uninstallSystemdService(config,host);const path=join(process.env.HOME!,'Library/LaunchAgents/ai.agent-os.control.plist');const data=await readFile(path,'utf8');if(!data.includes(escapeXml(config.home))||!data.includes(escapeXml(join(repoRoot,'scripts/agent-os.ts'))))throw new Error('LaunchAgent belongs to a different installation');const info=await lstat(path);if(!info.isFile()||info.isSymbolicLink()||info.uid!==process.getuid?.())throw new Error('Unsafe LaunchAgent');await checked('/bin/launchctl',['bootout','gui/'+process.getuid!(),path]);await unlink(path);return {state:'uninstalled',data:'retained'};}

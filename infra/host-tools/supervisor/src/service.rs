@@ -29,6 +29,42 @@ const SERVICE_STOP: &str = "supervisor-stop";
 const START_GUARD: &str = "supervisor-rust-start.json";
 const LEAVING: &str = "Supervisor no longer has startup authority";
 
+/// Same owner check as Control's activeMaintenanceMarker. Old plain-text pauses stay durable.
+fn maintenance_active(reason: &str) -> bool {
+    if reason.is_empty() { return false; }
+    let Ok(lease) = json::parse(reason.as_bytes()) else { return true; };
+    if lease.get("kind").and_then(Json::as_str) != Some("maintenance-lease") { return true; }
+    let Some(started) = lease.get("started").and_then(Json::as_str).filter(|value| !value.is_empty()) else { return true; };
+    let Some(pid) = lease.get("pid").and_then(Json::as_f64).filter(|pid| pid.fract() == 0.0 && (1.0..=i32::MAX as f64).contains(pid)).map(|pid| pid as i32) else { return true; };
+    if sys::gone(pid) { return false; }
+    match maintenance_process(pid) {
+        Ok(Some((actual, state))) => !state.starts_with('Z') && actual == started,
+        Ok(None) | Err(_) => !sys::gone(pid),
+    }
+}
+fn maintenance_process(pid: i32) -> Result<Option<(String, String)>, String> {
+    let mut command = Command::new("/bin/ps");
+    command.args(["-p", &pid.to_string(), "-o", "lstart=", "-o", "stat="]).env("LC_ALL", "C").env("TZ", "UTC");
+    let output = proc::run(&mut command, Duration::from_secs(3)).map_err(|error| error.to_string())?;
+    Ok((output.code == 0).then(|| output.stdout.trim().rsplit_once(char::is_whitespace).map(|(start, state)| (start.trim_end().into(), state.into()))).flatten())
+}
+
+#[cfg(test)]
+#[test]
+fn tarsus_maintenance_marker_keeps_live_owner_and_ignores_reused_pid() {
+    let pid = std::process::id() as i32;
+    let (start, _) = maintenance_process(pid).unwrap().unwrap();
+    let marker = |started: String| Json::object(vec![
+        ("kind", Json::String("maintenance-lease".into())),
+        ("pid", Json::Number(f64::from(pid))),
+        ("started", Json::String(started)),
+        ("reason", Json::String("backup".into())),
+    ]).stringify();
+    assert!(maintenance_active(&marker(start)));
+    assert!(!maintenance_active(&marker("earlier process".into())));
+    assert!(maintenance_active("down"));
+}
+
 /// The emitted JavaScript beside a TypeScript entry (scripts/entry-command.ts compiledTwin); records always name the TypeScript path.
 fn compiled(entry: &str) -> String {
     entry.strip_suffix(".ts").map_or_else(|| entry.to_string(), |stem| format!("{stem}.js"))
@@ -332,7 +368,7 @@ impl Core {
         self.operator(Some("quiesce"), self.config.control_port)
     }
     fn paused(&self) -> Result<bool, String> {
-        Ok(self.store.get("operator-paused")?.is_some_and(|reason| !reason.is_empty()))
+        Ok(self.store.get("operator-paused")?.is_some_and(|reason| maintenance_active(&reason)))
     }
     fn still_owner(&self) -> Result<(), String> {
         if self.stopping() || self.paused()? {
