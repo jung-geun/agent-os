@@ -20,13 +20,16 @@ const isVerdict=(value:unknown):value is Verdict=>value==='pass'||value==='fail'
 const policyWorker={preload:new URL('../red-team/offline.ts',import.meta.url),entry:new URL('../red-team/worker.ts',import.meta.url),reads:['packages/contracts'],timeoutMs:20_000};
 const attackWorker={preload:new URL('../red-team/offline-runtime.ts',import.meta.url),entry:new URL('../red-team/attack-worker.ts',import.meta.url),reads:['packages','apps/host-bridge/src','scripts'],timeoutMs:180_000};
 
+/** Playwright asks at load whether this Linux is WSL. The permission model turns that question into an error, so these two may be read. */
+const wslMarkers=process.platform==='linux'?['/proc/sys/fs/binfmt_misc/WSLInterop','/run/WSL']:[];
+
 /** Runs a worker with nothing but a temporary home of its own; returns the JSON it printed. The home is always removed. */
 async function runWorker(worker:typeof policyWorker,prepare?:(home:string)=>Promise<void>):Promise<unknown>{
  const home=await realpath(await mkdtemp(join(tmpdir(),'tarsus-red-team-')));
  try{
   await prepare?.(home);
   const source=await realpath(fileURLToPath(new URL('../../',import.meta.url))),entry=fileURLToPath(worker.entry);
-  const readable=[home,...['package.json','scripts/red-team','apps/control/src','node_modules',...worker.reads].map(path=>join(source,path))];
+  const readable=[home,...['package.json','scripts/red-team','apps/control/src','node_modules',...worker.reads].map(path=>join(source,path)),...wslMarkers];
   const modules=await realpath(join(source,'node_modules')).catch(()=>null);
   if(modules&&!readable.includes(modules))readable.push(modules);
   // Node 24 can load source without tsx, so neither form needs loader subprocesses or threads.
