@@ -111,7 +111,7 @@ export function AgentGlobalSettings(){
  useKeyFocus(root,key,catalogue.isSuccess);
  const all=connections.data?.items??[],ready=all.filter(item=>item.status==='configured');
  const choice=modelChoiceOf(items.find(item=>item.key==='agent.defaultModel'));
- const groups=groupProviders(ready,{geminiFamily:true,first:selectorProviderOf(all,choice.connectionId)}),group=groups.find(entry=>entry.key===selectorProviderOf(all,choice.connectionId));
+ const groups=groupProviders(ready,{geminiFamily:true,billingFamily:true,first:selectorProviderOf(all,choice.connectionId)}),group=groups.find(entry=>entry.key===selectorProviderOf(all,choice.connectionId));
  const pinned=all.find(entry=>entry.id===choice.connectionId),container=status.data?.environment.kind==='container',config=status.data?.config;
  const row=(item:SettingItem):ReactNode=>{
   if(item.key==='agent.defaultModel')return <SettingRow key={item.key} item={item} state={state} control={<ModelControl item={item} groups={groups} all={all} state={state}/>} note={<>

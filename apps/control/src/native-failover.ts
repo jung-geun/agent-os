@@ -4,7 +4,7 @@ import {isOllamaProvider} from '@agent-os/contracts/ollama';
 import {antigravityGemini} from '@agent-os/contracts/antigravity-gemini';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {AgentMessage} from '@earendil-works/pi-agent-core';
-import {canonicalCatalogModelId,findCatalogModel,compareModels,groupProviders,providerKey} from '@agent-os/contracts/model-catalog';
+import {canonicalCatalogModelId,findCatalogModel,compareModels,groupProviders,modelBillingFamily,providerKey} from '@agent-os/contracts/model-catalog';
 import {failoverLine,maxFallbacks,type NativeChainModel,type NativeFailoverChain,type NativeFailureKind,type NativeFallbacks} from '@agent-os/contracts/native-failover';
 import type {NativeEventType,NativeRole,NativeTier} from '@agent-os/contracts/native-agent';
 import {autoEligible} from './model-allowlist.ts';
@@ -403,7 +403,7 @@ export class NativeFailover {
  private exhausted(list:readonly RouterConnection[],binding:Binding):boolean{
   const own=list.find(item=>item.id===binding.connectionId);
   if(!own||payPerUse(own))return false;
-  const accounts=list.filter(item=>usable(item)&&providerKey(own)===providerKey(item)&&!payPerUse(item)&&sameAstraRoute(own,item,binding.model)&&findCatalogModel(item.models,binding.model));
+  const accounts=list.filter(item=>usable(item)&&modelBillingFamily(own)===modelBillingFamily(item)&&!payPerUse(item)&&!astraAccessReason(item,binding.model)&&findCatalogModel(item.models,binding.model));
   return accounts.length>0&&accounts.every(item=>this.host.accounts?.quotaConfirmed?.(item,binding.model)??confirmedSpentWindows(item,binding.model,Date.now()).length>0);
  }
  private paidAllowed(list:readonly RouterConnection[],from:Binding,to:Binding):boolean{
@@ -413,9 +413,9 @@ export class NativeFailover {
   if(from.pinnedBilling==='subscription'||!this.host.fallbacks()?.length)return false;
   const origin=list.find(item=>item.id===from.connectionId);
   if(!origin)return false;
-  if(!payPerUse(origin))return providerKey(origin)===providerKey(target)&&modelKey(list,from)===modelKey(list,to)&&this.exhausted(list,from)&&this.host.fallbacks()?.some(entry=>entry.connectionId===to.connectionId&&modelKey(list,entry)===modelKey(list,to))===true;
+  if(!payPerUse(origin))return modelBillingFamily(origin)===modelBillingFamily(target)&&canonicalCatalogModelId(origin.models,from.model)===canonicalCatalogModelId(target.models,to.model)&&this.exhausted(list,from)&&this.host.fallbacks()?.some(entry=>entry.connectionId===to.connectionId&&modelKey(list,entry)===modelKey(list,to))===true;
   // A configured API fallback grants permission, not evidence. An explicitly API-only start keeps its billing route.
-  const covered=list.filter(item=>usable(item)&&providerKey(item)===providerKey(target)&&!payPerUse(item)&&findCatalogModel(item.models,to.model));
+  const covered=list.filter(item=>usable(item)&&modelBillingFamily(item)===modelBillingFamily(target)&&!payPerUse(item)&&findCatalogModel(item.models,to.model));
   return covered.every(item=>this.host.accounts?.quotaConfirmed?.(item,to.model)??confirmedSpentWindows(item,to.model,Date.now()).length>0);
  }
  private async paidAlternate(list:readonly RouterConnection[],run:FailoverRun,from:Binding,state:RunState):Promise<Binding|null>{
@@ -423,7 +423,7 @@ export class NativeFailover {
   const origin=list.find(item=>item.id===from.connectionId);
   for(const entry of this.host.fallbacks()??[]){
    const target=list.find(item=>item.id===entry.connectionId);
-   if(!origin||!target||!payPerUse(target)||providerKey(origin)!==providerKey(target)||modelKey(list,entry)!==modelKey(list,from))continue;
+   if(!origin||!target||!payPerUse(target)||modelBillingFamily(origin)!==modelBillingFamily(target)||canonicalCatalogModelId(target.models,entry.model)!==canonicalCatalogModelId(origin.models,from.model))continue;
    if((run.role==='main'||permitsBinding(await this.host.frontierPolicy?.()??{},list,entry))&&this.paidAllowed(list,from,entry)&&await this.host.accounts.servable(list,entry))return entry;
   }
   return null;
@@ -445,6 +445,7 @@ export class NativeFailover {
  /** The next model of the run's chain that was not tried yet and is not skipped by the breaker, or null. `servable` also skips models no account can serve now. */
  private async next(list:readonly RouterConnection[],run:FailoverRun,state:RunState,current:Binding,servable?:(binding:Binding)=>Promise<boolean>,exhaustion=false):Promise<Binding|null>{
   const currentKey=modelKey(list,current),chain=await this.chain(list,run,state.origin??current);
+  const source=list.find(item=>item.id===(state.origin??current).connectionId);
   const allowsApi=run.role==='main'||!this.host.childAllowsApi||!list.some(account=>payPerUse(account)&&chain.some(item=>item.connectionId===account.id))||await this.host.childAllowsApi();
   // Healthy models first; one whose every account is set aside (provider-health.ts) only when nothing healthy is left.
   // Out of quota without an owner's list: a model of the same tier first, else the nearest tier the chain found. A provider may have
@@ -457,7 +458,7 @@ export class NativeFailover {
   for(const healthyOnly of [true,false])for(const item of order){
    const key=modelKey(list,item);
    const account=list.find(connection=>connection.id===item.connectionId);
-   if(!account||reauthenticationRequired(account)&&unservable(list,item)||!allowsApi&&payPerUse(account)||!this.paidAllowed(list,state.origin??current,item))continue;
+   if(!account||reauthenticationRequired(account)&&unservable(list,item)||payPerUse(account)&&(!allowsApi||!source||!payPerUse(source))||!this.paidAllowed(list,state.origin??current,item))continue;
    if(key===currentKey||state.tried.has(key)||this.breaker.isOpen(key))continue;
    if(healthyOnly&&unservable(list,item))continue;
    if(servable&&!await servable(item))continue;
@@ -526,7 +527,7 @@ export class NativeFailover {
   const saved=run.requested;
   const account=list.find(item=>item.id===saved.connectionId);
   // Older selections may point directly at a key. A new run always starts from a matching sign-in if one is configured.
-  const signIn=account&&payPerUse(account)&&list.find(item=>usable(item)&&!payPerUse(item)&&providerKey(item)===providerKey(account)&&findCatalogModel(item.models,saved.model));
+  const signIn=account&&payPerUse(account)&&list.find(item=>usable(item)&&!payPerUse(item)&&modelBillingFamily(item)===modelBillingFamily(account)&&!astraAccessReason(item,saved.model)&&findCatalogModel(item.models,saved.model));
   if(signIn)run.requested={connectionId:signIn.id,model:saved.model};
   if(await this.host.refreshQuota?.(list,run.requested))list=await this.host.connections();
   const origin=list.find(item=>item.id===run.requested?.connectionId);

@@ -92,6 +92,8 @@ const providerNames:Record<string,string>={
 };
 /** What groups connections: their provider, or the connection itself when it names none. */
 export const providerKey=(connection:Pick<CatalogConnection,'id'|'providerId'>)=>connection.providerId||'connection:'+connection.id;
+/** OpenAI API and Codex sign-in can offer the same model under different billing. Not an account-routing key. */
+export const modelBillingFamily=(connection:Pick<CatalogConnection,'id'|'providerId'>)=>connection.providerId==='openai-codex'?'openai':providerKey(connection);
 /** The provider of a connection by its id (also for a disconnected one), or null when the connection is unknown. */
 export function providerOf(connections:readonly Pick<CatalogConnection,'id'|'providerId'>[],connectionId:string|null|undefined):string|null{
  const found=connectionId?connections.find(item=>item.id===connectionId):undefined;
@@ -103,7 +105,7 @@ export function providerOf(connections:readonly Pick<CatalogConnection,'id'|'pro
  * model pickers, `/usages` and the menu bar. Display only: never use it to pick a substitute account or route a request (providerKey).
  */
 export const connectionFamilyId=(providerId:string)=>geminiTransportName(providerId)?'google':providerId;
-export const selectorProviderKey=(connection:Pick<CatalogConnection,'id'|'providerId'>)=>connectionFamilyId(providerKey(connection));
+export const selectorProviderKey=(connection:Pick<CatalogConnection,'id'|'providerId'>)=>connectionFamilyId(modelBillingFamily(connection));
 export function selectorProviderOf(connections:readonly Pick<CatalogConnection,'id'|'providerId'>[],connectionId:string|null|undefined){
  const found=connections.find(item=>item.id===connectionId);
  return found?selectorProviderKey(found):null;
@@ -125,13 +127,14 @@ export interface ProviderGroup<C extends CatalogConnection> {
  * Configured connections grouped by provider. `first` (a provider key, normally the default model's) goes first; the other
  * providers follow by name.
  */
-export function groupProviders<C extends CatalogConnection>(connections:readonly C[],{first,geminiFamily=false}:{first?:string|null;geminiFamily?:boolean}={}):ProviderGroup<C>[]{
+export function groupProviders<C extends CatalogConnection>(connections:readonly C[],{first,geminiFamily=false,billingFamily=false}:{first?:string|null;geminiFamily?:boolean;billingFamily?:boolean}={}):ProviderGroup<C>[]{
  const groups=new Map<string,ProviderGroup<C>>();
  for(const connection of connections){
   if(connection.status!=='configured')continue;
-  const key=geminiFamily?selectorProviderKey(connection):providerKey(connection);
+  const provider=billingFamily?modelBillingFamily(connection):providerKey(connection);
+  const key=geminiFamily?connectionFamilyId(provider):provider;
   let group=groups.get(key);
-  if(!group){group={key,providerId:geminiFamily&&key==='google'?key:connection.providerId||null,name:'',label:'',connections:[],models:[]};groups.set(key,group);}
+  if(!group){group={key,providerId:geminiFamily&&key==='google'||billingFamily&&key==='openai'?key:connection.providerId||null,name:'',label:'',connections:[],models:[]};groups.set(key,group);}
   group.connections.push(connection);
   for(const model of connection.models){
    const known=group.models.find(item=>item.id===model.id);
