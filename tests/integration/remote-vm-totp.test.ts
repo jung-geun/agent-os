@@ -68,7 +68,7 @@ test('wrong and reused codes, a wrong password and unsupported factors: clear er
  const t=await setup();
  try{
   const used=t.keystone.code();await t.service.addAccount(t.owner,{...t.input,passcode:used});
-  for(const change of [{passcode:used},{passcode:'000000'},{passcode:t.keystone.code(),password:'not-the-one'}])
+  for(const change of [{passcode:used},{passcode:'000000'},{passcode:t.keystone.code(),password:randomUUID()}])
    await assert.rejects(()=>t.service.addAccount(t.owner,{...t.input,label:'again',...change}),(error:unknown)=>{code('remote_vm_otp_rejected',/이미 쓴 코드/)(error);for(const value of [change.passcode,t.user.password])assert.equal((error as Error).message.includes(value),false);return true;});
   t.keystone.knobs.rules=[['password','totp','webauthn']];
   for(const change of [{},{passcode:t.keystone.code()}])await assert.rejects(()=>t.service.addAccount(t.owner,{...t.input,label:'again',...change}),code('remote_vm_mfa_unsupported',/webauthn/));
