@@ -19,7 +19,7 @@ const fixture=JSON.parse(readFileSync(new URL('../fixtures/model-arena-2026-12.j
 const sol='claude-sonnet-5-5',opus='claude-opus-5-6',oldOpus='claude-opus-5-5',fable='claude-fable-5-2',astra='gpt-6.3-astra',neon='gemini-4-neon',helium='gemini-helium';
 const model=(id:string,efforts=['high','medium','xhigh'])=>({id,efforts});
 const connections:ArenaConnection[]=[
- {providerId:'anthropic',status:'configured',models:[model(sol),model(opus),model(oldOpus),model(fable),model('claude-sonnet-5-6')]},
+ {providerId:'anthropic',status:'configured',models:[model(sol),model(opus),model(oldOpus),model(fable),model('claude-sonnet-5-6',['high','medium','xhigh','max'])]},
  {providerId:'openai',status:'configured',models:[model(astra)]},
  {providerId:'antigravity-cli',status:'configured',models:[model(neon),model(helium)]},
 ];
@@ -74,6 +74,7 @@ it('maps exact ID/name and effort only; does not guess an ambiguous name or Max'
  const mapped=mapArenaNames(names,connections);
  expect(names.slice(0,4).map(name=>mapped.matches.get(name)?.model)).toEqual([{id:opus,effort:'high'},{id:astra,effort:'medium'},{id:neon,effort:'xhigh'},{id:'claude-sonnet-5-6',effort:'max'}]);
  expect(mapped.unmapped.map(item=>item.reason)).toEqual(['unknown','effort']);
+ expect(mapArenaNames(['Claude Sonnet 5.6 (Max)'],[{status:'configured',models:[model('claude-sonnet-5-6',['xhigh'])]}]).unmapped).toEqual([{name:'Claude Sonnet 5.6 (Max)',reason:'effort'}]);
  const ambiguous=mapArenaNames([names[0]!],[...connections,{status:'configured',models:[{id:'unrelated-id',name:'Claude Opus 5.6',efforts:['high']}]}]);
  expect(ambiguous).toMatchObject({unmapped:[{reason:'ambiguous'}]});
 });
@@ -180,8 +181,39 @@ it('records only the first actual model and withholds comparisons below 20 compl
    await recorder.start({runId:id,role:'coding',prompt:'Fix the bug',actualId:fable,actualEffort:'high'});
    expect((await recorder.cells())[0]?.count??0).toBe(i);
    await db.sql`UPDATE native_runs SET state=${i===0?'failed':'succeeded'},total_tokens=100,finished_at=${new Date().toISOString()} WHERE id=${id}`;
-   if(i===18)expect(await recorder.cells()).toMatchObject([{count:19,result:null}]);
+   if(i===18){expect(await recorder.cells()).toMatchObject([{count:19,result:null}]);expect(await recorder.stats()).toMatchObject([{kind:'code',id:opus,effort:'high',runs:19,successRate:18/19}]);}
   }
   expect(await recorder.cells()).toMatchObject([{kind:'code',count:20,actual:{id:opus,effort:'high'},wouldPick:{id:sol,effort:'high'},result:{successRate:0.95,meanTokens:100}}]);
+  expect(await recorder.stats()).toMatchObject([{kind:'code',id:opus,effort:'high',runs:20,successRate:0.95}]);
  }finally{await db.close();}
+});
+
+it('tarsus collects a dataset over the old 2000 row limit and preserves bounded pagination',async()=>{
+ const f=env();f.rows.text.push(...Array.from({length:2101},(_,i)=>({...fixture.text[0],model_name:`large-fixture-${i}`})));
+ const result=await fetchArenaSnapshot(f.fetcher,null,new AbortController().signal);
+ expect(result!.rows.text.length).toBe(f.rows.text.length);
+ expect(f.requests.some(url=>url.includes('config=text&split=latest&offset=2000'))).toBe(true);
+});
+it('tarsus fuses exact local model and effort while keeping the existing approved selection',async()=>{
+ const f=env();await f.arena.collect();const p=await proposal(f.arena);
+ await f.arena.decide(p.id,{decision:'approve'},'owner');
+ const before=await f.arena.pick('code');
+ const view=await f.arena.view([{kind:'code',id:sol,effort:'high',runs:19,successRate:1},{kind:'code',id:sol,effort:'low',runs:1000,successRate:0}]);
+ const item=view.fused!.rules.code.order.find(c=>c.id===sol&&c.effort==='high')!;
+ expect(item.fusion?.localRuns).toBe(19);expect(item.fusion?.localWeight).toBeCloseTo(19/59);
+ expect(await f.arena.pick('code')).toEqual(before);
+});
+it('tarsus exposes a plain Korean collection error and clears it after success',async()=>{
+ const f=env();f.fail('text');await f.arena.collect();expect((await f.arena.view()).lastError).toContain('가져오거나 검증하지 못했습니다');
+ f.next();f.fail(null);await f.arena.collect();const view=await f.arena.view();expect(view.lastError).toBeNull();expect(view.successAt).not.toBeNull();
+});
+
+it('tarsus rejects a dataset beyond the safety bound without publishing a partial snapshot',async()=>{
+ const f=env();
+ const fetcher:typeof fetch=async(input,init)=>{
+  const url=new URL(String(input));
+  if(url.searchParams.get('config')==='text')return Response.json({num_rows_total:20001,rows:[{row_idx:0,row:fixture.text[0]}]});
+  return f.fetcher(input,init);
+ };
+ await expect(fetchArenaSnapshot(fetcher,null,new AbortController().signal)).rejects.toThrow();
 });

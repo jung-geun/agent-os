@@ -48,7 +48,7 @@ describe('permission modes',()=>{
    manual:{label:'수동',description:'편집과 대부분의 명령 전에 확인',shortcut:'2'},
    acceptEdits:{label:'편집 수락',description:'묻지 않고 작업 폴더 파일을 편집',shortcut:'3'},
    plan:{label:'계획',description:'편집하기 전에 탐색하고 계획을 제시',shortcut:'4'},
-   full:{label:'전체 권한',description:'확인 없이 모든 명령·파일·인터넷 — 밤새 돌릴 때',shortcut:'5'},
+   full:{label:'전체 권한',description:'일상 작업은 바로, 위험 작업은 검사·차단 — 무인 실행',shortcut:'5'},
   });
   expect(PermissionModeUpdate.safeParse({mode:'plan'}).success).toBe(true);
   // A duration goes with full only, and must be readable.

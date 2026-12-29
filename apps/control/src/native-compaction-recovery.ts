@@ -38,7 +38,8 @@ export function localDigest(messages:readonly AgentMessage[],previous:string|und
   if(parts.length&&(message.role==='assistant'||message.role==='toolResult'))state.push(parts.join('\n'));
   // Only a successful todo_write result makes the corresponding list current.
   if(message.role==='toolResult'&&message.toolName==='todo_write'&&!message.isError){
-   const call=todoCalls.get(message.toolCallId);
+   // The result carries the saved list; a call's input is only a patch of it.
+   const call=parts.join('\n')||todoCalls.get(message.toolCallId);
    if(call!==undefined)todos=call;
   }
   if(message.role==='assistant')for(const block of blocks){
