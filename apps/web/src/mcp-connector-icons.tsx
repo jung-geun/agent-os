@@ -1,9 +1,12 @@
+import figmaIcon from './assets/connector-icons/figma.svg';
+import linearIcon from './assets/connector-icons/linear.svg';
+import supabaseIcon from './assets/connector-icons/supabase.svg';
 import type {McpConnectorId} from '@agent-os/contracts/mcp-connectors';
 import type {ReactNode} from 'react';
 
 /*
- * Icons of the MCP connector cards and dialogs. Simple shapes and letters in each service's colours, drawn here (no official logo
- * files are copied). Every icon is a 40×40 tile; `connected` adds a green check badge at its corner (the 연결됨 mark of the cards).
+ * Icons of the MCP connector cards and dialogs. Only vetted official brand assets are used; other services retain neutral shapes.
+ * Every icon is a 40×40 tile; `connected` adds a green check badge at its corner (the 연결됨 mark of the cards).
  * The tiles keep their own light fill in both themes (like app icons), with a border token so they stand off a dark window.
  */
 
@@ -12,7 +15,10 @@ export type ConnectorIconId=McpConnectorId|'custom-remote'|'custom-stdio'|'custo
 const tile=(fill:string,children:ReactNode)=><><rect x="0.5" y="0.5" width="39" height="39" rx="9" fill={fill}/>{children}</>;
 const letter=(label:string,color:string)=>tile(color,<text x="20" y="25" textAnchor="middle" fontSize="15" fontWeight="700" fontFamily="system-ui,sans-serif" fill="#fff">{label}</text>);
 const shapes:Record<ConnectorIconId,ReactNode>={
- figma:letter('Fi','#94226a'),sentry:letter('Se','#533884'),supabase:letter('Su','#136145'),linear:letter('Li','#4146a9'),cloudflare:letter('Cf','#a04d08'),stripe:letter('St','#5345b0'),
+ // Figma requires clear space equal to the mark's height; its asset includes generous whitespace.
+ figma:tile('#fff',<image href={figmaIcon} x="6" y="6" width="28" height="28"/>),
+ sentry:letter('Se','#533884'),supabase:tile('#fff',<image href={supabaseIcon} x="9" y="9" width="22" height="22"/>),
+ linear:tile('#fff',<image href={linearIcon} x="10" y="10" width="20" height="20"/>),cloudflare:letter('Cf','#a04d08'),stripe:letter('St','#5345b0'),
  'google-workspace':tile('#fff',<><rect x="9" y="9" width="10" height="10" rx="2.5" fill="#4285f4"/><rect x="21" y="9" width="10" height="10" rx="2.5" fill="#ea4335"/><rect x="9" y="21" width="10" height="10" rx="2.5" fill="#34a853"/><rect x="21" y="21" width="10" height="10" rx="2.5" fill="#fbbc04"/></>),
  'google-ads':letter('Ad','#185abc'),adsense:letter('As','#14794a'),colab:letter('Co','#a64f00'),
  // A page with a bold N.
@@ -42,6 +48,6 @@ const shapes:Record<ConnectorIconId,ReactNode>={
 export function ConnectorIcon({id,connected=false,size=40}:{id:ConnectorIconId;connected?:boolean;size?:number}){
  return <span className={'conn-icon'+(connected?' is-connected':'')} style={{width:size,height:size}} aria-hidden="true">
   <svg viewBox="0 0 40 40" width={size} height={size} focusable="false">{shapes[id]}</svg>
-  {connected&&<svg className="conn-icon-badge" viewBox="0 0 16 16" width={Math.round(size*.42)} height={Math.round(size*.42)} focusable="false"><circle cx="8" cy="8" r="7.2" fill="#1e8e3e" stroke="#fff" strokeWidth="1.6"/><path d="M4.8 8.2 7 10.3l4.2-4.6" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>}
+  {connected&&id!=='figma'&&<svg className="conn-icon-badge" viewBox="0 0 16 16" width={Math.round(size*.42)} height={Math.round(size*.42)} focusable="false"><circle cx="8" cy="8" r="7.2" fill="#1e8e3e" stroke="#fff" strokeWidth="1.6"/><path d="M4.8 8.2 7 10.3l4.2-4.6" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>}
  </span>;
 }
