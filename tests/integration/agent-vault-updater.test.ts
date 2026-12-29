@@ -110,8 +110,9 @@ describe.skipIf(!archive)('updating a real bundle to v'+target+' ('+(archive?'ar
  beforeAll(async()=>{
   dir=await mkdtemp(join(tmpdir(),'aos-avu-'));
   home=join(dir,'home');
-  // Private like a real AgentOS home (PrivateStore): Agent Vault refuses storage under a folder others can write, which umask 002 makes.
+  // Vault requires an owner-controlled storage parent. Set both modes explicitly instead of relying on the test runner’s umask.
   await mkdir(home,{mode:0o700});
+  await mkdir(join(home,'native-agent'),{mode:0o700});
   from=await olderBundle(join(home,'tools','agent-vault'),target);
   store=new PrivateStore(join(dir,'private'));await store.initialize();
   vault=new AgentVault({bundle:join(home,'tools','agent-vault'),vaultPath:join(home,'native-agent','vault'),homePath:join(home,'native-agent','vault-home')});
