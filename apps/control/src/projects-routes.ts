@@ -17,8 +17,8 @@ import {requestHeaders} from './settings.ts';
  * The web 프로젝트 app (docs/orchestrators.md §6.3, step O1): list, create, detail, pause/resume/archive. The real owner session only:
  * agent credentials are refused here (agent-route-policy.ts `deny`), the agent uses its `project` tool. A project's conversation
  * itself is the ordinary /api/native-agent/sessions/:id/* (its session id is `sessionId`).
- * Step O5: POST /api/projects/:id/discord {channel} links its Discord text channel (an id, `new`, or `none`), and a new project may name
- * one (`discordChannel`); the project is made either way and a failed link is said in `discordError`.
+ * Step O5: POST /api/projects/:id/discord {category,confirm?} links its Discord category (an id or `none`), and a new project may name
+ * one (`discordCategory`); the project is made either way and a failed link is said in `discordError`.
  * Steps O3/O4: GET /api/projects/:id carries the cost by model and conversation (`usage`); POST /api/projects/:id/check {minutes}
  * sets the project's own periodic check interval (0: off, null: projects.checkMinutes).
  * Report routes: POST /api/projects/:id/report-route {route} sets the default report route of its automations and notices
@@ -76,12 +76,13 @@ export function registerProjectRoutes(app:FastifyInstance,{projects,auth,discord
  app.get('/api/projects',async request=>{await only(request);return projects.list();});
  app.post('/api/projects',async(request,reply)=>{
   await only(request,true);
-  const {workDir,...value}=WebProjectCreate.parse(request.body),channel=value.discordChannel;
+  const {workDir,...value}=WebProjectCreate.parse(request.body);
+  const {discordCategory:category,discordCategoryConfirm:confirm}=value;
   const project=workDir===undefined?await projects.createManaged(value,owner):await projects.create({...value,workDir},owner);
-  if(!channel||channel==='none')return reply.code(201).send(project);
+  if(!category||category==='none')return reply.code(201).send(project);
   try{
    if(!discord)throw new AppError('service_unavailable','Discord 연동이 없습니다.',503);
-   return reply.code(201).send((await discord.link(project.id,channel,owner)).project);
+   return reply.code(201).send((await discord.link(project.id,category,owner,confirm)).project);
   }catch(error){return reply.code(201).send({...project,discordError:error instanceof Error?error.message:String(error)});}
  });
  app.get('/api/projects/:id/run-settings',async request=>{await only(request);return projects.runSettings(Id.parse(request.params).id);});
@@ -98,8 +99,8 @@ export function registerProjectRoutes(app:FastifyInstance,{projects,auth,discord
  app.post('/api/projects/:id/discord',async request=>{
   await only(request,true);
   if(!discord)throw new AppError('service_unavailable','Discord 연동이 없습니다.',503);
-  const {channel}=ProjectDiscordLink.parse(request.body);
-  const result=await discord.link(Id.parse(request.params).id,channel,owner);
+  const {category,confirm}=ProjectDiscordLink.parse(request.body);
+  const result=await discord.link(Id.parse(request.params).id,category,owner,confirm);
   return {project:result.project,message:result.text};
  });
 }

@@ -1,3 +1,4 @@
+import {reviewWorkJournal} from './work-journal.ts';
 import {readdir,stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {AppError} from '@agent-os/contracts';
@@ -452,7 +453,7 @@ export class AgentVaultGraphIndex {
   const namespaces:Row[]=[...included.map(project=>({scope:'project',project})),{scope:'global'}];
   const nsName=(ns:Row)=>ns.project?String(ns.project):'전역';
   // Ten per page: the skill bounds each record of a page to 20000/limit characters (at most 2000), and links must be in that part.
-  const page=async(ns:Row,kind:string,offset:number)=>{const body=await vault.tool('history',{...ns,kind,limit:10,offset});const rows=Array.isArray(body.records)?body.records as Row[]:[];return {rows:rows.flatMap(row=>{const entry=recordEntry(row);return entry?[entry]:[];}),more:body.hasMore===true&&rows.length>0};};
+  const page=async(ns:Row,kind:string,offset:number)=>{const body=await vault.tool('history',{...ns,kind,limit:10,offset});const rows=Array.isArray(body.records)?body.records as Row[]:[];return {rows:rows.flatMap(row=>{const review=kind==='log'?reviewWorkJournal(row):null;if(review?.archived)return [];const entry=recordEntry(review?{...row,content:review.content}:row);return entry?[entry]:[];}),more:body.hasMore===true&&rows.length>0};};
   // 1. Durable memories of every namespace first: they are what agents recall, so the journal can never crowd them out.
   const knowledgeCut:string[]=[];
   for(const ns of namespaces){

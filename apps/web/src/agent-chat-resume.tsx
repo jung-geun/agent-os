@@ -25,7 +25,7 @@ export function ResumeControl({sessionId,runId,label='이어서 진행',subject=
   const text=note.trim(),next=attempt.current?.note===text?attempt.current:{note:text,key:crypto.randomUUID()};
   attempt.current=next;setState({kind:'sending'});
   try{
-   const accepted=NativeResumeAccepted.parse(await api('/api/native-agent/sessions/'+encodeURIComponent(sessionId)+'/resume',{...text?{note:text}:{},idempotencyKey:next.key}));
+   const accepted=NativeResumeAccepted.parse(await api('/api/native-agent/sessions/'+encodeURIComponent(sessionId)+'/resume',{...text?{note:text}:{},idempotencyKey:next.key,expectedRunId:runId}));
    attempt.current=null;setOpen(false);setState({kind:'done',text:accepted.text});onResumed?.(accepted);
   }catch(reason){
    // A 4xx answer proves nothing started; anything else may have, so the next press reuses the key.

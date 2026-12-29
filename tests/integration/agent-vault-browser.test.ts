@@ -18,7 +18,9 @@ const docRef='projects/agentos-agent/wiki/deploy.md',otherRef='projects/agentos-
 const item=(ref:string,title:string,kind='note')=>({ref,kind,title,excerpt:title+' 요약',date:'2026-12-09',space:'project',project:'agentos-agent',tags:[],status:'active'});
 const status={state:'ready',detail:'Agent Vault 1.3.1 연결됨',bundle:{found:true,path:'/bundle/agent-vault',version:'1.3.1'},vaultPath:'/vault',defaultProject:'agentos-agent',
  projects:[{id:'agentos-agent',title:'AgentOS Agent',registered:true,counts:{knowledge:2,documents:2,log:1,worktree:0,handoff:0}}],global:{knowledge:0,documents:0,log:0,worktree:0,handoff:0},userDocuments:0,reviews:null,checks:[],capabilities:{delete:false,updateKnowledge:false,links:'wikilinks'}};
+const archiveRef='memory:12';
 const notes:Record<string,unknown>={
+ [archiveRef]:{...item(archiveRef,'보관 원본','log'),content:'원본 내용은 그대로 남습니다.',truncated:false,frontmatter:{},edit:null,links:[]},
  [docRef]:{...item(docRef,'배포 절차'),content:'# 배포 절차\n\n<script>window.__vaultInjected=1</script><img src=x onerror="window.__vaultInjected=2">\n\n1. **백업**\n2. [[백업 위치]] 확인',truncated:false,totalChars:90,sha256:'a'.repeat(64),frontmatter:{},edit:'replace',links:[{target:'백업 위치',ref:otherRef,title:'백업 위치'}]},
  // An entry replaced by a newer memory: the note names the newest replacement (from the cached graph) and opens it.
  [otherRef]:{...item(otherRef,'백업 위치'),content:'백업은 /Volumes/Backup',truncated:false,totalChars:20,sha256:'b'.repeat(64),frontmatter:{},edit:'replace',links:[],
@@ -46,6 +48,11 @@ describe.skipIf(chrome===null)('Agent Vault window in real Chrome',()=>{
      items:[{key:'memory:a',source:'memory',sourceId:'a',title:'회의록은 표로',hash:'1',target:'knowledge',action:'create',reason:null,ref:null},{key:'memory:b',source:'memory',sourceId:'b',title:'중복',hash:'2',target:'knowledge',action:'duplicate',reason:'Agent Vault에 같은 기억이 이미 있습니다.',ref:null},{key:'memory:c',source:'memory',sourceId:'c',title:'비밀',hash:'3',target:'knowledge',action:'credential',reason:'자격 증명으로 보이는 내용(API key)이 있어 가져오지 않습니다.',ref:null}]});
     return json({error:{code:'unexpected',message:'unexpected'}},409);}
    if(url.pathname==='/api/agent-vault/status')return json(status);
+   if(url.pathname==='/api/agent-vault/journal/housekeeping')return json({checkedAt:'2026-12-28T00:00:00Z',counts:{pending:1,done:0,ignored:1,dropped:0},scanned:2,archived:1,hasMore:false});
+   if(url.pathname==='/api/agent-vault/journal'){
+    const archived=url.searchParams.get('view')==='archived';
+    return json({items:[archived?{...item(archiveRef,'새 소식 없는 자동 실행','log'),workState:'ignored',status:'archived'}:{...item('memory:11','배포 검토','log'),workState:'pending'}],offset:0,limit:20,hasMore:false,total:null,truncated:false});
+   }
    if(url.pathname==='/api/agent-vault/notes')return json({items:[item(docRef,'배포 절차'),item(otherRef,'백업 위치')],offset:0,limit:20,hasMore:false,total:2,truncated:false});
    if(url.pathname==='/api/agent-vault/note')return json(notes[url.searchParams.get('ref')??'']??{error:{code:'not_found',message:'없음'}},notes[url.searchParams.get('ref')??'']?200:404);
    if(url.pathname==='/api/me')return json({id:'owner:1'});
@@ -83,6 +90,18 @@ describe.skipIf(chrome===null)('Agent Vault window in real Chrome',()=>{
   await expect.poll(()=>posts.length).toBe(1);
   expect(posts[0]).toEqual({url:'/api/agent-vault/notes',body:{kind:'knowledge',space:'project',project:'agentos-agent',title:'새 기억',content:'소유자는 짧은 답을 좋아한다',tags:['preference','style']}});
   await page.close();
+ },60_000);
+
+ it('tarsus-work-journal: shows the daily classification and opens archived originals',async()=>{
+  const page=await open('/vault?tab=journal');
+  try{
+   await page.getByText(/미처리 1 · 완료 0 · 무시 1 · 폐기 0 · 보관 1/).waitFor();
+   await page.locator('.vault-card',{hasText:'배포 검토'}).locator('.vault-card-meta').filter({hasText:'미처리'}).waitFor();
+   expect(await page.locator('.vault-card',{hasText:'새 소식 없는 자동 실행'}).count()).toBe(0);
+   await page.getByRole('combobox',{name:'저널 보기',exact:true}).selectOption('archived');
+   await page.locator('.vault-card',{hasText:'새 소식 없는 자동 실행'}).click();
+   await page.locator('.vault-markdown').getByText('원본 내용은 그대로 남습니다.').waitFor();
+  }finally{await page.close();}
  },60_000);
 
  it('previews the import before anything is copied and asks for confirmation',async()=>{

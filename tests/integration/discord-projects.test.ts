@@ -11,7 +11,7 @@ import type {ProjectDiscordForumProblem} from '@agent-os/contracts/projects';
 import {PrivateStore} from '../../apps/control/src/config.ts';
 import {safety} from '../../apps/control/src/safety-runtime.ts';
 import {DiscordChannelService} from '../../apps/control/src/discord-channel.ts';
-import {handoverIntro,parseChannelSpec,taskForumName,type DiscordProjectHost,type ProjectChannelLink,type ProjectChannelResolver} from '../../apps/control/src/discord-projects.ts';
+import {handoverIntro,taskForumName,type DiscordProjectHost,type ProjectChannelLink,type ProjectChannelResolver} from '../../apps/control/src/discord-projects.ts';
 import type {NativeChannelGateway,NativeCompletion} from '../../apps/control/src/native-channel.ts';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {ProjectService} from '../../apps/control/src/projects.ts';
@@ -175,6 +175,11 @@ describe('a project\'s Discord channel and its "<channel>-task" forum',()=>{
   // A message in the worker's post steers that worker (the usual board), under the project's access.
   say(post.id,'테스트도 추가해',MEMBER);
   await until(()=>said(post.id).includes('관리자만'),'a member refused in the worker post');
+  host.list[0]!.categoryId=CATEGORY;host.changed();
+  discord.channelInfo.set('4343434343',{guild:GUILD,name:'agent-os-task',type:15});
+  discord.send(0,'CHANNEL_UPDATE',{id:'4343434343',guild_id:GUILD,name:'agent-os-task',type:15,parent_id:null});
+  discord.message('<@'+BOT+'> 이어서 해줘',{channel_id:post.id,guild_id:GUILD,author:{id:OWNER},mentions:[{id:BOT}]});
+  await until(()=>said(post.id).includes('원래 프로젝트에 연결되어 있지 않습니다'),'an old worker post refused after its forum leaves the category');
  });
 
  it('takes a post somebody writes in the task forum as work of the project: shown in that post, which keeps its own name',async()=>{
@@ -315,11 +320,7 @@ describe('a project\'s Discord channel and its "<channel>-task" forum',()=>{
   expect(agent.submits).toEqual([]);
  });
 
- it('reads the channel option and the hand-over text',()=>{
-  expect(parseChannelSpec('none')).toEqual({kind:'none'});
-  expect(parseChannelSpec('123456789')).toEqual({kind:'existing',channelId:'123456789'});
-  expect(parseChannelSpec('new:31313131:40404040')).toEqual({kind:'new',guildId:'31313131',categoryId:'40404040'});
-  expect(()=>parseChannelSpec('newer')).toThrow();
+ it('reads the hand-over text',()=>{
   expect(handoverIntro({text:'그냥 일',channelId:PCHAN}).title).toBe('하달 · 그냥 일');
  });
 });
@@ -357,92 +358,79 @@ describe('projects linked to Discord channels (real services)',()=>{
  },60000);
  afterEach(async()=>{await channel?.close();projects?.close();await agent?.close();await discord?.close();await f?.close();},60000);
 
- it('binds the project conversation to its channel, creates the forum, answers there, and unlinks back to the web',async()=>{
-  // The channel had a conversation of its own: it is detached (kept), the project's takes its place.
-  const before=await agent.submitExternal({channel:'discord',externalRef:PCHAN,title:'예전',message:'예전 대화',idempotencyKey:'old-1'});
-  await agent.completion(before.runId,AbortSignal.timeout(20_000));
+
+ it('routes admitted messages from current category children without replacing their own history',async()=>{
+  const sibling='5656565656',unlisted='5757575757',outsider='5858585858';
+  for(const id of [sibling,unlisted])discord.channelInfo.set(id,{guild:GUILD,name:id,type:0,parent:CATEGORY});
+  await channel.update({enabled:true,token:TOKEN,allowedUserIds:[OWNER,MEMBER],managerUserIds:[OWNER],allowedChannels:[
+   {guildId:GUILD,channelId:PCHAN,requireMention:false},{guildId:GUILD,channelId:sibling,requireMention:true},
+  ]});
+  await until(()=>channel.status().state==='ready','ready with allowlist');
+  const before=await agent.submitExternal({channel:'discord',externalRef:sibling,title:'예전',message:'기존 채널 이력',idempotencyKey:'old-1'});
+  await agent.completion(before.runId);
   const project=await projects.create({name:'agent os',workDir:join(workspace,'app')},owner);
-  await expect(links.link(project.id,PCHAN,{requester:{kind:'discord',userId:MEMBER,manager:false},role:'member'})).rejects.toMatchObject({code:'forbidden'});
-  const linked=await links.link(project.id,PCHAN,owner);
-  expect(linked.text).toContain('<#'+PCHAN+'>');
-  expect(linked.project.discord).toMatchObject({guildId:GUILD,channelId:PCHAN});
-  const [session]=await f.db.sql`SELECT channel,external_ref FROM native_sessions WHERE id=${project.sessionId}`;
-  expect(session).toEqual({channel:'discord',external_ref:PCHAN});
-  const [old]=await f.db.sql`SELECT s.external_ref FROM native_sessions s JOIN native_runs r ON r.session_id=s.id WHERE r.id=${before.runId}`;
-  expect(String(old!.external_ref)).toMatch(new RegExp('^'+PCHAN+'#archived:'));
-  await until(()=>discord.createdChannels.length===1,'the forum');
-  await until(()=>!!links.links()[0]?.forumId,'the forum kept');
-  expect((await projects.get(project.id)).discord?.forumId).toBe(links.links()[0]!.forumId);
-  expect((await f.db.sql`SELECT name FROM aos_migrations WHERE name='0041_project_channels.sql'`).length).toBe(1);
-  const [row]=await f.db.sql`SELECT discord_forum_id FROM projects WHERE id=${project.id}`;
-  expect(row!.discord_forum_id).toBe(links.links()[0]!.forumId);
-  // A message there goes to the project's orchestrator, and its answer comes back to the channel.
-  const id=String(Math.floor(Math.random()*1e15)+1e15);
-  discord.send(0,'MESSAGE_CREATE',{id,channel_id:PCHAN,guild_id:GUILD,content:'상태 알려줘',author:{id:OWNER},mentions:[]});
-  await until(()=>discord.in(PCHAN).some(message=>message.content.startsWith('프로젝트 오케스트레이터:')),'the orchestrator\'s answer');
-  const [run]=await f.db.sql`SELECT session_id FROM native_runs WHERE prompt LIKE '%상태 알려줘%'`;
-  expect(run!.session_id).toBe(project.sessionId);
-  // A member is refused (managers-only project).
-  discord.send(0,'MESSAGE_CREATE',{id:String(Number(id)+1),channel_id:PCHAN,guild_id:GUILD,content:'나도',author:{id:MEMBER},mentions:[]});
-  await until(()=>discord.in(PCHAN).some(message=>message.content.includes('관리자만')),'the refusal');
-  // Another project may not take the same channel.
-  const second=await projects.create({name:'other',workDir:join(workspace,'app')},owner);
-  await expect(links.link(second.id,PCHAN,owner)).rejects.toMatchObject({code:'conflict'});
-  // Unlinked: the conversation is the web's again.
-  const unlinked=await links.link(project.slug,'none',owner);
-  expect(unlinked.project.discord).toBeNull();
-  const [after]=await f.db.sql`SELECT channel,external_ref FROM native_sessions WHERE id=${project.sessionId}`;
-  expect(after).toEqual({channel:'console',external_ref:null});
-  expect(links.links()).toEqual([]);
+  const manager={requester:{kind:'discord' as const,userId:OWNER,manager:true},role:'manager' as const};
+  await expect(links.link(project.id,CATEGORY,manager,true)).rejects.toMatchObject({code:'confirmation_required'});
+  await expect(links.link(project.id,CATEGORY,owner)).rejects.toMatchObject({code:'confirmation_required'});
+  await expect(links.link(project.id,PCHAN,owner,true)).rejects.toMatchObject({code:'invalid_input'});
+  await expect(links.link(project.id,CATEGORY,owner)).rejects.toMatchObject({code:'confirmation_required'});
+  expect((await links.link(project.id,CATEGORY,owner,true)).project.discord).toMatchObject({guildId:GUILD,categoryId:CATEGORY,legacyChannelId:null});
+  const say=(target:string,text:string,mention=true,user=OWNER)=>discord.message(text,{channel_id:target,guild_id:GUILD,mentions:mention?[{id:BOT}]:[],author:{id:user}});
+  const run=async(prompt:string)=> (await f.db.sql`SELECT session_id FROM native_runs WHERE instr(prompt,${prompt})>0`)[0]?.session_id;
+  say(sibling,'no mention ignored',false);say(unlisted,'not listed ignored');say(PCHAN,'unknown user ignored',true,outsider);
+  say(PCHAN,'root project turn',false);
+  await until(()=>discord.in(PCHAN).some(message=>message.content.startsWith('프로젝트 오케스트레이터:')),'root answer');
+  expect(await run('root project turn')).toBe(project.sessionId);
+  const [first]=await f.db.sql`SELECT id FROM native_runs WHERE instr(prompt,'root project turn')>0`;
+  await agent.completion(String(first!.id));
+  const context={channel:'discord',externalRef:sibling};
+  expect((await agent.resumeChoices(context)).map(item=>item.id)).not.toContain(project.sessionId);
+  await expect(agent.switchSession({...context,sessionId:project.sessionId})).rejects.toMatchObject({code:'not_found'});
+  expect(await run('ignored')).toBeUndefined();
+  discord.send(0,'CHANNEL_CREATE',{id:sibling,guild_id:GUILD,name:'sibling',type:0,parent_id:CATEGORY});
+  say(sibling,'/later sibling project turn');
+  await until(()=>discord.in(sibling).some(message=>message.content.startsWith('프로젝트 오케스트레이터:')),'sibling answer');
+  expect(await run('sibling project turn')).toBe(project.sessionId);
+  discord.channelInfo.set(sibling,{guild:GUILD,name:'sibling',type:0});
+  discord.send(0,'CHANNEL_UPDATE',{id:sibling,guild_id:GUILD,name:'sibling',type:0});
+  say(sibling,'ordinary after move');
+  await until(()=>discord.in(sibling).some(message=>message.content==='메인'),'ordinary answer');
+  expect(await run('ordinary after move')).toBe(await run('기존 채널 이력'));
+  expect(await run('ordinary after move')).not.toBe(project.sessionId);
+  discord.send(0,'CHANNEL_DELETE',{id:PCHAN,guild_id:GUILD,type:0});
+  await settle();
+  expect((await projects.get(project.id)).discord?.categoryId).toBe(CATEGORY);
+  discord.send(0,'CHANNEL_DELETE',{id:CATEGORY,guild_id:GUILD,type:4});
+  await until(()=>!links.links().length,'category unlink');
+  expect((await projects.get(project.id)).discord).toBeNull();
+  expect(await run('root project turn')).toBe(project.sessionId);
  },60000);
 
- it('creates a private channel for a project when asked (new), visible to the bot and the managers',async()=>{
-  const project=await projects.create({name:'새 프로젝트',slug:'new-proj',workDir:join(workspace,'app')},owner);
-  const linked=await links.link(project.id,'new:'+GUILD+':'+CATEGORY,owner);
-  const made=discord.createdChannels.find(item=>item.body.type===0)!;
-  expect(made.body).toMatchObject({name:'new-proj',type:0,parent_id:CATEGORY});
-  const lock=made.body.permission_overwrites as {id:string;type:number;allow:string;deny:string}[];
-  expect(lock.find(item=>item.id===GUILD)).toMatchObject({deny:'1024'});
-  expect(lock.map(item=>item.id)).toEqual(expect.arrayContaining([BOT,OWNER]));
-  expect(lock.map(item=>item.id)).not.toContain(MEMBER);
-  expect(linked.project.discord?.channelId).toBe(discord.channelInfo.size&&[...discord.channelInfo].find(([,item])=>item.name==='new-proj')![0]);
-  // Its forum follows, named after it, with its lock.
-  await until(()=>discord.createdChannels.some(item=>item.body.name==='new-proj-task'),'its forum');
- },60000);
- it('links from the main agent\'s project tool (update) and from the web routes (create with a channel, unlink)',async()=>{
-  const project=await projects.create({name:'tooling',workDir:join(workspace,'app')},owner);
-  let step=0;
-  handler=request=>{
-   if(systemPromptOf(request).includes('task orchestrator of project'))return {text:'ok'};
-   step++;
-   if(step===1)return {tools:[{name:'enable_tools',args:{names:['project']}}]};
-   if(step===2)return {tools:[{name:'project',args:{action:'update',project:'tooling',discordChannel:PCHAN}}]};
-   return {text:'연결했습니다'};
-  };
-  const main=(await agent.createSession({title:'메인'})).id;
-  const run=await agent.submit(main,{message:'tooling 프로젝트를 agent-os 채널에 연결해줘',idempotencyKey:'k-link'});
-  expect((await agent.completion(run.runId,AbortSignal.timeout(20_000))).state).toBe('succeeded');
-  expect((await projects.get(project.id)).discord?.channelId).toBe(PCHAN);
-  // The web (owner only): unlink, then a new project created with the channel.
+ it('converts an existing channel link in place and only requires the owner confirmation once',async()=>{
+  const project=await projects.create({name:'legacy',workDir:join(workspace,'app')},owner);
+  const other=await projects.create({name:'other',workDir:join(workspace,'app')},owner);
+  await f.db.sql`UPDATE projects SET discord_guild_id=${GUILD},discord_channel_id=${PCHAN} WHERE id=${project.id}`;
+  await f.db.sql`UPDATE native_sessions SET channel='discord',external_ref=${PCHAN} WHERE id=${project.sessionId}`;
+  await links.start();
+  await until(()=>channel.status().state==='ready','ready after restoring the legacy link');
+  expect((await projects.get(project.id)).discord).toMatchObject({categoryId:null,legacyChannelId:PCHAN});
   const app=Fastify();
   app.setErrorHandler((error,_request,reply)=>{
-   if(error instanceof z.ZodError)return reply.code(422).send({error:{code:'invalid_input'}});
-   if(error instanceof AppError)return reply.code(error.status).send({error:{code:error.code,message:error.message}});
+   if(error instanceof z.ZodError)return reply.code(422).send({code:'invalid_input'});
+   if(error instanceof AppError)return reply.code(error.status).send({code:error.code});
    throw error;
   });
   const signed=async()=>f.owner;
   registerProjectRoutes(app,{projects,auth:{ownerPrincipal:signed,requireOwnerMutation:signed},discord:links});
-  const base=await app.listen({host:'127.0.0.1',port:0});
   try{
-   const call=async(path:string,body:unknown)=>{const response=await fetch(base+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});return {status:response.status,json:await response.json() as Record<string,unknown>};};
-   expect(await call('/api/projects/tooling/discord',{channel:'none'})).toMatchObject({status:200,json:{project:{discord:null}}});
-   expect((await call('/api/projects/tooling/discord',{channel:'not-a-channel'})).status).toBe(422);
-   const made=await call('/api/projects',{name:'web linked',workDir:join(workspace,'app'),discordChannel:PCHAN});
-   expect(made).toMatchObject({status:201,json:{slug:'web-linked',discord:{channelId:PCHAN}}});
-   // A channel the bot cannot see: the project is made, the reason given.
-   const failed=await call('/api/projects',{name:'web missing',workDir:join(workspace,'app'),discordChannel:'4949494949'});
-   expect(failed).toMatchObject({status:201,json:{slug:'web-missing',discord:null}});
-   expect(String(failed.json.discordError)).toMatch(/볼 수 없습니다/);
+   const call=(id:string,payload:object)=>app.inject({method:'POST',url:'/api/projects/'+id+'/discord',payload});
+   expect((await call(project.id,{channel:PCHAN})).statusCode).toBe(422);
+   expect((await call(project.id,{category:CATEGORY})).json()).toMatchObject({code:'confirmation_required'});
+   expect((await call(project.id,{category:CATEGORY,confirm:true})).json()).toMatchObject({project:{id:project.id,sessionId:project.sessionId,discord:{categoryId:CATEGORY}}});
+   expect((await call(other.id,{category:CATEGORY})).json()).toMatchObject({code:'conflict'});
+   expect((await call(project.id,{category:'none'})).statusCode).toBe(200);
+   expect((await call(other.id,{category:CATEGORY})).statusCode).toBe(200);
+   expect((await f.db.sql`SELECT channel,external_ref FROM native_sessions WHERE id=${project.sessionId}`)[0]).toEqual({channel:'console',external_ref:null});
   }finally{await app.close();}
  },60000);
 });

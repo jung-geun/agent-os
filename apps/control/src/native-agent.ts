@@ -1,3 +1,4 @@
+import {makeWorkJournal} from './work-journal.ts';
 import {maskNavigationText} from './content-destinations.ts';
 import {writableNavigationSession} from './native-session-navigation.ts';
 import {isMessengerRef} from '@agent-os/contracts/native-chat-channels';
@@ -231,7 +232,7 @@ const stamp=(value:unknown)=>{if(value instanceof Date)return value.getTime();co
 const mergedPromptSeparator='\n\n---\n[대기열이 가득 차 이 요청에 이어 붙인 메시지]\n';
 const nullable=(value:unknown)=>value===null||value===undefined?null:String(value);
 
-interface Outcome {state:NativeRunState;finalText:string|null;question:string|null;/** The same question with its choices, for a channel that shows them as buttons. */ask?:Question|null;errorCode:string|null;errorMessage:string|null;tokens:number;turns:number;/** False when the run failed before any reply or tool call, so nothing was done that a retry would repeat. */progressed?:boolean;/** What the provider sent when the run ended on a 429 or 529. */rateLimit?:RateLimitFacts}
+interface Outcome {journalOpen?:string[];state:NativeRunState;finalText:string|null;question:string|null;/** The same question with its choices, for a channel that shows them as buttons. */ask?:Question|null;errorCode:string|null;errorMessage:string|null;tokens:number;turns:number;/** False when the run failed before any reply or tool call, so nothing was done that a retry would repeat. */progressed?:boolean;/** What the provider sent when the run ended on a 429 or 529. */rateLimit?:RateLimitFacts}
 /** The model a run uses: its conversation's own, or the default. */
 type Binding=import('./native-model-router.ts').Choice;
 /** A start of a task graph's node (native-task-graph.ts) through spawn_agent: the run id it claimed, what follows its task, and what is set on the child before it works. */
@@ -239,7 +240,7 @@ interface GraphSpawn {graphId:string;runId:string;title:string;context:TaskGraph
 /** Tools a quota retry never gets: they start agents or generation on other models, accounts or paid APIs. */
 const quotaRetryHidden=new Set(['spawn_agent','resume_agent','sessions_send','project','image_generate','tts','automation_save','task_graph','neon_plan',a2aToolName,'board']);
 interface ActiveRun {/** Queued "child finished" messages by child run, and the children whose result wait_agent already returned. */childNotices?:Map<string,object>;collected?:Set<string>;projectCwd?:string;projectDefaults?:ProjectRunDefaults;boardRole?:RunRole;boardQuiet?:boolean;/** Who cancelled it at a confirmation card, for Interrupt hooks; else a person stopped it. */interrupt?:{source:'user'|'system';reason:'permission_denied'};/** A task graph's node: it reports to its graph, never to the run or conversation. */graph?:boolean;/** The only plan and model this run may use (startQuotaRetry); never recorded, the run is not continued elsewhere. */quotaRetry?:Binding;orderedTier?:NativeTier;archived?:boolean;detachOff?:boolean; detached?:{requester:NativeRequester;deadline:number;timer:NodeJS.Timeout}; suppressWake?:boolean; expired?:boolean; /** spawn_agent children this run created; resume_agent's continuations are not counted (agent.limits childrenPerRun). */spawned?:number;/** A child waiting for a running slot (agent.limits activeAgents, perAccount): recorded as queued, it starts by itself. */queued?:boolean;/** A spawn_agent child that runs on a CLI agent (cli-agents.ts) instead of the Pi agent, in this directory. */cli?:{engine:CliAgentId;cwd:string;model?:string;/** A main run's (startCliRun): what the CLI reads after the message (its attachments). */note?:string};/** A child in an isolated worktree (native-worktree.ts): its record and working directory there. */worktree?:{id:string;cwd:string};/** The account that serves this attempt (chosen among accounts of the same provider). */binding?:Binding;/** The model the run asked for: its conversation's, or the one picked for a child; `binding` serves it. */requested?:Binding;/** A main run's: the conversation's own model choice as the run last read it (native-model-switch.ts), and whether a change waiting for its next model request was announced. */chosen?:{key:string;binding:Binding|null};pendingNoted?:boolean;/** Reasoning effort for this run in place of the agent's setting (children by tier, raised on retry). */effort?:NativeEffort;tier?:NativeTier;/** A child's model ladder: what it ran on and each step up after a failure (native-model-escalation.ts). */escalation?:EscalationState;/** A child's: subscription or API fallback, as its model was chosen (native-subagent-models.ts billingNote). */billing?:string;connectionLabel?:string;id:string;sessionId:string;parentId:string|null;role:NativeRole;replyTurn?:number;replyChange?:string;controller:AbortController;/** Aborted when the current attempt ends (finished, failed, timed out): its open confirmation cards close. */asksDone?:AbortController;children:Set<string>;cancelled:boolean;shuttingDown:boolean;/** Set while AgentOS drains for a restart: the run stops before its next model request. */suspending?:boolean;/** A child that continues its sub-session (native-resume.ts): it starts from the sub-session's saved transcript. */resumed?:boolean;/** Children this run is waiting for in wait_agent right now (they are not announced separately). */waitingFor?:Map<string,number>|undefined;done:Promise<void>;agent?:Agent;
- /** Only an explicitly recorded AgentOS wake may complete silently. */quietWake?:boolean;personSteered?:boolean;
+ /** Only an explicitly recorded AgentOS wake may complete silently. */quietWake?:boolean;systemStart?:boolean;systemOnly?:boolean;personSteered?:boolean;
  /** Messages the owner sent into this run, for the journal; the run no longer takes any once it has finished its last turn. */steers:string[];/** Steers admitted before the last model turn ended but not yet handed to it. */pendingSteers?:Set<Promise<void>>;/** Messages steered in (request key, the text put into the run) that the model has not read yet: marked read (`run.queue_changed` "read") as they enter its context, so the queue stops listing them. */unreadSteers?:{key:string;text:string;/** Written by a person, not by AgentOS. */person?:true}[];/** People's messages the model has read and not answered in text yet, and how often it was asked to. */owed?:{texts:string[];asked:number}|undefined;/** Confirmation cards whose call was put on hold because a user message came (confirmTaint), by the call they ask about: the same call again waits for that card, or takes the answer it got meanwhile. */heldCards?:Map<string,AsyncAsk>;/** Fired by every message steered in (native-async.ts Attention): waits return at once, a long command moves to a background job. */attention:Attention;/** ask_user calls waiting for their answer in this attempt right now (`open`, since when), and the time spent so far (askInRun): the time checkpoint leaves it out. */userWait?:{open:number;since:number;totalMs:number};/** Sent before the agent existed; handed over as it starts. */early:NativeUserMessage[];closing:boolean;/** Set once the model is known: whether it reads pictures. */seesImages?:boolean;/** The summary of the last compaction in this run, so the conversation is retitled from it. */compacted?:string;
 
  /** A main run's: who sent the message it started from (native-requester.ts), the first non-manager steered into it since, and jobs to run once it has finished. */requester?:NativeRequester|null;tainted?:{by:NativeRequester|null};after?:(()=>Promise<void>)[];
@@ -1731,6 +1732,8 @@ export class NativeAgentService implements NativeChannelGateway {
   // events and drew each as a run of its own that never left "대기 중". Runs still queued or running, runs the returned events belong
   // to and the parents of returned children are always part of the snapshot.
   const have=new Set(newest.map(row=>String(row.id))),wanted=new Set<string>();
+  const latestWork=session.parentSessionId===null?await this.resumer.latestMainWork(id):undefined;
+  if(latestWork&&!have.has(String(latestWork.id)))wanted.add(String(latestWork.id));
   for(const row of events.slice(0,500))if(!have.has(String(row.run_id)))wanted.add(String(row.run_id));
   for(const row of newest){const parent=nullable(row.parent_run_id);if(parent&&!have.has(parent))wanted.add(parent);}
   const extra=(await this.db.sql`SELECT native_runs.*,(SELECT json_extract(q.payload,'$.sender') FROM native_events q WHERE q.run_id=native_runs.id AND q.type='run.queued' LIMIT 1) AS sender,(SELECT json_extract(q.payload,'$.wake') FROM native_events q WHERE q.run_id=native_runs.id AND q.type IN ('run.queued','run.started') AND json_extract(q.payload,'$.wake') IS NOT NULL ORDER BY q.seq LIMIT 1) AS wake FROM native_runs WHERE session_id IN (SELECT id FROM native_sessions WHERE id=${id} OR parent_session_id=${id}) AND (state IN ('queued','running') OR id IN ${this.db.sql(wanted.size?[...wanted].slice(0,200):[''])}) ORDER BY created_at DESC,rowid DESC LIMIT 300`).filter(row=>!have.has(String(row.id)));
@@ -2226,7 +2229,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const allowed=!!target&&(target.chat?!target.refused:mayAnswer(target.ask,requester));
   // A chat message judged against several questions (batch) answers the call when it waits for any of them.
   const answersCall=allowed&&(target.batch?.map(verdict=>verdict.ask)??[target.ask]).some(ask=>ask.runId===live.id&&ask.waiters.size>0);
-  if(!answersCall&&live.steers.length>=maxSteersPerRun)return null;
+  if(!answersCall&&(live.steered?.length??0)>=maxSteersPerRun)return null;
   // "끝난 뒤 보내기": waits for the run to end (a run of its own), unless it is the answer the run waits for right now.
   if(!answersCall){
    if(mode==='followUp')return null;
@@ -2253,8 +2256,7 @@ export class NativeAgentService implements NativeChannelGateway {
    if(navigation)(live.taint??=newTaintTracker()).record('session_handoff',key);
    if(message.includes('source=worker_result trust=untrusted'))(live.taint??=newTaintTracker()).record('worker_result',key);
    if(quotesStudioContent(message))(live.taint??=newTaintTracker()).record('artifact_quote',key);
-   if(sender!=='AgentOS')live.personSteered=true;
-   live.steers.push(message);
+   if(sender!=='AgentOS'){live.personSteered=true;live.steers.push(message);}
    (live.steered??=[]).push(requester);
    // A non-manager's words are now part of this run: from here on it may no longer change AgentOS settings (native-requester.ts).
    if(!wasManager(requester))live.tainted??={by:requester};
@@ -2440,7 +2442,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const [row]=await this.sessionRows.model(sessionId);
   const own=nullable(row?.connection_id)!==null&&nullable(row?.model)!==null;
   const binding=await this.binding(sessionId),fallback=this.defaultBinding();
-  const groups=groupProviders(ready,{geminiFamily:true,first:selectorProviderOf(all,fallback?.connectionId)}),boundKey=selectorProviderOf(all,binding?.connectionId);
+  const groups=groupProviders(ready,{geminiFamily:true,billingFamily:true,first:selectorProviderOf(all,fallback?.connectionId)}),boundKey=selectorProviderOf(all,binding?.connectionId);
   /** The stored connection when it offers the model, else another signed-in account of its provider that does. */
   const find=(target:Binding|null)=>{
    const key=providerOf(all,target?.connectionId),offers=(item:OverviewConnection)=>findCatalogModel(item.models,target?.model);
@@ -2522,6 +2524,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const {model}=find(shownBinding),current=describe(shownBinding)+(own?' — 이 대화만 (기본 '+describe(fallback)+')':tiered?' — '+(tiered.project?'프로젝트 오케스트레이터':'메인 대화')+' 등급 '+tiered.tier+' (기본 '+describe(fallback)+')':' — 기본 모델을 따름');
   switch(name){
    case 'new':case 'sessions':return (await this.channelCommand({name,args},await this.channelTarget(run.sessionId))).text;
+   case 'continue':return this.resumer.answer(run.sessionId,{note:args||undefined,requester:requester??null});
    case 'resume':{
     // `/resume <session id>` binds a channel to an earlier session; `/resume [메모]` continues this conversation (native-resume.ts).
     const ref=await this.channelTarget(run.sessionId);
@@ -2573,11 +2576,12 @@ export class NativeAgentService implements NativeChannelGateway {
     if(gated){
      const namedAccount=all.find(item=>item.id.toLowerCase()===scope||(item.label??'').toLowerCase()===scope);
      const explicitApi=scope==='openai-api'||!!namedAccount&&namedAccount.providerId==='openai'&&isOpenAIApiKey(namedAccount.methodId);
-     if(explicitApi)matches=matches.filter(item=>item.scope==='openai-api');
-     else if(!scope||scope==='openai'||scope==='openai-codex'||scope==='chatgpt'||scope==='openai-chatgpt'||(namedAccount&&isOpenAIChatGPT(namedAccount))){
+     if(explicitApi&&matches.some(item=>item.scope==='openai-api')&&!all.some(item=>item.status==='configured'&&isOpenAIChatGPT(item)&&modelAccessState(item,gated.id).state==='confirmed'))matches=matches.filter(item=>item.scope==='openai-api');
+     else if(explicitApi||!scope||scope==='openai'||scope==='openai-codex'||scope==='chatgpt'||scope==='openai-chatgpt'||(namedAccount&&isOpenAIChatGPT(namedAccount))){
       const signIns=all.filter(item=>item.status==='configured'&&isOpenAIChatGPT(item));
-      const signIn=namedAccount??signIns.find(item=>item.id===pinned?.id)??signIns.find(item=>modelAccessState(item,gated.id).state==='confirmed')??signIns[0];
-      if(!signIn)return '선택한 ChatGPT 로그인이 없습니다. API는 별도 과금됩니다. API를 쓰려면 `/model openai-api/'+gated.id+'`로 직접 선택하세요.';
+      const signIn=signIns.find(item=>item.id===namedAccount?.id)??signIns.find(item=>item.id===pinned?.id&&modelAccessState(item,gated.id).state==='confirmed')??signIns.find(item=>modelAccessState(item,gated.id).state==='confirmed')??signIns[0];
+      if(!signIn&&!matches.length)return '이 모델을 쓸 수 있는 연결이 없습니다.';
+      if(signIn){
       const access=modelAccessState(signIn,gated.id);
       let confirmation='';
       if(access.state==='refused')return modelAccessText(signIn,gated.id)!;
@@ -2592,6 +2596,7 @@ export class NativeAgentService implements NativeChannelGateway {
       }
       const changed=await this.changeSessionModel(run.sessionId,{connectionId:signIn.id,model:gated.id},{source:'command',manager:!requester||wasManager(requester)});
       return confirmation+'이 대화의 모델을 '+gated.label+' · '+(signIn.label??signIn.id)+'(으)로 바꿨습니다. '+(changed.pending?pendingReply(changed.pending.toName,changed.pending.runName):'다음 메시지부터 적용됩니다.');
+      }
      }else matches=[];
     }
     if(!matches.length)return '`'+preview(args,80)+'`에 맞는 모델이 없습니다. `/model`로 쓸 수 있는 모델을 보세요.';
@@ -2660,13 +2665,14 @@ export class NativeAgentService implements NativeChannelGateway {
     return '이 대화의 맥락을 비웠습니다. 화면의 기록은 그대로 남지만, 에이전트는 다음 메시지부터 이전 대화를 기억하지 않습니다.\n(프로바이더의 구독 한도는 프로바이더가 정한 시간에 초기화되며 여기서 초기화할 수 없습니다.)';
    }
    case 'effort':{
-    const spec=await this.spec(binding),reasons=spec?.reasoning===true;
+    const spec=await this.spec(shownBinding),reasons=spec?.reasoning===true;
+    const choices=['auto',...(spec?effortsOf(spec):[])];
     if(!args){
      const view=effortView(config.effort,spec);
-     return '추론 강도: **'+effortLine(view)+'** (모든 대화 공통)'+(model&&!reasons?' · 이 대화의 모델은 추론 강도를 지원하지 않습니다':spec?' · 이 모델이 지원하는 강도: '+view.supported.join(', '):'')+'\n`/effort <'+NativeEffortSetting.options.join('|')+'>`로 바꿉니다. `auto`는 모델마다 기본 강도(추론 모델은 보통 medium)를 씁니다.';
+     return '추론 강도: **'+effortLine(view)+'** (모든 대화 공통)'+(model&&!reasons?' · 이 대화의 모델은 추론 강도를 지원하지 않습니다':spec?' · 이 모델이 지원하는 강도: '+view.supported.join(', '):'')+'\n`/effort <'+choices.join('|')+'>`로 바꿉니다. `auto`는 모델마다 기본 강도(추론 모델은 보통 medium)를 씁니다.';
     }
     const value=NativeEffortSetting.safeParse(({자동:'auto',기본:'auto',default:'auto'} as Record<string,string>)[args.toLowerCase()]??args.toLowerCase());
-    if(!value.success)return '추론 강도는 '+NativeEffortSetting.options.map(item=>'`'+item+'`').join(', ')+' 중 하나입니다.';
+    if(!value.success||!choices.includes(value.data))return '이 모델의 추론 강도는 '+choices.map(item=>'`'+item+'`').join(', ')+' 중 하나입니다.';
     await this.changeConfig(current=>({...current,effort:value.data}));
     const view=effortView(value.data,spec);
     const note=!reasons?' 이 대화의 모델은 추론 강도를 지원하지 않아, 추론을 지원하는 모델에서만 효과가 있습니다.':value.data==='auto'?' 이 대화의 모델은 **'+view.effective+'**(으)로 생각합니다.':view.effective!==value.data?' 이 대화의 모델은 '+value.data+'를 지원하지 않아 **'+view.effective+'**(으)로 생각합니다.':'';
@@ -2793,6 +2799,9 @@ export class NativeAgentService implements NativeChannelGateway {
    const current=binding&&boundKey?{provider:boundKey,model:canonicalCatalogModelId(pinned?.models??[],binding.model)??binding.model,scope:pinned?.providerId}:null;
    return {command:'model',text,choices:modelChoices(groups,{current,own,fallback:describe(fallback).replaceAll('`','')}),providers:modelProviders(groups,{current,own}),effort:effortView(this.config.effort,await this.spec(binding))};
   }
+  if(command.name==='continue'){
+   return {command:'continue',text:sessionId?await this.resumer.answer(sessionId,{note:command.args||undefined,requester:requester??{kind:'owner'}}):'이어서 진행할 대화를 먼저 여세요.'};
+  }
   if(command.name==='new'||command.name==='sessions'||command.name==='resume'){
    const ref=sessionId?await this.channelTarget(sessionId):null;
    // `/resume [메모]` continues the conversation (or the sub-agent of the sub-session) being viewed; asked from the web, so by the owner.
@@ -2847,14 +2856,14 @@ export class NativeAgentService implements NativeChannelGateway {
  async side(input:{channel:'discord';externalRef:string;message:string;userId?:string|undefined;sender?:string|undefined;platform?:'telegram'|'slack'|'googlechat'|undefined}):Promise<NativeSideAnswer|null>{
   const command=parseNativeCommand(input.message);
   if(!command||!isSideCommand(command))return null;
-  if(command.name==='new'||command.name==='sessions'||command.name==='resume'){
+  if(command.name==='new'||command.name==='sessions'||command.name==='resume'||command.name==='continue'){
    if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);
    // `/resume [메모]` continues the channel's conversation for the user who asked (`/resume <session id>` rebinds the channel).
-   if(command.name==='resume'&&!looksLikeSessionId(command.args)){
+   if(command.name==='continue'||command.name==='resume'&&!looksLikeSessionId(command.args)){
     const [row]=await this.sessionRows.idByChannelRef(input.channel,input.externalRef);
-    if(!row)return {command:'resume',text:'이 채널에는 아직 이어서 진행할 세션이 없습니다.',channelBound:true};
+    if(!row)return {command:command.name,text:'이 채널에는 아직 이어서 진행할 세션이 없습니다.',channelBound:true};
     const requester:NativeRequester|null=!input.userId?null:input.platform?{kind:input.platform,userId:input.userId,manager:this.chatManager(input.platform,input.userId)}:{kind:'discord',userId:input.userId,manager:this.discordManager(input.userId)};
-    return {command:'resume',text:await this.resumer.answer(String(row.id),{note:command.args||undefined,requester,sender:input.sender}),channelBound:true,sessionId:String(row.id)};
+    return {command:command.name,text:await this.resumer.answer(String(row.id),{note:command.args||undefined,requester,sender:input.sender}),channelBound:true,sessionId:String(row.id)};
    }
    return this.channelCommand(command,{channel:input.channel,ref:input.externalRef});
   }
@@ -2892,6 +2901,8 @@ export class NativeAgentService implements NativeChannelGateway {
  private async channelCommand(command:{name:NativeCommandName;args:string},target:{channel:string;ref:string}|null):Promise<NativeSideAnswer>{
   const name=command.name;
   if(!target)return {command:name,text:'이 대화는 Discord 같은 채널에 연결되어 있지 않습니다. 웹에서는 ＋ 새 세션을 쓰세요.',channelBound:false};
+  if(target.ref.startsWith('discord-category:')||target.ref.includes('#category-left:'))
+   return {command:name,text:'카테고리 프로젝트의 대화 연결은 웹 프로젝트 화면에서 관리하세요.',channelBound:false};
   const {channel,ref}=target,mine=ref+archivedMark,sql=this.db.sql;
   const rows=await sql`SELECT id,title,external_ref,updated_at FROM native_sessions WHERE channel=${channel} AND parent_session_id IS NULL AND (external_ref=${ref} OR substr(external_ref,1,${mine.length})=${mine}) ORDER BY updated_at DESC,rowid DESC LIMIT 200`;
   const current=rows.find(row=>row.external_ref===ref);
@@ -2949,7 +2960,8 @@ export class NativeAgentService implements NativeChannelGateway {
    (SELECT json_extract(o.payload,'$.origin') FROM native_events o WHERE o.session_id=s.id AND o.type IN ('run.queued','run.steered') AND json_extract(o.payload,'$.origin') IS NOT NULL ORDER BY o.seq DESC LIMIT 1) AS origin,
    (SELECT r.state FROM native_runs r WHERE r.session_id=s.id AND r.role='main' AND r.prompt NOT LIKE '/%' AND coalesce(r.idempotency_key,'') NOT LIKE 'resume-notice:%' ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1) AS last_state,
    (SELECT count(*) FROM native_runs r WHERE r.session_id=s.id) AS runs
-   FROM native_sessions s WHERE s.parent_session_id IS NULL AND NOT EXISTS(SELECT 1 FROM project_private_contexts pc WHERE pc.session_id=s.id) AND (s.channel='console' OR (s.channel=${channel} AND coalesce(s.external_ref,'') NOT LIKE 'telegram:%' AND coalesce(s.external_ref,'') NOT LIKE 'slack:%' AND coalesce(s.external_ref,'') NOT LIKE 'googlechat:%'))
+   FROM native_sessions s WHERE s.parent_session_id IS NULL AND NOT EXISTS(SELECT 1 FROM project_private_contexts pc WHERE pc.session_id=s.id)
+   AND coalesce(s.external_ref,'') NOT LIKE 'discord-category:%' AND instr(coalesce(s.external_ref,''),'#category-left:')=0 AND (s.channel='console' OR (s.channel=${channel} AND coalesce(s.external_ref,'') NOT LIKE 'telegram:%' AND coalesce(s.external_ref,'') NOT LIKE 'slack:%' AND coalesce(s.external_ref,'') NOT LIKE 'googlechat:%'))
    ORDER BY s.updated_at DESC,s.rowid DESC LIMIT 300`;
   const here=(row:Record<string,unknown>)=>row.channel===channel&&typeof row.external_ref==='string'&&(row.external_ref===ref||row.external_ref.startsWith(mine));
   const items=rows.filter(row=>row.external_ref===ref&&row.channel===channel||Number(row.runs)>0).map(row=>{
@@ -2969,7 +2981,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);
   const {channel,externalRef:ref}=input,id=z.uuid().parse(input.sessionId),mine=ref+archivedMark,sql=this.db.sql;
   const [target]=await sql`SELECT id,title,channel,external_ref,parent_session_id FROM native_sessions WHERE id=${id}`;
-  const foreign=typeof target?.external_ref==='string'&&isMessengerRef(target.external_ref);
+  const foreign=typeof target?.external_ref==='string'&&(isMessengerRef(target.external_ref)||target.external_ref.startsWith('discord-category:')||target.external_ref.includes('#category-left:'));
   if(!target||nullable(target.parent_session_id)!==null||foreign||target.channel!=='console'&&target.channel!==channel)throw new AppError('not_found','이 세션으로 전환할 수 없습니다. 목록에 없는 세션입니다.',404);
   const [last]=await sql`SELECT state FROM native_runs WHERE session_id=${id} AND role='main' AND prompt NOT LIKE '/%' AND coalesce(idempotency_key,'') NOT LIKE 'resume-notice:%' ORDER BY created_at DESC,rowid DESC LIMIT 1`;
   const state=last?NativeRun.shape.state.parse(last.state):null;
@@ -2978,7 +2990,9 @@ export class NativeAgentService implements NativeChannelGateway {
   let previous:string|null=null,changed=false;
   await this.db.tx(async tx=>{
    const [privateContext]=await tx`SELECT session_id FROM project_private_contexts WHERE session_id=${id}`;
-   if(privateContext)throw new AppError('not_found','이 세션으로 전환할 수 없습니다. 목록에 없는 세션입니다.',404);
+   const [protectedLink]=await tx`SELECT id FROM native_sessions WHERE id=${id}
+    AND (external_ref LIKE 'discord-category:%' OR instr(external_ref,'#category-left:')>0)`;
+   if(protectedLink||privateContext||ref.startsWith('discord-category:')||ref.includes('#category-left:'))throw new AppError('not_found','이 세션으로 전환할 수 없습니다. 목록에 없는 세션입니다.',404);
    const [current]=await tx`SELECT id,title FROM native_sessions WHERE channel=${channel} AND external_ref=${ref}`;
    if(current&&String(current.id)===id)return;
    if(current){await tx`UPDATE native_sessions SET external_ref=${mine+Date.now()} WHERE id=${String(current.id)}`;previous=String(current.title);}
@@ -4232,8 +4246,9 @@ export class NativeAgentService implements NativeChannelGateway {
    const [startedBy]=await this.db.sql`SELECT json_extract(payload,'$.wake') AS wake FROM native_events WHERE run_id=${String(next.id)} AND type='run.queued' LIMIT 1`;
    const wake=startedBy?.wake??this.wakeKeys.get(String(next.session_id)+'\n'+String(next.idempotency_key));
    // A person may have joined the queued prompt in the same DB transaction that appended the separator.
-   const quietWake=isQuietWake(wakeOf(wake,null,''))&&!String(prompt).includes(mergedPromptSeparator);
-   this.launch(identity,prompt,undefined,{requester,quietWake,...execEffort?{effort:execEffort}:{}});
+   const reason=wakeOf(wake,null,''),systemStart=!!reason&&reason.kind!=='schedule';
+   const systemOnly=systemStart&&!String(prompt).includes(mergedPromptSeparator),quietWake=isQuietWake(reason)&&systemOnly;
+   this.launch(identity,prompt,undefined,{requester,quietWake,systemStart,systemOnly,...execEffort?{effort:execEffort}:{}});
   }
  }
  /**
@@ -4339,7 +4354,7 @@ export class NativeAgentService implements NativeChannelGateway {
    +wrapToolResult(preview(result,6000),{source:'worker_result',trust:'untrusted',id:'cli:'+run.id,nonce:sessionNonce(run.sessionId)});
   this.conversationNotes.set(run.sessionId,[...this.conversationNotes.get(run.sessionId)??[],text].slice(-5));
  }
- private launch(identity:{id:string;sessionId:string;parentId:string|null;role:NativeRole},prompt:string,binding?:Binding,options:{quietWake?:boolean;quotaRetry?:Binding;orderedTier?:NativeTier;effort?:NativeEffort;tier?:NativeTier;escalation?:EscalationState;billing?:string;requester?:NativeRequester|null;resumed?:boolean;cli?:ActiveRun['cli'];worktree?:ActiveRun['worktree']}={}):ActiveRun{
+ private launch(identity:{id:string;sessionId:string;parentId:string|null;role:NativeRole},prompt:string,binding?:Binding,options:{quietWake?:boolean;systemStart?:boolean;systemOnly?:boolean;quotaRetry?:Binding;orderedTier?:NativeTier;effort?:NativeEffort;tier?:NativeTier;escalation?:EscalationState;billing?:string;requester?:NativeRequester|null;resumed?:boolean;cli?:ActiveRun['cli'];worktree?:ActiveRun['worktree']}={}):ActiveRun{
   const run:ActiveRun={...identity,...binding?{requested:binding}:{},...options,controller:new AbortController(),children:new Set(),cancelled:false,shuttingDown:false,done:Promise.resolve(),steers:[],early:[],attention:new Attention(),closing:false};
   this.active.set(run.id,run);
   run.done=this.execute(run,prompt).finally(()=>{clearTimeout(run.detached?.timer);this.active.delete(run.id);this.wakeSlots();this.pump();this.graphs.poke();this.pokeBoards();});
@@ -4468,10 +4483,10 @@ export class NativeAgentService implements NativeChannelGateway {
   if(run.early.length&&!run.cancelled&&!run.shuttingDown)await this.enqueue(run.sessionId,run.early.map(userMessageText).join('\n\n'),'steered-after:'+run.id,[],undefined,undefined,true,inherited(run.requester??null,run.steered??[])).catch(error=>this.options.onError?.(error));
   // The conversation's goal is evaluated (and continued) and its loops take their next turn (native-goals.ts); off the critical path.
   if(run.role==='main'&&!run.cli&&!run.quotaRetry)this.track(this.goals.finished(run,outcome));
-  if(run.role==='main'&&(outcome.state==='succeeded'&&outcome.turns>0||run.compacted)){
-   // Off the run's critical path: a slow vault or title model never delays the next queued run.
+  // Off the run's critical path: a slow vault or title model never delays the next queued run.
+  if(run.role==='main'){
    this.track(this.afterRun(run,prompt,outcome));
-   this.retitle(run);
+   if(outcome.state==='succeeded'&&outcome.turns>0||run.compacted)this.retitle(run);
   }
   // A child's sub-session is retitled from what it did; off the critical path and never failing the run.
   if(run.role!=='main'&&!run.boardQuiet)this.retitleChild(run,prompt,outcome);
@@ -4720,7 +4735,9 @@ export class NativeAgentService implements NativeChannelGateway {
   if(requested.pinned&&reauthenticationRequired(selected))throw new AppError(reauthenticationCode,selected!.health!.reason,409);
   if(await this.refreshRoutingQuota(list,requested))list=await read();
   // Choose among the accounts; a run keeps the account it already works on while that one can serve (prompt cache).
-  const picked=await this.balancer.pick(list,requested,run?{runId:run.id,sticky:run.binding?.connectionId,alive:id=>this.active.has(id),...run.role==='main'||run.resumed?{session:run.sessionId,shortCache:run.role!=='main'}:{}}:{});
+  const originConnection=list.find(item=>item.id===requested.connectionId);
+  const candidates=originConnection&&!payPerUse(originConnection)?list.filter(item=>!payPerUse(item)):list;
+  const picked=await this.balancer.pick(candidates,requested,run?{runId:run.id,sticky:run.binding?.connectionId,alive:id=>this.active.has(id),...run.role==='main'||run.resumed?{session:run.sessionId,shortCache:run.role!=='main'}:{}}:{});
   // A burst is waited out in line (request-pacer.ts), so it does not take a pinned account away.
   if(requested.pinned&&(!picked||picked.allBlocked&&!this.balancer.burstOnly(picked.connection.id,requested.model)||picked.connection.status!=='configured'||needsPayment(picked.connection)||
    !picked.connection.models.some(model=>model.id===requested.model)||providerKey(picked.connection)!==requested.pinnedProvider||
@@ -4731,8 +4748,8 @@ export class NativeAgentService implements NativeChannelGateway {
    if(origin&&this.balancer.billingBlocked(origin))throw new AppError('provider_billing','선택한 API 연결에 크레딧이 부족합니다.',402);
    return {binding:requested};
   }
-  const notice=allBlockedNotice(picked);
-  return {binding:{...requested,connectionId:picked.connection.id},...picked.connection.label?{label:picked.connection.label}:{},...notice?{notice}:{}};
+  const notice=allBlockedNotice(picked),label=[picked.connection.label,payPerUse(picked.connection)?'API 사용 (별도 과금)':null].filter(Boolean).join(' · ');
+  return {binding:{...requested,connectionId:picked.connection.id},...label?{label}:{},...notice?{notice}:{}};
  }
  private async nextOrderedModel(run:ActiveRun,outcome:Outcome):Promise<boolean>{
   const tier=run.orderedTier,current=run.requested;
@@ -4777,10 +4794,16 @@ export class NativeAgentService implements NativeChannelGateway {
  /** Journals a finished run in the agent's memory, independently of title generation. */
  private async afterRun(run:ActiveRun,prompt:string,outcome:Outcome){
   try{
-   const [session]=await this.sessionRows.title(run.sessionId);
    const memory=this.memoryNow();
-   if(memory&&outcome.state==='succeeded')await memory.record({slug:'run-'+run.id.slice(0,8),title:preview(String(session?.title??prompt),120),content:preview('요청: '+prompt+(run.steers.length?'\n\n중간에 받은 지시:\n'+run.steers.map(text=>'- '+preview(text,500)).join('\n'):'')+'\n\n결과: '+(outcome.finalText??'(답변 없음)')+'\n\n(대화 '+run.sessionId+', 실행 '+run.id+', 토큰 '+outcome.tokens+')',6000)});
-   if(memory&&outcome.state==='succeeded')publishAutomationEvent('memory.recorded',{kind:'log',title:preview(String(session?.title??prompt),120),ref:'run-'+run.id.slice(0,8),runId:run.id,sessionId:run.sessionId});
+   if(!memory)return;
+   const known=safety.knownSecrets(),mask=(text:string)=>hideSecrets(text,known).text;
+   const request=run.systemStart?prompt.split(mergedPromptSeparator).slice(1).join('\n'):prompt;
+   const entry=makeWorkJournal({...outcome,id:run.id,prompt:mask(request),steers:run.steers.map(mask),
+    finalText:outcome.finalText===null?null:mask(outcome.finalText),question:outcome.question===null?null:mask(outcome.question),
+    openTasks:outcome.journalOpen?.map(mask)??[],systemOnly:!!run.systemOnly&&!run.personSteered,reportedFailure:reportsFailure(outcome.finalText)});
+   if(!entry)return;
+   await memory.record(entry);
+   publishAutomationEvent('memory.recorded',{kind:'log',title:entry.title,ref:entry.slug,runId:run.id,sessionId:run.sessionId});
   }catch(error){this.options.onError?.(error);}
 
  }
@@ -7258,6 +7281,6 @@ export class NativeAgentService implements NativeChannelGateway {
   const notes=[...waiting.length?[waitingLine(waiting)]:[],...state==='succeeded'&&cancelled.length?['(끝나지 않은 백그라운드 작업 '+cancelled.length+'개는 실행이 끝나 취소했습니다: '+cancelled.map(job=>job.label).join(', ')+')']:[]].join('\n');
   if(state==='succeeded'&&run.quietWake&&!run.personSteered&&endedQuiet&&finalText===null&&!asked)finalText='';
   if(notes&&finalText!=='')finalText=finalText?finalText+'\n\n'+notes:notes;
-  return {state,finalText:state==='succeeded'||finalText?finalText:null,errorCode:state==='failed'?(failure instanceof AppError?errorCode??failure.code:'internal_error'):state==='interrupted'?'restart_interrupted':null,errorMessage:state==='failed'&&failure?failure.message:state==='interrupted'?interruptedMessage:null,tokens,turns,question:state==='succeeded'&&asked?questionText(asked):null,ask:state==='succeeded'&&asked?asked:null,progressed,...state==='failed'&&refusal?{rateLimit:refusal.facts}:{}};
+  return {state,...run.role==='main'?{journalOpen:todos.filter(todo=>todo.status!=='completed').map(todo=>todo.content)}:{},finalText:state==='succeeded'||finalText?finalText:null,errorCode:state==='failed'?(failure instanceof AppError?errorCode??failure.code:'internal_error'):state==='interrupted'?'restart_interrupted':null,errorMessage:state==='failed'&&failure?failure.message:state==='interrupted'?interruptedMessage:null,tokens,turns,question:state==='succeeded'&&asked?questionText(asked):null,ask:state==='succeeded'&&asked?asked:null,progressed,...state==='failed'&&refusal?{rateLimit:refusal.facts}:{}};
  }
 }

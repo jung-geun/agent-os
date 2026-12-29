@@ -60,6 +60,11 @@
     },
     {
       "method": "GET",
+      "path": "/api/agent-vault/journal/housekeeping",
+      "agent": "deny"
+    },
+    {
+      "method": "GET",
       "path": "/api/agent-vault/note",
       "agent": "deny"
     },

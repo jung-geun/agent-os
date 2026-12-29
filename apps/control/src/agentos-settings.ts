@@ -318,7 +318,7 @@ export class AgentOSSettings {
      return parsed.data;
     },
     write:async value=>writeConfig({compactAt:value===null?undefined:value as number})},
-   {key:'agent.fallbacks',group:'에이전트',description:'모델 장애 시 전환 순서(failover). 같은 모델로 2번 다시 시도한 뒤 다음 모델로 넘어가며 대화 기록은 이어집니다. auto는 같은 프로바이더의 다음 모델, 그다음 다른 로그인된 프로바이더의 같은 등급 모델. 하위 에이전트는 이 목록의 프로바이더에서 자기 등급 모델을 씁니다.',values:'"auto" | "off" (같은 모델 재시도만) | 최대 '+maxFallbacks+'개 배열: [{"connectionId":"<연결 id>","model":"<모델 id>"}, …] 또는 모델 id 문자열 (쉼표로 구분 가능)',who:'manager',
+   {key:'agent.fallbacks',group:'에이전트',description:'모델 장애 시 전환 순서(failover). 같은 모델로 2번 다시 시도한 뒤 다음 모델로 넘어가며 대화 기록은 이어집니다. auto는 같은 프로바이더의 다음 모델, 그다음 다른 로그인된 프로바이더의 같은 등급 모델. 하위 에이전트는 이 목록의 프로바이더에서 자기 등급 모델을 씁니다.',values:'"auto" | "off" (같은 모델 재시도만) | 최대 '+maxFallbacks+'개 배열: [{"connectionId":"<연결 id>","model":"<모델 id>"}, …] 또는 모델 id 문자열 (쉼표로 구분 가능)',who:'owner',
     defaultValue:()=>defaultConfig.fallbacks??'auto',read:async()=>(await config()).fallbacks??'auto',
     parse:async input=>{
      const raw=json(input);

@@ -77,6 +77,9 @@ describe('이어서 진행 in the web chat',()=>{
  });
 
  it('/resume from the composer is answered beside the conversation; an id still picks a channel session',()=>{
+  expect(composerRoute('/continue')).toBe('side');
+  expect(composerRoute('/continue ab12cd34')).toBe('side');
+  expect(sideTag('continue')).toBe('always');
   expect(composerRoute('/resume')).toBe('side');
   expect(composerRoute('/resume 테스트만 다시 돌려')).toBe('side');
   expect(sideTag('resume')).toBe('always');
@@ -124,7 +127,7 @@ describe.skipIf(chrome===null)('이어서 진행 in the real chat',()=>{
   const posted:{path:string;body:Record<string,unknown>}[]=[];
   const page=await open(420,posted);
   await auditWindows.find(spec=>spec.id==='task-console-resume')!.prepare!(page);
-  const control=page.locator('.chat-agent[data-state="failed"] .chat-resume');
+  const control=page.locator('.chat-timeline-resume .chat-resume');
   expect(await page.locator('.chat-agent[data-state="failed"] .chat-failure').innerText()).toContain('Provider returned an error');
   // Fits the narrow window.
   const frame=(await page.locator('.chat-main').boundingBox())!,box=(await control.boundingBox())!;
@@ -163,7 +166,7 @@ describe.skipIf(chrome===null)('이어서 진행 in the real chat',()=>{
   await item.getByRole('button',{name:'이어서 진행'}).click();
   await item.locator('.chat-resume-status[data-tone="ok"]').waitFor({timeout:5000});
   expect(posted.map(item=>item.path)).toEqual(['/api/native-agent/sessions/'+uuid(805)+'/resume']);
-  expect(Object.keys(posted[0]!.body)).toEqual(['idempotencyKey']);
+  expect(posted[0]!.body).toMatchObject({idempotencyKey:expect.any(String),expectedRunId:expect.any(String)});
   await page.close();
  },60_000);
 });

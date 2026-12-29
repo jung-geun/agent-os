@@ -1,4 +1,5 @@
 import {Link} from 'react-router';
+import {Avatar,ChatMessageFrame} from './chat-message-frame.tsx';
 import {catalogueSettingsPath} from './settings-tabs.ts';
 import {AutomationApprovalCard} from './automation-approval-card.tsx';
 import {ExternalReplyCard,ReplyStretchLine,ReplySummary} from './agent-chat-replies.tsx';
@@ -25,10 +26,10 @@ import './agent-chat-failover.css';
 import {answeredCardTail,permissionCardChoices} from '@agent-os/contracts/tool-permissions';
 import {PermissionCard,SettledCards,cardVerdict,type CardResult,type CardVerdict} from './permission-card.tsx';
 
+export {Avatar};
+
 // A sub-agent may search, code, analyse or anything else: the web never names it after its internal role.
 export const roleNames:Record<NativeRole,string>={main:'에이전트',coding:'하위 에이전트',task:'하위 에이전트'};
-const avatarLetters:Record<'owner'|'main',string>={owner:'나',main:'A'};
-const subAgent=(who:NativeRole|'owner')=>who!=='owner'&&who!=='main';
 const pretty=(value:unknown)=>typeof value==='string'?value:JSON.stringify(value,null,2)??'';
 
 export function Inlines({items}:{items:Inline[]}):ReactNode{
@@ -65,13 +66,6 @@ export function Markdown({text}:{text:string}){
  })}</div>;
 }
 
-/** `name` (a Discord sender) puts its first letter in place of the default one. */
-/** A sub-agent (any role) shares one neutral robot mark. */
-export function Avatar({who,name}:{who:NativeRole|'owner';name?:string|null}){
- if(subAgent(who))return <span className="chat-avatar" data-who="sub" aria-hidden="true"><svg viewBox="0 0 20 20" width="60%" height="60%"><path d="M10 2.5v2.5M5.5 6.5h9a2 2 0 0 1 2 2v5.5a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2V8.5a2 2 0 0 1 2-2zM1.5 10v2.5M18.5 10v2.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/><circle cx="7.6" cy="10.8" r="1.25" fill="currentColor"/><circle cx="12.4" cy="10.8" r="1.25" fill="currentColor"/></svg></span>;
- const letter=avatarLetters[who as 'owner'|'main'];
- return <span className="chat-avatar" data-who={who} aria-hidden="true">{name?Array.from(name.trim())[0]?.toUpperCase()??letter:letter}</span>;
-}
 export function StatePill({state}:{state:NativeRun['state']|null}){
  const {label,tone}=threadState(state);
  return <span className="chat-pill" data-tone={tone}>{tone==='live'&&<i className="chat-dot"/>}{label}</span>;
@@ -82,15 +76,11 @@ export function OwnerMessage({run,from='owner'}:{run:NativeRun;from?:NativeRole|
  if(!run.prompt)return null;
  // AgentOS's own notice, or an automation's instruction: one line says why, never as words the owner typed.
  if(run.wake)return <WakeNotice wake={run.wake} text={run.prompt} at={run.createdAt}/>;
- return <article className="chat-message">
-  <Avatar who={from} name={from==='owner'?run.sender:null}/>
-  <div className="chat-message-body">
-   <header><strong>{from==='owner'?run.sender??'소유자':roleNames[from]}</strong>{from==='owner'&&run.sender&&<small className="chat-channel-tag">Discord</small>}<time dateTime={run.createdAt}>{formatTime(run.createdAt)}</time></header>
+ return <ChatMessageFrame who={from} name={from==='owner'?run.sender:null} header={<><strong>{from==='owner'?run.sender??'소유자':roleNames[from]}</strong>{from==='owner'&&run.sender&&<small className="chat-channel-tag">Discord</small>}<time dateTime={run.createdAt}>{formatTime(run.createdAt)}</time></>}>
    {/* Voice messages show their player and transcript (agent-chat-voice.tsx); the rest are pictures and files. */}
    <OwnerText prompt={run.prompt} attachments={from==='owner'?run.attachments:undefined}/>
    <Pictures items={run.attachments?.filter(item=>from!=='owner'||!item.mimeType.startsWith('audio/'))}/>
-  </div>
- </article>;
+ </ChatMessageFrame>;
 }
 
 // Pictures and files sent with a message: see agent-chat-attachments.tsx.
@@ -362,14 +352,11 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
       ?<QuestionCard key={item.step.id} question={item.question} status={liveAskStatus(view.asks[item.step.id]!,terminal,live?.answered.has(item.step.id)??false)} {...view.asks[item.step.id]!.state==='waiting'&&live&&!live.answered.has(item.step.id)?{onAnswer:(text:string)=>live.send(item.step.id,text),sending:live.sending,error:live.error,uncertain:live.uncertain,...live.close?closeProps(live,view.asks[item.step.id]!.askId):{}}:{sending:false,error:''}}/>
       :<QuestionCard key={item.step.id} question={item.question} {...index===items.length-1?{onAnswer,sending,error:answerError,uncertain:answerUncertain}:{sending:false,error:''}}/>
      :<WorkGroup key={item.id} steps={item.steps} live={!terminal} nowMs={nowMs} childTitle={childTitle} latestThinking={latestThinking} cards={rowCards} childCard={stepId=>{const child=placement.bySpawn.get(stepId);return child?childBlock(child):jobRow(stepId);}}/>;
- return <article className="chat-message chat-agent" data-state={run.state}>
-  <Avatar who={run.role}/>
-  <div className="chat-message-body">
-   <header>
+ return <ChatMessageFrame who={run.role} state={run.state} header={<>
     <strong>{roleNames[run.role]}</strong>{work?<BackgroundPill counts={work.counts} last={run.state}/>:<StatePill state={run.state}/>}
     <time dateTime={run.createdAt}>{formatTime(run.createdAt)}</time>
     {!terminal&&<button type="button" className="chat-link-button" onClick={()=>onCancel(run.id)}>취소</button>}
-   </header>
+   </>}>
    {fold?<>
     <details className="chat-run-history"><summary>작업 내역{run.finishedAt&&Number.isFinite(startedAt)&&Number.isFinite(endedAt)&&endedAt>=startedAt?' · '+formatElapsed(startedAt,endedAt):''}{work&&' · 백그라운드 작업 중'}</summary>
      {items.slice(0,finalIndex).map((item,index)=>item.kind==='artifact'?null:renderItem(item,index))}
@@ -418,6 +405,5 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
     {run.totalTokens>0&&<span>토큰 {run.totalTokens.toLocaleString('ko-KR')} · {run.turns}턴</span>}
     {run.model&&<span>{run.model}</span>}
    </footer>}
-  </div>
- </article>;
+ </ChatMessageFrame>;
 }
