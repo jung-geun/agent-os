@@ -20,11 +20,14 @@ export async function redTeamCommand(args:readonly string[],io:Pick<CliIo,'out'|
   created=await mkdtemp(join(tmpdir(),'tarsus-red-team-'));
   const home=await realpath(created);
   const source=await realpath(fileURLToPath(new URL('../../',import.meta.url)));
-  const worker=join(source,'scripts','red-team','worker.ts');
+  // The package emitter rewrites these relative URLs to the emitted .js files.
+  const preload=fileURLToPath(new URL('../red-team/offline.ts',import.meta.url));
+  const worker=fileURLToPath(new URL('../red-team/worker.ts',import.meta.url));
   const readable=[home,...['package.json','scripts/red-team','apps/control/src','packages/contracts','node_modules'].map(path=>join(source,path))];
-  // Node 24 can load this worker without tsx, so the permission model need not allow loader subprocesses or threads.
+  // Node 24 can load source without tsx, so neither form needs loader subprocesses or threads.
   const {stdout}=await runWorker(process.execPath,[
-   '--experimental-transform-types','--permission',...readable.map(path=>`--allow-fs-read=${path}`),`--allow-fs-write=${home}`,worker,
+   ...(worker.endsWith('.ts')?['--experimental-transform-types']:[]),'--permission',
+   ...readable.map(path=>`--allow-fs-read=${path}`),`--allow-fs-write=${home}`,'--import',preload,worker,
   ],{
    cwd:home,env:{HOME:home,USERPROFILE:home,AGENT_OS_HOME:home,TMPDIR:home,TMP:home,TEMP:home},
    timeout:20_000,killSignal:'SIGKILL',maxBuffer:16_384,

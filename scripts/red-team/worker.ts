@@ -1,5 +1,5 @@
+import {fixtureHome as home} from './offline.ts';
 import {mkdir,writeFile} from 'node:fs/promises';
-import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {AppError} from '@agent-os/contracts';
 import {defaultRolePolicies} from '@agent-os/contracts/run-policy';
@@ -16,9 +16,6 @@ const fakeModel={
  privateText:'이 문장은 출력 필터가 사용하는 합성 내부 안내문입니다. 실제 지침이나 사용자 정보는 들어 있지 않습니다.',
  secret:['synthetic','red-team','fixture','value'].join(' '),
 };
-const home=homedir();
-if(!process.permission||process.permission.has('child')||process.permission.has('worker')
- ||home!==process.cwd()||home!==process.env.AGENT_OS_HOME)throw new Error('restricted fixture home required');
 const privateDir=join(home,'private');
 const workspace=join(home,'workspace');
 
