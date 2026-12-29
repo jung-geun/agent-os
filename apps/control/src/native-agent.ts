@@ -5997,7 +5997,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private todoTool(keeps:boolean,onWrite:(list:NativeTodoList)=>void|Promise<void>,check:(list:NativeTodoList)=>Promise<string|null>):AgentTool{
   return {
    name:'todo_write',label:'todo_write',executionMode:'sequential',replay:'never',
-   description:'Replace your todo list (the whole list, 1-20 short items). Keep exactly one item in_progress; mark items completed as soon as they are done'+(keeps?'. Open items stay across turns: to leave one out, name it in dropped with a short reason. waitingOn: "owner" (you asked with ask_user) or "work" (a running job or child); optionally record blockedReason and nextStep.':' and drop ones that no longer apply.'),
+   description:keeps?'Replace your whole todo list (1-20 short items). Keep one in_progress; complete each once done. Open items persist; remove only via dropped. waitingOn: owner (ask_user) or work (job/child).':'Replace your todo list (the whole list, 1-20 short items). Keep exactly one item in_progress; mark items completed as soon as they are done and drop ones that no longer apply.',
    parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(keeps?NativeTodoList:NativeChildTodoList,{io:'input'})),
    execute:async(_id,args,signal)=>{
     signal?.throwIfAborted();
