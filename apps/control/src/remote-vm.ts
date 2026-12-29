@@ -6,7 +6,7 @@ import {z} from 'zod';
 import {AppError,type Principal} from '@agent-os/contracts';
 import {requireOwner} from '@agent-os/contracts/security';
 import {SshHostName} from '@agent-os/contracts/remote-hosts';
-import {REMOTE_VM_AGENT_PREFIX,REMOTE_VM_DEFAULT_MAX_CREATED,RemoteVmAccountInput,RemoteVmAccountRemove,RemoteVmAccountPatch,RemoteVmAgentManage,RemoteVmAgentManagePatch,RemoteVmConnectInput,RemoteVmCreateInput,RemoteVmDeleteInput,RemoteVmFloatingIpInput,RemoteVmId,RemoteVmName,RemoteVmPowerInput,RemoteVmProvider,RemoteVmSshAccessInput,RemoteVmSshCidr,remoteVmAgentManageDefaults,remoteVmProviderLabels,type RemoteVmAccountView,type RemoteVmAgentConnectResult,type RemoteVmAgentManageView,type RemoteVmConnectResult,type RemoteVmOptions,type RemoteVmView} from '@agent-os/contracts/remote-vm';
+import {REMOTE_VM_AGENT_PREFIX,REMOTE_VM_CREDENTIAL_DEFAULT_DAYS,REMOTE_VM_DEFAULT_MAX_CREATED,RemoteVmAccountInput,RemoteVmCredentialInput,RemoteVmAccountRemove,RemoteVmAccountPatch,RemoteVmAgentManage,RemoteVmAgentManagePatch,RemoteVmConnectInput,RemoteVmCreateInput,RemoteVmDeleteInput,RemoteVmFloatingIpInput,RemoteVmId,RemoteVmName,RemoteVmPowerInput,RemoteVmProvider,RemoteVmSshAccessInput,RemoteVmSshCidr,remoteVmAgentManageDefaults,remoteVmProviderLabels,type RemoteVmAccountView,type RemoteVmAgentConnectResult,type RemoteVmAgentManageView,type RemoteVmConnectResult,type RemoteVmOptions,type RemoteVmView} from '@agent-os/contracts/remote-vm';
 import {appendEvent,type Database} from '@agent-os/db';
 import type {PrivateStore} from './config.ts';
 import {describeSecret,resolveSecret} from './secret-ref.ts';
@@ -15,6 +15,8 @@ import type {AgentSshIdentity} from './ssh-identity.ts';
 import {AwsDriver} from './remote-vm-aws.ts';
 import {GcpDriver,parseServiceAccountKey} from './remote-vm-gcp.ts';
 import {OpenStackDriver} from './remote-vm-openstack.ts';
+import {KeystoneSession,credentialState,type IssuedCredential,type KeystoneLogin} from './remote-vm-openstack-login.ts';
+import {currentAgentAuthority} from './agent-principal.ts';
 import {cloudChildName,checkedBaseUrl,cloudRequest,guessLoginUser,isPrivateV4,localRouteSource,matchingFingerprints,parseConsoleHostKeys,tagValue,type CloudDriver,type CloudRemoveReport,type CloudVm,type Fetcher} from './remote-vm-common.ts';
 
 /*
@@ -34,12 +36,24 @@ import {cloudChildName,checkedBaseUrl,cloudRequest,guessLoginUser,isPrivateV4,lo
 
 const FILE='remote-vm.json';
 const Stamp=z.string();
+/** An application credential AgentOS made with the owner's login (never one the owner typed in); its secret is in the account's secrets. */
+const IssuedRef=z.object({id:z.string(),name:z.string(),expiresAt:Stamp}).strict();
+type IssuedRef=z.infer<typeof IssuedRef>;
+const Issued=IssuedRef.extend({
+ userId:z.string(),username:z.string(),projectId:z.string(),project:z.string(),createdAt:Stamp,
+ /** Older ones that could not be deleted yet. */
+ leftovers:z.array(IssuedRef),
+ /** The last expiry notice sent to the owner. */
+ warned:z.enum(['soon','expired']).optional(),
+}).strict();
+const refOf=({id,name,expiresAt}:IssuedRef):IssuedRef=>({id,name,expiresAt});
 const StoredAccount=z.object({
  id:z.uuid(),provider:RemoteVmProvider,label:z.string(),createdAt:Stamp,updatedAt:Stamp,maxCreated:z.number().int(),
  settings:z.record(z.string(),z.string()),secrets:z.record(z.string(),z.string()),
  lastTest:z.object({ok:z.boolean(),at:Stamp,detail:z.string()}).nullable(),
  /** Absent in files written before agent VM management: off. */
  agentManage:RemoteVmAgentManage.optional(),
+ issued:Issued.optional(),
 }).strict();
 type StoredAccount=z.infer<typeof StoredAccount>;
 const StoredVm=z.object({
@@ -74,7 +88,7 @@ export const preferredHostKey=(keys:{type:string;fingerprint:string}[])=>keys.fi
 const sameKeys=(a:{fingerprint:string}[],b:{fingerprint:string}[])=>a.map(key=>key.fingerprint).sort().join(',')===b.map(key=>key.fingerprint).sort().join(',');
 
 const SECRET_FIELDS={aws:['accessKeyId','secretAccessKey','sessionToken'],gcp:['serviceAccountKey'],openstack:['password','applicationCredentialSecret']} as const;
-const SETTING_FIELDS={aws:['region'],gcp:['project','zone','clientEmail'],openstack:['authUrl','region','method','username','userDomainName','projectName','projectId','projectDomainName','applicationCredentialId']} as const;
+const SETTING_FIELDS={aws:['region'],gcp:['project','zone','clientEmail'],openstack:['authUrl','region','method','username','userDomainName','userDomainId','projectName','projectId','projectDomainName','projectDomainId','applicationCredentialId']} as const;
 const BILLING_WARNING='클라우드 VM은 만드는 순간부터 크기·디스크·공인 IP·트래픽에 따라 과금됩니다. 정지해도 디스크와 고정 IP 요금은 계속 나갈 수 있습니다.';
 
 export interface RemoteVmEndpoints {
@@ -161,7 +175,8 @@ export class RemoteVmService{
   for(const field of SECRET_FIELDS[account.provider])secrets[field]=describeSecret(account.secrets[field]);
   return {id:account.id,provider:account.provider,label:account.label,createdAt:account.createdAt,updatedAt:account.updatedAt,settings:{...account.settings},secrets,maxCreated:account.maxCreated,
    created:state.vms.filter(vm=>vm.accountId===account.id&&vm.managed&&!vm.deletedAt).length,lastTest:account.lastTest,
-   agentManage:manageOf(account),agentCreated:state.vms.filter(vm=>vm.accountId===account.id&&isAgentVm(vm)).length};
+   agentManage:manageOf(account),agentCreated:state.vms.filter(vm=>vm.accountId===account.id&&isAgentVm(vm)).length,
+   credential:account.issued?{id:account.issued.id,name:account.issued.name,user:account.issued.username,project:account.issued.project,createdAt:account.issued.createdAt,expiresAt:account.issued.expiresAt,state:credentialState(account.issued),leftovers:account.issued.leftovers.map(({name,expiresAt})=>({name,expiresAt}))}:null};
  }
  private async audit(type:string,payload:Record<string,unknown>){await appendEvent(this.options.db.sql,{type,payload});}
 
@@ -182,8 +197,8 @@ export class RemoteVmService{
   if(input.method==='password'&&(!input.username||!input.password||!(input.projectName||input.projectId)))throw new AppError('invalid_input','비밀번호 인증에는 사용자 이름, 비밀번호, 프로젝트 이름(또는 ID)이 필요합니다',422);
   if(input.method==='application_credential'&&(!input.applicationCredentialId||!input.applicationCredentialSecret))throw new AppError('invalid_input','애플리케이션 자격 증명 ID와 비밀값이 필요합니다',422);
   const settings:Record<string,string>={authUrl:input.authUrl,method:input.method};
-  for(const field of ['region','username','userDomainName','projectName','projectId','projectDomainName','applicationCredentialId'] as const){const value=input[field];if(value)settings[field]=value;}
-  if(input.method==='application_credential')for(const field of ['username','userDomainName','projectName','projectId','projectDomainName'])delete settings[field];
+  for(const field of ['region','username','userDomainName','userDomainId','projectName','projectId','projectDomainName','projectDomainId','applicationCredentialId'] as const){const value=input[field];if(value)settings[field]=value;}
+  if(input.method==='application_credential')for(const field of ['username','userDomainName','userDomainId','projectName','projectId','projectDomainName','projectDomainId'])delete settings[field];
   else delete settings.applicationCredentialId;
   return {settings,secrets:input.method==='password'?{password:input.password!}:{applicationCredentialSecret:input.applicationCredentialSecret!}};
  }
@@ -191,12 +206,104 @@ export class RemoteVmService{
   try{return await(this.options.resolve??resolveSecret)(value);}
   catch(error){if(error instanceof AppError)throw new AppError(error.code,label+': '+error.message,error.status);throw new AppError('secret_ref_unresolved',label+': 참조 해석 실패',422);}
  }
+ private checkNew(state:State,label:string){if(state.accounts.length>=20)throw new AppError('capacity_exceeded','클라우드 계정은 20개까지 등록할 수 있습니다',409);if(state.accounts.some(item=>item.label===label))throw new AppError('revision_conflict','같은 이름의 계정이 있습니다',409);}
  async addAccount(owner:Principal,value:unknown){
   requireOwner(owner);const input=RemoteVmAccountInput.parse(value),{settings,secrets}=await this.normalize(input);
+  if(input.provider==='openstack'){
+   if(input.passcode&&input.method!=='password')throw new AppError('invalid_input','일회용 코드는 비밀번호 인증에만 씁니다',422);
+   if(input.passcode)return this.addWithCode(owner,input.label,input.maxCreated,settings,secrets.password!,input.passcode,input.credentialDays??REMOTE_VM_CREDENTIAL_DEFAULT_DAYS);
+   if(input.method==='password')await this.refuseMfa(settings,secrets.password!);
+  }
   const account:StoredAccount={id:randomUUID(),provider:input.provider,label:input.label,createdAt:now(),updatedAt:now(),maxCreated:input.maxCreated??REMOTE_VM_DEFAULT_MAX_CREATED,settings,secrets,lastTest:null};
-  const view=await this.mutate(state=>{if(state.accounts.length>=20)throw new AppError('capacity_exceeded','클라우드 계정은 20개까지 등록할 수 있습니다',409);if(state.accounts.some(item=>item.label===account.label))throw new AppError('revision_conflict','같은 이름의 계정이 있습니다',409);state.accounts.push(account);return this.view(account,state);});
+  const view=await this.mutate(state=>{this.checkNew(state,account.label);state.accounts.push(account);return this.view(account,state);});
   await this.audit('remote_vm.account_added',{accountId:account.id,provider:account.provider,label:account.label,settings:publicSettings(account),secrets:Object.fromEntries(Object.keys(secrets).map(key=>[key,'설정됨'])),owner:owner.id});
   return view;
+ }
+
+ /* ---------- OpenStack: password + one-time code → application credential (owner only, never an agent) ---------- */
+ private readonly issuing=new Set<string>();
+ /** Making and deleting credentials is the owner's own act: agents and delegated principals are refused here as well as in the routes. */
+ private ownerAct(owner:Principal){requireOwner(owner);if(owner.delegated||currentAgentAuthority())throw new AppError('forbidden','애플리케이션 자격 증명은 소유자가 직접 만들거나 지워야 합니다',403);}
+ /** One credential change per account at a time (a double click must not make two). */
+ private async exclusive<T>(key:string,work:()=>Promise<T>):Promise<T>{
+  if(this.issuing.has(key))throw new AppError('revision_conflict','이 계정의 자격 증명을 바꾸는 중입니다. 잠시 뒤 다시 확인하세요',409);
+  this.issuing.add(key);try{return await work();}finally{this.issuing.delete(key);}
+ }
+ private get keystoneOptions(){return {fetch:this.options.fetch,allowInsecureLoopback:this.options.allowInsecureLoopback===true};}
+ private async login(login:KeystoneLogin,timeoutMs?:number){return KeystoneSession.login({...login,password:await this.resolve(login.password??'','OpenStack 비밀번호')},{...this.keystoneOptions,timeoutMs});}
+ /** Before a password is stored: an account with MFA needs a code, and its password must not be kept. Other failures show up in the test. */
+ private async refuseMfa(settings:Record<string,string>,password:string){
+  try{await this.login({...settings,authUrl:settings.authUrl!,password},8000);}
+  catch(error){if(error instanceof AppError&&['remote_vm_otp_required','remote_vm_mfa_unsupported'].includes(error.code))throw error;}
+ }
+ /** Logs in, makes the credential, proves it works and hands it to save; when anything after the creation fails, it is deleted again. */
+ private async issue<T>(login:KeystoneLogin,label:string,days:number,region:string|undefined,save:(connection:{settings:Record<string,string>;secrets:Record<string,string>;issued:z.infer<typeof Issued>})=>Promise<T>):Promise<{session:KeystoneSession;created:IssuedCredential;saved:T}>{
+  const session=await this.login(login),created=await session.createCredential(label,days);
+  try{
+   await new OpenStackDriver({authUrl:login.authUrl,method:'application_credential',applicationCredentialId:created.id,applicationCredentialSecret:created.secret},this.keystoneOptions).authenticate();
+   const saved=await save({
+    settings:{authUrl:login.authUrl,...region?{region}:{},method:'application_credential',applicationCredentialId:created.id},secrets:{applicationCredentialSecret:created.secret},
+    issued:{...refOf(created),createdAt:now(),userId:session.userId,username:session.username,projectId:session.projectId,project:session.project,leftovers:[]}});
+   return {session,created,saved};
+  }catch(error){
+   const left=await session.discard({id:created.id,name:created.name}),known=error instanceof AppError?error:new AppError('remote_vm_credential_failed','저장하지 못했습니다',500);
+   throw new AppError(known.code,'새 애플리케이션 자격 증명으로 바꾸지 못했습니다: '+known.message+left,known.status);
+  }
+ }
+ private async addWithCode(owner:Principal,label:string,maxCreated:number|undefined,settings:Record<string,string>,password:string,passcode:string,days:number){
+  this.ownerAct(owner);
+  return this.exclusive('new:'+label,async()=>{
+   this.checkNew(await this.read(),label);
+   const id=randomUUID();
+   const {created,saved}=await this.issue({...settings,authUrl:settings.authUrl!,password,passcode},label,days,settings.region,connection=>this.mutate(state=>{
+    this.checkNew(state,label);
+    const account:StoredAccount={id,provider:'openstack',label,createdAt:now(),updatedAt:now(),maxCreated:maxCreated??REMOTE_VM_DEFAULT_MAX_CREATED,lastTest:null,...connection};
+    state.accounts.push(account);return this.view(account,state);
+   }));
+   await this.audit('remote_vm.account_added',{accountId:id,provider:'openstack',label,settings:saved.settings,secrets:{applicationCredentialSecret:'설정됨'},owner:owner.id});
+   await this.audit('remote_vm.credential_issued',{accountId:id,credential:created.name,expiresAt:created.expiresAt,days,renewed:false,owner:owner.id});
+   return saved;
+  });
+ }
+ /** Deletes credentials AgentOS made, except one another account still uses. Returns those that are still there. */
+ private async revoke(session:KeystoneSession,accountId:string,items:IssuedRef[]):Promise<IssuedRef[]>{
+  const used=new Set((await this.read()).accounts.filter(item=>item.id!==accountId).map(item=>item.settings.applicationCredentialId)),left:IssuedRef[]=[];
+  for(const item of items)if(used.has(item.id)||!await session.deleteCredential(item.id))left.push(item);
+  return left;
+ }
+ /** Deleting a credential also ends its tokens: not while a VM is being made or cleaned up with it. */
+ private vmWork(id:string){return this.creating.has(id)||this.sweeping;}
+ /** First switch from a stored password, or renewal: the new credential comes first, the old one is deleted only after the new one is saved. */
+ async issueCredential(owner:Principal,id:string,value:unknown){
+  this.ownerAct(owner);const input=RemoteVmCredentialInput.parse(value),days=input.days??REMOTE_VM_CREDENTIAL_DEFAULT_DAYS;
+  return this.exclusive(id,async()=>{
+   const account=await this.account(id),old=account.issued;
+   if(account.provider!=='openstack'||!old&&account.settings.method!=='password')throw new AppError('invalid_input','비밀번호로 연결했거나 AgentOS가 만든 자격 증명을 쓰는 OpenStack 계정에서만 할 수 있습니다',422);
+   const password=input.password??account.secrets.password;if(!password)throw new AppError('invalid_input','비밀번호를 입력하세요. AgentOS는 이 계정의 비밀번호를 저장하지 않습니다',422);
+   const authUrl=account.settings.authUrl!,who:KeystoneLogin=old?{authUrl,userId:old.userId,projectId:old.projectId}:{...account.settings,authUrl};
+   const stale=old?[...old.leftovers,refOf(old)]:[];
+   const {session,created}=await this.issue({...who,password,passcode:input.passcode},account.label,days,account.settings.region,connection=>this.mutate(state=>{
+    const item=state.accounts.find(entry=>entry.id===id);if(!item)throw new AppError('not_found','클라우드 계정을 찾지 못했습니다',404);
+    if(JSON.stringify([item.settings,item.secrets])!==JSON.stringify([account.settings,account.secrets]))throw new AppError('revision_conflict','그사이 계정 설정이 바뀌었습니다. 다시 시도하세요',409);
+    Object.assign(item,connection,{updatedAt:now(),lastTest:null});item.issued!.leftovers=stale;
+   }));
+   this.drivers.delete(id);
+   // What stays now is tried again at the next renewal or when the account is disconnected.
+   const left=stale.length&&!this.vmWork(id)?await this.revoke(session,id,stale):stale;
+   const view=await this.mutate(state=>{const item=state.accounts.find(entry=>entry.id===id);if(!item)throw new AppError('not_found','클라우드 계정을 찾지 못했습니다',404);if(item.issued?.id===created.id)item.issued.leftovers=left;return this.view(item,state);});
+   await this.audit('remote_vm.credential_issued',{accountId:id,credential:created.name,expiresAt:created.expiresAt,days,renewed:!!old,deleted:stale.length-left.length,left:left.map(item=>item.name),owner:owner.id});
+   return view;
+  });
+ }
+ /** Tells the owner once when a credential AgentOS made is about to expire and once when it has. */
+ async noticeCredentialExpiry(at=Date.now()){
+  const notify=this.options.notifyOwner;if(!notify)return;
+  for(const account of (await this.read()).accounts){
+   const issued=account.issued;if(!issued)continue;
+   const state=credentialState(issued,at);if(state==='ok'||issued.warned===state)continue;
+   await notify('OpenStack 계정 '+account.label+'의 애플리케이션 자격 증명이 '+(state==='expired'?'만료됐습니다':'곧 만료됩니다')+' ('+issued.expiresAt.slice(0,10)+'). 설정 → 원격 VM의 계정 카드에서 갱신하세요.');
+   await this.mutate(next=>{const item=next.accounts.find(entry=>entry.id===account.id);if(item?.issued?.id===issued.id)item.issued.warned=state;});
+  }
  }
  async updateAccount(owner:Principal,id:string,value:unknown){
   requireOwner(owner);const patch=RemoteVmAccountPatch.parse(value),current=await this.account(id);
@@ -211,16 +318,22 @@ export class RemoteVmService{
   for(const key of Object.keys(patch))if(patch[key as keyof typeof patch]!==undefined&&key!=='agentManage'&&!allowed.has(key))throw new AppError('invalid_input',key+'는 '+remoteVmProviderLabels[current.provider]+' 계정에 없는 항목입니다',422);
   for(const key of Object.keys(merged))if(!allowed.has(key))delete merged[key];
   const {settings,secrets}=await this.normalize(RemoteVmAccountInput.parse(merged));
+  if(settings.method==='password'&&(secrets.password!==current.secrets.password||JSON.stringify(settings)!==JSON.stringify(current.settings)))await this.refuseMfa(settings,secrets.password!);
+  // The owner typed in another credential: the one AgentOS made is no longer this account's and stays in the cloud until it expires.
+  const replaced=current.issued&&(settings.applicationCredentialId!==current.issued.id||secrets.applicationCredentialSecret!==current.secrets.applicationCredentialSecret)?current.issued:undefined;
   const changed=Object.keys(patch).filter(key=>patch[key as keyof typeof patch]!==undefined);
   const view=await this.mutate(state=>{
    const account=state.accounts.find(item=>item.id===current.id);if(!account)throw new AppError('not_found','클라우드 계정을 찾지 못했습니다',404);
+   // A renewal finished meanwhile: writing the older connection back would drop the new credential.
+   if(account.settings.applicationCredentialId!==current.settings.applicationCredentialId)throw new AppError('revision_conflict','그사이 자격 증명이 바뀌었습니다. 다시 시도하세요',409);
    if(patch.label&&state.accounts.some(item=>item.id!==account.id&&item.label===patch.label))throw new AppError('revision_conflict','같은 이름의 계정이 있습니다',409);
    Object.assign(account,{label:patch.label??account.label,maxCreated:patch.maxCreated??account.maxCreated,settings,secrets,updatedAt:now(),lastTest:null});
+   if(replaced)delete account.issued;
    if(patch.agentManage)account.agentManage=mergedManage(account,patch.agentManage);
    return this.view(account,state);
   });
   this.drivers.delete(current.id);
-  await this.audit('remote_vm.account_updated',{accountId:current.id,provider:current.provider,changed:changed.map(key=>(SECRET_FIELDS[current.provider] as readonly string[]).includes(key)?key+'(비밀값 교체)':key),...patch.agentManage?{agentManage:{old:manageOf(current),new:view.agentManage}}:{},owner:owner.id});
+  await this.audit('remote_vm.account_updated',{accountId:current.id,provider:current.provider,changed:changed.map(key=>(SECRET_FIELDS[current.provider] as readonly string[]).includes(key)?key+'(비밀값 교체)':key),...patch.agentManage?{agentManage:{old:manageOf(current),new:view.agentManage}}:{},...replaced?{credentialsLeft:[replaced,...replaced.leftovers].map(item=>item.name)}:{},owner:owner.id});
   return view;
  }
  /** Owner only: switch agent VM management of an account on/off and set its limits (merged onto the stored or default values). */
@@ -236,20 +349,35 @@ export class RemoteVmService{
   return view;
  }
  async removeAccount(owner:Principal,id:string,value:unknown){
-  requireOwner(owner);const {confirm}=RemoteVmAccountRemove.parse(value);
-  const removed=await this.mutate(state=>{
-   const account=state.accounts.find(item=>item.id===id);if(!account)throw new AppError('not_found','클라우드 계정을 찾지 못했습니다',404);
-   if(account.label!==confirm)throw new AppError('invalid_input','제거할 계정 이름을 정확히 입력하세요',422);
-   state.accounts=state.accounts.filter(item=>item.id!==id);
-   const vms=state.vms.filter(vm=>vm.accountId===id&&vm.managed&&!vm.deletedAt).length;state.vms=state.vms.filter(vm=>vm.accountId!==id);
-   return {account,vms};
+  requireOwner(owner);const {confirm,password,passcode}=RemoteVmAccountRemove.parse(value);
+  return this.exclusive(id,async()=>{
+   const current=await this.account(id),made=current.issued?[refOf(current.issued),...current.issued.leftovers]:[];
+   if(current.label!==confirm)throw new AppError('invalid_input','제거할 계정 이름을 정확히 입력하세요',422);
+   let left=made;
+   if(password){
+    this.ownerAct(owner);
+    if(!current.issued)throw new AppError('invalid_input','AgentOS가 만든 자격 증명이 없는 계정입니다. 비밀번호 없이 제거하세요',422);
+    if(this.vmWork(id))throw new AppError('revision_conflict','이 계정으로 VM 작업을 하는 중입니다. 끝난 뒤 다시 시도하세요',409);
+    // A refused login stops here with the account intact: retry with a new code, or disconnect without deleting.
+    left=await this.revoke(await this.login({authUrl:current.settings.authUrl!,userId:current.issued.userId,projectId:current.issued.projectId,password,passcode}),id,made);
+   }
+   const vms=await this.mutate(state=>{
+    if(!state.accounts.some(item=>item.id===id))throw new AppError('not_found','클라우드 계정을 찾지 못했습니다',404);
+    state.accounts=state.accounts.filter(item=>item.id!==id);
+    const count=state.vms.filter(vm=>vm.accountId===id&&vm.managed&&!vm.deletedAt).length;state.vms=state.vms.filter(vm=>vm.accountId!==id);return count;
+   });
+   this.drivers.delete(id);
+   await this.audit('remote_vm.account_removed',{accountId:id,provider:current.provider,label:current.label,leftRunning:vms,...made.length?{credentialsDeleted:made.length-left.length,credentialsLeft:left.map(item=>item.name)}:{},owner:owner.id});
+   const note=[
+    vms?'AgentOS가 만든 VM '+vms+'대는 클라우드에 그대로 남아 있고 계속 과금될 수 있습니다. 클라우드 콘솔에서 확인하세요. 연결된 SSH 서버 등록은 SSH 연결 화면에서 제거할 수 있습니다.':'',
+    left.length?'클라우드에 애플리케이션 자격 증명이 남아 있습니다: '+left.map(item=>item.name+' (만료 '+item.expiresAt.slice(0,10)+')').join(', ')+'. 바로 없애려면 클라우드 콘솔에서 지우세요.':'',
+   ].filter(Boolean).join(' ');
+   return {removed:true,leftRunning:vms,credentialsLeft:left.map(({name,expiresAt})=>({name,expiresAt})),note};
   });
-  this.drivers.delete(id);
-  await this.audit('remote_vm.account_removed',{accountId:id,provider:removed.account.provider,label:removed.account.label,leftRunning:removed.vms,owner:owner.id});
-  return {removed:true,leftRunning:removed.vms,note:removed.vms?'AgentOS가 만든 VM '+removed.vms+'대는 클라우드에 그대로 남아 있고 계속 과금될 수 있습니다. 클라우드 콘솔에서 확인하세요. 연결된 SSH 서버 등록은 SSH 연결 화면에서 제거할 수 있습니다.':''};
  }
  /** The driver of an account with its secrets resolved now (SecretRefs are re-read when they change: cached 60 s by the resolver). */
  private async driver(account:StoredAccount):Promise<CloudDriver>{
+  if(account.issued&&credentialState(account.issued)==='expired')throw new AppError('remote_vm_credential_expired','계정 '+account.label+'의 애플리케이션 자격 증명이 '+account.issued.expiresAt.slice(0,10)+'에 만료됐습니다. 소유자가 설정 → 원격 VM의 계정 카드에서 갱신해야 합니다',409);
   const stamp=account.updatedAt,cached=this.drivers.get(account.id);if(cached&&cached.stamp===stamp)return cached.driver;
   const common={fetch:this.options.fetch,allowInsecureLoopback:this.options.allowInsecureLoopback===true};
   const secret=(field:string,label:string)=>{const value=account.secrets[field];if(!value)throw new AppError('invalid_input',label+'이(가) 설정되지 않았습니다',422);return this.resolve(value,label);};
@@ -261,20 +389,20 @@ export class RemoteVmService{
    driver=new GcpDriver({project:account.settings.project!,zone:account.settings.zone!,key:parseServiceAccountKey(await secret('serviceAccountKey','서비스 계정 키'))},{...common,pollMs:this.options.pollMs,waitMs:this.options.waitMs,tokenUrl:this.options.endpoints?.gcpToken,computeUrl:this.options.endpoints?.gcpCompute});
   }else{
    const s=account.settings;
-   driver=new OpenStackDriver({authUrl:s.authUrl!,region:s.region,method:s.method==='application_credential'?'application_credential':'password',username:s.username,userDomainName:s.userDomainName,projectName:s.projectName,projectId:s.projectId,projectDomainName:s.projectDomainName,applicationCredentialId:s.applicationCredentialId,
+   driver=new OpenStackDriver({authUrl:s.authUrl!,region:s.region,method:s.method==='application_credential'?'application_credential':'password',username:s.username,userDomainName:s.userDomainName,userDomainId:s.userDomainId,projectName:s.projectName,projectId:s.projectId,projectDomainName:s.projectDomainName,projectDomainId:s.projectDomainId,applicationCredentialId:s.applicationCredentialId,
     ...s.method==='application_credential'?{applicationCredentialSecret:await secret('applicationCredentialSecret','애플리케이션 자격 증명 비밀값')}:{password:await secret('password','OpenStack 비밀번호')}},common);
   }
   this.drivers.set(account.id,{stamp,driver});return driver;
  }
  async testAccount(owner:Principal,id:string){
   requireOwner(owner);const account=await this.account(id),started=Date.now();
-  let result:{ok:boolean;detail:string};
+  let result:{ok:boolean;detail:string},code:string|undefined;
   try{result={ok:true,detail:await(await this.driver(account)).test()};}
-  catch(error){this.drivers.delete(account.id);result={ok:false,detail:error instanceof AppError?error.message:'연결 확인 중 알 수 없는 오류가 났습니다'};}
+  catch(error){this.drivers.delete(account.id);code=error instanceof AppError?error.code:undefined;result={ok:false,detail:error instanceof AppError?error.message:'연결 확인 중 알 수 없는 오류가 났습니다'};}
   const lastTest={...result,at:now()};
   await this.mutate(state=>{const item=state.accounts.find(entry=>entry.id===account.id);if(item)item.lastTest=lastTest;});
   await this.audit('remote_vm.account_tested',{accountId:account.id,provider:account.provider,ok:result.ok,owner:owner.id});
-  return {...lastTest,ms:Date.now()-started};
+  return {...lastTest,...code?{code}:{},ms:Date.now()-started};
  }
 
  /* ---------- VMs ---------- */
@@ -857,7 +985,7 @@ export class RemoteVmService{
  /** Hourly sweep inside Control (first one a minute after start); timers never keep the process alive. */
  startAutoDelete(options:{intervalMs?:number;firstMs?:number}={}){
   if(this.timers.length)return;
-  const tick=()=>{if(this.sweeping)return;this.sweeping=true;void this.sweepAgentVms().catch(()=>undefined).then(()=>this.monitorResources()).catch(()=>undefined).finally(()=>{this.sweeping=false;});};
+  const tick=()=>{if(this.sweeping)return;this.sweeping=true;void this.sweepAgentVms().catch(()=>undefined).then(()=>this.noticeCredentialExpiry()).catch(()=>undefined).then(()=>this.monitorResources()).catch(()=>undefined).finally(()=>{this.sweeping=false;});};
   this.timers.push(setTimeout(tick,options.firstMs??AUTO_DELETE_FIRST),setInterval(tick,options.intervalMs??AUTO_DELETE_INTERVAL));
   for(const timer of this.timers)timer.unref();
  }
