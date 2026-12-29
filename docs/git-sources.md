@@ -139,7 +139,11 @@ Control 안의 **git 중계기**(`apps/control/src/git-relay.ts`)가 이 컴퓨�
 채팅 왼쪽 목록의 **프로젝트 › Git 열기**에서 등록한 호스트, 저장소, 브랜치를 고르면 저장소를 받아 프로젝트로 연결합니다.
 코드는 `remote-git-workspace.ts`(받기·상태·push), `remote-git-provider.ts`(호스트 API), `remote-git-routes.ts`에 있습니다.
 
-- **되는 소스**: 토큰 방식의 GitHub, GitHub Enterprise, GitLab, 자체 호스팅 GitLab. SSH 키 방식은 호스트 API를 쓸 수 없어 이유만 보여 줍니다.
+- **되는 소스**: GitHub, GitHub Enterprise, GitLab, 자체 호스팅 GitLab. 토큰 방식은 저장소 목록에서 고릅니다.
+- **SSH 키 방식**: 호스트 API를 쓸 수 없어 목록 대신 **저장소 주소**를 넣습니다. `owner/repo`, 웹 주소, SSH 주소를 받으며 그 소스의 호스트와
+  허용 범위 안이어야 합니다. 브랜치는 `git ls-remote`로 읽고, 고른 소스의 키로만 받습니다. `origin`은 SSH 주소입니다. PR/MR 만들기에는 토큰 방식 소스가 필요합니다.
+- **창 안에서 연결**: 소스가 없거나, SSH 키뿐이거나, 로그인이 만료됐거나, 호스트가 토큰을 거부하면 같은 창에서 [로그인](#로그인--gh-auth-login처럼)을
+  시작합니다. 끝나면 저장소 목록으로 돌아옵니다. 목록에는 토큰이 필요하므로 HTTPS가 먼저 골라져 있고, SSH 소스에서 시작하면 허용 저장소와 보호 브랜치를 이어받습니다.
 - **저장소 목록**: 토큰의 계정이 속한 저장소 가운데 **저장소 허용 범위** 안의 것만 나옵니다. 계정이 속하지 않은 공개 저장소는 `owner/repo` 전체 이름으로
   찾습니다. 이때도 허용 범위 안이어야 합니다.
 - **받기**: 고른 브랜치 하나의 최신 커밋만 받습니다(`--depth 1 --single-branch`). **전체 기록 받기**를 켜면 그 브랜치의 기록을 모두 받습니다.
@@ -166,7 +170,7 @@ Control 안의 **git 중계기**(`apps/control/src/git-relay.ts`)가 이 컴퓨�
 
 ### 안전
 
-- 인증 경로는 하나입니다. clone과 push는 중계기를 거치고, API 요청은 같은 소스의 토큰을 Control 안에서 그때만 읽습니다. 받은 폴더의 `origin`은 토큰이 없는 원래 주소입니다.
+- 인증 경로는 하나입니다. clone과 push는 중계기를 거치고, API 요청은 같은 소스의 토큰을 Control 안에서 그때만 읽습니다. 받은 폴더의 `origin`은 토큰이 없는 원래 주소입니다. 받기와 push의 중계 능력값은 고른 소스 하나에만 통합니다.
 - `/api/git-workspaces/*`와 `/api/projects/:id/git*`은 실제 소유자만 쓰고 변경에는 CSRF 확인이 붙습니다. 에이전트 경로 정책은 `deny`입니다.
 - 에이전트가 고칠 수 있는 폴더이므로 그 git 설정을 믿지 않습니다. 상태를 읽을 때 훅·필터·fsmonitor를 끄고, push는 비공개 폴더의 빈 저장소에서 합니다.
 - 감사 기록: `remote_git.clone`, `remote_git.request`, `remote_git.request_failed`와 중계기의 `git_sources.use`.

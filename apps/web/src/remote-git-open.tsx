@@ -1,15 +1,19 @@
-import {useEffect,useId,useRef,useState,type FormEvent} from 'react';
+import {lazy,Suspense,useEffect,useId,useRef,useState,type FormEvent} from 'react';
 import {useInfiniteQuery,useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
-import {RemoteGitBranchList,RemoteGitClone,RemoteGitRepositoryList,RemoteGitSources,type RemoteGitProjectRef,type RemoteGitRepository} from '@agent-os/contracts/remote-git-workspace';
-import {api,noAutoRetry} from './api.ts';
+import {RemoteGitBranchList,RemoteGitClone,RemoteGitRepositoryList,RemoteGitSources,remoteGitRepositoryFrom,type RemoteGitProjectRef,type RemoteGitRepository} from '@agent-os/contracts/remote-git-workspace';
+import {api,ApiError,noAutoRetry} from './api.ts';
 import {SettingsLink} from './agent-chat-panel.tsx';
 import {messageOf} from './agent-chat-settings.tsx';
+import type {RemoteGitFix} from './remote-git-login.tsx';
+import './git-sources.css';
 import './remote-git.css';
 
 /*
  * 새 프로젝트 › "GitHub·GitLab에서 열기" (apps/control/src/remote-git-routes.ts, docs/git-sources.md): a registered host, one of the
- * repositories the owner allowed, a branch, then the clone. Closing the dialog does not stop a clone: opened again, it shows it.
+ * repositories the owner allowed, a branch, then the clone. An SSH key cannot list repositories, so there the owner types one. What
+ * cannot be used (no source, an ended sign-in, a refused token) is mended in this dialog and comes back to the list. Closing the dialog does not stop a clone: opened again, it shows it.
  */
+const RemoteGitLogin=lazy(()=>import('./remote-git-login.tsx'));
 const root='/api/git-workspaces/',key='git-workspaces';
 const phases:Record<RemoteGitClone['phase'],string>={check:'이미 받은 저장소인지 확인하는 중',receive:'저장소를 받는 중',files:'파일을 쓰는 중',link:'프로젝트를 만드는 중'};
 /** The value once typing has paused. */
@@ -25,30 +29,69 @@ const openedNotice=(name:string)=>'이미 연 저장소입니다. 프로젝트 "
 export function RemoteGitOpen({onBack,onClose,onOpen}:{onBack:()=>void;onClose:()=>void;onOpen:OpenProject}){
  const sources=useQuery({queryKey:[key,'sources'],queryFn:async()=>RemoteGitSources.parse(await api(root+'sources')),...noAutoRetry,gcTime:0});
  const [picked,setPicked]=useState<string|null>(null),[repository,setRepository]=useState<RemoteGitRepository|null>(null),[clone,setClone]=useState<string|null>(null),[error,setError]=useState('');
- const list=sources.data?.sources??[],source=list.find(item=>item.id===picked)??list.find(item=>!item.problem)??list[0];
- const running=clone??sources.data?.running?.id??null,box=useRef<HTMLDivElement>(null),step=running?'clone':repository?'branch':sources.data?'list':'load';
+ const [login,setLogin]=useState<RemoteGitFix|null>(null),[notice,setNotice]=useState(''),[typed,setTyped]=useState(''),cache=useQueryClient();
+ const list=sources.data?.sources??[],source=list.find(item=>item.id===picked)??list.find(item=>!item.problem&&item.access==='list')??list.find(item=>!item.problem)??list[0];
+ const running=clone??sources.data?.running?.id??null,box=useRef<HTMLDivElement>(null),step=running?'clone':login?'login':repository?'branch':sources.data?'list':'load';
  // Each step replaces the last one: the keyboard goes on from its first control.
  useEffect(()=>{box.current?.querySelector<HTMLElement>('[data-first]')?.focus();},[step]);
  const ended=(message:string)=>{setError(message);void sources.refetch().finally(()=>setClone(null));};
+ const fix=(way:RemoteGitFix['way'])=>{setError('');setNotice('');setLogin({way,source:source?.id??null});};
+ const mended=(id:string|null)=>{
+  if(id){cache.removeQueries({queryKey:[key,'repositories']});void sources.refetch();setPicked(id);setNotice('연결했습니다. 열 저장소를 고르세요.');}
+  setLogin(null);
+ };
  if(running)return <div className="remote-git" ref={box}><Progress key={running} id={running} onOpen={onOpen} onEnd={ended}/></div>;
+ if(login)return <div className="remote-git-login gts" ref={box}>
+  <button type="button" className="remote-git-link" data-first onClick={()=>setLogin(null)}>← 저장소 목록</button>
+  <Suspense fallback={<p role="status">불러오는 중…</p>}><RemoteGitLogin fix={login} onDone={mended}/></Suspense>
+  <Settings onClose={onClose}/>
+ </div>;
  if(repository&&source)return <div className="remote-git" ref={box}>
   <Branch source={source.id} repository={repository} error={error} onBack={()=>{setRepository(null);setError('');}} onOpen={onOpen} onStarted={id=>{setError('');setClone(id);}}/>
  </div>;
  return <div className="remote-git" ref={box}>
   <button type="button" className="remote-git-link" data-first={step==='load'||!source||undefined} onClick={onBack}>← 폴더로 만들기</button>
   {sources.error?<p className="session-menu-error" role="alert">{messageOf(sources.error)}</p>:!sources.data?<p role="status">불러오는 중…</p>
-  :!source?<p>등록한 GitHub·GitLab이 없습니다. <span onClick={onClose}><SettingsLink path="/agent-settings/git-sources">Git 소스에서 로그인 ↗</SettingsLink></span></p>
+  :!source?<><p>등록한 GitHub·GitLab이 없습니다. 로그인하면 저장소 목록이 여기에 나옵니다.</p><Mend onFix={fix} fixes={['new']}/><Settings onClose={onClose}/></>
   :<>
    {error&&<p className="session-menu-error" role="alert">{error}</p>}
-   <label>호스트<select data-first={list.length>1||undefined} value={source.id} onChange={event=>{setError('');setPicked(event.target.value);}}>
-    {list.map(item=><option key={item.id} value={item.id}>{item.name} · {new URL(item.host).host}</option>)}
+   {notice&&<p role="status">{notice}</p>}
+   <label>호스트<select data-first={list.length>1||undefined} value={source.id} onChange={event=>{setError('');setNotice('');setTyped('');setPicked(event.target.value);}}>
+    {list.map(item=><option key={item.id} value={item.id}>{item.name} · {new URL(item.host).host}{item.access==='address'&&' · SSH 키'}</option>)}
    </select></label>
-   {source.problem?<p className="session-dialog-note">{source.problem}</p>:<Repositories key={source.id} source={source.id} first={list.length===1} onPick={item=>{setError('');setRepository(item);}}/>}
+   {source.problem?<><p className="session-menu-error" role="alert">{source.problem}</p><Mend onFix={fix} fixes={[...source.fix==='login'?['again' as const]:source.fix==='host-key'?['host-key' as const]:[],...source.access==='address'?['new' as const]:[]]}/></>
+   :source.access==='address'?<Address key={source.id} source={source} first={list.length===1} typed={typed} onType={setTyped} onPick={item=>{setError('');setNotice('');setRepository(item);}} onFix={fix}/>
+   :<Repositories key={source.id} source={source.id} first={list.length===1} onPick={item=>{setError('');setNotice('');setRepository(item);}} onFix={fix}/>}
+   <Settings onClose={onClose}/>
   </>}
  </div>;
 }
 
-function Repositories({source,first,onPick}:{source:string;first:boolean;onPick:(item:RemoteGitRepository)=>void}){
+const fixLabels:Record<RemoteGitFix['way'],string>={new:'GitHub·GitLab 로그인',again:'다시 로그인 · 토큰 교체','host-key':'호스트 키 확인'};
+type OnFix=(way:RemoteGitFix['way'])=>void;
+const Mend=({fixes,onFix}:{fixes:readonly RemoteGitFix['way'][];onFix:OnFix})=>fixes.length?<div className="session-dialog-actions remote-git-mend">{fixes.map(way=><button key={way} type="button" onClick={()=>onFix(way)}>{fixLabels[way]}</button>)}</div>:null;
+const Settings=({onClose}:{onClose:()=>void})=><p className="session-dialog-note" onClick={event=>{if((event.target as HTMLElement).closest('a'))onClose();}}><SettingsLink path="/agent-settings/git-sources">설정 › Git 소스 ↗</SettingsLink></p>;
+
+/** An SSH key reads git only: the repository is typed, its branches come next. */
+function Address({source,first,typed,onType,onPick,onFix}:{source:RemoteGitSources['sources'][number];first:boolean;typed:string;onType:(value:string)=>void;onPick:(item:RemoteGitRepository)=>void;onFix:OnFix}){
+ const [problem,setProblem]=useState(''),note=useId();
+ function submit(event:FormEvent){
+  event.preventDefault();const found=remoteGitRepositoryFrom(source,typed);
+  if('problem' in found)setProblem(found.problem);else onPick({path:found.repository,defaultBranch:null,private:false,archived:false,project:null});
+ }
+ return <>
+  <form onSubmit={submit}>
+   <label>저장소 주소<input data-first={first||undefined} maxLength={400} autoComplete="off" autoCapitalize="none" spellCheck={false} aria-describedby={note} placeholder="owner/repo 또는 저장소 URL" value={typed} onChange={event=>{setProblem('');onType(event.target.value);}}/></label>
+   <p id={note} className="session-dialog-note">{source.scopes.length?'허용한 저장소: '+source.scopes.join(', '):'이 SSH 키로 받을 수 있는 저장소를 적습니다.'}</p>
+   {problem&&<p className="session-menu-error" role="alert">{problem}</p>}
+   <div className="session-dialog-actions"><button type="submit" disabled={!typed.trim()}>브랜치 고르기</button></div>
+  </form>
+  <p className="session-dialog-note">SSH 키로는 저장소 목록을 볼 수 없습니다. 로그인하면 목록에서 고를 수 있습니다.</p>
+  <Mend onFix={onFix} fixes={['new']}/>
+ </>;
+}
+
+function Repositories({source,first,onPick,onFix}:{source:string;first:boolean;onPick:(item:RemoteGitRepository)=>void;onFix:OnFix}){
  const [typed,setTyped]=useState(''),search=useSettled(typed);
  const found=useInfiniteQuery({queryKey:[key,'repositories',source,search],initialPageParam:1,
   queryFn:async({pageParam})=>RemoteGitRepositoryList.parse(await api(address('repositories',{source,query:search,page:pageParam}))),
@@ -58,6 +101,7 @@ function Repositories({source,first,onPick}:{source:string;first:boolean;onPick:
   <label>저장소 검색<input data-first={first||undefined} type="search" maxLength={100} autoComplete="off" spellCheck={false} placeholder="이름 또는 owner/repo" value={typed} onChange={event=>setTyped(event.target.value)}/></label>
   {found.isPending?<p role="status">저장소를 찾는 중…</p>:<>
    {found.error&&<p className="session-menu-error" role="alert">{messageOf(found.error)}</p>}
+   {found.error instanceof ApiError&&['auth_failed','permission_denied'].includes(found.error.code)&&<Mend onFix={onFix} fixes={['again']}/>}
    {!items.length&&!found.error&&<p role="status" className="session-dialog-note">{found.hasNextPage?'아직 찾지 못했습니다. 더 찾아볼 수 있습니다.':'허용한 저장소 가운데 맞는 것이 없습니다.'}</p>}
    <ul className="remote-git-list" aria-label="저장소">{items.map(item=><li key={item.path}><button type="button" onClick={()=>onPick(item)}>
     <span className="remote-git-path">{item.path}</span>

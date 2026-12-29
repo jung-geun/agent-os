@@ -419,7 +419,7 @@ export class GitSourceService{
  /** A relay capability for one command (null when no source applies there: none usable, or none allowed on development computers). */
  async session(meta:RelayGrantMeta):Promise<GitRelaySession|null>{
   await this.ready();
-  const sources=this.relaySources().filter(source=>!meta.remote||source.allowDevHosts);
+  const sources=this.relaySources().filter(source=>(!meta.remote||source.allowDevHosts)&&(!meta.source||source.id===meta.source));
   if(!sources.length)return null;
   await this.relay.start();
   const grant=this.relay.grant(meta);

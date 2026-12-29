@@ -34,7 +34,7 @@ export interface RelaySource {
 export type RelayCredential={kind:'token';username:string;token:string}|{kind:'ssh';keyFile:string;knownHosts:string;hostKeyAlias:string};
 /** What happened to one request of a grant (for the command's output and the audit list). Never a secret. */
 export interface RelayEvent {source:string;path:string|null;operation:string;outcome:'ok'|'failed'|'denied';reason:string|null}
-export interface RelayGrantMeta {label:string;remote:boolean;sessionId?:string|null;runId?:string|null;role?:string|null}
+export interface RelayGrantMeta {label:string;remote:boolean;/** Only this source: two of one host differ in key and scopes. */source?:string;sessionId?:string|null;runId?:string|null;role?:string|null}
 interface Grant {meta:RelayGrantMeta;events:RelayEvent[];secrets:Set<string>;expires:number}
 /** One audit entry without its time (GitSourceAudit is loose, so Omit<> would lose its keys). */
 export interface RelayAuditEntry {source:string|null;host:string;path?:string|null;action:GitSourceAudit['action'];operation?:string|null;outcome:GitSourceAudit['outcome'];reason?:string|null;sessionId?:string|null;runId?:string|null;role?:string|null}
@@ -83,6 +83,8 @@ export function pushRefusal(source:Pick<RelaySource,'name'|'protectedBranches'>,
 
 /** ssh ends with this line both when the host offers another key than the pinned one and when the pinned key's file is gone. */
 export const refusedHostKey=(said:string)=>/host key verification failed/i.test(said);
+/** The last line of ssh's errors that says something: GitLab frames its reason in `remote:` lines of `=` and blanks. */
+const sshSaid=(stderr:string)=>stderr.split('\n').map(line=>line.replace(/^remote:/,'').trim()).filter(line=>/[\p{L}\p{N}]/u.test(line)).at(-1);
 /** ssh reads this option as a list of files split at spaces: unquoted, a file under "Application Support" is never found and every pinned key is refused. */
 export const sshKnownHostsOption=(file:string)=>'UserKnownHostsFile="'+file.replace(/[\\"]/g,'\\$&').replace(/%/g,'%%')+'"';
 export const hostKeyReason='호스트가 내놓은 키가 고정한 호스트 키와 다르거나, 고정한 키가 이 컴퓨터에 없습니다';
@@ -183,7 +185,7 @@ export class GitRelay{
  private pick(grant:Grant,id:string|undefined):RelaySource|null{
   const source=this.deps.sources().find(item=>item.id===id)??null;
   if(!source)return null;
-  if(grant.meta.remote&&!source.allowDevHosts)return null;
+  if(grant.meta.remote&&!source.allowDevHosts||grant.meta.source&&grant.meta.source!==source.id)return null;
   return source;
  }
 
@@ -270,7 +272,7 @@ export class GitRelay{
   const grant=this.live(/^AOSGIT1 (\S+)$/.exec(hello??'')?.[1]);
   if(!grant)return socket.destroy();
   const parsed=parseSshArgs(args);
-  const source=parsed?this.deps.sources().find(item=>item.method==='ssh'&&item.ssh?.hostname===parsed.host&&(parsed.port===null||parsed.port===item.ssh.port)&&(!grant.meta.remote||item.allowDevHosts))??null:null;
+  const source=parsed?this.deps.sources().find(item=>item.method==='ssh'&&item.ssh?.hostname===parsed.host&&(parsed.port===null||parsed.port===item.ssh.port)&&(!grant.meta.remote||item.allowDevHosts)&&(!grant.meta.source||item.id===grant.meta.source))??null:null;
   if(!parsed||!source||!source.ssh){this.note(grant,source,null,'ssh','denied','등록되지 않은 SSH 호스트');return socket.destroy();}
   const match=sshCommand.exec(parsed.command);
   if(!match){this.note(grant,source,null,'ssh','denied','git 명령이 아닌 SSH 요청');return socket.destroy();}
@@ -289,7 +291,7 @@ export class GitRelay{
   child.stdout.pipe(socket);
   const finish=()=>{if(ended)return;ended=true;socket.end();};
   child.once('error',()=>{this.note(grant,source,path,operation,'failed','ssh를 시작하지 못함');finish();});
-  child.once('close',code=>{if(!denied)this.note(grant,source,path,operation,code===0?'ok':'failed',code===0?null:refusedHostKey(stderr)?hostKeyReason:(stderr.trim().split('\n').at(-1)??'ssh exit '+code).slice(0,200));finish();});
+  child.once('close',code=>{if(!denied)this.note(grant,source,path,operation,code===0?'ok':'failed',code===0?null:refusedHostKey(stderr)?hostKeyReason:(sshSaid(stderr)??'ssh exit '+code).slice(0,200));finish();});
   socket.on('error',()=>child.kill());socket.once('close',()=>{if(!ended)child.kill();});
   // A push is read until its commands' flush and judged before a single byte reaches the host.
   let held:Buffer|null=push?Buffer.alloc(0):null;

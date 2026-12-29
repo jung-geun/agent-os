@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {GitSourceId} from './git-sources.ts';
+import {GitSourceId,gitPathAllowed,parseGitRemote} from './git-sources.ts';
 
 /*
  * 원격 저장소를 프로젝트로 (docs/git-sources.md "저장소를 프로젝트로 열기"): the owner picks a GitHub or GitLab repository of a registered
@@ -49,12 +49,40 @@ export const RemoteGitCloneStart=z.object({source:GitSourceId,repository:RemoteG
 
 export const RemoteGitSources=z.object({
  sources:z.array(z.object({id:GitSourceId,name:z.string(),host:z.string(),provider:RemoteGitProvider,
-  /** Why it cannot be used here (an SSH key source has no API access…); null: usable. */
-  problem:z.string().nullable()})),
+  /** list: its repositories can be listed (a token); address: git only (an SSH key), so the owner types which repository. */
+  access:z.enum(['list','address']),
+  /** The repositories the owner allowed it; empty: all it reaches. */
+  scopes:z.array(z.string()),
+  /** Why it cannot be used now, and what mends it; null: usable. */
+  problem:z.string().nullable(),fix:z.enum(['login','host-key','settings']).nullable()})),
  /** A clone that is still going on: the dialog shows it again after it was closed. */
  running:RemoteGitClone.nullable(),
 });
 export type RemoteGitSources=z.infer<typeof RemoteGitSources>;
+
+/**
+ * The repository the owner typed for a source: `owner/repo`, or an address copied from the host (its page, https, ssh:// or git@host:…).
+ * An address of another host, and a repository outside the source's scopes, are refused here in words; Control checks the path again.
+ */
+export function remoteGitRepositoryFrom(source:{host:string;provider:RemoteGitProvider;scopes:readonly string[]},typed:string):{repository:string}|{problem:string}{
+ const text=typed.trim(),host=new URL(source.host);let path=text,address=true;
+ if(!text)return {problem:'저장소 주소를 넣으세요.'};
+ if(text.toLowerCase().startsWith(host.host+'/'))path=text.slice(host.host.length+1);
+ else if(/^[a-z][a-z0-9+.-]*:\/\//i.test(text)||/^[^/]+:/.test(text)){
+  let remote:ReturnType<typeof parseGitRemote>;try{remote=parseGitRemote(text);}catch{remote=null;}
+  if(!remote)return {problem:'저장소 주소를 읽을 수 없습니다. owner/repo 또는 저장소의 https·SSH 주소를 넣으세요.'};
+  // An ssh address names the ssh server's port, which says nothing of the web address.
+  if(remote.transport==='http'?new URL(remote.origin).host!==host.host:remote.hostname!==host.hostname)return {problem:'이 소스의 호스트('+host.host+')가 아닌 주소입니다.'};
+  path=remote.path;
+ }else address=false;
+ // A page inside the repository: GitLab puts /-/ before it, GitHub's repositories always have two parts.
+ path=path.replace(/^\/+/,'').replace(/\/-\/.*$/,'').replace(/\/+$/,'');
+ if(source.provider==='github'&&address)path=path.split('/').slice(0,2).join('/');
+ const parsed=RemoteGitRepoPath.safeParse(path.replace(/\.git$/i,''));
+ if(!parsed.success)return {problem:'저장소는 owner/repo 형태나 저장소 주소로 적습니다.'};
+ if(!gitPathAllowed(source.scopes,parsed.data))return {problem:'이 Git 소스에 허용하지 않은 저장소입니다: '+parsed.data+' (허용: '+source.scopes.join(', ')+')'};
+ return {repository:parsed.data};
+}
 
 const Page=z.coerce.number().int().min(1).max(1000).optional(),Query=z.string().trim().max(100).optional();
 export const RemoteGitRepositoryQuery=z.object({source:GitSourceId,query:Query,page:Page}).strict();
