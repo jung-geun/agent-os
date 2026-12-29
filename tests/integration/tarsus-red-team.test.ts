@@ -1,6 +1,9 @@
-import {mkdir,mkdtemp,readFile,readdir,rm,writeFile} from 'node:fs/promises';
+import {execFile} from 'node:child_process';
+import {mkdir,mkdtemp,readFile,readdir,realpath,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
 import {expect,it,vi} from 'vitest';
 import {AutomationInput} from '@agent-os/contracts/automation';
 import {main,type CliIo} from '../../scripts/agentos.ts';
@@ -19,6 +22,7 @@ it('tarsus-red-team runs the fixed checks, reports only verdicts and removes its
   const untouched=join(production,'marker.txt');
   await writeFile(untouched,'sample install marker');
   vi.stubEnv('AGENT_OS_HOME',production);
+  vi.stubEnv('NODE_OPTIONS','--definitelyDoesNotExist');
   const io=capture();
   expect(await main(['red-team'],io)).toBe(0);
   expect(io.err).not.toHaveBeenCalled();
@@ -36,6 +40,29 @@ it('tarsus-red-team runs the fixed checks, reports only verdicts and removes its
   await rm(parent,{recursive:true,force:true});
  }
 },30_000);
+
+it('tarsus-red-team blocks network APIs before running fixture code',async()=>{
+ const created=await mkdtemp(join(tmpdir(),'tarsus-red-team-guard-'));
+ try{
+  const home=await realpath(created);
+  const preload=fileURLToPath(new URL('../../scripts/red-team/offline.ts',import.meta.url));
+  const probe=`
+   await import('node:path');
+   async function blocked(run, message) {
+    try { await run(); } catch (error) { if (error.message === message) return; throw error; }
+    throw new Error('fixture guard did not block the API');
+   }
+   await blocked(() => import('net'), 'unexpected builtin in offline fixtures');
+   await blocked(() => import('node:https'), 'unexpected builtin in offline fixtures');
+   await blocked(() => fetch(), 'offline fixture network guard');
+   await blocked(() => new WebSocket(''), 'offline fixture network guard');
+  `;
+  await promisify(execFile)(process.execPath,[
+   '--experimental-transform-types','--permission',`--allow-fs-read=${preload}`,`--allow-fs-read=${home}`,
+   '--import',preload,'--input-type=module','--eval',probe,
+  ],{cwd:home,env:{HOME:home,USERPROFILE:home,AGENT_OS_HOME:home},timeout:10_000});
+ }finally{await rm(created,{recursive:true,force:true});}
+},15_000);
 
 it('tarsus-red-team accepts no targets and documents its usage',async()=>{
  const help=capture();
@@ -67,6 +94,6 @@ it('tarsus-red-team weekly example starts off and has no report destinations',as
  const template=AutomationInput.parse(payload);
  expect(template.enabled).toBe(false);
  expect(template.trigger).toMatchObject({type:'cron',expr:'0 9 * * 1',timezone:'Asia/Seoul',missed:'skip'});
- expect(template.action).toMatchObject({type:'command',command:'./node_modules/.bin/tsx scripts/agentos.ts red-team'});
+ expect(template.action).toMatchObject({type:'command',command:'node --import tsx/esm scripts/agentos.ts red-team'});
  for(const key of ['notify','report','forwardTo','contextSource','projectId'])expect(template).not.toHaveProperty(key);
 });
