@@ -126,6 +126,38 @@ export interface RemoteVmView {
 export interface RemoteVmImageChoice {id:string;name:string;description:string;defaultUser:string}
 export interface RemoteVmSizeChoice {id:string;description:string;vcpus?:number;memoryMiB?:number;diskGb?:number}
 export interface RemoteVmNetworkChoice {id:string;name:string}
+
+/*
+ * Read-only network topology of an OpenStack project (Neutron + Nova), drawn as ports and cables. Networks act as switches; every port of
+ * a device is one cable to one network. Names, addresses and states only: no secrets, and nothing here can change the cloud.
+ */
+/** State of a port's cable (or of a network / device): up = connected and working. */
+export type RemoteVmLinkState='up'|'down'|'building'|'error'|'disabled'|'unknown';
+/** service: DHCP, metadata and other ports Neutron makes for itself; unattached: a port with no device. */
+export type RemoteVmTopologyDeviceKind='router'|'load_balancer'|'server'|'unattached'|'other'|'service';
+export interface RemoteVmTopologySubnet {id:string;name:string;cidr:string;gateway:string|null;dhcp:boolean}
+export interface RemoteVmTopologyNetwork {id:string;name:string;external:boolean;shared:boolean;state:RemoteVmLinkState;subnets:RemoteVmTopologySubnet[]}
+export interface RemoteVmTopologyPort {
+ id:string;networkId:string;state:RemoteVmLinkState;addresses:string[];floatingIps:string[];mac:string|null;
+ /** A router's uplink to an external network. */
+ gateway:boolean;
+}
+export interface RemoteVmTopologyDevice {
+ id:string;kind:RemoteVmTopologyDeviceKind;name:string;state:RemoteVmLinkState;
+ /** The provider's own status word (ACTIVE, SHUTOFF, …); empty when the provider gave none. */
+ status:string;
+ ports:RemoteVmTopologyPort[];
+}
+export interface RemoteVmTopology {
+ networks:RemoteVmTopologyNetwork[];devices:RemoteVmTopologyDevice[];
+ /** Floating IPs of the project that are linked to no port. */
+ idleFloatingIps:string[];
+ /** Parts that could not be read (the rest is still shown). */
+ warnings:string[];
+ /** A list was longer than AgentOS reads: the picture is incomplete. */
+ truncated:boolean;
+ collectedAt:string;
+}
 export interface RemoteVmOptions {images:RemoteVmImageChoice[];sizes:RemoteVmSizeChoice[];networks:RemoteVmNetworkChoice[];defaultDiskGb:number;notes:string[]}
 
 const ipv4=/^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;

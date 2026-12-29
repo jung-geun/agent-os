@@ -349,6 +349,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/remote-vm/accounts/:id/credential','deny'],
  ['GET','/api/remote-vm/accounts/:id/vms','deny'],
  ['GET','/api/remote-vm/accounts/:id/options','deny'],
+ ['GET','/api/remote-vm/accounts/:id/topology','deny'],
  ['POST','/api/remote-vm/accounts/:id/vms','deny'],
  ['POST','/api/remote-vm/accounts/:id/vms/:vmId/power','deny'],
  ['DELETE','/api/remote-vm/accounts/:id/vms/:vmId','deny'],

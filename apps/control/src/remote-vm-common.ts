@@ -1,7 +1,7 @@
 import {createSocket} from 'node:dgram';
 import {isIP} from 'node:net';
 import {AppError} from '@agent-os/contracts';
-import type {RemoteVmCreateInput,RemoteVmImageChoice,RemoteVmNetworkChoice,RemoteVmSizeChoice,RemoteVmState} from '@agent-os/contracts/remote-vm';
+import type {RemoteVmCreateInput,RemoteVmImageChoice,RemoteVmNetworkChoice,RemoteVmSizeChoice,RemoteVmState,RemoteVmTopology} from '@agent-os/contracts/remote-vm';
 import {SshHostKeyType} from '@agent-os/contracts/remote-hosts';
 import {sshFingerprint} from '../../host-bridge/src/ssh.ts';
 
@@ -70,6 +70,8 @@ export interface CloudDriver {
  images():Promise<RemoteVmImageChoice[]>;
  sizes():Promise<RemoteVmSizeChoice[]>;
  networks():Promise<RemoteVmNetworkChoice[]>;
+ /** OpenStack only: the project's networks, routers, servers and ports. Reads only. */
+ topology?():Promise<RemoteVmTopology>;
  create(spec:CloudCreateSpec):Promise<CloudCreated>;
  consoleOutput(id:string):Promise<string>;
  /** GCP only: adds AgentOS's public key to an existing VM's ssh-keys metadata. */
