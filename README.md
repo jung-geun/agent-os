@@ -6,6 +6,10 @@ macOS Apple Silicon에서 **Pi 코어 기반 AgentOS 에이전트**(코딩·작�
 
 📖 전체 문서: **https://jung-geun.github.io/agent-os/**
 
+## 개발·검증 환경
+
+이 시스템은 **기본형 M1 Mac mini(8GB 메모리)** 에서 개발하고, 테스트하고, 운영한다. 이 시스템 자체가 하나의 검증 시스템이다. 만든 기능을 가장 작은 Apple Silicon 사양에서 직접 쓰면서 메모리와 CPU를 적게 쓰는지, 업데이트와 복구가 되는지를 확인한다. 성능 수치를 보장한다는 뜻은 아니다.
+
 ## 요구 사항
 
 - Apple Silicon macOS 14+ (또는 Linux arm64/x64 — Linux 네이티브 에디션)

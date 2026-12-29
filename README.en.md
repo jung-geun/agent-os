@@ -6,6 +6,10 @@ A single-owner, self-hosted workbench for macOS on Apple Silicon that runs **Age
 
 📖 Full documentation (Korean): **https://jung-geun.github.io/agent-os/**
 
+## Development and verification environment
+
+This system is developed, tested and operated on a **base-model M1 Mac mini (8 GB of memory)**. The running system is its own verification system: features are used on the smallest Apple Silicon configuration, so low memory and CPU use, updates and recovery are checked in daily use. This is not a performance guarantee.
+
 ## Requirements
 
 - Apple Silicon macOS 14+ (or Linux arm64/x64 — the Linux native edition)
