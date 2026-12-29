@@ -1,5 +1,6 @@
 {
   "name": "agent-os",
+  "license": "MIT",
   "version": "0.1.62",
   "private": true,
   "type": "module",

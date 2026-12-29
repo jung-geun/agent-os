@@ -1,5 +1,6 @@
 {
   "name": "@agent-os/runtime",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "exports": {

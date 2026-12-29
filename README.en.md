@@ -141,3 +141,7 @@ Installation methods and operating principles are in [DEPLOYMENT.md](DEPLOYMENT.
 ---
 
 Translated from the Korean [README.md](README.md). Source as of: 2026-12-17.
+
+## License
+
+[MIT](LICENSE). Bundled third-party libraries and trademarks remain under their own licenses and rights.
