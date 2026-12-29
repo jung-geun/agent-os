@@ -10,13 +10,13 @@ const items=[
   lastActivityAt:at(3),runState:'running',openAssignments:2,activeWorkers:3,cost:{todayUsd:4.27,monthUsd:182.4,totalUsd:182.4,tokens:12_400_000,apiKey:{todayUsd:0.62,monthUsd:11.05,totalUsd:11.05},todayTokens:310_000,monthTokens:12_400_000,requests:5120,since:at(40000)},
   // Steps O3/O4: the API-key part and the periodic check.
   check:{minutes:null,effectiveMinutes:360,lastAt:at(120),lastOutcome:'skipped-busy',nextAt:at(-240)},
-  // Step O5: linked to a Discord channel with its task forum.
-  discord:{guildId:'3131313131313131313',channelId:'1449000000000000001',forumId:'1449000000000000002',forumProblem:null}},
+  // Discord category and grandfathered channel links.
+  discord:{guildId:'3131313131313131313',categoryId:'1449000000000000001',legacyChannelId:null,forumId:'1449000000000000002',forumProblem:null}},
  {...base,id:id(2),slug:'docs-site',name:'문서 사이트',workDir:'/Users/owner/code/docs',vaultProject:'proj-docs-site',sessionId:id(12),state:'paused' as const,pausedReason:'owner' as const,statusMd:'',updatedAt:at(600),
   lastActivityAt:at(2000),runState:'succeeded',openAssignments:0,activeWorkers:0,cost:{todayUsd:0,monthUsd:3.1,totalUsd:12.75,tokens:880_000},check:{minutes:null,effectiveMinutes:0,lastAt:null,lastOutcome:null,nextAt:null}},
  {...base,id:id(3),slug:'infra-migration-to-new-cluster-2027',name:'infra migration',workDir:'/srv/infra',vaultProject:'proj-infra-migration-to-new-cluster-2027',sessionId:id(13),state:'active' as const,pausedReason:null,statusMd:'대기 중: 소유자 결정(클러스터 지역) 필요',updatedAt:at(60),
   lastActivityAt:at(60),runState:'failed',openAssignments:1,activeWorkers:0,cost:{todayUsd:0.004,monthUsd:0.9,totalUsd:0.9,tokens:51_000},check:{minutes:0,effectiveMinutes:0,lastAt:null,lastOutcome:null,nextAt:null},
-  discord:{guildId:'3131313131313131313',channelId:'1449000000000000003',forumId:null,forumProblem:'denied' as const}},
+  discord:{guildId:'3131313131313131313',categoryId:null,legacyChannelId:'1449000000000000003',forumId:null,forumProblem:'denied' as const}},
  {...base,id:id(4),slug:'old-landing',name:'예전 랜딩 페이지',workDir:'/Users/owner/code/landing',vaultProject:'proj-old-landing',sessionId:id(14),state:'archived' as const,pausedReason:null,statusMd:'완료',updatedAt:at(20000),
   lastActivityAt:at(20000),runState:'succeeded',openAssignments:0,activeWorkers:0,cost:{todayUsd:0,monthUsd:0,totalUsd:0,tokens:0}},
 ];

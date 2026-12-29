@@ -41,6 +41,7 @@ export class ChannelFactsCache {
   fresh.value=this.lookup(id).then(raw=>{
    const parsed=ChannelFacts.safeParse(raw);
    if(!parsed.success)throw new Error('unreadable channel');
+   if(this.#pending.get(id)!==fresh)return this.known(id)??null;
    this.#keep(parsed.data);
    return parsed.data;
   }).catch(()=>{fresh.until=this.#now()+(this.options.failMs??60_000);return null;});
@@ -57,6 +58,7 @@ export class ChannelFactsCache {
   this.#pending.set(merged.id,{until:this.#now()+(this.options.ttlMs??600_000),value:Promise.resolve(merged)});
   this.#trim();
  }
+ clear(){this.#pending.clear();this.#settled.clear();}
  drop(id:string){this.#pending.delete(id);this.#settled.delete(id);}
  #keep(facts:ChannelFacts){this.#settled.delete(facts.id);this.#settled.set(facts.id,facts);}
  #trim(){
