@@ -86,7 +86,8 @@ describe('Discord slash commands',()=>{
   expect(by('usages').options).toBeUndefined();
   expect(by('btw').options).toEqual([expect.objectContaining({name:'question',name_localizations:{ko:'질문'},description:'물어볼 내용',required:true,type:3})]);
   expect(by('model').options).toEqual([expect.objectContaining({name:'value',required:false,type:3})]);
-  expect(by('effort').options![0]!.choices!.map(item=>item.value)).toEqual(['auto','off','minimal','low','medium','high','xhigh']);
+  expect(by('effort').options![0]!.choices).toBeUndefined();
+  expect(by('continue').options![0]).toMatchObject({name:'note',required:false});
   expect(by('fast').options![0]!.choices!.map(item=>item.value)).toEqual(['on','off']);
   expect(by('help').options).toBeUndefined();
   // The user's own commands and skills are ONE command (a name with ":" is not a valid Discord command name, and 100 is the ceiling).

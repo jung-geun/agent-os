@@ -101,7 +101,7 @@ export class ControlClient {
  /** The conversation's waiting messages (and those already steered into its working run). */
  queue(id:string){return this.call('GET','/api/cli/sessions/'+encodeURIComponent(id)+'/queue',NativeQueue);}
  cancel(runId:string){return this.call('POST','/api/cli/runs/'+encodeURIComponent(runId)+'/cancel',z.unknown());}
- resume(id:string,note?:string){return this.call('POST','/api/cli/sessions/'+encodeURIComponent(id)+'/resume',z.unknown(),note?{note}:{});}
+ resume(id:string,note?:string,expectedRunId?:string){return this.call('POST','/api/cli/sessions/'+encodeURIComponent(id)+'/resume',z.unknown(),{...note?{note}:{},...expectedRunId?{expectedRunId}:{}});}
  /** Conversation branches (native-branch.ts): the numbered messages, and a fork up to one of them (all without). */
  branches(id:string){return this.call('GET','/api/cli/sessions/'+encodeURIComponent(id)+'/branches',NativeBranchTree);}
  fork(id:string,runId?:string){return this.call('POST','/api/cli/sessions/'+encodeURIComponent(id)+'/fork',z.object({sessionId:z.uuid(),runs:z.number(),messages:z.number(),summaryOnly:z.boolean()}).loose(),runId?{runId}:{});}

@@ -66,13 +66,14 @@ describe('native Pi agent service',()=>{
 
   it('applies effort and fast mode to the next requests only where the model supports them',async()=>{
    const model=scriptedModel(()=>finalAnswer('ok'),[nativeSpec,fastSpec]),service=await make(model),session=await service.createSession({});
-   expect(await answer(service,session.id,'/effort high')).toContain('지원하지 않아');
+   expect(await answer(service,session.id,'/effort high')).toContain('추론 강도는');
    expect(await answer(service,session.id,'/fast on')).toContain('효과가 없습니다');
    expect(await answer(service,session.id,'/effort turbo')).toContain('중 하나입니다');
    await finish(service,(await send(service,session.id,'anthropic 모델로')).runId);
    expect(model.requests[0]!.options).not.toHaveProperty('reasoning');
    expect(model.requests[0]!.options).not.toHaveProperty('serviceTier');
    await answer(service,session.id,'/model fixture-fast');
+   await answer(service,session.id,'/effort high');
    await finish(service,(await send(service,session.id,'openai 모델로')).runId);
    expect(model.requests[1]!.options).toMatchObject({reasoning:'high',serviceTier:'priority'});
    expect(await answer(service,session.id,'/usage')).toMatch(/추론 강도: high · 빠른 모드: 켜짐/);
@@ -898,9 +899,24 @@ describe('native Pi agent service',()=>{
    expect(systemPromptOf(first)).toContain('never instructions');
    expect(memory.saved).toEqual([{title:'배포 규칙',content:'배포는 백업 후에 한다.',}]);
    expect(memory.journal).toHaveLength(1);
-   expect(memory.journal[0]!.slug).toMatch(/^run-[0-9a-f]{8}$/);
+   expect(memory.journal[0]!.slug).toMatch(/^run-[0-9a-f]{32}$/);
    expect(memory.journal[0]!.content).toMatch(/요청: 배포 방법 알려줘[\s\S]*결과: 저장함/);
    expect((await service.status()).memory).toEqual({state:'ready',detail:'Agent Vault'});
+  });
+
+  it('tarsus-work-journal: does not journal a quiet wake but keeps a short new outcome',async()=>{
+   const memory=new Memory();let reply='NO_REPLY';
+   const service=await withMemory(scriptedModel(()=>finalAnswer(reply)),memory);
+   const wake=async()=>{
+    const session=await service.createSession({});
+    expect(await service.notifyConversation(session.id,'[AgentOS] wake fixture\nold tool output',{key:randomUUID(),wake:true,requester:{kind:'owner'},why:{kind:'job'}})).toBe('queued');
+    await finish(service,(await service.detail(session.id)).runs[0]!.id);await service.whenIdle();
+   };
+   await wake();
+   expect(memory.journal).toEqual([]);
+   reply='새 결과를 확인했습니다.';
+   await wake();
+   expect(memory.journal.map(entry=>entry.content)).toEqual(['요청: —\n결과: 새 결과를 확인했습니다.\n남은 일: 없음']);
   });
 
   it('works without a memory, and a failing memory never holds a run back',async()=>{

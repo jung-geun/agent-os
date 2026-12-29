@@ -475,31 +475,11 @@ O1에서 뺀 것(다음 단계): 실행 슬롯 분리 `maxProjectRuns`·런 종�
 
 O2에서 뺀 것: 프로젝트 대기열 10·시간당 12 런·정기 점검 건너뛰기(W5의 나머지, O4 정기 점검과 함께), 하달 체인 깊이. 디바운스 창(2초) 안에 Control이 죽으면 그 결과는 깨우기에 실리지 않음(작업자 결과 자체는 하위 세션에 남음).
 
-## 14. 구현 상태: O5 Discord 프로젝트 채널과 `<채널>-task` 작업 포럼 (2026-12-15)
+## 14. Discord 프로젝트 카테고리
 
-§11 D4와 소유자 추가 요구("`agent os` 프로젝트 채널이 있으면 `{}-task` 포럼을 자동으로 만들어 거기서 스레드를 관리")대로 구현했습니다. §6.5의 "전용 프로젝트 포럼 게시물 = 프로젝트" 안은 쓰지 않습니다.
-
-| 부분 | 파일 | 내용 |
-|---|---|---|
-| 저장 | `packages/db/migrations/0041_project_channels.sql` | `projects.discord_guild_id/channel_id/forum_id/forum_problem`(denied·unsupported·deleted), 채널 id 유일 |
-| 계약 | `packages/contracts/src/projects.ts` | `Project.discord {guildId,channelId,forumId,forumProblem}`(null: 연결 안 됨), `discordChannel` 입력(`<채널 id>`·`new[:서버[:카테고리]]`·`none`), 도구 `update` |
-| 프로젝트 측 | `apps/control/src/project-discord.ts` | `ProjectDiscordLinks`: 연결/해제(소유자·관리자), 접근 판정, 포럼 상태 저장, 채널 삭제 시 해제 |
-| Discord 측 | `apps/control/src/discord-projects.ts` | 포럼 찾기/만들기(`findOrCreateTaskForum`), 새 비공개 채널(`createProjectChannel`), 안내 문구, `DiscordTaskForums`(연결·READY마다 확인, 삭제·이름 변경 추적) |
-| 통합 | `discord-channel.ts`(`connectProjects`), `native-channel.ts`(`subscribe?`), `project-tools.ts`, `projects-routes.ts`(`POST /api/projects/:id/discord`), `main.ts`, `project-setting-rows.ts`(`projects.discordTaskForum`), 웹 `projects.tsx` | |
-
-동작:
-- **연결 = 세션 바인딩**: 프로젝트 대화 세션을 `channel='discord', external_ref=<채널 id>`로 옮깁니다(`/resume`이 세션을 채널에 묶는 것과 같은 규칙, 그 채널의 이전 대화는 `#archived:`로 분리되어 웹에 남음). 그래서 채널 메시지·답·중간 응답·질문 카드·재시작 이어가기·제목이 기존 Discord 경로 그대로 그 채널로 갑니다. 해제하면 `console`로 돌아갑니다. `native-agent.ts`는 바꾸지 않았습니다.
-- **채널**: 허용 채널 목록과 상관없이 멘션 없이 대화(연결 자체가 소유자·관리자의 선택). 허용 사용자 + 프로젝트 `access`(관리자=manager, 그 외 허용 사용자=member) + 상태(일시정지·보관이면 거절)를 함께 봅니다. guest(`discord.guestAccess`)는 프로젝트 채널·게시물에서 무시합니다(다른 채널의 guest 규칙은 그대로). `/new`·`/sessions`·세션 바꾸는 `/resume`은 거절(`/resume <메모>` 이어가기는 허용).
-- **포럼 `<채널 이름>-task`**: 같은 카테고리에서 이름으로 찾고(대소문자 무시), 없으면 `POST /guilds/{g}/channels type 15`로 만듭니다: 채널의 권한 덮어쓰기 복사(비공개 자물쇠 유지) + AgentOS 태그. 봇이 가진 권한 밖 비트가 있어 403이면 초대 권한 비트만 남겨 한 번 더(View Channel deny는 유지). 시점: 연결할 때, Discord 연결(READY)마다. 이미 있으면 확인만(중복 생성 없음).
-- **작업자** = 포럼의 게시물(기존 보드 구조: 제목 `⚡/✅/❌/❓ 상태 · 제목`, 태그, 게시물 안 메시지로 steer, `/stop`·🛑). 프로젝트 채널 대화의 자식만 포럼으로 가고 다른 채널은 예전처럼 스레드.
-- **하달** = 포럼 게시물 하나(`⚡ 진행 중 · 하달 #xxxxxxxx · <첫 줄>`, 첫 메시지에 하달 본문). 그 실행의 진행·답이 그 게시물에, 채널에는 `📥 하달 작업 → <#게시물>` 한 줄. Discord 메시지가 아닌 계기(웹, 작업자 결과로 깨움, 자동화)로 시작된 실행은 채널에서 따라갑니다(`run.queued`에 `origin`이 없으면). (2026-12-17부터: 하달이 아닌 이런 실행은 모든 SNS 대화에 공통인 채널 미러(`native-channel-mirror.ts`, `onOutside`)가 맡아 웹 메시지 줄 `🌐 웹에서 …`을 먼저 올린 뒤 따라갑니다. 프로젝트 채널은 `agent.channelMirror`를 꺼도 따라갑니다. 하달은 그대로 `#projectEvent`가 게시물로.)
-- **사용자가 올린 게시물(설계 판단)**: 그 게시물을 **프로젝트 대화의 작업 스레드**로 받습니다. 게시물의 메시지는 `[AgentOS] 작업 포럼 게시물 "<제목>"(Discord <#id>)에 쓴 메시지입니다…` 머리말과 함께 프로젝트 대화로 가고, 그 실행의 진행·답·질문 카드는 그 게시물에, 작업자는 같은 포럼의 형제 게시물로. 이유: 오케스트레이터 하나가 프로젝트의 모든 결정을 일관되게 보고(D3), 게시물마다 별도 대화를 만들면 프로젝트 맥락·작업자 한도·하달 추적이 갈라지기 때문. 게시물 제목은 대화 제목으로 바꾸지 않고 상태 머리말만 붙입니다. 이미 다른 곳(채널·다른 게시물)에서 진행 중인 실행에 들어간 메시지는 "진행과 답은 <#…>에서 이어집니다"로 안내합니다.
-- **채널 이름 변경**: 포럼이 아직 AgentOS가 준 이름(`<옛 이름>-task`)이면 `<새 이름>-task`로 따라 바꾸고, 사람이 바꾼 포럼 이름은 그대로 둡니다. 어느 쪽이든 저장된 포럼 id로 계속 동작합니다.
-- **실패**: 403(채널 관리 없음)·400(커뮤니티 아닌 서버)·포럼 삭제(`CHANNEL_DELETE`)는 프로젝트 채널에 한 번만 안내(이유를 DB에 저장해 재시작 후에도 반복 안 함)하고 작업 게시물 없이 채널만으로 계속(작업자는 채널 스레드). 삭제된 포럼은 다음 재시작이나 재연결 때 다시 찾거나 만듭니다. 프로젝트 채널이 삭제되면 연결을 풀고 대화는 웹으로.
-- **새 채널(`new`)**: 슬러그 이름의 비공개 텍스트 채널(@everyone 보기 거부, 봇과 접근 범위의 Discord 사용자 — `members`면 허용 사용자 전부, 아니면 관리자 — 허용). 봇이 여러 서버에 있으면 `new:<서버 id>`.
-- Discord 권한: 초대 링크에 이미 있는 **채널 관리**(포럼·채널 생성, 포럼 이름 변경, 태그), 스레드 관리(게시물 이름), 메시지 보내기/스레드에서 보내기. 권한 덮어쓰기 복사에 역할 관리는 필요 없습니다(봇 권한 밖 비트는 빼고 다시 시도). 멘션 없이 대화하려면 Message Content Intent.
-
-O5에서 뺀 것: Discord `/project` 슬래시 명령, 프로젝트 상태 태그·생성 카드(§6.5), Telegram/Slack 매핑(O8), 작업자가 오케스트레이터 실행보다 오래 살 때(O2) 그 작업자 게시물의 최종 상태 갱신은 O2 병합 후 확인 필요.
+- 웹 프로젝트 카드에 기존 **카테고리 ID**를 입력합니다(`POST /api/projects/:id/discord`의 `category`, `project update`의 `discordCategory`). 첫 연결은 웹 소유자가 확인합니다. 이후 소유자·관리자가 연결을 변경하거나 `none`으로 해제할 수 있습니다.
+- 카테고리 안에서 기존 Discord 허용 채널·사용자·멘션 조건과 프로젝트 접근 범위를 만족하면 프로젝트 오케스트레이터가 원래 채널에 답합니다. 게스트는 직접 연결된 프로젝트에 참여하지 않습니다. 채널과 스레드가 이동하면 Discord 게이트웨이 이벤트로 소속을 갱신합니다.
+- 구버전 채널 연결은 전환 전까지 그대로 동작합니다. 같은 프로젝트 카드에 카테고리 ID를 입력해 전환하면 프로젝트 세션과 이력은 그대로 남습니다. 여러 프로젝트가 같은 카테고리를 공유할 수 없으며 자동으로 합치지 않습니다. 새 카테고리 연결은 별도 작업 포럼이나 채널을 만들지 않습니다.
 
 ## 15. 구현 상태: O3 비용 표시 · O4 정기 점검 (2026-12-17)
 

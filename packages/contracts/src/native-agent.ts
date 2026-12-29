@@ -431,6 +431,7 @@ export const nativeCommands=[
  {name:'style',args:'[이름|reset]',description:'이 대화의 출력 스타일을 보거나 바꿉니다 (default·concise·explanatory·learning·사용자 정의)'},
  {name:'new',args:'[제목]',description:'채널(Discord)에 새 세션을 열어 맥락 없이 다시 시작합니다 (이전 세션은 남습니다)'},
  {name:'sessions',args:'',description:'이 채널의 최근 세션 목록을 봅니다'},
+ {name:'continue',args:'[메모]',description:'현재 세션에서 멈춘 작업을 이어서 진행합니다'},
  {name:'resume',args:'[메모|세션 id]',description:'멈춘 작업(중단·실패·취소)을 이어서 진행합니다 · 채널에서 세션 id를 주면 이전 세션으로 되돌립니다'},
  {name:'settings',args:'[frontier [off|allow|이름,…]]',description:'AgentOS 설정을 봅니다. 채팅 관리자는 고비용 모델을 켜거나 끌 수 있습니다.'},
  {name:'hooks',args:'',description:'수명주기 훅(유형·이벤트·출처) 목록과 승인 대기·최근 실행을 봅니다 (읽기 전용)'},
@@ -473,7 +474,7 @@ export function isSideCommand(command:{name:NativeCommandName;args:string}):bool
  // `/permissions` only lists; `/permissions rm <id>` changes the rules, so it stays on record.
  if(command.name==='permissions')return !command.args;
  // Channel binding commands: answered beside the conversation (they act on the channel, not on a conversation's record).
- if(command.name==='new'||command.name==='sessions'||command.name==='resume')return true;
+ if(command.name==='new'||command.name==='sessions'||command.name==='resume'||command.name==='continue')return true;
  if(command.name==='btw')return command.args!=='';
  // `/compact log` only reads; `/compact` itself changes the conversation's context, so it stays on record.
  if(command.name==='compact')return isCompactLog(command.args);
