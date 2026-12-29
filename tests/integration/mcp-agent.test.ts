@@ -573,7 +573,7 @@ describe('AgentOS MCP server for external agents',()=>{
   oauthForced=false;
   await openOAuth();
   const set=(value:boolean,confirm?:boolean)=>settings.ownerSet({key:'mcp.taskOAuth',value,reason:'fake',confirm});
-  const off=async()=>{for(const response of [await fakeHttp(oauthMeta),await register(),await fakeHttp(issuer+'/token',{method:'POST'})])expect(response.status).toBe(404);
+  const off=async()=>{for(const response of [await fakeHttp(oauthMeta),await fakeHttp(publicOrigin+'/.well-known/oauth-protected-resource/mcp/agent/oauth'),await register(),await fakeHttp(issuer+'/token',{method:'POST'})])expect(response.status).toBe(404);
    // The static-token description stays and names no authorization server.
    expect(await (await fakeHttp(publicOrigin+'/.well-known/oauth-protected-resource/mcp/agent')).json()).not.toHaveProperty('authorization_servers');};
   await off();
@@ -584,6 +584,8 @@ describe('AgentOS MCP server for external agents',()=>{
   expect(settingTier('mcp.taskOAuth')).toEqual({tier:'approval',ownerOnly:true});
   await set(true,true);
   expect((await fakeHttp(oauthMeta)).status).toBe(200);
+  // A client that rediscovers from the issuer before revoking stays on the task authorization server.
+  expect(await (await fakeHttp(publicOrigin+'/.well-known/oauth-protected-resource/mcp/agent/oauth')).json()).toMatchObject({resource:issuer,authorization_servers:[issuer]});
   const sdk=fakeProvider('agent:read');
   expect(await sdk.auth()).toBe('REDIRECT');
   const page=await fakeHttp(sdk.login(),{headers:browser});

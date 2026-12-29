@@ -148,6 +148,9 @@ export function registerTaskOAuth(app:FastifyInstance,{resource,enabled,epoch,cl
   }});
  };
  add('GET',metadataPath,()=>metadata);
+ // Claude Code's `mcp logout` rediscovers from the issuer URL before revoking. Without this it falls back to the knowledge MCP's
+ // authorization server at the root, and the task token stays valid until it expires.
+ add('GET','/.well-known/oauth-protected-resource'+issuerPath,()=>({...resourceMetadata,resource:issuer}));
  add('POST',issuerPath+'/register',(request,reply)=>{
   const data=OAuthClientMetadataSchema.safeParse(request.body);
   if(mime(request)!=='application/json'||!data.success)return deny(reply,'invalid_client_metadata');

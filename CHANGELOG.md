@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **외부 에이전트 MCP의 OAuth 로그인을 설정에서**: 설정 → 외부 에이전트 연결 → MCP 또는 `agentos settings set mcp.taskOAuth true`로 재시작 없이 켜고 끕니다. 기본 꺼짐이며 켤 때 확인이 필요하고, 채팅·에이전트 요청은 소유자 승인이 있어야 합니다. 화면에 클라이언트별 연결 방법을 보여 줍니다. `AGENTOS_MCP_AGENT_OAUTH=1`은 계속 강제로 켭니다. [문서](docs/mcp-server.md#선택-사항-태스크-mcp-oauth)
+- **외부 에이전트 MCP의 OAuth 로그인을 설정에서**: 설정 → 외부 에이전트 연결 → MCP 또는 `agentos settings set mcp.taskOAuth true`로 재시작 없이 켜고 끕니다. 기본 꺼짐이며 켤 때 확인이 필요하고, 채팅·에이전트 요청은 소유자 승인이 있어야 합니다. 화면에 클라이언트별 연결 방법을 보여 줍니다. `claude mcp logout`이 서버의 토큰도 폐기합니다. `AGENTOS_MCP_AGENT_OAUTH=1`은 계속 강제로 켭니다. [문서](docs/mcp-server.md#선택-사항-태스크-mcp-oauth)
 - **OpenStack 네트워크 연결**: 설정 → 원격 VM의 OpenStack 계정에서 네트워크·라우터·서버·포트를 포트와 케이블 모양으로 봅니다. 끊긴·오류·꺼진 링크와 플로팅 IP, 장치 없는 포트를 구분하고, 좁은 화면에서는 장치별 카드로 보여 줍니다. 읽기만 하며 클라우드를 바꾸지 않습니다. [문서](docs/openstack-topology.md)
 - **MCP 연결**: 사용 조건을 확인한 서비스 아이콘을 카탈로그와 연결 화면에 표시합니다.
 - **원격 TUI**: `agentos tui --remote`로 공유 프로젝트를 읽습니다. 기기별로 폐기 가능한 토큰을 쓰며, 직접 연결한 루프백 이외에는 HTTPS가 필요합니다. [문서](docs/collaboration.md)
