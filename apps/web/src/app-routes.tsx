@@ -1,3 +1,4 @@
+import {TaskPipelinePage} from './task-pipeline.tsx';
 import {MeetPage} from './meet-page.tsx';
 import type {ReactNode} from 'react';
 import {Navigate,Route,Routes,useLocation} from 'react-router';
@@ -54,6 +55,7 @@ export function AppRoutes(){return <Routes>
  <Route path="/model-connections" element={<ModelConnectionsPage/>}/>
  <Route path="/agents/routines" element={<AgentRoutinesPage/>}/>
  <Route path="/agents" element={<AgentsPage/>}/><Route path="/agents/:id" element={<AgentPage/>}/>
+ <Route path="/tasks" element={<TaskPipelinePage/>}/>
  <Route path="/tasks/:id" element={<TaskPage/>}/><Route path="/library" element={<LibraryPage/>}/>
  <Route path="/system/metrics" element={<TaskManagerPage/>}/><Route path="/docker" element={<PluginBackedRoute app="docker"><DockerPage/></PluginBackedRoute>}/>
  <Route path="/stats" element={<UsageStatsPage/>}/>

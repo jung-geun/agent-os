@@ -126,6 +126,7 @@ export const optionalTools:Readonly<Record<string,string>>={
  view_image:'look at a local image file',
  code_execution:'run a python/node/bash snippet in a temporary folder',
  message:'send a message to an allowed Discord/Telegram/Slack channel',
+ tasks_list:'find unfinished owner tasks',
  sessions_list:'the owner\'s other console conversations',
  sessions_history:'recent turns of another owner conversation',
  sessions_send:'send a message to another owner conversation',

@@ -353,7 +353,9 @@ export class AgentScreen implements Screen {
     await this.pick(true);return true;
    case 'sessions':await this.pick();return true;
    case 'stop':await this.interrupt();return true;
-   case 'setup':case 'settings':case 'status':case 'models':case 'tasks':this.ctx.go(name);return true;
+   case 'setup':case 'settings':case 'status':case 'models':this.ctx.go(name);return true;
+   case 'tasks':this.ctx.go('task-pipeline');return true;
+   case 'workers':this.ctx.go('tasks');return true;
    case 'doctor':await this.doctor();return true;
    case 'logs':this.aside('로그는 TUI 밖의 전용 뷰어로 봅니다. 다른 터미널에서 `agentos logs`를 실행하세요 (이어 보기만: `agentos logs --follow`).');return true;
    case 'mouse':{
