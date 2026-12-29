@@ -4,7 +4,7 @@ import {useEffect,useState,type FormEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {Link} from 'react-router';
 import {z} from 'zod';
-import {NativeConfig,NativeEffort,effectiveEffort,effortsOf,type NativeEffortSetting,NativeDiscordChannelList,NativeDiscordStatus,NativeStatus,type NativeDiscordChannel,type NativeEnvironment} from '@agent-os/contracts/native-agent';
+import {NativeConfig,effectiveEffort,effortsOf,type NativeEffortSetting,NativeDiscordChannelList,NativeDiscordStatus,NativeStatus,type NativeDiscordChannel,type NativeEnvironment} from '@agent-os/contracts/native-agent';
 import {canonicalCatalogModelId,findCatalogModel,geminiTransportName,groupProviders,selectorProviderOf,selectorModelOptions} from '@agent-os/contracts/model-catalog';
 import {api} from './api.ts';
 import {modelBlockedReason} from './subscription-plans.ts';
@@ -40,7 +40,7 @@ export function SettingsPanel({status,open=false}:{status:NativeStatus;open?:boo
  const connections=useQuery({queryKey:['native-agent','connections'],queryFn:async()=>Connections.parse(await api('/api/model-connections')),retry:false,refetchOnWindowFocus:false});
  // Accounts of one provider are one choice: the model is stored with one of them and each run goes to the account whose quota resets soonest.
  const all=connections.data?.items??[],ready=all.filter(item=>item.status==='configured');
- const groups=groupProviders(ready,{geminiFamily:true,first:selectorProviderOf(all,status.config.connectionId)}),group=groups.find(item=>item.key===selectorProviderOf(all,config.connectionId));
+ const groups=groupProviders(ready,{geminiFamily:true,billingFamily:true,first:selectorProviderOf(all,status.config.connectionId)}),group=groups.find(item=>item.key===selectorProviderOf(all,config.connectionId));
  const pinned=all.find(item=>item.id===config.connectionId),transport=geminiTransportName(pinned?.providerId);
  const options=group?selectorModelOptions(group,config.connectionId):[];
  const selected=options.find(option=>option.model.id===canonicalCatalogModelId(pinned?.models??[],config.model)&&option.transport===transport);
@@ -68,11 +68,11 @@ export function SettingsPanel({status,open=false}:{status:NativeStatus;open?:boo
    {(()=>{
     // One setting for every conversation; named here with what the chosen model gets from it.
     const chosen=findCatalogModel(pinned?.models??[],config.model),reasons=chosen?.reasoning!==false,cliDefault=transport==='Antigravity CLI'&&!reasons;
-    const levels=cliDefault?[]:effortsOf(chosen);
+    const levels=!chosen||cliDefault?[]:effortsOf(chosen);
     return <label>추론 강도
-     <select value={config.effort} onChange={event=>setConfig({...config,effort:event.target.value as NativeEffortSetting})}>
+     <select value={config.effort==='auto'||!levels.length?'auto':effectiveEffort(config.effort,chosen)} onChange={event=>setConfig({...config,effort:event.target.value as NativeEffortSetting})}>
       <option value="auto">자동 (모델 기본값{chosen?' · '+(cliDefault?'CLI 기본값':reasons?effectiveEffort('auto',chosen):'이 모델은 추론 없음'):''})</option>
-      {NativeEffort.options.map(level=><option key={level} value={level} disabled={transport==='Antigravity CLI'&&!levels.includes(level)&&level!==config.effort}>{level}{chosen&&!levels.includes(level)?' (이 모델 미지원)':''}</option>)}
+      {levels.map(level=><option key={level} value={level}>{level}</option>)}
      </select></label>;
    })()}
    <FallbacksField config={config} groups={groups} onChange={fallbacks=>{const {fallbacks:_old,...rest}=config;setConfig(fallbacks===undefined?rest:{...rest,fallbacks});}}/>

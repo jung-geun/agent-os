@@ -124,9 +124,12 @@ describe('effort in the native agent',()=>{
   await say(service,session.id,'/model fixture-native');
   await say(service,session.id,'안녕');
   expect(model.requests[1]!.options).not.toHaveProperty('reasoning');
-  // An explicit xhigh on a model that tops out at high runs at high, and every place names both.
-  await say(service,session.id,'/model fixture-small');
-  expect(await say(service,session.id,'/effort xhigh')).toMatch(/xhigh를 지원하지 않아 \*\*high\*\*/);
+  // The command never offers or saves an unsupported level; a previously stored setting still clamps.
+  await say(service,session.id,'/model '+small.id);
+  expect(await say(service,session.id,'/effort')).not.toContain('xhigh');
+  expect(await say(service,session.id,'/effort xhigh')).toContain('이 모델의 추론 강도는');
+  expect((await service.status()).config.effort).toBe('auto');
+  await service.updateConfig({...((await service.status()).config),effort:'xhigh'});
   await say(service,session.id,'안녕');
   expect(model.requests[2]!.options).toMatchObject({reasoning:'high'});
   expect(await say(service,session.id,'/usage')).toContain('추론 강도: xhigh→high');
