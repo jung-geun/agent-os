@@ -153,7 +153,7 @@ describe.skipIf(chrome===null)('the composer model picker and /usages in a real 
   expect(await page.locator('.chat-model-default button[aria-current]').textContent()).toContain('기본 모델 따르기');
   expect(await providerRows(page)).toEqual([
    {name:'Claude',detail:' · 계정 2개 · 모델 5개',current:false},
-   {name:'Codex',detail:' · 모델 4개',current:false},
+   {name:'OpenAI',detail:' · 모델 4개',current:false},
   ]);
   expect(await page.locator('.chat-model-step').count()).toBe(0);
   expect(await page.locator('.chat-model-effort-control select').inputValue()).toBe('high');
@@ -174,8 +174,8 @@ describe.skipIf(chrome===null)('the composer model picker and /usages in a real 
   await page.locator('.chat-model-back').click();
   await page.waitForSelector('.chat-model-providers');
   expect(await page.evaluate(()=>document.activeElement?.getAttribute('data-provider'))).toBe('anthropic');
-  // Codex lists only its own models.
-  await page.locator('.chat-model-providers button',{hasText:'Codex'}).click();
+  // OpenAI (the ChatGPT sign-in and the API are one entry) lists only its own models.
+  await page.locator('.chat-model-providers button',{hasText:'OpenAI'}).click();
   await page.waitForSelector('.chat-model-step');
   expect(await modelNames(page)).toEqual(['GPT-6.1 Sol','GPT-6 Astra','GPT-5.4 Mini','Daybreak Blue']);
   // The effort is optional and global: "자동" names the level the model gets, and changing it keeps the picker open.
