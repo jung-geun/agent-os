@@ -16,7 +16,7 @@ describe('current-session continue and automatic billing',()=>{
   expect(isSideCommand(command!)).toBe(true);
  });
  it('combines exact Astra routes in the picker but keeps the owner approval control',()=>{
-  const group=groupProviders([paid,signIn])[0]!;
+  const group=groupProviders([paid,signIn],{billingFamily:true})[0]!;
   expect(selectorModelOptions(group,paid.id).map(option=>option.connectionId)).toEqual([signIn.id]);
   expect(selectorModelOptions(group,paid.id,{explicitBilling:true}).map(option=>option.connectionId)).toEqual([paid.id,signIn.id]);
  });

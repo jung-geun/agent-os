@@ -106,7 +106,7 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
  const presetsQuery=useQuery({queryKey:['native-agent','presets'],queryFn:async()=>await api('/api/native-agent/presets') as Presets,retry:false,refetchOnWindowFocus:false});
  const presets=presetsQuery.data??{};
  const config=status?.config,all=connections.data?.items??[],ready=all.filter(item=>item.status==='configured');
- const groups=groupProviders(ready,{geminiFamily:true,first:selectorProviderOf(all,config?.connectionId)});
+ const groups=groupProviders(ready,{geminiFamily:true,billingFamily:true,first:selectorProviderOf(all,config?.connectionId)});
  const [pending,setPending]=useState<{id:string|null;connectionId:string|null;model:string|null}|null>(null);
  const preview=pending&&pending.id===(session?.sessionId??null)?pending:null;
  const selected=session?(preview??session):null;

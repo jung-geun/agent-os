@@ -2442,7 +2442,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const [row]=await this.sessionRows.model(sessionId);
   const own=nullable(row?.connection_id)!==null&&nullable(row?.model)!==null;
   const binding=await this.binding(sessionId),fallback=this.defaultBinding();
-  const groups=groupProviders(ready,{geminiFamily:true,first:selectorProviderOf(all,fallback?.connectionId)}),boundKey=selectorProviderOf(all,binding?.connectionId);
+  const groups=groupProviders(ready,{geminiFamily:true,billingFamily:true,first:selectorProviderOf(all,fallback?.connectionId)}),boundKey=selectorProviderOf(all,binding?.connectionId);
   /** The stored connection when it offers the model, else another signed-in account of its provider that does. */
   const find=(target:Binding|null)=>{
    const key=providerOf(all,target?.connectionId),offers=(item:OverviewConnection)=>findCatalogModel(item.models,target?.model);

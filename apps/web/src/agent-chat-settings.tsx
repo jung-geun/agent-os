@@ -40,7 +40,7 @@ export function SettingsPanel({status,open=false}:{status:NativeStatus;open?:boo
  const connections=useQuery({queryKey:['native-agent','connections'],queryFn:async()=>Connections.parse(await api('/api/model-connections')),retry:false,refetchOnWindowFocus:false});
  // Accounts of one provider are one choice: the model is stored with one of them and each run goes to the account whose quota resets soonest.
  const all=connections.data?.items??[],ready=all.filter(item=>item.status==='configured');
- const groups=groupProviders(ready,{geminiFamily:true,first:selectorProviderOf(all,status.config.connectionId)}),group=groups.find(item=>item.key===selectorProviderOf(all,config.connectionId));
+ const groups=groupProviders(ready,{geminiFamily:true,billingFamily:true,first:selectorProviderOf(all,status.config.connectionId)}),group=groups.find(item=>item.key===selectorProviderOf(all,config.connectionId));
  const pinned=all.find(item=>item.id===config.connectionId),transport=geminiTransportName(pinned?.providerId);
  const options=group?selectorModelOptions(group,config.connectionId):[];
  const selected=options.find(option=>option.model.id===canonicalCatalogModelId(pinned?.models??[],config.model)&&option.transport===transport);
