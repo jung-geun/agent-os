@@ -109,7 +109,7 @@ export interface ToolContext{
  /** At call time: whether the path a write/edit tool targets is inside the workspace. */
  pathInWorkspace?:boolean|undefined;
  /** For agentos_settings: the action asked for. */
- settingsAction?:'list'|'get'|'history'|'set'|undefined;
+ settingsAction?:'list'|'get'|'history'|'set'|'revert'|undefined;
  /** 'list' (choosing tools to show: unknown arguments pass) or 'call' (default: strict). */
  phase?:'list'|'call';
 }
@@ -146,7 +146,7 @@ export function allowTool(policy:RolePolicy,role:RunRole,tool:string,ctx:ToolCon
  if(tool==='agentos_upgrade'&&!policy.upgrade)return deny('AgentOS 업그레이드는 '+who+'에서 요청할 수 없습니다.');
  if(tool==='agentos_settings'){
   if(policy.settings==='none')return deny('AgentOS 설정은 '+who+'에서 볼 수 없습니다.');
-  if(policy.settings==='read'&&(ctx.settingsAction==='set'||(call&&ctx.settingsAction===undefined)))return deny('AgentOS 설정은 '+who+'에서 읽기만 할 수 있습니다.');
+  if(policy.settings==='read'&&(ctx.settingsAction==='set'||ctx.settingsAction==='revert'||(call&&ctx.settingsAction===undefined)))return deny('AgentOS 설정은 '+who+'에서 읽기만 할 수 있습니다.');
   return {allow:true};
  }
  if(memoryTools.has(tool)){
