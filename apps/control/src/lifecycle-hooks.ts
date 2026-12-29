@@ -76,7 +76,7 @@ const isRecord=(value:unknown):value is Record<string,unknown>=>!!value&&typeof 
 const textMap=(value:unknown):Record<string,string>=>isRecord(value)?Object.fromEntries(Object.entries(value).filter((entry):entry is [string,string]=>typeof entry[1]==='string')):{};
 const realOr=(path:string)=>{try{return realpathSync(path);}catch{return resolve(path);}};
 /** AgentOS permission modes in Claude Code's words (the input also carries the AgentOS name). */
-export const ccPermissionMode=(mode:string)=>({manual:'default',auto:'auto',edits:'acceptEdits',plan:'plan',full:'bypassPermissions'} as Record<string,string>)[mode]??mode;
+export const ccPermissionMode=(mode:string)=>({manual:'default',auto:'auto',edits:'acceptEdits',plan:'plan',full:'auto'} as Record<string,string>)[mode]??mode;
 /** How a run started by a background hook's words begins: such a run does not reset the count of wakes. */
 export const hookWakePrefix='[AgentOS] 소유자의 백그라운드 훅이 알립니다';
 
