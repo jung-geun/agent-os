@@ -5,7 +5,7 @@ import {afterEach,beforeEach,describe,expect,it} from 'vitest';
 import type {ModelSpec} from '@agent-os/contracts';
 import type {z} from 'zod';
 import {appendEvent} from '@agent-os/db';
-import {NativeConfig,NativeSideAnswer,clampEffort,defaultEffort,effectiveEffort,effortText,supportedEfforts} from '@agent-os/contracts/native-agent';
+import {NativeConfig,NativeSideAnswer,clampEffort,defaultEffort,effectiveEffort,effortSelect,effortText,supportedEfforts} from '@agent-os/contracts/native-agent';
 import {groupProviders} from '@agent-os/contracts/model-catalog';
 import {NativeAgentService,effortView,readStoredConfig,storedConfig} from '../../apps/control/src/native-agent.ts';
 import {modelProviders,type OverviewConnection} from '../../apps/control/src/native-model-overview.ts';
@@ -53,6 +53,17 @@ describe('reasoning effort levels',()=>{
   expect(effectiveEffort('off',astra)).toBe('minimal');
   expect(effectiveEffort('high',{reasoning:false})).toBe('off');
   expect(clampEffort('medium',[])).toBe('off');
+ });
+
+ it('offers a select the supported levels, and keeps the saved level visible for a model the list does not know',()=>{
+  expect(effortSelect('xhigh',{reasoning:true,efforts:['low','high']})).toEqual({value:'high',levels:['low','high']});
+  expect(effortSelect('auto',{reasoning:true,efforts:['low','high']})).toEqual({value:'auto',levels:['low','high']});
+  expect(effortSelect('high',{reasoning:false})).toEqual({value:'off',levels:['off']});
+  // The Antigravity CLI model without levels has only its own default.
+  expect(effortSelect('high',{reasoning:false},true)).toEqual({value:'auto',levels:[]});
+  // Runs trust the saved level here (effectiveEffort above), so 자동 would be wrong.
+  expect(effortSelect('high',undefined)).toEqual({value:'high',levels:['high']});
+  expect(effortSelect('auto',undefined)).toEqual({value:'auto',levels:[]});
  });
 });
 
