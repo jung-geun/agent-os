@@ -578,6 +578,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/operator/storage/preview','deny'],
  ['POST','/api/operator/storage/worktrees','deny'],
  ['POST','/api/operator/storage/apply','deny'],
+ ['POST','/api/owner/admission/retry','deny'],
  ['POST','/api/owner/*','deny'],
  ['POST','/api/providers','deny'],
  ['POST','/api/providers/:id/disable','deny'],
