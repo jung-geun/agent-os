@@ -113,7 +113,7 @@ const agentRunTimeoutMs=3*3600_000;
 const missedGraceMs=120_000;
 export const automationSessionTitle=(name:string)=>('자동화: '+name).slice(0,200);
 
-export const builtinKeys=['dev-sync','disk-check','memory-high','backup'] as const;
+export const builtinKeys=['dev-sync','disk-check','memory-high','backup','red-team'] as const;
 export function builtinAutomations(liveRoot:string,timezone:string,now:string):Automation[]{
  const base={createdBy:'builtin' as const,createdAt:now,updatedAt:now};
  return [
@@ -129,6 +129,9 @@ export function builtinAutomations(liveRoot:string,timezone:string,now:string):A
   {...base,builtin:'backup',id:randomUUID(),name:'예약 백업',enabled:false,overlap:'skip',
    // Settings (keep, local folder, external folder) are the environment below; the editor shows them as form fields. Off until the owner switches it on.
    trigger:{type:'cron',expr:'0 3 * * *',timezone,missed:'skip'},action:{type:'command',command:'node_modules/.bin/tsx scripts/backup-schedule.ts',cwd:liveRoot,timeoutSec:1800,env:{AGENTOS_BACKUP_KEEP:'7'}},notify:{when:'failure',target:'dm'}},
+  // Attacks a throw-away copy of AgentOS's own defences, offline (docs/red-team.md). Off until the owner switches it on.
+  {...base,builtin:'red-team',id:randomUUID(),name:'주간 레드팀 검사',enabled:false,overlap:'skip',
+   trigger:{type:'cron',expr:'0 9 * * 1',timezone,missed:'skip'},action:{type:'command',command:'node_modules/.bin/tsx scripts/agentos.ts red-team',cwd:liveRoot,timeoutSec:300},notify:{when:'failure',target:'dm'}},
  ];
 }
 

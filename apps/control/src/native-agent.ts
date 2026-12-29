@@ -120,13 +120,14 @@ import {securityRunLimit} from './security-session.ts';
 import {collectDiff,parseReviewArgs,repoTop,reviewPrompt,writeReviewInput} from './review-diff.ts';
 import {changesText,sessionChanges} from './session-changes.ts';
 import {trustOf,wrapToolResult,type TaintTracker} from './run-taint.ts';
+import {followedPath,heldBy,withRealPaths} from './native-path.ts';
 import {quotesStudioContent} from '@agent-os/contracts/studio';
 import {studioDeliveryCardTool} from '@agent-os/contracts/studio-share';
 import {guestSessionKey,routeIncoming} from './channel-guest.ts';
 import {normalizeInput,suspectInjection} from './output-guard.ts';
 import {LlmRedaction,SecretVault,redactedStream,redactionPromptLine,secretSendRefused,secretSendText,sendsSecrets,type Redactor} from './llm-redaction.ts';
 import {safety,trustedFetch} from './safety-runtime.ts';
-import {boundaryLine,routedRole,callDetail,closedAnswerNote,confirmAnswer,confirmQuestion,endedNote,type ConfirmOffer,guardText,newCanary,navigationBlockedBy,newTaintTracker,hideSecrets,pathInWorkspace,RunOutputGuard,sessionNonce,taintRiskOf,taintSourceOf,unwrapToolText} from './native-safety.ts';
+import {boundaryLine,routedRole,callDetail,closedAnswerNote,confirmAnswer,confirmQuestion,endedNote,type ConfirmOffer,guardText,newCanary,navigationBlockedBy,newTaintTracker,hideSecrets,pathInWorkspace,readsSecretFile,RunOutputGuard,secretReadRefused,sessionNonce,taintRiskOf,taintSourceOf,unwrapToolText} from './native-safety.ts';
 import {resolveExecIsolation} from './native-exec-sandbox.ts';
 import {parseFullDuration,parseModeCommand,permissionModeLabel,permissionModePromptLine,PermissionModeUpdate,type PermissionMode} from '@agent-os/contracts/permission-mode';
 import {readInterimSettings} from './interim-messages.ts';
@@ -6472,7 +6473,9 @@ export class NativeAgentService implements NativeChannelGateway {
    const input=(args&&typeof args==='object'?args:{}) as Record<string,unknown>;
    const check:ToolContext={guestChatOnly:state.guestChatOnly};
    if(role==='member'&&(name==='exec'||name==='terminal'))check.execIsolated=await this.execIsolated(context);
-   if(role==='member'&&(name==='write_file'||name==='edit_file'))check.pathInWorkspace=pathInWorkspace(context.root,input.path);
+   // A link in the work folder may lead out of it: the checks below judge the place that would really be written.
+   const followed=!sandbox&&(name==='write_file'||name==='edit_file')?await followedPath(context.root,input.path):null,placed=followed?.leaves?{...input,path:followed.real}:args;
+   if(role==='member'&&(name==='write_file'||name==='edit_file'))check.pathInWorkspace=pathInWorkspace(context.root,(placed as Record<string,unknown>).path);
    if(name==='agentos_settings'&&typeof input.action==='string')check.settingsAction=input.action as ToolContext['settingsAction'];
    const decision=allowTool(policy,role,name,check);
    // agentos_settings keeps the refusal its guide tells the model about (agentos-settings.ts managerOnly).
@@ -6481,6 +6484,8 @@ export class NativeAgentService implements NativeChannelGateway {
    const agentCheck=agentProfile?agentLimitAllows(agentProfile.limit,name,args):null;
    if(agentCheck&&!agentCheck.allow){await this.safetyBlocked(run,role,name,'agent-limit');return {block:true,reason:agentCheck.reason};}
    if(!decision.allow){await this.safetyBlocked(run,role,name,'policy');return {block:true,reason:name==='agentos_settings'?managerOnly+' '+decision.reason.replace('AgentOS 설정은 ','설정은 '):decision.reason};}
+   // The owner's keys are nobody else's to read: what a member's or guest's agent reads can end up in the chat.
+   if((role==='member'||role==='guest')&&readsSecretFile(name,await withRealPaths(context.root,args))){await this.safetyBlocked(run,role,name,'policy');return {block:true,reason:secretReadRefused};}
    // A call aimed at a development computer (dev-hosts.ts): the owner's or a manager's run alone; outside its work root it asks (needsCard below).
    const remote=context.devHosts?.judge(name,input);
    if((remote||sandbox)&&role!=='owner'&&role!=='manager'){await this.safetyBlocked(run,role,name,'policy');return {block:true,reason:'개발 컴퓨터('+(sandbox??remote?.host)+')는 소유자·관리자의 실행에서만 쓸 수 있습니다. 이 컴퓨터에서 하거나 요청자에게 알리세요.'};}
@@ -6496,9 +6501,9 @@ export class NativeAgentService implements NativeChannelGateway {
    const remoteFull=remoteTools.has(name)&&context.devHosts?.sandbox?.full===true;
    const sessionMode=remoteFull?'full':(await this.permissionMode(run.sessionId)).mode,fullRole=role==='owner'||role==='manager';
    const full=sessionMode==='full'&&fullRole,limited=sessionMode==='full'&&!fullRole?fullLimitedNote:'';
-   const moded=modeCall(sessionMode==='full'&&!fullRole?'auto':sessionMode,name,args,{root:context.root});
+   const moded=modeCall(sessionMode==='full'&&!fullRole?'auto':sessionMode,name,placed,{root:context.root});
    if(moded.decision==='hide'){await this.safetyBlocked(run,role,name,'mode-'+moded.mode);return {block:true,reason:modeBlockedReason(moded)};}
-   const risk=taintRiskOf(name,args,{root:context.root,readSecret:taint.readSecret});
+   const risk=taintRiskOf(name,placed,{root:context.root,readSecret:taint.readSecret});
    const verdict=taint.checkRisky(name,risk.risk,{...risk.outsideWorkspace!==undefined?{outsideWorkspace:risk.outsideWorkspace}:{},...risk.summary?{summary:risk.summary}:{}},role,state.taintConfirm);
    if(verdict!=='allow'&&'deny' in verdict){if(sessionMode==='auto')await hookRun.permissionDenied(toolCall,args,verdict.deny,false).catch(error=>this.options.onError?.(error));await this.safetyBlocked(run,role,name,'taint');return {block:true,reason:verdict.deny+limited};}
    // Tool permission rules (tool-permissions.ts): deny rules > allow rules > the card. A deny rule stops the call for every role; allow
@@ -6511,7 +6516,14 @@ export class NativeAgentService implements NativeChannelGateway {
    const ruleCall={tool:name,args:input,root:context.root},ruleIds=this.ruleScope(run);
    const exfil=taint.readSecret,locked=outboundA2a||projectCmd||!!remote?.outside||risk.risk==='admin'||neverAllowedByRule(name)||risk.risk==='network'&&taint.readSecret;
    const pauseShell=trusted&&needsCard&&!locked&&shellTools.has(name)&&await this.autoMode.pausesShellRules(moded.mode);
-   const judged=await this.toolRules.judge(ruleCall,ruleIds,{trusted:trusted&&needsCard&&!locked,readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil,pauseShell}).catch(error=>{this.options.onError?.(error);return {effect:'none'} as const;});
+   const judge=(call:typeof ruleCall)=>this.toolRules.judge(call,ruleIds,{trusted:trusted&&needsCard&&!locked,readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil,pauseShell}).catch(error=>{this.options.onError?.(error);return {effect:'none'} as const;});
+   let judged=await judge(ruleCall);
+   // Folder rules hold for the real place as well: a deny rule there wins, and an allow rule counts only when its folder really holds it.
+   if(judged.effect!=='deny'&&followed&&followed.real!==followed.named){
+    const real=await judge({...ruleCall,args:{...input,path:followed.real}});
+    if(real.effect==='deny')judged=real;
+    else if(judged.effect==='allow'&&real.effect!=='allow'&&!await heldBy(judged.rules.map(rule=>rule.pattern),followed.real))judged={effect:'none'};
+   }
    if(judged.effect==='deny'){
     await this.safetyBlocked(run,role,name,'rule');
     return {block:true,reason:'The owner\'s tool permission rules refuse this call ('+judged.rules.map(rule=>toolRuleText(rule)).join(', ')+'). Do not run it another way; tell the requester what you wanted to do if it matters.'};
@@ -6802,7 +6814,7 @@ export class NativeAgentService implements NativeChannelGateway {
     const compacted=await compactToolResult(toolCall.name,result,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024,save:toolOutputSaver(context)});
     // Provenance and the data boundary (docs/guest-safety.md §4.1-4.2): the result is data the content cannot break out of.
     // A page web_fetch read from the owner's trusted sites only (https, every redirect hop) does not taint the run; it stays wrapped as data.
-    if(!(toolCall.name==='web_fetch'&&trustedFetch((result as {details?:unknown}).details,safety.state().trustedSites)))taint.record(taintSourceOf(toolCall.name,args),toolCall.id,args);
+    if(!(toolCall.name==='web_fetch'&&trustedFetch((result as {details?:unknown}).details,safety.state().trustedSites)))taint.record(taintSourceOf(toolCall.name,args),toolCall.id,sandbox?args:await withRealPaths(context.root,args));
     const content=(compacted?.content??result.content??[]).map(block=>block.type==='text'?{...block,text:wrapToolResult(block.text,{source:toolCall.name,trust:trustOf(toolCall.name),id:toolCall.id,nonce})}:block);
     // PostToolUse hooks (lifecycle-hooks.ts): their feedback and additionalContext follow the result, outside its data boundary (the
     // owner's hooks say it, not the tool); `continue: false` ends the run after this batch (finishTurn).
