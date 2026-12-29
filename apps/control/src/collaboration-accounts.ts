@@ -65,8 +65,8 @@ export class CollaborationAccounts {
   return memberSessionCookie('',this.config.authSecret,this.config.origin.startsWith('https:'),0);
  }
  async list(){
-  const rows=await this.db.sql`SELECT u.id,u.name,u.username,u.email,m.enabled FROM collaboration_members m JOIN auth_user u ON u.id=m.user_id ORDER BY m.created_at,u.id`;
-  return {members:rows.map(row=>({id:String(row.id),name:String(row.name),username:String(row.username),email:String(row.email),enabled:Boolean(row.enabled)}))};
+  const rows=await this.db.sql`SELECT u.id,u.name,u.username,u.email,m.enabled,m.copy_daily_token_cap FROM collaboration_members m JOIN auth_user u ON u.id=m.user_id ORDER BY m.created_at,u.id`;
+  return {members:rows.map(row=>({id:String(row.id),name:String(row.name),username:String(row.username),email:String(row.email),enabled:Boolean(row.enabled),copyDailyTokenCap:Number(row.copy_daily_token_cap)}))};
  }
  async invite(input:unknown){
   const parsed=z.object({name,hours:z.number().int().min(1).max(168).default(24)}).strict().parse(input);
@@ -95,7 +95,7 @@ export class CollaborationAccounts {
  async enable(id:string,input:unknown){
   const {enabled}=z.object({enabled:z.boolean()}).strict().parse(input);
   return this.db.tx(async sql=>{
-   const set=await sql`UPDATE collaboration_members SET enabled=${enabled},login_epoch=login_epoch+CASE WHEN NOT ${enabled} THEN 1 ELSE 0 END WHERE user_id=${id} RETURNING user_id`;
+   const set=await sql`UPDATE collaboration_members SET enabled=${enabled},copy_daily_token_cap=CASE WHEN ${enabled} THEN copy_daily_token_cap ELSE 0 END,login_epoch=login_epoch+CASE WHEN NOT ${enabled} THEN 1 ELSE 0 END WHERE user_id=${id} RETURNING user_id`;
    if(!set.length)throw new AppError('not_found','멤버를 찾을 수 없습니다.',404);
    if(!enabled){
     await sql`DELETE FROM auth_session WHERE user_id=${id}`;

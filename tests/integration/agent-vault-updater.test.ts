@@ -102,12 +102,14 @@ describe('pausing the vault client around a bundle swap',()=>{
 
 describe.skipIf(!archive)('updating a real bundle to v'+target+' ('+(archive?'archive cached':skipReason)+')',()=>{
  let dir='',home='',store:PrivateStore,vault:AgentVault,updater:AgentVaultUpdater,from:string|null=null,commit:string|null=null;
- let clock=Date.parse('2026-12-16T09:00:00Z');
+ let clock=Date.parse('2026-12-16T09:00:00Z'),originalUmask:number|undefined;
  const tools=()=>join(home,'tools');
  const backups=async()=>(await readdir(tools())).filter(name=>name.startsWith('agent-vault.backup-')).sort();
  const installedVersion=async()=>(JSON.parse(await readFile(join(tools(),'agent-vault','package.json'),'utf8')) as {version:string}).version;
 
  beforeAll(async()=>{
+  // The release subprocess creates storage parents too. Keep the fixture private regardless of the invoking shell.
+  originalUmask=process.umask(0o077);
   dir=await mkdtemp(join(tmpdir(),'aos-avu-'));
   home=join(dir,'home');
   from=await olderBundle(join(home,'tools','agent-vault'),target);
@@ -117,7 +119,10 @@ describe.skipIf(!archive)('updating a real bundle to v'+target+' ('+(archive?'ar
    fetch:(async()=>{throw new Error('no network in this test');}) as typeof fetch});
   commit=inspectArchive(await readFile(archive!)).commit;
  },120_000);
- afterAll(async()=>{await vault?.close();if(dir)await rm(dir,{recursive:true,force:true});});
+ afterAll(async()=>{
+  try{await vault?.close();if(dir)await rm(dir,{recursive:true,force:true});}
+  finally{if(typeof originalUmask==='number')process.umask(originalUmask);}
+ });
 
  it('reads the commit git recorded in the release archive',()=>{
   expect(commit).toMatch(/^[0-9a-f]{40}$/);

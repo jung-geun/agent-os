@@ -74,6 +74,15 @@ export function effectiveEffort(setting:NativeEffortSetting,model:EffortModel|un
  if(model?.reasoning===false)return 'off';
  return setting==='auto'?defaultEffort(model):clampEffort(setting,effortsOf(model));
 }
+/**
+ * What an effort select offers beside 자동 and which value it shows. A model the list does not know (still loading, retired) offers no
+ * level of its own, but the saved one stays visible: runs keep using it, and shown as 자동 it could not be set back to 자동.
+ */
+export function effortSelect(setting:NativeEffortSetting,model:EffortModel|undefined,cliDefault=false):{value:NativeEffortSetting;levels:readonly NativeEffort[]}{
+ if(!model)return {value:setting,levels:setting==='auto'?[]:[setting]};
+ if(cliDefault)return {value:'auto',levels:[]};
+ return {value:setting==='auto'?'auto':effectiveEffort(setting,model),levels:effortsOf(model)};
+}
 /** "자동·medium", "high", or "xhigh→high" when the model cannot do the level set. */
 export function effortText(setting:NativeEffortSetting,effective:NativeEffort):string{
  return setting==='auto'?'자동·'+effective:setting===effective?setting:setting+'→'+effective;

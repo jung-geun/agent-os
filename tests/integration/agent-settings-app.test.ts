@@ -122,7 +122,7 @@ describe.skipIf(chrome===null)('설정 app: the agent and messenger settings mov
    await page.getByRole('tab',{name:/^모델·추론/}).click();
    const effort=page.getByRole('combobox',{name:'추론 강도 (agent.effort)'});
    expect(await effort.locator('option').first().innerText()).toContain('CLI 기본값');
-   expect(await effort.locator('option[value="low"]').isDisabled()).toBe(true);
+   expect(await effort.locator('option').evaluateAll(options=>options.map(option=>(option as HTMLOptionElement).value))).toEqual(['auto']);
    await page.close();
   }finally{override=null;}
  },60_000);
