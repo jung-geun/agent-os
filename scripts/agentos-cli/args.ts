@@ -95,7 +95,7 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos project todo PROJECT done|cancel N [결과] · reopen N · assign N none|orchestrator|owner|<대화 ID> · comment N 내용
   agentos git [list] [--json]     Git 소스(GitHub·GitLab·Gitea…) 인증 목록 · add 종류 [--host 주소] [--token-stdin|--token-ref 참조|--ssh]
                                   test ID [--repo 주소] · token ID · key ID · host-keys 호스트 · pin ID 지문 · set ID · rm ID --yes
-  agentos red-team                합성 자료를 사용하는 오프라인 보안 회귀 점검
+  agentos red-team                임시 홈과 가짜 모델로 AgentOS의 권한·주입 방어를 공격해 보고 결과를 보고 (오프라인)
   agentos security scan [폴더] [--no-osv] [--json]
                                   보안 점검: 알려진 패키지 취약점과 워크플로 위험 (읽기만 함) · findings [폴더] [--all] · list · rm 폴더
   agentos quota [--json]          구독 계정별 한도 창 · 먼저 쓰기 · 5시간 창 미리 열기 상태
