@@ -120,6 +120,7 @@ export function buildTurns({runs,events}:ExportInput):Turn[]{
     tools.set(id,step);turn.steps.push(step);break;
    }
    case 'tool.result':{
+    if(payload.name==='todo_write'&&payload.isError!==true&&Array.isArray(payload.todos)){const saved=NativeTodoList.shape.todos.safeParse(payload.todos.slice(0,20));if(saved.success)turn.todos=saved.data.length?saved.data:null;}
     const step=tools.get(String(payload.toolCallId));
     const state=payload.isError===true||payload.externalFailed===true?'failed':'done',body=typeof payload.summary==='string'?payload.summary:'';
     const external=externalToolReply(payload);

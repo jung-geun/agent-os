@@ -265,7 +265,8 @@ export class NativeResume {
     if(name==='todo_write'){const list=NativeTodoList.safeParse(input);if(list.success)todos=list.data.todos.map(todo=>'- ['+todo.status+'] '+todo.content).join('\n');continue;}
     const about=['command','path','url','query','action','task'].flatMap(key=>typeof input[key]==='string'?[key+': '+clip(line(String(input[key])),200)]:[]).join(', ');
     calls.set(callId,{name,about});order.push(callId);
-   }else if(type==='tool.result'&&calls.has(callId))calls.get(callId)!.result=(payload.isError?'오류: ':'')+clip(line(String(payload.summary??'')),300);
+   }else if(type==='tool.result'&&name==='todo_write'&&!payload.isError&&Array.isArray(payload.todos))todos=NativeTodoList.shape.todos.safeParse(payload.todos.slice(0,20)).data?.map(todo=>'- ['+todo.status+'] '+todo.content).join('\n')??todos;
+   else if(type==='tool.result'&&calls.has(callId))calls.get(callId)!.result=(payload.isError?'오류: ':'')+clip(line(String(payload.summary??'')),300);
   }
   const steps=order.slice(-30).map(callId=>{const call=calls.get(callId)!;return '- '+call.name+(call.about?' ('+call.about+')':'')+' → '+(call.result??'(결과 없음: 끝나지 않았을 수 있습니다)');});
   const parts=['원래 작업:\n'+clip(String(first?.prompt??''),4000),todos&&'마지막 할 일 목록:\n'+todos,steps.length&&'최근 도구 호출'+(order.length>steps.length?' (마지막 '+steps.length+'개 / 전체 '+order.length+'개)':'')+':\n'+steps.join('\n'),last&&'마지막 메시지:\n'+clip(last,2000)].filter(Boolean);

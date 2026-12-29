@@ -383,22 +383,43 @@ export const NativeAskUserInput=z.object(nativeQuestionShape).strict().superRefi
 export const NativeQuestion=z.object({...nativeQuestionShape,call:NativeQuestionCall.optional(),automation:AutomationApprovalCard.optional()}).strict().superRefine(questionRules);
 export type NativeQuestion=z.infer<typeof NativeQuestion>;
 
-/**
- * An agent's todo list (`todo_write` tool input): the whole list each time, in order. At most one item is in progress. Bounds keep
- * the input under the 4096-character limit of a recorded tool input, so the list is always shown whole. A main agent's open items stay
- * with the conversation (native-work-ledger.ts): `dropped` names the ones a new list leaves out, and why; `waitingOn` marks one that
- * waits for the owner's answer or for a running job or child.
- */
+/** Legacy event format. The live tool accepts patches, never replacement lists. */
 export const NativeTodoStatus=z.enum(['pending','in_progress','completed']);
 export const NativeTodo=z.object({content:z.string().trim().min(1).max(120),status:NativeTodoStatus,waitingOn:z.enum(['owner','work']).optional(),blockedReason:z.string().trim().min(1).max(200).optional(),nextStep:z.string().trim().min(1).max(200).optional()}).strict();
 export const NativeTodoList=z.object({todos:z.array(NativeTodo).max(20),dropped:z.array(z.object({content:z.string().trim().min(1).max(120),reason:z.string().trim().min(1).max(200)}).strict()).max(20).optional()}).strict().superRefine((value,context)=>{
  if(!value.todos.length&&!value.dropped?.length)context.addIssue({code:'custom',path:['todos'],message:'The list needs at least one item'});
  if(value.todos.filter(todo=>todo.status==='in_progress').length>1)context.addIssue({code:'custom',path:['todos'],message:'Only one item can be in_progress at a time'});
 });
-/** What a sub-agent is offered: its list is its run's own, so nothing to drop or to hand to a later run. */
-export const NativeChildTodoList=z.object({todos:z.array(NativeTodo.omit({waitingOn:true,blockedReason:true,nextStep:true})).min(1).max(20)}).strict();
 export type NativeTodo=z.infer<typeof NativeTodo>;
 export type NativeTodoList=z.infer<typeof NativeTodoList>;
+export const TodoId=z.string().regex(/^[0-9a-f]{32}$/);
+const TodoFields=NativeTodo.omit({content:true}).partial().extend({
+ waitingOn:NativeTodo.shape.waitingOn.unwrap().nullable().optional(),
+ blockedReason:NativeTodo.shape.blockedReason.unwrap().nullable().optional(),
+ nextStep:NativeTodo.shape.nextStep.unwrap().nullable().optional(),
+}).strict();
+const TodoReason=z.string().trim().min(1).max(200);
+export const TodoRemovalCategory=z.enum(['obsolete','superseded-by','duplicate-of','user-requested','done-elsewhere']);
+export const TodoCommand=z.union([
+ z.object({todos:z.array(NativeTodo).max(20)}).strict(),
+ z.discriminatedUnion('action',[
+  z.object({action:z.literal('list'),offset:z.number().int().min(0).optional()}).strict(),
+  z.object({action:z.literal('add'),items:z.array(z.object({content:NativeTodo.shape.content,parentId:TodoId.optional()}).strict()).min(1).max(20)}).strict(),
+  z.object({action:z.literal('update'),id:TodoId,changes:TodoFields}).strict(),
+  z.object({action:z.literal('defer'),id:TodoId,reason:TodoReason}).strict(),
+  z.object({action:z.literal('resume'),id:TodoId}).strict(),
+  z.object({action:z.literal('remove'),id:TodoId,category:TodoRemovalCategory,reason:TodoReason,relatedId:TodoId.optional()}).strict(),
+ ]),
+]);
+export type TodoCommand=z.infer<typeof TodoCommand>;
+/** What models are offered: one flat object, because model APIs refuse a tool schema whose root is a union. TodoCommand validates the call. */
+export const TodoInput=z.object({
+ action:z.enum(['list','add','update','defer','resume','remove']).optional(),
+ todos:z.array(NativeTodo).max(20).optional(),
+ offset:z.number().int().min(0).optional(),
+ items:z.array(z.object({content:NativeTodo.shape.content,parentId:TodoId.optional()}).strict()).min(1).max(20).optional(),
+ id:TodoId.optional(),changes:TodoFields.optional(),reason:TodoReason.optional(),category:TodoRemovalCategory.optional(),relatedId:TodoId.optional(),
+}).strict();
 
 export const NativeStatus=z.object({
  maintenance:z.object({reason:z.string(),expiresAt:z.number().nullable(),retryable:z.boolean().optional()}).nullable().optional(),

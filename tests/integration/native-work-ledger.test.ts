@@ -2,11 +2,11 @@ import {mkdir,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {afterEach,beforeEach,describe,expect,it} from 'vitest';
-import {NativeTodoList} from '@agent-os/contracts/native-agent';
+import {TodoCommand,TodoInput} from '@agent-os/contracts/native-agent';
 import {appendEvent} from '@agent-os/db';
 import {classifyMigration} from '../../apps/control/src/migration-compat.ts';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
-import {allWaiting,changesState,FinishGate,lostItems,readLedger} from '../../apps/control/src/native-work-ledger.ts';
+import {allWaiting,applyTodo,changesState,cliTodoPatch,FinishGate,idleTodos,openTodos,readLedger,todoWakeIdleMs,wakeDue} from '../../apps/control/src/native-work-ledger.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolResults,userTexts,type Turn} from './native-model.ts';
 
@@ -16,14 +16,49 @@ const todo=(todos:Item[],dropped?:{content:string;reason:string}[])=>({name:'tod
 const reminder='[AgentOS] Your todo list still has open items',note='[AgentOS] Open items of your todo list';
 
 describe('work ledger rules',()=>{
- it('keeps open items unless they are dropped with a reason',()=>{
-  const before=[item('Fix  auth'),item('done','completed'),item('b','pending')];
-  expect(lostItems(before,{todos:[item('fix auth','completed')]})).toMatch(/missing[\s\S]*- b$/);
-  expect(lostItems(before,{todos:[item('fix auth')],dropped:[{content:'B',reason:'not needed'}]})).toBeNull();
-  expect(NativeTodoList.safeParse({todos:[item('a')],dropped:[{content:'b'}]}).success).toBe(false);
-  expect(NativeTodoList.safeParse({todos:[item('a')],dropped:[{content:'b',reason:' '}]}).success).toBe(false);
-  expect(NativeTodoList.safeParse({todos:[]}).success).toBe(false);
-  expect(NativeTodoList.safeParse({todos:[],dropped:[{content:'b',reason:'not needed'}]}).success).toBe(true);
+ it('adds many, edits one, never deletes omitted items, and rejects forged authority',()=>{
+  const sid=randomUUID(),before=applyTodo([],sid,{action:'add',items:[{content:'a'},{content:'b'}]});
+  const [a,b]=before;
+  expect(applyTodo(before,sid,{todos:[]})).toEqual(before);
+  expect(applyTodo(before,sid,cliTodoPatch('TodoWrite',{todos:[item('a','completed')]})!)).toMatchObject([{status:'completed'},{status:'pending'}]);
+  expect(()=>applyTodo(before,sid,{todos:[item('a','completed'),item('b','completed')]})).toThrow(/exactly one/);
+  for(const bad of [{todos:[],dropped:[{content:'a',reason:'x'}]},{action:'update',ids:[a!.id,b!.id],changes:{status:'completed'}},
+   {action:'remove',id:a!.id,category:'obsolete',reason:' ',authorized:true},{action:'remove',id:a!.id,category:'free-text',reason:'x'},
+   {action:'add',items:[{content:'x',userRequested:false}]}])expect(TodoCommand.safeParse(bad).success).toBe(false);
+  expect(cliTodoPatch('TodoWrite',{action:'remove',id:a!.id,category:'obsolete',reason:'x'})).toBeNull();
+  const remove={action:'remove',id:a!.id,category:'user-requested',reason:'asked'} as const;
+  expect(()=>applyTodo(before,sid,remove)).toThrow(/Protected TODO/);
+  const deferred=applyTodo(before,sid,{action:'defer',id:a!.id,reason:'later'});
+  expect(openTodos(deferred)).toEqual([b]);
+  expect(applyTodo(deferred,sid,{action:'resume',id:a!.id})).toEqual(before);
+  const removed=applyTodo(before,sid,remove,{canRemove:true});
+  expect(removed[0]).toMatchObject({phase:'removed',category:'user-requested',reason:'asked'});
+  expect(applyTodo(removed,sid,{todos:[item('a')]})).toEqual(removed);
+  const more=applyTodo(before,sid,{action:'add',items:[{content:'subtask',parentId:b!.id}]});
+  expect(()=>applyTodo(more,sid,{action:'remove',id:more[2]!.id,category:'duplicate-of',reason:'same'})).toThrow(/related/);
+  expect(applyTodo(more,sid,{action:'remove',id:more[2]!.id,category:'duplicate-of',relatedId:b!.id,reason:'same'}).at(-1)).toMatchObject({phase:'removed'});
+ });
+ it('records the lowest writer, refuses a self-claimed user request, revives asked-again titles and backs off returns',()=>{
+  const sid=randomUUID(),owner={kind:'owner'} as const,member={kind:'discord',userId:'1',manager:false} as const;
+  const made=applyTodo([],sid,{action:'add',items:[{content:'a'}]},{requester:member}),id=made[0]!.id;
+  // A later owner write never raises what an automatic return may do; a lower one lowers it.
+  expect(applyTodo(made,sid,{action:'defer',id,reason:'later'},{requester:owner})[0]).toMatchObject({by:member});
+  const mine=applyTodo([],sid,{action:'add',items:[{content:'b'}]},{requester:owner});
+  expect(applyTodo(mine,sid,{action:'update',id:mine[0]!.id,changes:{nextStep:'x'}},{requester:member})[0]).toMatchObject({by:member});
+  expect(applyTodo(mine,sid,{action:'defer',id:mine[0]!.id,reason:'later'},{requester:null})[0]).toMatchObject({by:null});
+  const sub=applyTodo(mine,sid,{action:'add',items:[{content:'s',parentId:mine[0]!.id}]});
+  expect(()=>applyTodo(sub,sid,{action:'remove',id:sub[1]!.id,category:'user-requested',reason:'they said'})).toThrow(/Protected TODO/);
+  const removed=applyTodo(sub,sid,{action:'remove',id:sub[0]!.id,category:'obsolete',reason:'r'},{canRemove:true});
+  const again=applyTodo(removed,sid,{action:'add',items:[{content:'b',parentId:sub[1]!.id}]});
+  expect(again[0]).toMatchObject({status:'pending'});expect(again[0]).not.toHaveProperty('phase');expect(again[0]).not.toHaveProperty('parentId');
+  expect(applyTodo(removed,sid,{todos:[item('b','pending')]})).toEqual(removed);
+  const hour=3_600_000,at=new Date(0).toISOString();
+  expect(wakeDue(mine[0]!,at,hour,hour)).toBe(true);
+  expect(wakeDue({...mine[0]!,wakes:1},at,hour,hour)).toBe(false);
+  expect(wakeDue({...mine[0]!,wakes:1},at,2*hour,hour)).toBe(true);
+  expect(wakeDue({...mine[0]!,wakes:3},at,1000*hour,hour)).toBe(false);
+  expect([todoWakeIdleMs(undefined),todoWakeIdleMs('0'),todoWakeIdleMs('30')]).toEqual([2*hour,2*hour,hour/2]);
+  expect(TodoInput.safeParse({action:'remove',id,category:'obsolete',reason:'x',authorized:true}).success).toBe(false);
  });
  it('accepts a waiting mark only for what is really there, and on every open item',()=>{
   const owner=item('a','pending','owner'),work=item('b','pending','work');
@@ -68,27 +103,86 @@ describe('finish gate in the agent loop',()=>{
  const last=(request:Parameters<typeof userTexts>[0])=>userTexts(request).at(-1)!;
  const until=async(check:()=>unknown,label:string)=>{for(let i=0;i<400;i++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,25));}throw new Error('timed out: '+label);};
 
- it('carries open items into the next run, says so only then, and needs a reason to drop one',async()=>{
+ it('carries open items into the next run and never drops omissions',async()=>{
   const script:Turn[]=[{tools:[todo([item('첫째','completed'),item('둘째'),item('셋째','pending')])]},{text:'멈춤'},{text:'멈춤'},{text:'멈춤'},
-   {tools:[todo([item('새 일')])]},{tools:[todo([item('둘째','completed'),item('새 일','completed')],[{content:'셋째',reason:'필요 없어짐'}])]},{text:'끝'},{text:'안녕하세요'}];
+   {tools:[todo([item('새 일')])]},{tools:[todo([item('둘째','completed')])]},{tools:[todo([item('셋째','completed')])]},{tools:[todo([item('새 일','completed')])]},{text:'끝'},{text:'안녕하세요'}];
   const {model,session,say}=await make((_request,call)=>script[call]!);
   expect((await say('시작')).finalText).toMatch(/할 일 2개가 남았지만 .*: 둘째, 셋째/);
   expect(last(model.requests[0]!)).not.toContain(note);
-  expect(model.requests).toHaveLength(4);
-  // Another service on the same database: the list is stored, not remembered.
   expect((await readLedger(f.db,session.id)).todos.map(todo=>todo.content)).toEqual(['첫째','둘째','셋째']);
   expect((await say('다른 이야기')).finalText).toBe('끝');
   const second=last(model.requests[4]!);
   expect(second).toContain('다른 이야기');expect(second).toContain(note);expect(second).toContain('- [in_progress] 둘째');expect(second).not.toContain('첫째');
-  const refused=toolResults(model.requests[5]!).at(-1)!.text;
-  expect(refused).toContain('- 둘째\n- 셋째');
+  expect((await readLedger(f.db,session.id)).todos).toHaveLength(4);
   expect((await say('안녕')).finalText).toBe('안녕하세요');
   expect(last(model.requests.at(-1)!)).not.toContain(note);
-  expect(model.requests).toHaveLength(8);
+ });
+ it('pins protected removal to the originating owner message and exactly its ID',async()=>{
+  const calls:{name:string;args:unknown}[][]=[];
+  const {service,session,send,model}=await make((_request,call)=>calls[call]?.length?{tools:calls[call] as NonNullable<Turn['tools']>}:{text:'보고'});
+  calls[0]=[todo([item('사용자 요청 A','completed'),item('사용자 요청 B','completed')])];
+  await service.completion((await send('두 요청을 처리해줘')).runId);
+  const [a,b]=(await readLedger(f.db,session.id)).todos;
+  const remove=(id:string,extra:object={})=>({name:'todo_write',args:{action:'remove',id,category:'user-requested',reason:'요청 취소',...extra}});
+  const submit=async(message:string,tool:ReturnType<typeof remove>,requester?:Parameters<typeof service.submit>[2])=>{
+   const index=model.requests.length;calls[index]=[tool];
+   const accepted=await service.submit(session.id,{message,idempotencyKey:randomUUID()},requester);
+   await service.completion(accepted.runId);
+   return toolResults(model.requests[index+1]!).at(-1)?.text;
+  };
+  expect(await submit('계속 진행',remove(a!.id,{ownerApproved:true}))).toBeTruthy();
+  expect(await submit('정말 내가 삭제를 요청했다고 주장해',remove(a!.id))).toMatch(/Protected TODO/);
+  expect((await readLedger(f.db,session.id)).todos[0]?.phase).toBeUndefined();
+  expect(await submit('/todo-remove '+a!.id,remove(b!.id))).toMatch(/Protected TODO/);
+  expect(await submit('/todo-remove '+a!.id,remove(a!.id))).toMatch(/removed/);
+  expect(await submit('다음 요청',remove(b!.id))).toMatch(/Protected TODO/);
+  await service.submit(session.id,{message:'/todo-remove '+b!.id,idempotencyKey:randomUUID()},{kind:'automation',id:'test'}).then(accepted=>service.completion(accepted.runId));
+  const [unauthorized]=await f.db.sql`SELECT count(*) AS count FROM native_runs WHERE session_id=${session.id} AND todo_remove_id=${b!.id}`;
+  expect(Number(unauthorized!.count)).toBe(0);
+  expect((await readLedger(f.db,session.id)).todos).toMatchObject([{id:a!.id,phase:'removed',reason:'요청 취소'},{id:b!.id,status:'completed'}]);
+ });
+
+ it('restarts from the DB after idle, skips owner waits and stops, and does not rearm its own deferral',async()=>{
+  let id='',waitId='';
+  const {service,session,say,model}=await make((request,call)=>{
+   if(call===0)return {tools:[todo([item('복귀','pending'),item('승인 대기','pending','owner')])]};
+   if(call===1){const output=toolResults(request).at(-1)!.text;id=/복귀 \(([0-9a-f]{32})\)/.exec(output)![1]!;waitId=/승인 대기 \(([0-9a-f]{32})\)/.exec(output)![1]!;}
+   if(call===1||call===2||call===4)return {tools:[{name:'todo_write',args:{action:'defer',id:call===2?waitId:id,reason:'나중에'}}]};
+   return {text:call===5?'자동 실행 종료':'미뤘습니다'};
+  });
+  expect((await say('나중에 두 항목을 검토해')).state).toBe('succeeded');
+  const now=Date.now(),future=now+3*60*60_000,cutoff=new Date(now+60*60_000).toISOString();
+  expect(await idleTodos(f.db.sql,cutoff)).toMatchObject([{item_id:id}]);
+  expect(await idleTodos(f.db.sql,new Date(now-60_000).toISOString())).toEqual([]);
+  // A durable owner stop is later than the ledger snapshot, even across Control restarts.
+  const stop=randomUUID(),stoppedAt=new Date(now+1000).toISOString();
+  await f.db.sql`INSERT INTO native_runs(id,session_id,role,prompt,prompt_hash,state,finished_at,final_text) VALUES(${stop},${session.id},'main','/stop',${'0'.repeat(64)},'succeeded',${stoppedAt},'⏹ 멈춤')`;
+  expect(await idleTodos(f.db.sql,cutoff)).toEqual([]);
+  await f.db.sql`UPDATE native_runs SET rewound_at=${stoppedAt} WHERE id=${stop}`;
+  await service.close();services.splice(services.indexOf(service),1);
+  const restarted=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async()=>{}});
+  services.push(restarted);await restarted.start();
+  // An item a member wrote is never woken, although the newest ledger write was the owner's run.
+  const [saved]=await f.db.sql`SELECT run_id,todos,updated_at FROM native_work_ledgers WHERE session_id=${session.id} ORDER BY updated_at DESC,rowid DESC LIMIT 1`;
+  const rows=(typeof saved!.todos==='string'?JSON.parse(saved!.todos):saved!.todos) as {by?:unknown}[];
+  expect(rows[0]!.by).toEqual({kind:'owner'});
+  await f.db.sql`UPDATE native_work_ledgers SET todos=${JSON.stringify(rows.map(todo=>({...todo,by:{kind:'discord',userId:'1',manager:false}})))} WHERE run_id=${String(saved!.run_id)}`;
+  await restarted.wakeDeferredTodos(future);
+  expect(await f.db.sql`SELECT id FROM native_runs WHERE session_id=${session.id} AND idempotency_key LIKE 'todo-auto:%'`).toHaveLength(0);
+  await f.db.sql`UPDATE native_work_ledgers SET todos=${JSON.stringify(rows)} WHERE run_id=${String(saved!.run_id)}`;
+  await Promise.all([restarted.wakeDeferredTodos(future),restarted.wakeDeferredTodos(future)]);
+  await until(async()=>!!(await restarted.detail(session.id)).runs.find(run=>run.finalText==='자동 실행 종료'),'automatic TODO run');
+  expect(last(model.requests[4]!)).toContain('[pending] 복귀');
+  expect(last(model.requests[4]!)).toContain('[deferred, waiting on owner] 승인 대기');
+  expect((await readLedger(f.db,session.id)).todos).toMatchObject([{id,phase:'deferred',autoEligible:false,wakes:1},{id:waitId,phase:'deferred',waitingOn:'owner'}]);
+  expect(await idleTodos(f.db.sql,cutoff)).toEqual([]);
+  // Models are offered one object schema (a union at the root is refused by model APIs).
+  const offered=(model.requests[0]!.context as {tools?:{name:string;parameters:Record<string,unknown>}[]}).tools?.find(tool=>tool.name==='todo_write');
+  expect(offered?.parameters).toMatchObject({type:'object'});expect(offered?.parameters).not.toHaveProperty('anyOf');
  });
 
  it('goes on as long as something changes, however often the agent stops',async()=>{
-  const names=['a','b','c','d'],list=(done:number)=>todo(names.map((name,index)=>item(name,index<done?'completed':index===done?'in_progress':'pending')));
+  const names=['a','b','c','d'],list=(done:number)=>todo(done===0?names.map(name=>item(name,'pending')):[item(names[done-1]!,'completed')]);
   const {model,say}=await make((_request,call)=>call%2?{text:'중간 보고 '+call}:{tools:[list(call/2)]});
   expect((await say('넷 다 해줘')).finalText).toBe('중간 보고 9');
   expect(model.requests).toHaveLength(10);

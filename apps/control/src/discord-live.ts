@@ -1,7 +1,7 @@
 import {channelDeadline} from './channel-deadline.ts';
 import {withoutAccountEmail} from '@agent-os/contracts/native-reply';
 import {setTimeout as delay} from 'node:timers/promises';
-import {NativeTodoList,type NativeEvent,type NativeRole,type NativeRunState,type NativeTodo} from '@agent-os/contracts/native-agent';
+import {NativeTodoList,NativeTodo,type NativeEvent,type NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
 import {compactionEntry,compactionFailureNotice,compactionLiveLine} from '@agent-os/contracts/native-compaction';
 import {clipFenced,discordTables} from './discord-tables.ts';
 import {subAgentName,taskTitle} from './native-title.ts';
@@ -170,6 +170,7 @@ export class RunFold {
     break;
    }
    case 'tool.result':{
+    if(payload.name==='todo_write'&&!payload.isError&&Array.isArray(payload.todos))this.todos=payload.todos.flatMap(raw=>{const todo=NativeTodo.safeParse(raw);return todo.success?[todo.data]:[];});
     if(payload.permissionMode==='full')this.fullAccess=true;
     if(typeof payload.toolCallId==='string'&&this.tools.has(payload.toolCallId)){this.tools.delete(payload.toolCallId);this.toolKinds.delete(payload.toolCallId);}
     // A result without a known id ends the oldest step, so nothing stays shown as running.

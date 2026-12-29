@@ -147,7 +147,7 @@ if(last.startsWith('tarsus-legacy-output')){
  output('stopped early');
 }else if(last.startsWith('[AgentOS] Your todo list still has open items')){
  assert.match(last,/- \[in_progress\] agy item/);
- assert.equal((await call('todo_write',{todos:[]})).isError,true);
+ assert.equal((await call('todo_write',{todos:[]})).isError,false);
  assert.equal((await call('todo_write',{todos:[{content:'agy item',status:'completed'}]})).isError,false);
  output('list finished');
 }else if(last.startsWith('inspect earlier MCP history')){
