@@ -94,6 +94,8 @@ export const BoardPost=z.object({
  post:Snowflake,kind:z.enum(['forum','thread']),board:Snowflake,guildId:Snowflake.nullable(),
  /** The conversation's channel (the parent post or thread) and its run that started the child. */
  parentChannel:Snowflake,parentRunId:z.uuid().nullable(),
+ /** Keep a worker bound to the project that opened its post, even after a channel move. */
+ projectId:z.uuid().optional(),
  childSessionId:z.uuid(),childRunId:z.uuid(),title:z.string().max(200).default(''),at:z.number(),
  /** The child works in a worktree (its post carries the "워크트리" tag). */
  worktree:z.boolean().optional(),
