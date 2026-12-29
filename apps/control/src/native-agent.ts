@@ -36,7 +36,7 @@ import {Agent,type AgentEvent,type AgentMessage,type AgentTool,type AgentToolCal
 import {Type} from 'typebox';
 import {validateToolArguments,type ImageContent,type Model,type TextContent,type ToolResultMessage,type UserMessage} from '@earendil-works/pi-ai';
 import {AppError,type ModelSpec,type ModelStreamEvent,type ModelStreamRequest} from '@agent-os/contracts';
-import {nativeQueueLimits,NativeQueueMode,NativeQueue,parseQueuePrefix,type NativeQueueItem,NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeAskUserInput,NativeQuestion,NativeRun,NativeTodoList,NativeSession,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,type NativeSessionTrait,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
+import {nativeQueueLimits,NativeQueueMode,NativeQueue,parseQueuePrefix,type NativeQueueItem,NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeAskUserInput,NativeQuestion,NativeRun,NativeChildTodoList,NativeTodoList,NativeSession,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,type NativeSessionTrait,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
 import {copyTranscript,nativeTranscriptCacheBytes,sameTranscriptInode,transcriptEntries,transcriptVersion,type TranscriptVersion} from './native-transcript-cache.ts';
 import {decodeHistoryCursor,historyCursor,historyLastSeq,historyPageBytes,historyPageTurns,historyPinned,historyRoots,historyRows,historyScope,historySizes} from './native-history-page.ts';
 import type {Database} from '@agent-os/db';
@@ -52,7 +52,8 @@ import {NativeShares,sharedExport} from './native-share.ts';
 import type {PrivateStore} from './config.ts';
 import type {NativeAskAnswered,NativeAskClosed,NativeAskedRun,NativeChannelGateway,NativeChildMessage,NativeResumeChoice,NativeResumeSwitch,NativeTitled,NativeCompletion as Completion} from './native-channel.ts';
 import {nativeEnvironment} from './native-environment.ts';
-import {LoopGuard} from './native-loop-guard.ts';
+import {LoopGuard,pollingTools} from './native-loop-guard.ts';
+import {allWaiting,changesState,cliToolChanges,FinishGate,lostItems,openTodos,readLedger,writeLedger} from './native-work-ledger.ts';
 import {compactToolResult,readToolOutputLimitKb,toolOutputLimits} from './native-tool-output.ts';
 import {webToolSet,type WebToolDeps} from './native-web-tools.ts';
 import {basePrompt,carriedToolNames,OptionalTools,isOptional,memoryGuide,readEagerTools,slimTool,startsLoaded,withoutHiddenTools} from './native-prompt.ts';
@@ -167,7 +168,7 @@ import {defaultConfig,effortFile,effortLine,effortView,readStoredConfig,storedCo
 import {questionText} from './native-question-text.ts';
 import {NativeTitles} from './native-titles.ts';
 import {NativeRunRows,NativeSessionRows} from './native-rows.ts';
-import {managerOnly,heldRunNote,heldBlockedReason,interruptedMessage,suspendedMessage,todoReminder,restartSuspendedMessage,restartStoppedMessage,fullApprovedAnswer} from './native-agent-texts.ts';
+import {managerOnly,heldRunNote,heldBlockedReason,interruptedMessage,suspendedMessage,todoReminder,openWorkNote,stalledNote,restartSuspendedMessage,restartStoppedMessage,fullApprovedAnswer} from './native-agent-texts.ts';
 import {pathInside as within} from './path-inside.ts';
 export {checkpointAnswers,checkpointChoice,checkpointNote} from './native-checkpoint.ts';
 export {effortLine,effortView,readStoredConfig,storedConfig} from './native-agent-config.ts';
@@ -358,6 +359,7 @@ const readsAll=(run:{role:NativeRole;requester?:NativeRequester|null|undefined})
 type NativeUserMessage=UserMessage&{agyNotice?:true;nativeSteerKey?:string};
 const noticeMessage=(text:string):NativeUserMessage=>({role:'user',content:[{type:'text',text}],timestamp:Date.now(),agyNotice:true});
 const userMessageText=({content}:UserMessage)=>typeof content==='string'?content:content.map(part=>part.type==='text'?part.text:'').join('');
+/** Children only; a main run has the finish gate (native-work-ledger.ts). */
 const maxTodoReminders=1,maxSteersPerRun=50;
 /** Runs that monitors may start in one conversation until a person writes there again. */
 const monitorSessionWakes=10;
@@ -1466,7 +1468,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const jobs=new BackgroundJobs({signal:new AbortController().signal,deliver:()=>false,changed:()=>undefined});
   const on=(tools:AgentTool[])=>tools.filter(tool=>!off.has(tool.name)&&(keepDisabled||!this.toolHidden(tool.name,ownerMain))).map(tool=>backgroundTools.has(tool.name)?jobs.wrap(tool):tool);
   return {
-   builtin:on([...workspaceTools(context),this.todoTool(()=>undefined),...this.options.browser&&role!=='coding'?[browserTool(context)]:[],...role==='main'?[...this.childTools(standIn),...planMode?[this.exitPlanModeTool(standIn,askWaitLimits.defaultMinutes)]:[],this.askTool(standIn,askWaitLimits.defaultMinutes),this.askWaitTool(standIn)]:[],jobs.tool()]),
+   builtin:on([...workspaceTools(context),this.todoTool(role==='main',()=>undefined,async()=>null),...this.options.browser&&role!=='coding'?[browserTool(context)]:[],...role==='main'?[...this.childTools(standIn),...planMode?[this.exitPlanModeTool(standIn,askWaitLimits.defaultMinutes)]:[],this.askTool(standIn,askWaitLimits.defaultMinutes),this.askWaitTool(standIn)]:[],jobs.tool()]),
    memory:on(memory?memoryTools(memory):[]),
    extra:on([...role==='main'?[renameTool(this,this.runContext(standIn)),...this.extraMainTools()]:[],...this.runTools(this.runContext(standIn)),...webToolSet({store:this.options.store,db:this.db,role,sessionId:sessionId??''})]),
   };
@@ -3840,6 +3842,14 @@ export class NativeAgentService implements NativeChannelGateway {
   const timer=setTimeout(()=>{child.expired=true;child.cancelled=true;child.controller.abort(new DOMException('Detached runtime limit','AbortError'));},Math.max(0,deadline-Date.now()));timer.unref();
   child.detached={requester,deadline,timer};return true;
  }
+ /** Whether something of the conversation keeps working once this run has ended (a job, a child, a task graph); its end wakes the conversation. */
+ private async workGoesOn(run:ActiveRun,jobs:BackgroundJobs):Promise<boolean>{
+  const who=this.detachRequester(run);
+  if(who&&!run.detachOff&&jobs.running().length)return true;
+  if(this.workersOf(run.sessionId).some(child=>!child.cancelled&&!child.suppressWake&&(who||child.detached)))return true;
+  if([who,this.jobRequester(run)].some(requester=>this.detachedJobs.visible(run.sessionId,requester).some(job=>job.state==='running')))return true;
+  return (await this.graphs.list(run.sessionId)).items.some(graph=>graph.state==='running'&&!graph.stuck);
+ }
  private workersOf(sessionId:string):ActiveRun[]{
   return [...this.active.values()].filter(run=>run.parentId!==null&&this.parents.get(run.sessionId)===sessionId);
  }
@@ -5971,19 +5981,19 @@ export class NativeAgentService implements NativeChannelGateway {
   return {binding:picked.binding,...picked.binding.pinned&&tier&&!approved?{orderedTier:tier}:{},...tier?{tier}:{},...effort?{effort}:{},note,billing:picked.billing==='subscription'?'구독':picked.fallback?'API 대체: '+picked.fallback:'API',
    escalation:ladder([rungLabel(picked.binding.model,effort)],{...picked.binding.pinned?{pinned:true}:{},...approved?{frontierApproval:approved}:{},...progressive&&!pinned?{kind,base:first,...start.deload?{deload:true}:{}}:{},...auto?{auto}:{}})};
  }
- /** Replaces the run's todo list; the console shows the newest list with the agent's message. */
- private todoTool(onWrite:(todos:NativeTodo[])=>void,check?:(todos:NativeTodo[])=>Promise<string|null>):AgentTool{
+ /** Replaces the todo list; the console shows the newest list with the agent's message. `keeps`: open items stay until done or dropped with a reason. */
+ private todoTool(keeps:boolean,onWrite:(todos:NativeTodo[])=>void|Promise<void>,check:(list:NativeTodoList)=>Promise<string|null>):AgentTool{
   return {
    name:'todo_write',label:'todo_write',executionMode:'sequential',replay:'never',
-   description:'Replace your todo list (the whole list, 1-20 short items). Keep exactly one item in_progress; mark items completed as soon as they are done and drop ones that no longer apply.',
-   parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(NativeTodoList,{io:'input'})),
+   description:'Replace your todo list (the whole list, 1-20 short items). Keep exactly one item in_progress; mark items completed as soon as they are done'+(keeps?'. Open items stay across turns: to leave one out, name it in dropped with a short reason. waitingOn: "owner" (you asked with ask_user) or "work" (a running job or child).':' and drop ones that no longer apply.'),
+   parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(keeps?NativeTodoList:NativeChildTodoList,{io:'input'})),
    execute:async(_id,args,signal)=>{
     signal?.throwIfAborted();
-    const {todos}=NativeTodoList.parse(args);
+    const list=NativeTodoList.parse(args),{todos}=list;
     if(JSON.stringify(args).length>4000)throw new AppError('invalid_input','The todo list is too long to show. Use fewer or shorter items.',422);
-    const refused=await check?.(todos);
+    const refused=await check(list);
     if(refused)throw new AppError('invalid_input',refused,422);
-    onWrite(todos);
+    await onWrite(todos);
     const done=todos.filter(todo=>todo.status==='completed').length,current=todos.find(todo=>todo.status==='in_progress');
     return {content:[{type:'text',text:'Todo list saved: '+done+'/'+todos.length+' completed.'+(current?' In progress: '+current.content:done<todos.length?' Mark the next item in_progress before you start it.':' All items are completed.')}],details:null};
    },
@@ -6205,14 +6215,24 @@ export class NativeAgentService implements NativeChannelGateway {
   run.userWait={open:0,since:0,totalMs:0};
   const worked=()=>{const wait=run.userWait!;return Date.now()-startedAt-wait.totalMs-(wait.open?Date.now()-wait.since:0);};
   let checkpoint=null as string|null,warned=false,forced=false,nudged=false;
-  // The run's todo list, and how often the agent was sent back to it after trying to stop with items still open.
-  let todos=[] as NativeTodo[],reminders=0,jobsReminded=false;
+  // The todo list: a child's own, or the conversation's, which its main runs carry on (native-work-ledger.ts). `wroteTodos`: this run took
+  // the list up itself. `reminders`: how often a child was sent back to it.
+  const ledger=run.role==='main'?await readLedger(this.db,run.sessionId).catch(error=>{this.options.onError?.(error);return null;}):null;
+  let todos=ledger?.todos??[],wroteTodos=false,stalled=[] as NativeTodo[],reminders=0,jobsReminded=false;
+  const gate=new FinishGate(todos);
   // Every agent shares Agent Vault, sub-agents included: the same memory tools, guide and recalled notes as the main agent.
   const memory=this.memoryNow();
   // Tool calls made with background:true (native-async.ts): their results are put into the run between its steps when they finish.
   // The background wrapper goes around the execution modes, so a background browser call still takes the browser's own lock.
   const notices=new Map<string,Parameters<Agent['steer']>[0]>();
   const maskJob=(value:string,source:string)=>timedStep('background-job.mask',()=>this.maskJobText(redaction,replaceValues(value,this.maskPairs(redaction,source))));
+  // Kept with secrets hidden, as the journal has them.
+  const maskTodos=(list:NativeTodo[])=>list.map(todo=>({...todo,content:this.maskJobText(redaction,todo.content)}));
+  const saveTodos=async(list:NativeTodo[])=>{
+   if(run.role==='main'){const kept=maskTodos(list);await writeLedger(this.db,run,kept);todos=kept;wroteTodos=true;gate.written(kept);}
+   else todos=list;
+   this.todoWritten(run,list);
+  };
   const jobs=new BackgroundJobs({
    runningLimit:()=>this.agentLimits.backgroundJobs,
    ...interactiveRun(run.role,run.requester)?{foreground:await foregroundPolicy(this.options.store)}:{},
@@ -6247,7 +6267,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const agentHint=run.role==='main'?definitionsHint(await this.agentDefinitions.usable().catch(()=>[])):'';
   const board=(!run.quotaRetry&&(run.role==='main'||await this.boards.enrolled(run.sessionId,run.parentId)))?[this.boardTool(run)]:[];
   const agyWaits=new Map<string,AgyWait>();
-  const tools=withExecutionModes([...board,...workspaceTools(context),this.todoTool(list=>{todos=list;this.todoWritten(run,list);},list=>hookRun.tasks(todos,list)),...memory?memoryTools(memory,run.role==='main'?{db:this.db,sessionId:run.sessionId}:undefined):[],...this.options.browser&&run.role!=='coding'?[browserTool(context)]:[],...run.role==='main'?[]:[this.worktreeToolFor(run,await this.mainSession(run.sessionId).catch(()=>run.sessionId))],...run.role==='main'?[renameTool(this,this.runContext(run)),...this.childTools(run,agentHint,undefined,agyWaits),...this.extraMainTools(),this.exitPlanModeTool(run,askMinutes),this.askTool(run,askMinutes),this.askWaitTool(run)]:[],...this.runTools(this.runContext(run)),this.paneToolFor(run),...webToolSet({store:this.options.store,db:this.db,role:run.role,sessionId:run.sessionId,search:{onUsage:usage=>void this.recordUsage(run,searchUsage(usage))},...this.options.webGuard?{guard:this.options.webGuard}:{}})]).map(tool=>backgroundTools.has(tool.name)?jobs.wrap(tool,id=>agyWaits.has(id)):tool).concat(withExecutionModes([jobs.tool()]));
+  const tools=withExecutionModes([...board,...workspaceTools(context),this.todoTool(run.role==='main',saveTodos,async list=>(run.role==='main'?lostItems(todos,{...list,todos:maskTodos(list.todos),dropped:list.dropped?.map(item=>({...item,content:this.maskJobText(redaction,item.content)}))}):null)??await hookRun.tasks(todos,list.todos)),...memory?memoryTools(memory,run.role==='main'?{db:this.db,sessionId:run.sessionId}:undefined):[],...this.options.browser&&run.role!=='coding'?[browserTool(context)]:[],...run.role==='main'?[]:[this.worktreeToolFor(run,await this.mainSession(run.sessionId).catch(()=>run.sessionId))],...run.role==='main'?[renameTool(this,this.runContext(run)),...this.childTools(run,agentHint,undefined,agyWaits),...this.extraMainTools(),this.exitPlanModeTool(run,askMinutes),this.askTool(run,askMinutes),this.askWaitTool(run)]:[],...this.runTools(this.runContext(run)),this.paneToolFor(run),...webToolSet({store:this.options.store,db:this.db,role:run.role,sessionId:run.sessionId,search:{onUsage:usage=>void this.recordUsage(run,searchUsage(usage))},...this.options.webGuard?{guard:this.options.webGuard}:{}})]).map(tool=>backgroundTools.has(tool.name)?jobs.wrap(tool,id=>agyWaits.has(id)):tool).concat(withExecutionModes([jobs.tool()]));
   // `neon_plan`, only while this conversation's Neon switch is on (neon-plans.ts).
   if(!sandbox&&this.options.store){const a2a=await outgoingA2aTool(this.options.store,this.runContext(run));if(a2a)tools.push(a2a);}
   if(run.role==='main'&&!sandbox){const neon=await this.neon.tool(this.runContext(run)).catch(()=>null);if(neon)tools.push(...withExecutionModes([neon]));}
@@ -6740,6 +6760,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const toolHooks:ToolCallHooks={
    afterToolCall:async({toolCall,args,isError,result})=>{
     const note=loopGuard.after({id:toolCall.id,name:toolCall.name,args},isError,result.content);
+    if(!isError&&changesState(toolCall.name,args,context.root,result.details))gate.acted();
     if(note)agent.steer(noticeMessage(note));
     // A long text result of any other tool is compacted too (exec compacts its own output).
     const compacted=await compactToolResult(toolCall.name,result,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024,save:toolOutputSaver(context)});
@@ -6768,8 +6789,10 @@ export class NativeAgentService implements NativeChannelGateway {
     // The run policy next: nothing else runs for a call the run's role may not make.
     const refused=await guardCall(toolCall,args,hooked.ask,false,signal);
     if(refused){permissionRefusals.add(toolCall.id);return refused;}
-    const looped=loopGuard.before({id:toolCall.id,name:toolCall.name,args});
-    if(looped)return looped;
+    const polling=pollingTools.has(toolCall.name);
+    const looped=loopGuard.before({id:toolCall.id,name:toolCall.name,args,...polling?{state:this.workersOf(run.sessionId).map(child=>child.id).sort().join()}:{}});
+    // Children that end with this run are waited for however long they take: a poll is noted then, never refused.
+    if(looped&&(!polling||this.detachRequester(run)))return looped;
     // Hidden secrets would leave this machine (an exec that sends data out, llm-redaction.ts): the requester approves on a card first,
     // which shows the placeholders, never the values. Other roles cannot approve it.
     // 전체 권한 asks this only of a run that read untrusted content (fullKeepsCard).
@@ -6824,7 +6847,7 @@ export class NativeAgentService implements NativeChannelGateway {
     const mask=(raw:string)=>redactSecretPatterns(hideSecrets(maskAgy(raw),safety.knownSecrets()).text).text;
     const name=preview(mask(event.name).replace(/[\x00-\x1f\x7f]/g,' '),120);
     if(event.type==='agy.tool_start')await this.emit(run,'tool.start',{toolCallId,name,source,input:preview(mask(event.input),600)});
-    else await this.emit(run,'tool.result',{toolCallId,name,source,isError:event.isError,durationMs:event.durationMs,summary:preview(mask(event.summary),1000)});
+    else{if(!event.isError&&cliToolChanges(event.name))gate.acted();await this.emit(run,'tool.result',{toolCallId,name,source,isError:event.isError,durationMs:event.durationMs,summary:preview(mask(event.summary),1000)});}
    }
   };
   const recordToolEvent=async(event:Extract<AgentEvent,{type:'tool_execution_start'|'tool_execution_end'}>,agyCall?:AgyCallData)=>{
@@ -6937,9 +6960,9 @@ export class NativeAgentService implements NativeChannelGateway {
       return {action:'end' as const};
      }
     }
-    // An answer that stops with todo items still open goes back to the list, at most twice and only with turns and tokens to spare,
-    // so a reminder never turns a finished answer into a run that failed on its budget; otherwise the run ends as it is.
-    const open=todos.filter(todo=>todo.status!=='completed');
+    // An answer that stops with todo items still open goes back to the list, only with turns and tokens to spare, so a reminder never
+    // turns a finished answer into a run that failed on its budget; otherwise the run ends as it is.
+    const open=openTodos(todos);stalled=[];
     const stopping=message.stopReason==='stop'&&!message.content.some(block=>block.type==='toolCall')&&!controller.signal.aborted&&!failure&&turns<=limits.maxTurns-3&&fresh<limits.maxTokens*0.8;
     // Background jobs still running would be cancelled with the run: the agent is told once, so it collects or cancels them first.
     const running=jobs.running();
@@ -6950,14 +6973,25 @@ export class NativeAgentService implements NativeChannelGateway {
     }
     // Open items may wait for the answer of a question that did not wait: then the run ends with that said (see waitingLine).
     const awaiting=run.role==='main'&&this.questions.open(run.sessionId).some(ask=>ask.runId===run.id);
-    // Items that wait for work still going on (a job, a monitor, a child) are no reason to go back: its end wakes the conversation. Each
+    // The finish gate of a main run (native-work-ledger.ts). A list of earlier runs is not pushed on when the owner stopped that work, nor by
+    // a member's message, until this run writes it. Nor while a message waits to be read (the run goes on by itself), before the owner has
+    // finished speaking, or in plan mode, where the work itself waits for the owner.
+    if(run.role==='main'&&stopping&&message.endTurn!==false&&open.length&&(wroteTodos||!ledger?.stopped&&!restrictedStart)&&startTools.has('todo_write')&&!agent.hasQueuedMessages()
+     &&!this.heldRuns.has(run.id)&&(await this.permissionMode(run.sessionId)).mode!=='plan'){
+     const now={owner:this.questions.open(run.sessionId).length>0,work:await this.workGoesOn(run,jobs)};
+     // A wake with nothing to tell stays silent while something still goes on: each send-back brought out a report nobody needs.
+     const silent=endedQuiet&&!!run.quietWake&&!run.personSteered&&(now.owner||now.work);
+     if(!silent&&!allWaiting(open,now)&&!controller.signal.aborted){
+      if(gate.goesOn()){agent.followUp({role:'user',content:[{type:'text',text:todoReminder(open,true,readsAll(run))}],timestamp:Date.now()});return;}
+      stalled=open;
+     }
+    }
+    // A child's items that wait for work still going on (a job, a monitor, a child) are no reason to go back: its end wakes the conversation. Each
     // reminder of such a list made the agent post the same report again (owner, 2026-12-26).
     const waitsForWork=running.length>0||[...run.children].some(id=>this.active.has(id));
-    // A wake that ended with nothing to tell stays silent: a reminder would only bring out a report nobody needs.
-    const silent=endedQuiet&&!!run.quietWake&&!run.personSteered;
-    if(stopping&&open.length&&!awaiting&&!waitsForWork&&!silent&&reminders<maxTodoReminders){
+    if(run.role!=='main'&&stopping&&open.length&&!waitsForWork&&reminders<maxTodoReminders){
      reminders++;
-     agent.followUp(noticeMessage(todoReminder(open,run.role==='main',readsAll(run))));
+     agent.followUp(noticeMessage(todoReminder(open,false,readsAll(run))));
      return;
     }
     // Stop / SubagentStop hooks (lifecycle-hooks.ts): a block sends the agent back with its reason (at most hookLimits.stopContinues
@@ -7201,7 +7235,7 @@ export class NativeAgentService implements NativeChannelGateway {
    const said=run.role==='main'?await hookRun.beforePrompt(prompt,{fresh:!messages.length,seen:known,...cause?{source:cause}:{}}).catch(error=>{this.options.onError?.(error);return {text:''} as {block?:string;text:string};}):await hookRun.subagentStart().catch(error=>{this.options.onError?.(error);return {text:''};}) as {block?:string;text:string};
    if(run.role==='main')this.hookSessions.add(run.sessionId);
    if(said.block){finalText=said.block;await this.emit(run,'message.final',{text:said.block});}
-   else{await agent.prompt(prompt+said.text+(run.role==='main'?checkpointNote(prompt)+resumeNote+resumedNote+answeredNote:'')+attachmentNote(this.attachments,pictures,seen),seen?await this.images(pictures):undefined);await agent.waitForIdle();}
+   else{await agent.prompt(prompt+said.text+(run.role==='main'?checkpointNote(prompt)+resumeNote+resumedNote+answeredNote+(startTools.has('todo_write')&&openTodos(todos).length?openWorkNote(openTodos(todos),!!ledger?.stopped):''):'')+attachmentNote(this.attachments,pictures,seen),seen?await this.images(pictures):undefined);await agent.waitForIdle();}
    }
    // Context overflow: drop the failed reply, compact before the next request and send the same context once more.
    if(overflow.pending&&!controller.signal.aborted){
@@ -7247,8 +7281,8 @@ export class NativeAgentService implements NativeChannelGateway {
   const state:NativeRunState=run.cancelled?'cancelled':failure?'failed':controller.signal.aborted?'interrupted':'succeeded';
   // A finished answer says which questions still wait for an answer and which background jobs ended with the run.
   const waiting=state==='succeeded'&&run.role==='main'&&!asked?this.questions.open(run.sessionId):[];
-  const notes=[...waiting.length?[waitingLine(waiting)]:[],...state==='succeeded'&&cancelled.length?['(끝나지 않은 백그라운드 작업 '+cancelled.length+'개는 실행이 끝나 취소했습니다: '+cancelled.map(job=>job.label).join(', ')+')']:[]].join('\n');
-  if(state==='succeeded'&&run.quietWake&&!run.personSteered&&endedQuiet&&finalText===null&&!asked)finalText='';
+  const notes=[...state==='succeeded'&&!asked&&stalled.length?[stalledNote(stalled)]:[],...waiting.length?[waitingLine(waiting)]:[],...state==='succeeded'&&cancelled.length?['(끝나지 않은 백그라운드 작업 '+cancelled.length+'개는 실행이 끝나 취소했습니다: '+cancelled.map(job=>job.label).join(', ')+')']:[]].join('\n');
+  if(state==='succeeded'&&run.quietWake&&!run.personSteered&&endedQuiet&&finalText===null&&!asked&&!stalled.length)finalText='';
   if(notes&&finalText!=='')finalText=finalText?finalText+'\n\n'+notes:notes;
   return {state,finalText:state==='succeeded'||finalText?finalText:null,errorCode:state==='failed'?(failure instanceof AppError?errorCode??failure.code:'internal_error'):state==='interrupted'?'restart_interrupted':null,errorMessage:state==='failed'&&failure?failure.message:state==='interrupted'?interruptedMessage:null,tokens,turns,question:state==='succeeded'&&asked?questionText(asked):null,ask:state==='succeeded'&&asked?asked:null,progressed,...state==='failed'&&refusal?{rateLimit:refusal.facts}:{}};
  }

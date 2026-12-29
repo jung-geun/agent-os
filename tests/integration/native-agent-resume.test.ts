@@ -69,7 +69,7 @@ describe('resuming sessions and sub-agents',()=>{
   expect(await agent.resumeSession(session.id,{})).toMatchObject({runId:resumed.runId,created:false});
   await expect(agent.resumeSession(session.id,{idempotencyKey:'press-2'})).rejects.toMatchObject({code:'session_busy',status:409});
   held.open();
-  expect(await finish(agent,resumed.runId)).toMatchObject({state:'succeeded',finalText:'이어서 끝냈습니다'});
+  expect(await finish(agent,resumed.runId)).toMatchObject({state:'succeeded',finalText:expect.stringMatching(/^이어서 끝냈습니다/)});
   // The continuation saw the earlier request and tool results, then the note.
   const request=model.requests[2]!,texts=userTexts(request);
   expect(texts[0]).toBe('정리 작업을 해 줘');
