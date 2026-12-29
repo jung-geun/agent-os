@@ -12,7 +12,8 @@ import {requestChatSession} from './agent-chat-open.ts';
 import {useWebDesktop} from './web-desktop-context.tsx';
 import {ProjectTodoBoard} from './project-todos.tsx';
 import {ProjectGit} from './project-git.tsx';
-import {ago,checkChoices,checkLabel,costLabel,intervalLabel,outcomeLabel,runLabel,stateLabel,statusLine,tokensLabel,usd} from './projects-model.ts';
+import {ago,checkChoices,checkLabel,intervalLabel,outcomeLabel,tokensLabel,usd} from './projects-model.ts';
+import {ProjectCardView} from './project-card-view.tsx';
 import './projects.css';
 import {errorText} from './format.ts';
 
@@ -31,13 +32,7 @@ import {errorText} from './format.ts';
  * says how many items are open and its "TODO" button opens that project's board.
  */
 export const projectsKey=['projects'] as const;
-const forumProblems={denied:'봇에 채널 관리 권한이 없어 작업 포럼 없음',unsupported:'커뮤니티 서버가 아니라 작업 포럼 없음',deleted:'작업 포럼이 삭제됨'} as const;
-/** The Discord place of a project as one line: its channel, and its task forum or why there is none. */
-export function discordLine(item:Pick<ProjectSummary,'discord'>):string{
- const link=item.discord;
- if(!link)return '연결 안 됨';
- return '채널 '+link.channelId+' · '+(link.forumId?'작업 포럼 '+link.forumId:link.forumProblem?forumProblems[link.forumProblem]:'작업 포럼 확인 중');
-}
+export {discordLine} from './project-card-view.tsx';
 
 type ProjectFilter='all'|'active'|'paused'|'archived'|'todo';
 const filterLabels:Record<ProjectFilter,string>={all:'모든 프로젝트',active:'활성',paused:'일시정지',archived:'보관됨',todo:'프로젝트 TODO'};
@@ -79,32 +74,16 @@ export function ProjectsPage(){
 }
 
 function ProjectCard({item,onNotice,onError,onTodos}:{item:ProjectSummary;onNotice:(text:string)=>void;onError:(text:string)=>void;onTodos:(id:string)=>void}){
- const cache=useQueryClient(),desktop=useWebDesktop(),navigate=useNavigate(),[busy,setBusy]=useState(false),[details,setDetails]=useState(false),title=useId(),panel=useId();
+ const cache=useQueryClient(),desktop=useWebDesktop(),navigate=useNavigate(),[busy,setBusy]=useState(false),[details,setDetails]=useState(false),panel=useId();
  const open=()=>{requestChatSession(item.sessionId);if(desktop)desktop.openApp('task-console');else void navigate('/task-console');};
  const change=async(state:'active'|'paused'|'archived',done:string)=>{
   setBusy(true);
   try{await api('/api/projects/'+item.id+'/state',{state});onNotice(done);await cache.invalidateQueries({queryKey:projectsKey});}
   catch(error){onError(errorText(error));}finally{setBusy(false);}
  };
- const status=statusLine(item.statusMd);
- return <li className={'projects-card is-'+item.state+(details?' is-expanded':'')} aria-labelledby={title}>
-  <div className="projects-card-head">
-   <h2 id={title}>{item.name}</h2>
-   <span className={'badge projects-state is-'+item.state}>{stateLabel(item)}</span>
-  </div>
-  <p className="projects-slug muted"><code>{item.slug}</code> · <span className="projects-path">{item.workDir}</span></p>
-  {item.state!=='archived'&&<ProjectRunSettingsPanel projectId={item.id}/>}
-  {item.state!=='archived'&&<ProjectGit projectId={item.id} name={item.name}/>}
-  <p className="projects-status">{status||<span className="muted">아직 상태 보고가 없습니다.</span>}</p>
-  <dl className="projects-facts">
-   <div><dt>최근 활동</dt><dd>{ago(item.lastActivityAt)} · {runLabel(item.runState)}</dd></div>
-   <div><dt>하달·작업자</dt><dd>하달 {item.openAssignments}건 진행 · 작업자 {item.activeWorkers}/{item.maxWorkers}</dd></div>
-   <div><dt>프로젝트 TODO</dt><dd>{item.openTodos?'열린 항목 '+item.openTodos+'개':'열린 항목 없음'}</dd></div>
-   <div><dt>비용 (API 환산)</dt><dd>{costLabel(item.cost)}</dd></div>
-   <div><dt>정기 점검</dt><dd>{checkLabel(item)}</dd></div>
-   <div><dt>Discord</dt><dd>{discordLine(item)}</dd></div>
-  </dl>
-  {item.state!=='archived'&&<DiscordLink item={item} onNotice={onNotice} onError={onError}/>}
+ return <ProjectCardView item={item} expanded={details}
+  configuration={item.state!=='archived'&&<><ProjectRunSettingsPanel projectId={item.id}/><ProjectGit projectId={item.id} name={item.name}/></>}
+  connection={item.state!=='archived'&&<DiscordLink item={item} onNotice={onNotice} onError={onError}/>}>
   <div className="projects-actions">
    <button type="button" onClick={open}>대화 열기</button>
    <button type="button" className="secondary" aria-expanded={details} aria-controls={panel} onClick={()=>setDetails(value=>!value)}>{details?'상세 닫기':'비용·점검'}</button>
@@ -114,7 +93,7 @@ function ProjectCard({item,onNotice,onError,onTodos}:{item:ProjectSummary;onNoti
    {item.state!=='archived'&&<button type="button" className="danger" disabled={busy} onClick={()=>{if(window.confirm('"'+item.name+'" 프로젝트를 보관할까요? 대화 기록과 작업 폴더는 그대로 남고, 진행 중인 실행은 멈춥니다.'))void change('archived','"'+item.name+'"를 보관했습니다.');}}>보관</button>}
   </div>
   {details&&<ProjectDetails id={panel} item={item} onNotice={onNotice} onError={onError}/>}
- </li>;
+ </ProjectCardView>;
 }
 
 /** Links the project to a Discord text channel (its id), a new private channel the bot makes, or unlinks it. */
