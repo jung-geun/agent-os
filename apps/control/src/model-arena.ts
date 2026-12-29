@@ -1,15 +1,15 @@
 import {randomUUID} from 'node:crypto';
 import {AppError} from '@agent-os/contracts';
-import {arenaKey,arenaKinds,arenaProposal,arenaTable,type ArenaDecision,type ArenaEdits,type ArenaKind,type ArenaRule,type ArenaSettingsView,type ArenaTable} from '@agent-os/contracts/model-arena';
+import {arenaKey,arenaKinds,arenaProposal,arenaTable,type ArenaDecision,type ArenaEdits,type ArenaKind,type ArenaLocalStat,type ArenaRule,type ArenaSettingsView,type ArenaTable} from '@agent-os/contracts/model-arena';
 import {z} from 'zod';
 import {arenaDayMs,arenaSnapshot,fetchArenaSnapshot} from './model-arena-data.ts';
-import {buildArenaTable,type ArenaConnection} from './model-arena-rules.ts';
+import {buildArenaTable,fuseArenaTable,type ArenaConnection} from './model-arena-rules.ts';
 
 export const arenaFile='model-arena.json';
 const reason=z.enum(['score','cost']);
 const evidence=z.object({key:z.string(),reason});
 const Ledger=z.object({
- enabled:z.boolean().default(true),checkedAt:z.iso.datetime().nullable().default(null),
+ enabled:z.boolean().default(true),checkedAt:z.iso.datetime().nullable().default(null),successAt:z.iso.datetime().nullable().default(null),lastError:z.string().nullable().default(null),
  latest:arenaSnapshot.nullable().default(null),previous:arenaSnapshot.nullable().default(null),approvedSnapshot:arenaSnapshot.nullable().default(null),
  approved:arenaTable.nullable().default(null),proposal:arenaProposal.nullable().default(null),pendingSignature:z.string().nullable().default(null),
  signals:z.partialRecord(z.enum(arenaKinds),evidence).default({}),refused:z.array(z.string()).default([]),
@@ -79,6 +79,13 @@ function edit(table:ArenaTable,edits:ArenaEdits|undefined):ArenaTable{
  return {...table,rules};
 }
 
+function collectionError(error:unknown):string{
+ const message=error instanceof Error?error.message:'';
+ if(error instanceof z.ZodError||message.includes('pagination')||message.includes('row out of order')||message.includes('revision changed'))return 'Arena 자료의 형식 또는 페이지가 올바르지 않아 수집하지 못했습니다.';
+ if(message.includes('too large')||message.includes('limit exceeded'))return 'Arena 자료가 안전한 크기 제한을 넘어 수집하지 못했습니다.';
+ if(error instanceof Error&&(error.name==='TimeoutError'||error.name==='AbortError'))return 'Arena 자료 확인 시간이 초과되었습니다.';
+ return 'Arena 자료를 가져오거나 검증하지 못했습니다. 네트워크 상태를 확인해 주세요.';
+}
 interface Store{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>}
 interface Options{store:Store;leader:()=>boolean;connections:()=>Promise<readonly ArenaConnection[]>;fetcher?:typeof fetch;now?:()=>number;notify?:()=>Promise<void>;onError?:()=>void}
 export class ModelArena {
@@ -100,7 +107,7 @@ export class ModelArena {
   if(!this.options.leader())return Promise.resolve();
   if(this.#collection)return this.#collection;
   const controller=new AbortController();this.#abort=controller;
-  this.#collection=this.#collect(controller).catch(()=>{if(!controller.signal.aborted)this.options.onError?.();}).finally(()=>{controller.abort();this.#collection=null;this.#abort=null;});
+  this.#collection=this.#collect(controller).catch(async(error:unknown)=>{if(!controller.signal.aborted){this.options.onError?.();await this.#update(state=>{if(!this.options.leader()||!state.enabled)return;state.lastError=collectionError(error)+' 기존 자료를 유지하고 다음 확인 때 다시 시도합니다.';return true;});}}).finally(()=>{controller.abort();this.#collection=null;this.#abort=null;});
   return this.#collection;
  }
  abort(){this.#abort?.abort();return this.#collection;}
@@ -114,20 +121,22 @@ export class ModelArena {
   });
   if(!check)return;
   const snapshot=await fetchArenaSnapshot(this.options.fetcher??fetch,check.sha,controller.signal);
-  if(!snapshot||!this.options.leader()||controller.signal.aborted)return;
+  if(!this.options.leader()||controller.signal.aborted)return;
+  if(!snapshot){await this.#update(state=>{if(!state.enabled||!this.options.leader()||state.checkedAt!==check.checkedAt)return;state.successAt=new Date((this.options.now??Date.now)()).toISOString();state.lastError=null;return true;});return;}
   const {table,unmapped}=buildArenaTable(snapshot,await this.options.connections());
   const notify=await this.#update(state=>{
    if(!state.enabled||!this.options.leader()||controller.signal.aborted||state.checkedAt!==check.checkedAt||state.latest?.revision.sha===snapshot.revision.sha)return;
    const prior=state.pendingSignature;
-   state.previous=state.latest;state.latest=snapshot;state.unmapped=unmapped;
+   state.previous=state.latest;state.latest=snapshot;state.unmapped=unmapped;state.successAt=new Date((this.options.now??Date.now)()).toISOString();state.lastError=null;
    evaluate(state,table);
    return !!state.proposal&&prior!==state.pendingSignature;
   });
-  if(notify&&this.options.leader())await this.options.notify?.();
+  if(notify&&this.options.leader())await this.options.notify?.().catch(()=>this.options.onError?.());
  }
- async view():Promise<Omit<ArenaSettingsView,'cells'>>{
-  const {enabled,latest,checkedAt,approved,proposal,unmapped}=await this.#read();
-  return {enabled,latest:latest?.revision??null,checkedAt,approved,proposal,unmapped};
+ async view(stats:readonly ArenaLocalStat[]=[]):Promise<Omit<ArenaSettingsView,'cells'>>{
+  const {enabled,latest,checkedAt,successAt,lastError,approved,proposal,unmapped}=await this.#read();
+  const fused=latest?fuseArenaTable(buildArenaTable(latest,await this.options.connections()).table,stats):null;
+  return {enabled,latest:latest?.revision??null,checkedAt,successAt,lastError,fused,approved,proposal,unmapped};
  }
  async pick(kind:ArenaKind){
   const {approved}=await this.#read();
