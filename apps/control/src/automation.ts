@@ -43,7 +43,7 @@ export interface AutomationAgent {
  scopedAutomationRun?(runId:string,sessionId:string,automationId:string,entryId:string):Promise<boolean>;
  /** Starts a quota retry at once on exactly `binding`, or throws why it cannot start now; it is never queued (NativeAgentService.startQuotaRetry). */
  startQuotaRetry?(sessionId:string,input:{message:string;idempotencyKey:string},automationId:string,binding:{connectionId:string;model:string}):Promise<{runId:string}>;
- completion(runId:string,signal?:AbortSignal):Promise<{state:string;finalText:string|null;errorMessage:string|null}>;
+ completion(runId:string,signal?:AbortSignal):Promise<{state:string;finalText:string|null;errorMessage:string|null;quiet?:boolean}>;
  /** Pins a conversation to the action's model and returns the updated session. */
  setSessionModel?(sessionId:string,input:{connectionId:string;model:string}):Promise<unknown>;
  /** The light-tier model of the default model's family (background-model.ts): where an action without a model of its own runs. */
@@ -170,7 +170,7 @@ export function emailBlock(data:Record<string,unknown>){
 }
 /** How the run's own output went to its report route: shown there as it went (`followed`), or why it could not (`broken`). Never stored. */
 type RouteRun={followed?:boolean;broken?:string};
-type Outcome={resetAt?:string;status:'ok'|'failed'|'skipped';detail?:AutomationRunDetail;excerpt:string;runId?:string;sessionId?:string;exitCode?:number;route?:RouteRun};
+type Outcome={quiet?:boolean;resetAt?:string;status:'ok'|'failed'|'skipped';detail?:AutomationRunDetail;excerpt:string;runId?:string;sessionId?:string;exitCode?:number;route?:RouteRun};
 /** The connection and model an automation's agent action names itself. */
 const bindingOf=(item:Automation)=>'connectionId' in item.action&&item.action.connectionId&&item.action.model?{connectionId:item.action.connectionId,model:item.action.model}:null;
 const sameBinding=(a:{connectionId:string;model:string}|null,b:{connectionId:string;model:string})=>a?.connectionId===b.connectionId&&a.model===b.model;
@@ -1040,17 +1040,17 @@ export class AutomationService {
      this.record({...entry,status:'skipped',detail:'cancelled',excerpt:'콘텐츠 범위가 바뀌어 예약된 실행을 취소했습니다.',endedAt:this.now().toISOString(),...item.forwardTo?{delivery:'undelivered' as const}:{}});
      return;
     }
-    const {route,resetAt,...result}=await (opts.deferred&&(current!==item||this.occurrence.get(item.id)!==occurrence)?Promise.resolve<Outcome>({status:'failed',detail:'cancelled',excerpt:'자동화가 변경되었거나 정규 실행이 먼저 도착해 재시도하지 않았습니다.'}):this.execute(latest,entry,{event,depth},opts.deferred)).catch((error:unknown):Outcome=>({status:'failed',detail:'error',excerpt:error instanceof Error?error.message:'실행하지 못했습니다.'}));
+    const {route,resetAt,quiet,...result}=await (opts.deferred&&(current!==item||this.occurrence.get(item.id)!==occurrence)?Promise.resolve<Outcome>({status:'failed',detail:'cancelled',excerpt:'자동화가 변경되었거나 정규 실행이 먼저 도착해 재시도하지 않았습니다.'}):this.execute(latest,entry,{event,depth},opts.deferred)).catch((error:unknown):Outcome=>({status:'failed',detail:'error',excerpt:error instanceof Error?error.message:'실행하지 못했습니다.'}));
     if(!event?.untrusted&&!opts.trial&&!opts.deferred&&resetAt&&latest===item&&this.occurrence.get(item.id)===occurrence)await this.defer(item,entry,resetAt,latest.forwardTo||latest.contextSource?maskDestinationText(result.excerpt):result.excerpt,occurrence,event).catch(error=>this.options.onError?.(error));
     const excerpt=result.excerpt||'(출력 없음)';
     const done:AutomationHistoryEntry={...entry,...result,excerpt:head((opts.deferred?'한도 초기화 후 재시도 · ':'')+(latest.forwardTo||latest.contextSource?maskDestinationText(excerpt):excerpt)),endedAt:this.now().toISOString()};
     if(latest.forwardTo){
-     if(!resetAt||opts.deferred)await this.forwardResult(latest,done);else this.record(done);
+     if(quiet)this.record(done);else if(!resetAt||opts.deferred)await this.forwardResult(latest,done);else this.record(done);
     }else{
      this.record(done);
      // If strict mode was selected during this legacy run, don't leak the old result or redirect it.
      const current=this.items.find(row=>row.id===latest.id);
-     if(!latest.contextSource&&!current?.forwardTo&&!current?.contextSource)await this.announce(latest,done,event,route);
+     if(!quiet&&!latest.contextSource&&!current?.forwardTo&&!current?.contextSource)await this.announce(latest,done,event,route);
     }
    }finally{this.release();this.active.set(item.id,Math.max(0,(this.active.get(item.id)??1)-1));}
   });
@@ -1224,7 +1224,7 @@ export class AutomationService {
    const outcome=await agent.completion(accepted.runId,controller.signal);
    const output=outcome.finalText??outcome.errorMessage??outcome.state;
    const text=head(origin.contentScoped?maskDestinationText(output):output);
-   if(outcome.state==='succeeded')return {status:'ok',excerpt:text,runId:accepted.runId,sessionId,...route?{route}:{}};
+   if(outcome.state==='succeeded')return {status:'ok',excerpt:text,runId:accepted.runId,sessionId,...outcome.quiet?{quiet:true}:{},...route?{route}:{}};
    return {status:'failed',detail:outcome.state==='cancelled'||outcome.state==='interrupted'?'cancelled':'error',excerpt:text,runId:accepted.runId,sessionId,...route?{route}:{}};
   }catch{return {status:'failed',detail:this.closed?'cancelled':'timeout',excerpt:'에이전트 실행 결과를 기다리지 못했습니다.',runId:accepted.runId,sessionId,...route?{route}:{}};}
   finally{this.contextRuns.delete(accepted.runId);clearTimeout(timer);this.controllers.delete(controller);}

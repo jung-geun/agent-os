@@ -141,6 +141,15 @@ describe('agent and skill actions',()=>{
   expect(third.historyOf(item.id).items[0]!.sessionId).toBe(first);
   expect(calls.sessions).toHaveLength(1);
  });
+ it('tarsus-quiet: automation notify does not announce an explicitly quiet run',async()=>{
+  const {agent}=fakeAgent();
+  agent.completion=async()=>({state:'succeeded',finalText:'',quiet:true,errorMessage:null});
+  const {service,notices}=await make({agent});
+  const item=await service.create({name:'tarsus-quiet',trigger:{type:'event',event:'session.created'},action:{type:'agent',prompt:'check'},notify:{when:'always',target:'dm'}});
+  await service.runNow(item.id);await service.idle();
+  expect(service.historyOf(item.id).items[0]).toMatchObject({status:'ok'});
+  expect(notices).toEqual([]);
+ });
  it('use a dedicated conversation, a new one per run, or a fixed one; skills get the skill prompt',async()=>{
   const {agent,calls}=fakeAgent();
   const {service}=await make({agent});

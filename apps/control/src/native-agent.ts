@@ -1551,7 +1551,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(typeof row.origin==='string'){try{const parsed=NativeOrigin.safeParse(JSON.parse(row.origin));if(parsed.success)origin=this.placeNames?.resolve(parsed.data)??parsed.data;}catch{/* an unreadable origin is shown as none */}}
   return NativeSession.parse({...origin?{origin}:{},id:row.id,title:row.title,channel:row.channel,externalRef:nullable(row.external_ref),parentSessionId:nullable(row.parent_session_id),connectionId:nullable(row.connection_id),model:nullable(row.model),...nullable(row.forked_from_session_id)!==null?{forkedFrom:{sessionId:String(row.forked_from_session_id),runId:nullable(row.forked_from_run_id),title:typeof row.forked_title==='string'?row.forked_title.slice(0,200):null}}:{},...fallbackMode?{permissionMode:activeFullAccess(row.full_now)?'full':storedPermissionMode(row.mode_now)??fallbackMode}:{},pinnedAt:nullable(row.pinned_at),archivedAt:nullable(row.archived_at),createdAt:iso(row.created_at),updatedAt:iso(row.updated_at)});
  }
- private run(row:Record<string,unknown>,waitReasons=false){return NativeRun.parse({...waitReasons&&row.state==='queued'?row.role==='main'?this.mainWaiting(String(row.session_id)):{waitReason:this.waitingReason(String(row.id))}:{},id:row.id,sessionId:row.session_id,parentRunId:nullable(row.parent_run_id),role:row.role,prompt:row.prompt,state:row.state,finalText:nullable(row.final_text),errorCode:nullable(row.error_code),errorMessage:nullable(row.error_message),model:nullable(row.model),totalTokens:Number(row.total_tokens),turns:Number(row.turns),createdAt:iso(row.created_at),startedAt:nullable(row.started_at),finishedAt:nullable(row.finished_at),...typeof row.sender==='string'&&row.sender?{sender:row.sender}:{},...row.role==='main'&&wakeOf(row.wake,row.sender,String(row.prompt))?{wake:wakeOf(row.wake,row.sender,String(row.prompt))}:{},...nullable(row.rewound_at)!==null?{rewoundAt:String(row.rewound_at),rewindId:nullable(row.rewind_id)}:{}});}
+ private run(row:Record<string,unknown>,waitReasons=false){return NativeRun.parse({...waitReasons&&row.state==='queued'?row.role==='main'?this.mainWaiting(String(row.session_id)):{waitReason:this.waitingReason(String(row.id))}:{},id:row.id,sessionId:row.session_id,parentRunId:nullable(row.parent_run_id),role:row.role,prompt:row.prompt,state:row.state,finalText:nullable(row.final_text),quiet:row.state==='succeeded'&&row.final_text==='',errorCode:nullable(row.error_code),errorMessage:nullable(row.error_message),model:nullable(row.model),totalTokens:Number(row.total_tokens),turns:Number(row.turns),createdAt:iso(row.created_at),startedAt:nullable(row.started_at),finishedAt:nullable(row.finished_at),...typeof row.sender==='string'&&row.sender?{sender:row.sender}:{},...row.role==='main'&&wakeOf(row.wake,row.sender,String(row.prompt))?{wake:wakeOf(row.wake,row.sender,String(row.prompt))}:{},...nullable(row.rewound_at)!==null?{rewoundAt:String(row.rewound_at),rewindId:nullable(row.rewind_id)}:{}});}
  /**
   * Stored events this version can show: a type written by a newer version (read during a zero-downtime update, or after a rollback)
   * is skipped instead of failing the whole conversation.
@@ -3039,7 +3039,7 @@ export class NativeAgentService implements NativeChannelGateway {
    void this.runRows.result(runId).then(([row])=>{
     if(!row){cleanup();reject(new AppError('not_found','실행을 찾을 수 없습니다.',404));return;}
     if(!nativeTerminalStates.includes(row.state))return;
-    return this.finishedQuestion(runId).then(asked=>done({state:row.state,finalText:nullable(row.final_text),errorMessage:nullable(row.error_message),...asked}));
+    return this.finishedQuestion(runId).then(asked=>done({state:row.state,finalText:nullable(row.final_text),quiet:row.state==='succeeded'&&row.final_text==='',errorMessage:nullable(row.error_message),...asked}));
    }).catch(error=>{cleanup();reject(error);});
   });
  }
@@ -3240,7 +3240,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const [row]=await this.runRows.result(runId);
   if(!row||!nativeTerminalStates.includes(row.state))return;
   const asked=await this.finishedQuestion(runId);
-  for(const wake of [...set])wake({state:row.state,finalText:nullable(row.final_text),errorMessage:nullable(row.error_message),...asked});
+  for(const wake of [...set])wake({state:row.state,finalText:nullable(row.final_text),quiet:row.state==='succeeded'&&row.final_text==='',errorMessage:nullable(row.error_message),...asked});
  }
  /**
   * On becoming the leader (it runs the chat channels): chat-channel runs another generation still works on are followed here, the way
@@ -3546,7 +3546,9 @@ export class NativeAgentService implements NativeChannelGateway {
    const prompt=(restart?'[AgentOS] 강제 재시작('+(checkpoint.reason?'사유: '+checkpoint.reason:'사유: restart')+')으로 AgentOS가 다시 시작되어':'[AgentOS] '+label+'('+checkpoint.upgradeId.slice(0,8)+', 결과: '+(outcome[result??'']??result??'알 수 없음')+')를 위해 AgentOS가 재시작되어')+', 진행 중이던 작업이 '+new Date(checkpoint.at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+'에 잠시 멈췄습니다. 대화 기록의 마지막 상태(할 일 목록, 마지막 도구 결과)를 확인하고 중단 전 작업을 이어서 끝내세요. 멈출 때 실행 중이던 명령은 끝나지 않았을 수 있으니 결과를 다시 확인하세요.'+children;
    try{
     // The continuation works for whoever the stopped run worked for.
-    const accepted=await this.enqueue(point.sessionId,prompt,'upgrade-resume:'+point.runId,[],'AgentOS',undefined,true,await this.continuedRequester(point.sessionId,point.runId).catch(()=>null));
+    const key='upgrade-resume:'+point.runId,wakeKey=point.sessionId+'\n'+key;
+    this.wakeKeys.set(wakeKey,makeWake('restart'));
+    const accepted=await this.enqueue(point.sessionId,prompt,key,[],'AgentOS',undefined,true,await this.continuedRequester(point.sessionId,point.runId).catch(()=>null)).finally(()=>this.wakeKeys.delete(wakeKey));
     // Before messages that queued during the drain: the stopped work comes first.
     await this.runRows.takePlace(point.runId,accepted.runId);
     const [session]=await this.sessionRows.channelRef(point.sessionId);
@@ -3692,7 +3694,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const recordReplies=<T,>(result:Promise<T[]>)=>result.catch(error=>{this.options.onError?.(error);return [] as T[];});
   const [replies,externalReplies]=await Promise.all([recordReplies(this.modelReplySummary(run.id)),recordReplies(this.externalReplySummary(run.id))]);
   await this.emit(run,'run.finished',{state:outcome.state,...outcome.finalText===''?{quiet:true}:{},...replies.length?{replies}:{},...externalReplies.length?{externalReplies}:{},...outcome.errorCode?{errorCode:outcome.errorCode}:{},...outcome.errorMessage?{errorMessage:outcome.errorMessage,...providerErrorDetail(outcome.errorMessage),...providerMessageOf(outcome.errorMessage)?{providerMessage:providerMessageOf(outcome.errorMessage)}:{}}:{},totalTokens:outcome.tokens,turns:outcome.turns,...outcome.question?{question:outcome.question}:{},...outcome.ask?{ask:outcome.ask}:{}}).catch(error=>this.options.onError?.(error));
-  for(const wake of [...this.waiters.get(run.id)??[]])wake({state:outcome.state,finalText:outcome.finalText,errorMessage:outcome.errorMessage,question:outcome.question,ask:outcome.ask??null});
+  for(const wake of [...this.waiters.get(run.id)??[]])wake({state:outcome.state,finalText:outcome.finalText,quiet:outcome.state==='succeeded'&&outcome.finalText==='',errorMessage:outcome.errorMessage,question:outcome.question,ask:outcome.ask??null});
   if(outcome.state==='succeeded'&&outcome.ask&&run.role==='main'&&this.askedListeners.size)await this.announceAsk(run,outcome.ask,outcome.question).catch(error=>this.options.onError?.(error));
   if(run.parentId)await this.noticeChildDone(run,outcome).catch(error=>this.options.onError?.(error));
  }
@@ -4331,7 +4333,7 @@ export class NativeAgentService implements NativeChannelGateway {
    const wake=startedBy?.wake??this.wakeKeys.get(String(next.session_id)+'\n'+String(next.idempotency_key));
    // A person may have joined the queued prompt in the same DB transaction that appended the separator.
    const reason=wakeOf(wake,null,''),systemStart=!!reason&&reason.kind!=='schedule';
-   const systemOnly=systemStart&&!String(prompt).includes(mergedPromptSeparator),quietWake=isQuietWake(reason)&&systemOnly;
+   const systemOnly=systemStart&&!String(prompt).includes(mergedPromptSeparator),quietWake=(isQuietWake(reason)||reason?.kind==='restart')&&systemOnly;
    this.launch(identity,prompt,undefined,{requester,quietWake,systemStart,systemOnly,...execEffort?{effort:execEffort}:{}});
   }
  }

@@ -126,7 +126,7 @@ function foldRun(current:NativeRun|undefined,event:ConsoleEvent):NativeRun{
   case 'run.queue_changed':return event.payload.action==='edited'&&event.payload.text!==undefined&&run.state==='queued'?{...run,prompt:event.payload.text}:run;
   case 'run.finished':{
    const {state,errorCode=null,errorMessage=null,totalTokens,turns,quiet}=event.payload;
-   return {...run,state,errorCode,errorMessage,totalTokens,turns,...quiet&&state==='succeeded'?{finalText:''}:{},finishedAt:event.at};
+   return {...run,state,errorCode,errorMessage,totalTokens,turns,quiet:quiet===true&&state==='succeeded',...quiet&&state==='succeeded'?{finalText:''}:{},finishedAt:event.at};
   }
   default:return run;
  }

@@ -223,7 +223,7 @@ export const NativeRun=z.object({
  waitReason:z.string().max(200).optional(),
  waitSetting:z.literal('agent.limits.concurrentMainRuns').optional(),
  id:z.uuid(),sessionId:z.uuid(),parentRunId:z.uuid().nullable(),role:NativeRole,
- prompt:z.string(),state:NativeRunState,finalText:z.string().nullable(),
+ prompt:z.string(),state:NativeRunState,finalText:z.string().nullable(),quiet:z.boolean().optional(),
  errorCode:z.string().nullable(),errorMessage:z.string().nullable(),
  model:z.string().nullable(),totalTokens:z.number().int().nonnegative(),turns:z.number().int().nonnegative(),
  createdAt:z.string(),startedAt:z.string().nullable(),finishedAt:z.string().nullable(),

@@ -1358,6 +1358,7 @@ export class DiscordChannelService {
   // A run that ended on a question shows it with buttons below the answer; without its choices it falls back to numbered text.
   // A question without words before it is just its card: no "answer below" line.
   const answer=result.ask?result.finalText?.trim()||'':[result.finalText?.trim(),result.question].filter(Boolean).join('\n\n');
+  if(isQuietCompletion(result))return;
   if(result.state==='succeeded'){
    if(!options.key)void this.failures.resolve(channelId,id);
    if(answer||notice||!result.ask){
