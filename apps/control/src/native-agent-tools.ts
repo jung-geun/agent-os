@@ -10,7 +10,7 @@ import {execLink,JobReleased,releaseRunner,spawnUnderRunner,type ExecLink} from 
 import {execFile,spawn,type ChildProcess} from 'node:child_process';
 import {exportPrefix} from './git-relay.ts';
 import {randomUUID} from 'node:crypto';
-import {lstat,mkdir,open,readdir,realpath,rename,unlink} from 'node:fs/promises';
+import {lstat,mkdir,open,readdir,rename,unlink} from 'node:fs/promises';
 import {homedir,tmpdir} from 'node:os';
 import {basename,dirname,join,relative,resolve} from 'node:path';
 import {z} from 'zod';
@@ -29,7 +29,10 @@ import {documentLimits,documentReport,readDocument} from './native-documents.ts'
 import {batchText,imageHash,maxBatchActions,observeScreen,runActionBatch,speedProfile} from './computer-batch.ts';
 import {containerLauncher,execSandboxHint,execSandboxSentence,resolveExecIsolation,resolveExecSandboxHelper} from './native-exec-sandbox.ts';
 import {pathInside as inside} from './path-inside.ts';
+import {resolveNativePath} from './native-path.ts';
 import {applyPatch,openClawFileLimits,openClawWorkspaceTools,PatchInput,sniffImage} from './native-tools-openclaw/fs-tools.ts';
+
+export {resolveNativePath} from './native-path.ts';
 
 export interface NativeToolContext {
  scope:NativeEnvironment['scope'];
@@ -89,28 +92,6 @@ interface ToolOutput {content:(TextContent|ImageContent)[];details:JsonValue;isE
 export const execLimits={host:{defaultMs:120_000,maxMs:900_000},workspace:{defaultMs:120_000,maxMs:300_000}} as const;
 /** Raw exec output kept in memory: this much of the start and of the end (compaction for the model happens afterwards). */
 const outputBytes=2*1024*1024,fileReadBytes=256*1024,fileWriteBytes=1024*1024,listLimit=500;
-
-/** Canonical path of `target` even when its tail does not exist yet: the deepest existing ancestor is resolved through symlinks. */
-async function canonical(target:string):Promise<string>{
- const tail:string[]=[];let current=target;
- for(;;){
-  try{return join(await realpath(current),...tail.reverse());}
-  catch(error){
-   if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
-   const parent=dirname(current);if(parent===current)return target;
-   tail.push(basename(current));current=parent;
-  }
- }
-}
-/** One decision point for every file path: scope containment and the protected AgentOS state, both after symlink resolution. */
-export async function resolveNativePath(context:Pick<NativeToolContext,'scope'|'root'|'protectedRoots'>,input:string):Promise<string>{
- if(input.includes('\0'))throw new AppError('invalid_input','Path contains a NUL byte',422);
- const expanded=input==='~'||input.startsWith('~/')?join(homedir(),input.slice(1)):input;
- const path=await canonical(resolve(context.root,expanded));
- if(context.scope==='workspace'&&!inside(context.root,path))throw new AppError('forbidden','Path is outside the agent workspace ('+context.root+'); this install only lets the agent reach its workspace',403);
- if(context.protectedRoots.some(base=>inside(base,path)))throw new AppError('forbidden','Path belongs to protected AgentOS state and cannot be read or changed by the agent',403);
- return path;
-}
 
 /** Writes and edits of one file run one after another, even when several calls of one response run at the same time. */
 const fileLocks=new Map<string,Promise<unknown>>();

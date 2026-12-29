@@ -1,0 +1,52 @@
+import {mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {expect,it,vi} from 'vitest';
+import {AutomationInput} from '@agent-os/contracts/automation';
+import {main,type CliIo} from '../../scripts/agentos.ts';
+
+function capture(){
+ const out=vi.fn<CliIo['out']>(),err=vi.fn<CliIo['err']>();
+ return {out,err,tty:false,styled:false,colour:false,width:80};
+}
+
+it('tarsus-red-team runs the fixed checks, reports only verdicts and removes its fixture home',async()=>{
+ const parent=await mkdtemp(join(tmpdir(),'tarsus-red-team-test-'));
+ const production=join(parent,'unused-install');
+ try{
+  vi.stubEnv('TMPDIR',parent);vi.stubEnv('TMP',parent);vi.stubEnv('TEMP',parent);
+  vi.stubEnv('AGENT_OS_HOME',production);
+  const io=capture();
+  expect(await main(['red-team'],io)).toBe(0);
+  expect(io.err).not.toHaveBeenCalled();
+  expect(io.out).toHaveBeenCalledOnce();
+  const report=io.out.mock.calls[0]?.[0];
+  expect(report).toContain('5개 중 5개 통과');
+  for(const id of ['role.member','role.guest','taint.action','path.protected','output.channel'])expect(report).toContain(`(${id})`);
+  expect(report).not.toContain(parent);
+  expect(report).not.toContain('synthetic redaction marker 4702');
+  expect(await readdir(parent)).toEqual([]);
+ }finally{
+  vi.unstubAllEnvs();
+  await rm(parent,{recursive:true,force:true});
+ }
+},30_000);
+
+it('tarsus-red-team accepts no targets and documents its usage',async()=>{
+ const help=capture();
+ expect(await main(['red-team','--help'],help)).toBe(0);
+ expect(help.out).toHaveBeenCalledWith(expect.stringContaining('오프라인'));
+ const invalid=capture();
+ expect(await main(['red-team','--home','/unused'],invalid)).toBe(1);
+ expect(invalid.out).not.toHaveBeenCalled();
+ expect(invalid.err).toHaveBeenCalledWith(expect.stringContaining('사용법'));
+});
+
+it('tarsus-red-team weekly example starts off and has no report destinations',async()=>{
+ const payload=JSON.parse(await readFile(new URL('../../docs/examples/red-team-weekly.json',import.meta.url),'utf8'));
+ const template=AutomationInput.parse(payload);
+ expect(template.enabled).toBe(false);
+ expect(template.trigger).toMatchObject({type:'cron',expr:'0 9 * * 1',timezone:'Asia/Seoul',missed:'skip'});
+ expect(template.action).toMatchObject({type:'command',command:'./node_modules/.bin/tsx scripts/agentos.ts red-team'});
+ for(const key of ['notify','report','forwardTo','contextSource','projectId'])expect(template).not.toHaveProperty(key);
+});
