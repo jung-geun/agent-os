@@ -66,7 +66,7 @@ describe('permission mode chip',()=>{
    ['false','manual','','수동','편집과 대부분의 명령 전에 확인','2'],
    ['true','acceptEdits','✓','편집 수락','묻지 않고 작업 폴더 파일을 편집','3'],
    ['false','plan','','계획','편집하기 전에 탐색하고 계획을 제시','4'],
-   ['false','full','','⚠ 전체 권한','확인 없이 모든 명령·파일·인터넷 — 밤새 돌릴 때','5'],
+   ['false','full','','⚠ 전체 권한','일상 작업은 바로, 위험 작업은 검사·차단 — 무인 실행','5'],
   ]);
   expect(html).toMatch(/<footer><button type="button" class="chat-popover-action perm-mode-settings">안전 설정 열기<\/button>/);
   expect(html).toContain('<span>이 대화</span>');
@@ -103,8 +103,8 @@ describe('permission mode chip',()=>{
   const confirm=(props:Partial<Parameters<typeof FullAccessConfirm>[0]>={})=>renderToStaticMarkup(createElement(FullAccessConfirm,{isDefault:false,duration:'12h',onDuration:()=>undefined,onConfirm:()=>undefined,onCancel:()=>undefined,...props}));
   const dialog=confirm();
   expect(dialog).toContain('전체 권한 켜기</h2>');
-  expect(dialog).toContain('확인 없이 모든 명령·파일·인터넷 작업');
-  expect(dialog).toContain('지금 열려 있는 확인 카드는 바로 승인됩니다.');
+  expect(dialog).toContain('일상 작업을 확인 카드 없이');
+  expect(dialog).toContain('열려 있는 도구 확인 카드는 자동 승인하지 않습니다.');
   expect(dialog).toContain('게스트·멤버의 메시지가 섞인 작업에는 적용되지 않습니다');
   const radios=[...dialog.matchAll(/<input type="radio" name="perm-full-duration"([^>]*)\/><span>([^<]+)<\/span>/g)].map(match=>[/value="(\w+)"/.exec(match[1]!)?.[1],match[1]!.includes('checked=""')?'checked':'',match[2]]);
   expect(radios).toEqual([['4h','','4시간'],['8h','','8시간'],['12h','checked','12시간 (기본)'],['morning','','아침 9시까지'],['forever','','무기한']]);
@@ -117,7 +117,7 @@ describe('permission mode chip',()=>{
   // The menu marks the item with a warning sign and says until when, when it is the one in use.
   const inUse=menu({current:'full',own:true,until:new Date(2030,0,11,9,0,0).toISOString()});
   expect(inUse).toMatch(/aria-checked="true" data-mode="full"/);
-  expect(inUse).toContain('밤새 돌릴 때 · 1월 11일 09:00까지');
+  expect(inUse).toContain('무인 실행 · 1월 11일 09:00까지');
  });
 
  it('has the orange 전체 권한 styles in light and dark, and the session list mark',async()=>{

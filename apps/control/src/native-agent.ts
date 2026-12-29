@@ -132,7 +132,7 @@ import {resolveExecIsolation} from './native-exec-sandbox.ts';
 import {parseFullDuration,parseModeCommand,permissionModeLabel,permissionModePromptLine,PermissionModeUpdate,type PermissionMode} from '@agent-os/contracts/permission-mode';
 import {readInterimSettings} from './interim-messages.ts';
 import {ChannelMirror,type NativeOutsideMessage} from './native-channel-mirror.ts';
-import {activeFullAccess,fullExpiredText,fullKeepsCard,fullLimitedNote,fullOnText,modeBlockedReason,modeCall,modeCommandText,modeConfirmText,modeHiddenTools,modeRefusedReason,readDefaultPermissionMode,storedPermissionMode} from './native-permission-mode.ts';
+import {activeFullAccess,fullExpiredText,fullLimitedNote,fullOnText,modeBlockedReason,modeCall,modeCommandText,modeConfirmText,modeHiddenTools,modeRefusedReason,readDefaultPermissionMode,storedPermissionMode} from './native-permission-mode.ts';
 import {renameTool} from './native-title-tool.ts';
 import {queueText,readQueueMode} from './native-queue-mode.ts';
 import {commandAdmission} from './exec-admission.ts';
@@ -147,6 +147,7 @@ import {prepareCliChild,runCliChild,type CliAgentRunner} from './cli-agents.ts';
 import {NativeWorktrees,worktreeInfo,worktreePrompt,worktreeReport,type WorktreeRecord} from './native-worktree.ts';
 import {readWorktreePool,worktreeTool} from './native-worktree-tool.ts';
 import {ToolRules,rulesListText,shellTools} from './tool-permission-store.ts';
+import {fullRefused,fullReview} from './full-mode.ts';
 import {AutoMode,autoModeCommand,autoModeEligible,autoModeSummary} from './auto-mode.ts';
 import {isAutoModeCommand} from '@agent-os/contracts/auto-mode';
 import {neverAllowedByRule,suggestRule,type RuleScopeIds} from './tool-permissions.ts';
@@ -172,12 +173,12 @@ import {defaultConfig,effortFile,effortLine,effortView,readStoredConfig,storedCo
 import {questionText} from './native-question-text.ts';
 import {NativeTitles} from './native-titles.ts';
 import {NativeRunRows,NativeSessionRows} from './native-rows.ts';
-import {managerOnly,heldRunNote,heldBlockedReason,interruptedMessage,suspendedMessage,todoReminder,openWorkNote,stalledNote,restartSuspendedMessage,restartStoppedMessage,fullApprovedAnswer} from './native-agent-texts.ts';
+import {managerOnly,heldRunNote,heldBlockedReason,interruptedMessage,suspendedMessage,todoReminder,openWorkNote,stalledNote,restartSuspendedMessage,restartStoppedMessage} from './native-agent-texts.ts';
 import {pathInside as within} from './path-inside.ts';
 export {checkpointAnswers,checkpointChoice,checkpointNote} from './native-checkpoint.ts';
 export {effortLine,effortView,readStoredConfig,storedConfig} from './native-agent-config.ts';
 export {questionText} from './native-question-text.ts';
-export {restartSuspendedMessage,restartStoppedMessage,fullApprovedAnswer} from './native-agent-texts.ts';
+export {restartSuspendedMessage,restartStoppedMessage} from './native-agent-texts.ts';
 
 /** Budgets are per run: a main run and each child have their own, and a child never inherits spawn rights. */
 /**
@@ -735,6 +736,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private async rerunRefusal(row:JobRow,args:Record<string,unknown>):Promise<string|null>{
   const name=row.tool,root=row.spec.root??this.options.workspaceRoot,role=this.requesterRole(row.requester);
   const {mode}=await this.permissionMode(row.sessionId),full=mode==='full'&&(role==='owner'||role==='manager');
+  if(full&&(await fullReview(name,args,{root,protectedRoots:this.toolContext().protectedRoots})).kind!=='routine')return '전체 권한에서 안전 검사가 필요한 호출은 자동으로 다시 실행하지 않습니다.';
   if(!full&&modeCall(mode==='full'?'auto':mode,name,args,{root}).decision!=='allow')return '지금의 권한 모드에서는 확인 없이 실행할 수 없어 다시 실행하지 않았습니다.';
   const judged=await this.toolRules.judge({tool:name,args,root},{sessionId:row.conversationId,projectId:this.projects?.projectOf?.(row.conversationId)?.id??null},{trusted:false,readOnly:false,exfil:false});
   if(judged.effect==='deny')return '도구 권한 규칙이 이 호출을 막아 다시 실행하지 않았습니다.';
@@ -841,8 +843,6 @@ export class NativeAgentService implements NativeChannelGateway {
  private readonly heldRuns=new Map<string,{sessionId:string;marker:string|null}>();
  /** 전체 권한 that ends (conversation id → timer of expireFull); none for 무기한. */
  private readonly fullTimers=new Map<string,NodeJS.Timeout>();
- /** Confirmation cards about secrets leaving (tool call ids, while their card waits): switching to 전체 권한 approves them only when fullKeepsCard lets it. */
- private readonly secretCards=new Set<string>();
  /** Tokens and API-equivalent cost per model, provider, account and source, from the `model.usage` records (사용량 통계). */
  private readonly usageStats:NativeUsageStats;
  /** Lifecycle hooks (lifecycle-hooks.ts, docs/hooks.md): the owner's commands at PreToolUse, PostToolUse, Stop and the other events. */
@@ -1343,11 +1343,10 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /**
   * Switches a main conversation's mode. 전체 권한 is kept apart (full_access_until, migration 0047) with auto stored beside it, so the
-  * conversation is in auto once it ends (expireFull) and an older generation reading the row sees auto. Switching to it approves the
-  * conversation's open confirmation cards (approveCardsForFull); `by` is who switched, as those cards say.
+  * conversation is in auto once it ends (expireFull) and an older generation reading the row sees auto.
   */
- private async switchPermissionMode(sessionId:string,update:PermissionModeUpdate,by:string):Promise<{session:Awaited<ReturnType<NativeAgentService['getSession']>>;until:string|null;approved:number}>{
-  let until:string|null=null,approved=0;
+ private async switchPermissionMode(sessionId:string,update:PermissionModeUpdate,by:string):Promise<{session:Awaited<ReturnType<NativeAgentService['getSession']>>;until:string|null}>{
+  let until:string|null=null;
   const wasPlan=(await this.permissionMode(sessionId)).mode==='plan';
   if(update.mode==='full'){
    const end=parseFullDuration(update.duration);
@@ -1370,34 +1369,21 @@ export class NativeAgentService implements NativeChannelGateway {
    if(picked)await this.sessionRows.setModelSpaced(picked.connectionId,picked.model,sessionId);
   }
   await this.options.audit('native_agent.session_permission_mode',{sessionId,mode:update.mode,...update.mode==='full'?{until:until??'forever',by}:{}});
-  if(update.mode==='full')approved=await this.approveCardsForFull(sessionId,by);
+  if(update.mode==='full')await this.closeCardsForFull(sessionId);
   // The runs of this conversation at work hear of it (not a chat message): the channel's status line and the web chip show it.
   for(const live of [...this.active.values()].filter(item=>item.sessionId===sessionId&&!item.closing))
    await this.emit(live,'run.mode',{permissionMode:update.mode,...update.mode==='full'?{until:until??'forever'}:{},by}).catch(error=>this.options.onError?.(error));
-  return {session:await this.getSession(sessionId),until,approved};
+  return {session:await this.getSession(sessionId),until};
  }
- /**
-  * 전체 권한 switched on: the confirmation cards of the conversation (its sub-agents' included) waiting in this process are approved as by
-  * 한 번 허용, through the answer path of the cards, so every surface shows "✅ 전체 권한으로 승인됨". Not a card of a run 전체 권한 does
-  * not apply to (a guest's or member's words in it), nor one it still asks (fullKeepsCard), nor one another generation holds.
-  */
- private async approveCardsForFull(sessionId:string,by:string):Promise<number>{
-  let approved=0;
+ /** Full never answers previously open tool cards on the owner's behalf. Wake those callers without executing. */
+ private async closeCardsForFull(sessionId:string):Promise<void>{
   for(const ask of this.questions.open(sessionId)){
-   if(ask.state!=='waiting'||!isConfirmCard(ask.question)||ask.question.call?.tool==='frontier_model'||ask.question.call?.tool===studioDeliveryCardTool||ask.question.call?.tool==='agentos_settings')continue;
+   if(ask.state!=='waiting'||!isConfirmCard(ask.question)||ask.formOnly||ask.question.call?.tool===studioDeliveryCardTool)continue;
    const asker=this.active.get(ask.askerRunId??ask.runId);
-   if(!asker)continue;
-   const role=this.runRole(asker);
-   if(role!=='owner'&&role!=='manager')continue;
-   if(this.secretCards.has(ask.toolCallId)&&fullKeepsCard({tainted:asker.taint?.tainted===true,secretLeaving:true}))continue;
-   this.questions.answer(ask,'질문: '+ask.question.question+'\n답변: '+permissionChoice.once);
-   ask.answeredBy=by;
-   const home=ask.home??{id:ask.runId,sessionId:ask.sessionId,parentId:null,role:'main' as const};
-   await this.emit(home,'run.question',{askId:ask.id,state:'answered',delivered:'run',intoRunId:asker.id,answer:fullApprovedAnswer,answeredBy:by}).catch(error=>this.options.onError?.(error));
-   this.tellAskAnswered({askId:ask.id,runId:home.id,sessionId:ask.sessionId,answer:fullApprovedAnswer,by});
-   approved++;
+   if(!asker||!['owner','manager'].includes(this.runRole(asker)))continue;
+   const home=ask.home??this.rootRun(asker);
+   await this.closeAsk(home,ask,'⏹ 전체 권한으로 전환하여 확인 없이 실행하지 않았습니다');
   }
-  return approved;
  }
  private clearFullExpiry(sessionId:string){const timer=this.fullTimers.get(sessionId);if(timer)clearTimeout(timer);this.fullTimers.delete(sessionId);}
  /** Ends a conversation's 전체 권한 at `until` (null: never); a far end is waited for in steps (setTimeout's limit is about 24 days). */
@@ -2733,7 +2719,7 @@ export class NativeAgentService implements NativeChannelGateway {
     // In a chat channel only a manager changes it (the owner's console always may): a looser mode lets the agent act without asking.
     if(requester!==undefined&&!wasManager(requester))return '`/mode`로 권한 모드를 바꾸는 것은 관리자만 할 수 있습니다. 지금 모드는 `/mode`로 볼 수 있습니다.';
     const switched=await this.switchPermissionMode(run.sessionId,{mode,...parsed.duration?{duration:parsed.duration}:{}},answererName('',requester??null));
-    if(mode==='full')return fullOnText(switched.until,switched.approved);
+    if(mode==='full')return fullOnText(switched.until);
     return '이 대화의 권한 모드를 **'+permissionModeLabel(mode)+'**(으)로 바꿨습니다. 진행 중인 작업에도 다음 도구 호출부터 적용됩니다.'+(mode==='plan'?' 계획을 받은 뒤 `/mode auto` 등으로 바꿔 실행하세요.':'');
    }
    case 'fast':{
@@ -3843,6 +3829,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const {mode}=await this.permissionMode(sessionId),key=[graph.id,graph.round,node.id,node.attempt].join('/');
   let card=this.graphCards.get(key);
   const input:Record<string,unknown>=card?card.input:{role:node.role,task:node.task,...node.options};
+  if(mode==='full'&&(await fullReview(name,input,{root,protectedRoots:this.toolContext(parent).protectedRoots})).kind!=='routine')return refuse('full',fullRefused('Use a native sub-agent for unattended work.'));
   if(modeCall(mode,name,input,{root}).decision==='hide')return wait('권한 모드가 "계획"이라 시작하지 않습니다. 다른 모드로 바꾸면 시작합니다.',true);
   if(!card){
    const sandbox=!!await this.devHosts?.selected(sessionId),toolCall={id:'task-graph:'+key,name},controller=new AbortController();
@@ -3851,6 +3838,7 @@ export class NativeAgentService implements NativeChannelGateway {
    if(hooked.block)return refuse('hook',hooked.block);
    const checked=SpawnInput.safeParse(input);
    if(!checked.success)return {refuse:'훅이 바꾼 입력을 spawn_agent가 받지 않습니다.'};
+   if(mode==='full'&&(hooked.ask||(await fullReview(name,checked.data,{root,protectedRoots:this.toolContext(parent).protectedRoots})).kind!=='routine'))return refuse('full',fullRefused('This task-graph start requires explicit approval.'));
    const moded=modeCall(mode,name,checked.data,{root}),readSecret=graph.readSecret,risk=taintRiskOf(name,checked.data,{root,readSecret}),verdict=parent.taint?.checkRisky(name,risk.risk,{},role,state.taintConfirm)??'allow';
    if(moded.decision==='hide')return wait('권한 모드가 "계획"이라 시작하지 않습니다.',true);
    if(verdict!=='allow'&&'deny' in verdict)return refuse('taint',verdict.deny);
@@ -3877,7 +3865,8 @@ export class NativeAgentService implements NativeChannelGateway {
    const spawn=this.childTools(parent,'',{graphId:graph.id,runId,title:node.title,context,recheck:async()=>{
     // Picking a model or making a worktree takes a while: whoever lost the right to start, or plan mode since, sends it back to wait and be judged again.
     const now=await this.graphAuthority(graph);
-    if(!now||!this.graphAllowed(now.people)||modeCall((await this.permissionMode(sessionId)).mode,name,approved,{root}).decision==='hide')throw new AppError('capacity_exceeded','시작하는 동안 권한이 바뀌어 다시 확인합니다.',409);
+    const current=(await this.permissionMode(sessionId)).mode;
+    if(!now||!this.graphAllowed(now.people)||modeCall(current,name,approved,{root}).decision==='hide'||current==='full'&&(await fullReview(name,approved,{root,protectedRoots:this.toolContext(parent).protectedRoots})).kind!=='routine')throw new AppError('capacity_exceeded','시작하는 동안 권한이 바뀌어 다시 확인합니다.',409);
    },stands:async sql=>{
     if(!await this.graphs.claimed(sql,runId))throw new AppError('conflict','그 사이 작업 그래프가 끝났거나 이 시작이 무효가 되었습니다.',409);
    },launched:child=>{
@@ -4421,6 +4410,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const rule=await this.toolRules.judge({tool:'spawn_agent',args,root:context.root},{sessionId,projectId:this.projects?.projectOf?.(sessionId)?.id??null},{trusted:false,readOnly:false,exfil:false});
   if(rule.effect==='deny')throw new AppError('forbidden','도구 규칙이 CLI 에이전트 실행(spawn_agent)을 막고 있습니다. 설정의 도구 규칙을 확인하세요.',403);
   const call=modeCall((await this.permissionMode(sessionId)).mode,'spawn_agent',args,{root:context.root});
+  if(call.mode==='full'&&!input.approved)throw new AppError(cliConfirmCode,'외부 CLI는 전체 권한의 안전 검사를 상속하지 않습니다. 그래도 맡길까요?',409);
   if(call.decision==='hide')throw new AppError('forbidden','권한 모드가 "'+permissionModeLabel(call.mode)+'"이라 CLI 에이전트에 맡길 수 없습니다. CLI는 파일을 바꾸고 명령을 실행할 수 있습니다. 권한 모드를 바꾸거나 AgentOS 에이전트를 고르세요.',403);
   if(call.decision==='confirm'&&!input.approved)throw new AppError(cliConfirmCode,'권한 모드가 "'+permissionModeLabel(call.mode)+'"입니다. '+cli.label+'은(는) '+cli.cwd+'에서 AgentOS의 확인 없이 파일을 바꾸고 명령을 실행할 수 있습니다. 맡길까요?',409);
   const pictures=await Promise.all([...new Set(input.attachmentIds)].map(async id=>(await this.attachments.read(id)).item));
@@ -5024,6 +5014,7 @@ export class NativeAgentService implements NativeChannelGateway {
   */
  private async confirmTaint(run:ActiveRun,text:string,tool:string,toolCallId:string,mode?:PermissionMode,offer?:ConfirmOffer|null,call?:NativeQuestionCall|null,args?:unknown,signal?:AbortSignal):Promise<{state:'approved'|'refused'|'aborted'|'timeout'|'held';always?:ToolRuleScope;reason?:string;by?:string}>{
   const root=this.rootRun(run);
+  if(['owner','manager'].includes(this.runRole(run))&&(await this.permissionMode(run.sessionId)).mode==='full')return {state:'refused',reason:fullRefused('This action requires explicit approval.')};
   // A user message is read before a card is waited for (the owner: input goes in at once, not after a card someone may not be looking
   // at). With the call's input (`args`), a message arriving while the card waits puts the call on hold: it ends unrun, telling the
   // model to read the message and call again if still needed, and the card stays open. The same call again (same tool, input and
@@ -6577,8 +6568,7 @@ export class NativeAgentService implements NativeChannelGateway {
    if(name==='agentos_settings'&&(taint.tainted||taint.readSecret)){await this.safetyBlocked(run,role,name,'taint');return {block:true,reason:managerOnly+' 신뢰할 수 없는 자료를 읽은 작업에서는 설정을 다룰 수 없습니다.'};}
    // Permission mode after the role policy, so it never allows what the role may not do; read each call, so a switch applies at once.
    // 전체 권한 (full) applies to a run of the owner's or a manager's alone: one a guest's, member's or automation's words went into is
-   // judged as auto, and a refusal says why (fullLimitedNote). It spares every card but the ones fullKeepsCard keeps (below); the role
-   // policy above, deny rules, a held run and the OS sandbox of exec stay as they are.
+   // judged as auto, and a refusal says why (fullLimitedNote). Full has its own unattended gate after deny rules.
    const remoteFull=remoteTools.has(name)&&context.devHosts?.sandbox?.full===true;
    const sessionMode=remoteFull?'full':(await this.permissionMode(run.sessionId)).mode,fullRole=role==='owner'||role==='manager';
    const full=sessionMode==='full'&&fullRole,limited=sessionMode==='full'&&!fullRole?fullLimitedNote:'';
@@ -6590,14 +6580,13 @@ export class NativeAgentService implements NativeChannelGateway {
    // Tool permission rules (tool-permissions.ts): deny rules > allow rules > the card. A deny rule stops the call for every role; allow
    // rules and read-only commands only spare an owner's or manager's run a card, never for settings, upgrades, remote work or
    // terminals, and never for sending after a secret path was read (the exfiltration rule of run-taint.ts).
-   const secretLeaving=risk.risk==='network'&&taint.readSecret,kept=full&&verdict!=='allow'&&fullKeepsCard({tainted:taint.tainted,secretLeaving});
-   if(full&&moded.risk!=='read'&&moded.risk!=='write-own')fullCalls.add(toolCall.id);
+   const secretLeaving=risk.risk==='network'&&taint.readSecret;
    const outboundA2a=name===a2aToolName;
-   const projectCmd=name==='exec'&&!!cmdLimit?.guarded.includes(String(input.command??'').trim()),needsCard=outboundA2a||projectCmd||!!hookAsk||(full?kept:moded.decision==='confirm'||verdict!=='allow'||!!remote?.outside),trusted=role==='owner'||role==='manager';
+   const projectCmd=name==='exec'&&!!cmdLimit?.guarded.includes(String(input.command??'').trim()),needsCard=outboundA2a||projectCmd||!!hookAsk||(moded.decision==='confirm'||verdict!=='allow'||!!remote?.outside),trusted=role==='owner'||role==='manager';
    const ruleCall={tool:name,args:input,root:context.root},ruleIds=this.ruleScope(run);
    const exfil=taint.readSecret,locked=outboundA2a||projectCmd||!!remote?.outside||risk.risk==='admin'||neverAllowedByRule(name)||risk.risk==='network'&&taint.readSecret;
    const pauseShell=trusted&&needsCard&&!locked&&shellTools.has(name)&&await this.autoMode.pausesShellRules(moded.mode);
-   const judge=(call:typeof ruleCall)=>this.toolRules.judge(call,ruleIds,{trusted:trusted&&needsCard&&!locked,readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil,pauseShell}).catch(error=>{this.options.onError?.(error);return {effect:'none'} as const;});
+   const judge=(call:typeof ruleCall)=>this.toolRules.judge(call,ruleIds,{trusted:trusted&&needsCard&&!locked,readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil,pauseShell}).catch(error=>{this.options.onError?.(error);if(full)throw new AppError('forbidden',fullRefused('Tool permission rules could not be checked.'),403);return {effect:'none'} as const;});
    let judged=await judge(ruleCall);
    // Folder rules hold for the real place as well: a deny rule there wins, and an allow rule counts only when its folder really holds it.
    if(judged.effect!=='deny'&&followed&&followed.real!==followed.named){
@@ -6611,11 +6600,30 @@ export class NativeAgentService implements NativeChannelGateway {
    }
    const delayBlocked=delayRefusal(jobs.host.foreground,name,input);
    if(delayBlocked)return {block:true,reason:delayBlocked};
-   if(!needsCard){
-    // A card 전체 권한 spared is journaled, so what ran without asking can be looked up later.
-    if(full&&verdict!=='allow')await this.emit(run,'safety.taint_confirm',{state:'auto',tool:name,by:'full',mode:'full'}).catch(error=>this.options.onError?.(error));
+   if(full){
+    const stop=async(reason:string)=>{await this.safetyBlocked(run,role,name,'full');return {block:true as const,reason:fullRefused(reason)};};
+    if(hookAsk||projectCmd||outboundA2a||remote?.outside||secretLeaving||sendsSecrets(name,input)){
+     const request=await hookRun.permissionRequest(toolCall,args,[]).catch(error=>{this.options.onError?.(error);return null;});
+     if(request?.behavior==='deny'&&request.interrupt)this.abortFromCard(run,'hook');
+     return stop(hookAsk?hideSecrets(hookAsk,safety.knownSecrets()).text:'This action requires explicit approval.');
+    }
+    const call=callDetail(name,args,safety.knownSecrets());
+    const checked=await fullReview(name,input,{root:sandbox?context.devHosts!.sandbox!.root:context.root,protectedRoots:context.protectedRoots,remote:!!sandbox||!!remote,readSecret:taint.readSecret,redacted:call.redacted===true||call.input.includes('⟪secret:')});
+    if(checked.kind==='block')return stop(checked.reason);
+    if(checked.kind==='review'){
+     if(verdict!=='allow')return stop('This action needs confirmation after reading untrusted content.');
+     // Do not consume a retry approval from auto mode, or use classifier approvals for a different role/mode.
+     const tainted=taint.tainted;
+     const current=async()=>!(signal??run.controller.signal).aborted&&!this.heldRuns.has(run.id)&&!taint.readSecret&&taint.tainted===tainted&&this.runRole(run)===role&&(remoteFull?context.devHosts?.sandbox?.full===true:(await this.permissionMode(run.sessionId)).mode==='full');
+     const reviewed=await this.autoMode.review({run:{id:run.id,sessionId:run.sessionId},conversation:await this.mainSession(run.sessionId),toolCallId:toolCall.id,tool:name,args,call,why:'Full mode: unknown effects; never approve irreversible or external actions, credential changes or protected writes.',signal:signal??run.controller.signal,current,unattended:true});
+     if(reviewed.kind==='block')return {block:true,reason:reviewed.reason};
+     if(reviewed.kind!=='allow'||!await current())return stop('The safety classifier did not clear this action (disabled, unavailable, or inconclusive).');
+    }
+    if(this.runRole(run)!==role||this.heldRuns.has(run.id)||(remoteFull?context.devHosts?.sandbox?.full!==true:(await this.permissionMode(run.sessionId)).mode!=='full'))return stop('The permission mode or requester changed during the safety check.');
+    if(moded.risk!=='read'&&moded.risk!=='write-own')fullCalls.add(toolCall.id);
     return undefined;
    }
+   if(!needsCard)return undefined;
    if(trusted&&!locked&&judged.effect==='allow'&&!hookAsk){
     await this.emit(run,'safety.taint_confirm',{state:'auto',tool:name,by:judged.rules.length?'rule':'read-only',...judged.rules.length?{rules:judged.rules.map(rule=>toolRuleText(rule))}:{},...moded.decision==='confirm'?{mode:moded.mode}:{}}).catch(error=>this.options.onError?.(error));
     return undefined;
@@ -6648,8 +6656,7 @@ export class NativeAgentService implements NativeChannelGateway {
     if(review.kind==='allow')return undefined;
     if(review.kind==='block')return {block:true,reason:review.reason};
    }
-   if(secretLeaving)this.secretCards.add(toolCall.id);
-   const answer=await this.confirmTaint(run,cardText,name,toolCall.id,moded.decision==='confirm'?moded.mode:undefined,offer,callDetail(name,args,safety.knownSecrets()),args,signal).finally(()=>this.secretCards.delete(toolCall.id));
+   const answer=await this.confirmTaint(run,cardText,name,toolCall.id,moded.decision==='confirm'?moded.mode:undefined,offer,callDetail(name,args,safety.knownSecrets()),args,signal);
    if(answer.state==='approved'){
     approvedCalls.add(toolCall.id);this.autoMode.resume(await this.mainSession(run.sessionId).catch(()=>run.sessionId));
     if(answer.always&&suggestion)await this.addCardRules(run,suggestion,answer.always,answer.by);
@@ -6924,12 +6931,10 @@ export class NativeAgentService implements NativeChannelGateway {
     if(looped&&(!polling||this.detachRequester(run)))return looped;
     // Hidden secrets would leave this machine (an exec that sends data out, llm-redaction.ts): the requester approves on a card first,
     // which shows the placeholders, never the values. Other roles cannot approve it.
-    // 전체 권한 asks this only of a run that read untrusted content (fullKeepsCard).
-    if(redaction&&!sandbox&&!approvedCalls.has(toolCall.id)&&sendsSecrets(toolCall.name,args)&&!(fullCalls.has(toolCall.id)&&!fullKeepsCard({tainted:taint.tainted,secretLeaving:true}))){
+    if(redaction&&!sandbox&&!approvedCalls.has(toolCall.id)&&sendsSecrets(toolCall.name,args)){
      const role=this.runRole(run);
      if(role!=='owner'&&role!=='manager'){permissionRefusals.add(toolCall.id);await this.safetyBlocked(run,role,toolCall.name,'secret-send');return {block:true,reason:secretSendRefused};}
-     this.secretCards.add(toolCall.id);
-     const answer=await this.confirmTaint(run,secretSendText(toolCall.name),toolCall.name,toolCall.id,undefined,null,callDetail(toolCall.name,args,safety.knownSecrets()),args,signal).finally(()=>this.secretCards.delete(toolCall.id));
+     const answer=await this.confirmTaint(run,secretSendText(toolCall.name),toolCall.name,toolCall.id,undefined,null,callDetail(toolCall.name,args,safety.knownSecrets()),args,signal);
      if(answer.state==='aborted'||answer.state==='refused')permissionRefusals.add(toolCall.id);
      if(answer.state==='aborted'){this.abortFromCard(run,answer.by);return {block:true,reason:'The requester chose 중단 (abort) on the confirmation card: this call was not run and the run is cancelled.'};}
      if(answer.state==='held')return {block:true,reason:answer.reason??heldCallNote};

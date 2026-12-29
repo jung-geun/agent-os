@@ -15,8 +15,6 @@ export const interruptedMessage='Control가 재시작되어 실행이 중단되�
 export const suspendedMessage='AgentOS 업그레이드로 잠시 멈췄습니다. 재시작 뒤 이어서 진행합니다.';
 /** A forced restart (agentos restart, agentos-restart.ts): stopped runs continue after it, or with --no-resume they end like a plain restart. */
 export const restartSuspendedMessage='AgentOS 재시작으로 잠시 멈췄습니다(사유: restart). 재시작 뒤 이어서 진행합니다.',restartStoppedMessage='AgentOS가 다시 시작되어 실행이 중단되었습니다(자동 재개 끔). 이어서 하려면 "이어서 진행" 버튼이나 /resume 을 쓰세요.';
-/** What the cards of a confirmation 전체 권한 approved show as its answer (NativeAgentService.approveCardsForFull). */
-export const fullApprovedAnswer='✅ 전체 권한으로 승인됨';
 const todoLines=(open:readonly NativeTodo[])=>open.map(todo=>'- ['+todo.status+(todo.waitingOn?', waiting on '+todo.waitingOn:'')+'] '+todo.content).join('\n');
 /** Joins the message of a new run whose conversation still has open items; `stopped`: the owner stopped that work. */
 export const openWorkNote=(open:readonly NativeTodo[],stopped:boolean)=>'\n\n[AgentOS] Open items of your todo list in this conversation (your own notes, not a new request):\n'+todoLines(open)+(stopped?'\nThe owner stopped this work: continue it only if the message asks for it.':'');
