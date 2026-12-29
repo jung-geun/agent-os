@@ -153,7 +153,7 @@ describe('native Pi agent service',()=>{
 
   it('refuses commands that change something during maintenance and keeps reading ones',async()=>{
    const model=scriptedModel(()=>finalAnswer('ok')),service=await make(model),session=await service.createSession({});
-   await service.pause();
+   await service.pauseForOperator();
    expect(await answer(service,session.id,'/fast on')).toContain('정비 중');
    expect(await answer(service,session.id,'/clear')).toContain('정비 중');
    expect(await answer(service,session.id,'/usage')).toContain('컨텍스트');
@@ -671,7 +671,7 @@ describe('native Pi agent service',()=>{
 
  it('holds new work during maintenance and resumes it afterwards',async()=>{
   const model=scriptedModel(()=>finalAnswer('ok')),service=await make(model),session=await service.createSession({});
-  await service.pause();
+  await service.pauseForOperator();
   await expect(send(service,session.id,'정비 중')).rejects.toMatchObject({code:'native_agent_blocked'});
   await service.resume();
   expect((await finish(service,(await send(service,session.id,'정비 끝')).runId)).state).toBe('succeeded');

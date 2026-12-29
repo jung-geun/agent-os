@@ -507,7 +507,11 @@ export class NativeAgentService implements NativeChannelGateway {
  /** Journaling and retitling of finished runs. */
  private readonly background=new Set<Promise<void>>();
  private closed=false;
- private accepting=true;
+ private operatorPaused=false;
+ operatorMaintenance?:()=>{reason:string;expiresAt:number|null;retryable?:boolean}|null;
+ recoverOperatorAdmission?:()=>Promise<void>;
+ private restartPause:{id:string;kind:ResumeCheckpoint['kind'];expiresAt:number;timer:NodeJS.Timeout;phase:'waiting'|'draining'|'prepared'}|null=null;
+ private get accepting(){return !this.operatorPaused&&!this.operatorMaintenance?.()&&this.restartPause?.phase!=='waiting';}
  /** True while AgentOS drains for a restart and until the runs it stopped were resumed: queued work waits, nothing new starts. */
  private draining=false;
  /** The drain record found at startup, consumed once by resumeAfterRestart. */
@@ -1174,7 +1178,7 @@ export class NativeAgentService implements NativeChannelGateway {
  /** Why a message cannot be accepted now (for `sessionId`, judged by the model that conversation uses), or null. */
  async blocker(sessionId?:string):Promise<string|null>{
   if(this.closed)return 'Control가 종료되는 중입니다.';
-  if(!this.accepting)return '정비 중이라 새 작업을 받지 않습니다. 잠시 뒤 다시 시도하세요.';
+  if(!this.accepting)return this.maintenance()?.reason??'운영자 정비 중입니다.';
   if(!this.config.enabled)return '에이전트가 꺼져 있습니다. 설정에서 모델을 고르고 켜세요.';
   const binding=sessionId?await this.binding(sessionId):this.defaultBinding();
   if(!binding)return '사용할 모델이 선택되지 않았습니다. 설정에서 모델 연결과 모델을 고르세요.';
@@ -1422,7 +1426,7 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /** With `sessionId`, the blocker is judged by the model that conversation uses. */
  async status(sessionId?:string):Promise<NativeStatus>{
-  return NativeStatus.parse({config:this.config,environment:this.environment(),blocker:await this.blocker(sessionId),limits:{maxConcurrentMainRuns:this.agentLimits.concurrentMainRuns,maxChildrenPerRun:this.agentLimits.childrenPerRun,maxQueuedPerSession:this.queueMax},memory:(memory=>memory?{state:memory.status().state,detail:memory.status().detail}:{state:'off',detail:'Agent Vault가 설치되어 있지 않습니다.'})(this.memoryNow())});
+  return NativeStatus.parse({config:this.config,environment:this.environment(),blocker:await this.blocker(sessionId),maintenance:this.maintenance(),limits:{maxConcurrentMainRuns:this.agentLimits.concurrentMainRuns,maxChildrenPerRun:this.agentLimits.childrenPerRun,maxQueuedPerSession:this.queueMax},memory:(memory=>memory?{state:memory.status().state,detail:memory.status().detail}:{state:'off',detail:'Agent Vault가 설치되어 있지 않습니다.'})(this.memoryNow())});
  }
  /**
   * What the next request of a conversation (or, without one, of a new conversation) carries, part by part, estimated and scaled to
@@ -3384,31 +3388,61 @@ export class NativeAgentService implements NativeChannelGateway {
   await Promise.race([Promise.all([...this.active.values()].map(run=>run.done)),delay(10_000)]);
  }
  /** Maintenance fence: no new work is admitted; runs already in flight finish on their own. */
- async pause(){this.accepting=false;}
- async resume(){this.accepting=true;this.pump();this.pokeBoards();}
+ async pauseForOperator(){this.operatorPaused=true;}
+ async resume(){this.operatorPaused=false;this.pump();this.pokeBoards();}
+ maintenance(){
+  const hold=this.restartPause;
+  if(this.closed)return {reason:'Control이 종료되는 중입니다.',expiresAt:null};
+  const operator=this.operatorMaintenance?.();
+  if(operator)return operator;
+  if(this.operatorPaused)return {reason:'운영자 정비로 새 작업 접수가 중지되었습니다.',expiresAt:null};
+  if(hold)return {reason:({restart:'AgentOS 재시작 준비 중',upgrade:'업그레이드 준비 중',revert:'업그레이드 되돌리기 준비 중',release:'릴리스 전환을 위해 작업을 정리 중'})[hold.kind]+'.',expiresAt:hold.expiresAt};
+  if(this.pendingResume)return {reason:'재시작 전 작업을 복구하는 중입니다.',expiresAt:null};
+  return null;
+ }
+ private holdForRestart(id:string,kind:ResumeCheckpoint['kind'],phase:'waiting'|'draining'|'prepared',ttl:number){
+  if(this.closed||this.continuing||this.pendingResume)throw new AppError('conflict','Control이 종료 또는 작업 복구 중입니다.',409);
+  const current=this.restartPause;
+  if(current&&(current.id!==id||current.kind!==kind||!(current.phase==='waiting'&&phase==='draining'||current.phase==='draining'&&phase==='prepared')))throw new AppError('conflict','다른 재시작 또는 업데이트가 이미 준비 중입니다.',409);
+  clearTimeout(current?.timer);
+  const timer=setTimeout(()=>{void this.cancelDrain(id).catch(error=>this.options.onError?.(error));},ttl);timer.unref();
+  return this.restartPause={id,kind,phase,expiresAt:Date.now()+ttl,timer};
+ }
+ async pause(id:string,ttl:number){this.holdForRestart(id,'restart','waiting',ttl);}
+ isWaitingForRestart(id:string){return this.restartPause?.id===id&&this.restartPause.phase==='waiting';}
+ async cancelReleaseDrain(){if(this.restartPause?.kind==='release')await this.cancelDrain(this.restartPause.id);}
+
  /**
   * Before AgentOS restarts for an upgrade (or a revert or release): nothing new starts and messages queue; each working run gets
   * `graceMs` to finish its current tool calls and stops before its next model request (or is stopped when the time is up). Main runs
   * that stopped are recorded with their sub-agents, together with the queued messages, so the restarted Control continues them.
   */
- async drainForRestart(info:{upgradeId:string;kind:ResumeCheckpoint['kind'];reason?:string},options:{graceMs?:number;/** How long stopped runs get to record their end (default 15 s). */settleMs?:number;/** kind restart: false records nothing to continue (agentos restart --no-resume); queued messages still wait. */resume?:boolean;progress?:(text:string)=>void}={}){
+ async drainForRestart(info:{upgradeId:string;kind:ResumeCheckpoint['kind'];reason?:string},options:{requireWait?:boolean;graceMs?:number;/** How long stopped runs get to record their end (default 15 s). */settleMs?:number;/** kind restart: false records nothing to continue (agentos restart --no-resume); queued messages still wait. */resume?:boolean;progress?:(text:string)=>void}={}){
+  if(options.requireWait&&!this.isWaitingForRestart(info.upgradeId))throw new AppError('conflict','재시작 대기 요청이 끝났습니다.',409);
+  const hold=this.holdForRestart(info.upgradeId,info.kind,'draining',(options.graceMs??90_000)+(options.settleMs??15_000)+120_000);
+  const assertHeld=()=>{if(this.restartPause!==hold||this.closed)throw new AppError('conflict','작업 정리 요청이 취소되었습니다.',409);};
+  try{return await this.drainOwned(info,options,assertHeld);}
+  catch(error){if(this.restartPause===hold)await this.cancelDrain(hold.id).catch(problem=>this.options.onError?.(problem));throw error;}
+ }
+ private async drainOwned(info:{upgradeId:string;kind:ResumeCheckpoint['kind'];reason?:string},options:{graceMs?:number;settleMs?:number;resume?:boolean;progress?:(text:string)=>void},assertHeld:()=>void){
   this.draining=true;this.suspended=[];this.suspendedWorkers=[];
   this.drainMode=info.kind==='restart'?(options.resume===false?'restart-no-resume':'restart'):null;
   // Background jobs go on and are taken over afterwards; with --no-resume they stop with everything else.
   if(this.drainMode==='restart-no-resume'){this.stopDetachedJobs();await this.durableJobs.cancel(undefined,id=>this.active.has(id));}
   else{this.detachedJobs.release();await this.durableCache?.release();}
   // A graph's task being started right now becomes a run first, so it is stopped and recorded like the others.
-  this.closeGraphCards();await this.graphs.idle();
+  this.closeGraphCards();await this.graphs.idle();assertHeld();
   const working=()=>[...this.active.values()];
   const mains=working().filter(run=>run.role==='main').length;
   for(const run of working())run.suspending=true;
   if(mains)options.progress?.('실행 중인 작업 '+mains+'개 정리 중…');
   const settled=()=>Promise.all(working().map(run=>run.done));
-  await Promise.race([settled(),delay(options.graceMs??90_000)]);
+  await Promise.race([settled(),delay(options.graceMs??90_000)]);assertHeld();
   for(const run of working()){run.shuttingDown=true;run.controller.abort(new DOMException('AgentOS is restarting for an upgrade','AbortError'));}
   await Promise.race([settled(),delay(options.settleMs??15_000)]);
   // Results of project workers gathered for a wake are delivered now, so the run they start is recorded with the queue below.
   if(this.wakeCache)await Promise.race([this.wakeCache.flush(),delay(5_000)]);
+  assertHeld();
   const queued=(await this.runRows.queuedMainIds()).map(row=>String(row.id));
   let checkpoint:ResumeCheckpoint={...info,at:new Date().toISOString(),runs:this.suspended,queued,...this.suspendedWorkers.length?{workers:this.suspendedWorkers}:{}};
   // A forced restart drains every generation in turn (agentos-restart.ts): the records of the same restart are kept together.
@@ -3418,18 +3452,38 @@ export class NativeAgentService implements NativeChannelGateway {
    if(prior?.success&&prior.data.upgradeId===info.upgradeId){const workers=[...prior.data.workers??[],...checkpoint.workers??[]];checkpoint={...checkpoint,at:prior.data.at,runs:[...prior.data.runs,...checkpoint.runs.filter(run=>!prior.data.runs.some(item=>item.runId===run.runId))],queued:[...new Set([...prior.data.queued,...queued])],...workers.length?{workers}:{}};}
   }
   await this.durableCache?.flush();
-  await this.options.store.set(resumeFile,JSON.stringify(checkpoint));
+  assertHeld();
+  await this.options.store.setAtomic(resumeFile,JSON.stringify(checkpoint));
+  assertHeld();
+  this.holdForRestart(info.upgradeId,info.kind,'prepared',120_000);
   const workers=this.suspendedWorkers.length;
   const text=checkpoint.runs.length||queued.length||workers?'작업 '+checkpoint.runs.length+'개 저장됨'+(workers?' · '+(this.suspendedWorkers.every(w=>this.isProject(w.conversationId))?'프로젝트 작업자 ':'분리 작업자 ')+workers+'개':'')+(queued.length?' · 대기 메시지 '+queued.length+'개':''):'정리할 작업 없음';
   options.progress?.(text);
   return {suspended:this.suspended.length,queued:queued.length,text,children:this.suspended.reduce((sum,run)=>sum+run.children.filter(child=>child.state!=='succeeded').length,0)};
  }
  /** The restart did not happen after all (the runner could not start): the stopped runs continue right away. */
- async cancelDrain(){
-  const saved=await this.options.store.get(resumeFile).catch(()=>undefined);
-  const checkpoint=saved?ResumeCheckpoint.safeParse(JSON.parse(saved)):undefined;
-  this.pendingResume=checkpoint?.success?checkpoint.data:null;
-  await this.resumeAfterRestart('not_started');
+ async cancelDrain(id=this.restartPause?.id){
+  const hold=this.restartPause;
+  if(!hold||id!==hold.id||this.closed)return;
+  clearTimeout(hold.timer);this.restartPause=null;
+  // A failed write (including ENOSPC) may have left no usable checkpoint. Release admission even then.
+  if(hold.phase==='waiting'){this.pump();this.graphs.poke();this.pokeBoards();return;}
+  const runs=this.suspended,workers=this.suspendedWorkers;
+  this.suspended=[];this.suspendedWorkers=[];
+  for(const run of this.active.values())if(!run.controller.signal.aborted)run.suspending=false;
+  this.pendingResume={upgradeId:hold.id,kind:hold.kind,at:new Date().toISOString(),runs,queued:[],workers};
+  try{await this.resumeAfterRestart('not_started',false);await this.clearCancelledCheckpoint(hold.id,runs,workers);}
+  finally{this.draining=false;this.drainMode=null;this.pump();this.graphs.poke();this.pokeBoards();}
+ }
+ private async clearCancelledCheckpoint(id:string,runs:ResumeCheckpoint['runs'],workers:NonNullable<ResumeCheckpoint['workers']>){
+  // All generations share the restart journal. Only remove this generation's entries; leave the others for their own cancel or next boot.
+  const saved=await this.options.store.get(resumeFile);
+  if(!saved)return;
+  const checkpoint=ResumeCheckpoint.safeParse((()=>{try{return JSON.parse(saved);}catch{return null;}})());
+  if(!checkpoint.success||checkpoint.data.upgradeId!==id)return;
+  const left=checkpoint.data.runs.filter(run=>!runs.some(item=>item.runId===run.runId));
+  const leftWorkers=checkpoint.data.workers?.filter(worker=>!workers.some(item=>item.runId===worker.runId));
+  await this.options.store.setAtomic(resumeFile,JSON.stringify(left.length||leftWorkers?.length?{...checkpoint.data,runs:left,workers:leftWorkers}:{}));
  }
  /** The upgrade the drain recorded before this start, if any: the caller waits for it to finish, then calls resumeAfterRestart. */
  pendingUpgrade(){return this.pendingResume?{upgradeId:this.pendingResume.upgradeId,kind:this.pendingResume.kind}:null;}
@@ -3438,11 +3492,13 @@ export class NativeAgentService implements NativeChannelGateway {
   * happened (with the upgrade result, its sub-agents and the last state), placed before messages that queued meanwhile. Consumed
   * once: the record is removed first, and the request key makes a repeated call a no-op.
   */
- async resumeAfterRestart(result:string|null){
+ async resumeAfterRestart(result:string|null,clearCheckpoint=true){
   this.continuing++;
-  try{return await this.continueAfterRestart(result);}
+  try{return await this.continueAfterRestart(result,clearCheckpoint);}
   finally{
-   this.continuing--;this.pump();this.graphs.poke();this.pokeBoards();
+   this.continuing--;
+   if(!this.continuing&&!this.pendingResume&&!this.restartPause){this.draining=false;this.drainMode=null;}
+   this.pump();this.graphs.poke();this.pokeBoards();
    // Continuations and their board recipients are restored before jobs can wake the conversation.
    await this.recoverJobs();
   }
@@ -3452,11 +3508,11 @@ export class NativeAgentService implements NativeChannelGateway {
   // Only work somebody cancelled stays stopped; a run without a row is the checkpoint's word (enqueue refuses a deleted conversation).
   return row?.state!=='cancelled';
  }
- private async continueAfterRestart(result:string|null):Promise<NativeResumedRun[]>{
+ private async continueAfterRestart(result:string|null,clearCheckpoint:boolean):Promise<NativeResumedRun[]>{
   const checkpoint=this.pendingResume;
   this.pendingResume=null;
   if(!checkpoint){this.draining=false;this.drainMode=null;return [];}
-  await this.options.store.set(resumeFile,'{}').catch(error=>this.options.onError?.(error));
+  if(clearCheckpoint)await this.options.store.set(resumeFile,'{}').catch(error=>this.options.onError?.(error));
   const outcome:Record<string,string>={succeeded:'성공',rolled_back:'실패해서 이전 버전으로 복구됨',failed:'실패',needs_attention:'확인 필요',reverted:'되돌림',not_started:'시작되지 않음'};
   const label=checkpoint.kind==='revert'?'업그레이드 되돌리기':checkpoint.kind==='release'?'릴리스 업데이트':'업그레이드';
   const resumed:NativeResumedRun[]=[],restart=checkpoint.kind==='restart',adopted:{point:ResumeCheckpoint['runs'][number];runId:string;open:{title:string;state:string;runId:string}[]}[]=[];
@@ -3571,7 +3627,7 @@ export class NativeAgentService implements NativeChannelGateway {
   return ()=>{this.resumedListeners.delete(listener);};
  }
  async close(){
-  this.closed=true;clearTimeout(this.admissionTimer);
+  this.closed=true;clearTimeout(this.admissionTimer);clearTimeout(this.restartPause?.timer);
   clearInterval(this.fastTail);for(const timer of this.generationTimers.splice(0))clearInterval(timer);
   this.goalsCache?.close();this.hooks.close();
   this.titlesCache?.close();

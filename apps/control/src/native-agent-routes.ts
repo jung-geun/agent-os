@@ -42,6 +42,7 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
   try{return await neon(request.body,{signal:controller.signal,assertCurrent});}
   finally{reply.raw.off('close',disconnected);}
  });
+ app.post('/api/owner/admission/retry',async request=>{await owner(request,true);await agent.recoverOperatorAdmission?.();return {maintenance:agent.maintenance()};});
  app.get('/api/native-agent',async request=>{await owner(request);const {sessionId}=z.object({sessionId:z.uuid().optional()}).parse(request.query??{});return agent.status(sessionId);});
  app.put('/api/native-agent/sessions/:id/model',async request=>{await owner(request,true);return agent.setSessionModel(Id.parse(request.params).id,request.body,'picker');});
  // Takes back a model chosen while the conversation works that still waits for the run's next turn (native-model-switch.ts).
