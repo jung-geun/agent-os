@@ -1,3 +1,4 @@
+import {foregroundFiles} from '../../apps/control/src/native-foreground.ts';
 import Fastify from 'fastify';
 import {execFileSync} from 'node:child_process';
 import {mkdir,mkdtemp,readFile,rm,stat} from 'node:fs/promises';
@@ -87,6 +88,8 @@ describe('trusted sites in the agent',()=>{
  afterEach(async()=>{await agent?.close();agent=undefined;tls?.close();tls=undefined;plain?.close();plain=undefined;await rm(directory,{recursive:true,force:true});await f.close();safety.reset();},60000);
 
  const makeAgent=async()=>{
+  // The assertion is about the command's authorization, not yielding at the foreground budget.
+  await f.store.set(foregroundFiles.budget,'60');
   agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async()=>{},failover:{retries:0},
    webGuard:{allowAddress:address=>address==='127.0.0.1',resolveHost:host=>host.endsWith('.test')?'127.0.0.1':undefined,ca:cert},taintConfirmMs:20_000});
   await agent.start();await agent.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
