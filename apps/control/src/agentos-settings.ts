@@ -215,7 +215,7 @@ function chatChannelSettings<S extends {enabled:boolean;allowedUserIds:string[];
    risk:value=>value===false?name+' 연결을 끄면 '+name+'에서는 아무도 이 에이전트와 대화할 수 없습니다. 다시 켜려면 웹 콘솔에서 켜야 합니다.':null}),
   setting({field:'allowedUserIds',description:'이 에이전트에게 말할 수 있는 '+name+' 사용자 ID. 관리자는 반드시 이 목록에 있어야 하며, 관리자를 목록에서 빼려면 먼저 소유자가 관리자 목록에서 빼야 합니다.',values:name+' 사용자 ID 배열 (최대 20개)',who:'manager',
    read:async()=>channel.status().allowedUserIds,parse:ids,risk:(value,actor)=>selfOut(value,actor,'허용 목록')}),
-  setting({field:'managerUserIds',description:'허용된 사용자 중 설정 변경을 요청할 수 있는 관리자. 웹 콘솔 소유자만 바꿀 수 있습니다.',values:'허용된 사용자 ID의 배열',who:'owner',
+  setting({field:'managerUserIds',description:'허용된 사용자 중 설정 변경을 요청할 수 있는 관리자. 웹 콘솔 소유자만 직접 바꿀 수 있습니다.',values:'허용된 사용자 ID의 배열',who:'owner',ownerClientOnly:true,
    read:async()=>channel.status().managerUserIds,parse:ids,risk:(value,actor)=>selfOut(value,actor,'관리자 목록')}),
   setting({field:placesField,description:places.description,values:places.values,who:'manager',read:async()=>(channel.status() as S&Record<string,unknown>)[placesField],parse:places.parse}),
  ];
@@ -367,7 +367,7 @@ export class AgentOSSettings {
      risk:value=>value===false?'Discord 연결을 끄면 Discord에서는 아무도 이 에이전트와 대화할 수 없습니다. 다시 켜려면 웹 콘솔에서 켜야 합니다.':null}),
     discordSetting({key:'discord.allowedUserIds',field:'allowedUserIds',description:'이 에이전트에게 말할 수 있는 Discord 사용자 ID. 관리자는 반드시 이 목록에 있어야 하며, 관리자를 목록에서 빼려면 먼저 소유자가 관리자 목록에서 빼야 합니다.',values:'Discord 사용자 ID 배열 (최대 20개)',who:'manager',
      read:async()=>discord.status().allowedUserIds,parse:ids,risk:(value,actor)=>selfOut(value,actor,'허용 목록')}),
-    discordSetting({key:'discord.managerUserIds',field:'managerUserIds',description:'허용된 사용자 중 설정 변경을 요청할 수 있는 관리자. 웹 콘솔 소유자만 바꿀 수 있습니다.',values:'허용된 사용자 ID의 배열',who:'owner',
+    discordSetting({key:'discord.managerUserIds',field:'managerUserIds',description:'허용된 사용자 중 설정 변경을 요청할 수 있는 관리자. 웹 콘솔 소유자만 직접 바꿀 수 있습니다.',values:'허용된 사용자 ID의 배열',who:'owner',ownerClientOnly:true,
      read:async()=>discord.status().managerUserIds,parse:ids,risk:(value,actor)=>selfOut(value,actor,'관리자 목록')}),
     discordSetting({key:'discord.allowedChannels',field:'allowedChannels',description:'봇이 대화하는 서버 채널. 비어 있으면 서버에서는 멘션한 메시지에만 응답합니다.',values:'[{"guildId":"…","channelId":"…","requireMention":false}] (최대 50개)',who:'manager',
      read:async()=>discord.status().allowedChannels.map(item=>({guildId:item.guildId,channelId:item.channelId,name:item.name,guildName:item.guildName,requireMention:item.requireMention})),
@@ -465,7 +465,7 @@ export class AgentOSSettings {
   const lines:string[]=[];
   if(run){
    const authority=this.authorize(run);
-   lines.push('요청자: '+requesterLabel(run.authority().requester)+' — '+('actor' in authority?(authority.actor.kind==='owner'?'설정을 바꿀 수 있습니다 (관리자 목록 포함).':'설정을 바꿀 수 있습니다 (관리자 목록 제외).'):'읽기만 할 수 있습니다: '+authority.refusal),'');
+   lines.push('요청자: '+requesterLabel(run.authority().requester)+' — '+('actor' in authority?'허용된 설정을 바꿀 수 있습니다 (관리자 목록 제외).':'읽기만 할 수 있습니다: '+authority.refusal),'');
   }
   let group='';
   for(const setting of await this.catalogue()){
