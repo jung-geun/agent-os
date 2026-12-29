@@ -47,7 +47,7 @@ describe('work ledger rules',()=>{
   for(const name of ['read_file','wait_agent','list_agents','todo_write','jobs'])expect(changes(name,{}),name).toBe(false);
  });
  it('adds a table an older Control can live with',async()=>{
-  const name='0081_native_work_ledgers.sql';
+  const name='0085_native_work_ledgers.sql';
   expect(classifyMigration(name,await readFile(join(import.meta.dirname,'../../packages/db/migrations',name),'utf8'))).toMatchObject({marker:'expand',compat:'expand',reasons:[]});
  });
 });

@@ -1,3 +1,5 @@
+import {archivePipelineFacts} from './native-task-pipeline.ts';
+import type {PipelineTask} from '@agent-os/contracts/native-task-pipeline';
 import {maskNavigationText} from './content-destinations.ts';
 import {writableNavigationSession} from './native-session-navigation.ts';
 import {isMessengerRef} from '@agent-os/contracts/native-chat-channels';
@@ -968,7 +970,7 @@ export class NativeAgentService implements NativeChannelGateway {
    commandRun:id=>this.commandRuns.has(id),
    refusal:async sessionId=>this.draining?'AgentOS가 재시작하는 중입니다. 재시작 뒤 멈춘 작업은 자동으로 이어서 진행됩니다.':this.blocker(sessionId),
    // Like a checkpoint answer: a manager's resume works for whom the continued run worked (native-requester.ts); anyone else's for them.
-   enqueue:async(sessionId,prompt,key,sender,requester,fromRunId)=>this.enqueue(sessionId,prompt,key,[],sender,undefined,true,wasManager(requester)?await this.continuedRequester(sessionId,fromRunId)??requester:requester),
+   enqueue:async(sessionId,prompt,key,sender,requester,fromRunId)=>this.enqueue(sessionId,prompt,key,[],sender,undefined,true,wasManager(requester)?await this.continuedRequester(sessionId,fromRunId)??requester:requester,false,undefined,false,fromRunId),
    steer:async(sessionId,message,key,sender,requester)=>(await this.steer(sessionId,message,key,createHash('sha256').update(message).digest('hex'),[],sender,undefined,requester))!==null,
    launchChild:(identity,prompt,binding,options)=>{const child=this.launch(identity,prompt,binding,{...options,resumed:true,...options.quiet?{boardQuiet:true}:{}});
     const graph=this.graphResumes.get(identity.sessionId);if(graph)this.markGraphChild(child,graph);
@@ -993,6 +995,15 @@ export class NativeAgentService implements NativeChannelGateway {
   if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);
   const value=NativeResumeRequest.parse(input??{});
   return this.resumer.resume(sessionId,{...value,requester});
+ }
+ /** Owner route only. The resumer checks the chosen run again inside its session lock. */
+ async resumePipelineTask(item:PipelineTask,runId:string,idempotencyKey:string){
+  if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);
+  // Return an already accepted request even if its run has since become the live run.
+  const [accepted]=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${item.sessionId} AND idempotency_key=${'resume:'+idempotencyKey} AND rewound_at IS NULL
+   UNION ALL SELECT e.run_id FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id=${item.sessionId} AND e.type='run.queued' AND r.rewound_at IS NULL AND json_extract(e.payload,'$.resumeKey')=${'key:'+idempotencyKey} LIMIT 1`;
+  if(!accepted&&(!item.canContinue||item.runId!==runId))throw new AppError('task_changed','작업 상태가 바뀌었습니다. 작업 목록을 새로 고치세요.',409);
+  return this.resumer.resume(item.sessionId,{requester:{kind:'owner'},expectedRunId:runId,idempotencyKey,unfinishedTodo:item.kind==='todo',note:item.kind==='todo'?'작업 목록에서 선택한 항목: '+item.title:undefined});
  }
  /** Model failover (native-failover.ts): retries, the fallback chain and the circuit breaker; made on first use. */
  private failoverCache:NativeFailover|undefined;
@@ -1062,7 +1073,7 @@ export class NativeAgentService implements NativeChannelGateway {
   // Project usage the journal drops is summed into project_usage_archive first, in the same transaction (step O3: a project's total
   // outlives the 30-day journal; nothing counted twice, also when two generations start at once).
   const cutoff=new Date(Date.now()-eventRetentionMs).toISOString();
-  await this.db.tx(async sql=>{await archiveProjectUsage(sql,cutoff);await sql`DELETE FROM native_events WHERE created_at<${cutoff}`;});
+  await this.db.tx(async sql=>{await archiveProjectUsage(sql,cutoff);await archivePipelineFacts(sql,cutoff);await sql`DELETE FROM native_events WHERE created_at<${cutoff}`;});
   if(this.options.generation)this.startGenerationLoops(others.length>0);
   await this.loadFullExpiries().catch(error=>this.options.onError?.(error));
   // Loops' clock; goals a restart cut off are caught up with once work may start (native-goals.ts).
@@ -1995,7 +2006,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(accepted.created&&accepted.attached)tell(accepted.runId,parentRunId);
   return {runId:accepted.runId,mode:'resumed',attached:accepted.attached,parentRunId,text:accepted.text};
  }
- private async enqueue(sessionId:string,message:string,key:string,pictures:readonly NativeAttachment[]=[],sender?:string,origin?:NativeOrigin,owned=true,requester?:NativeRequester|null,held=false,chosen?:NativeQueueMode,isolatedSubmission=false):Promise<NativeAccepted>{
+ private async enqueue(sessionId:string,message:string,key:string,pictures:readonly NativeAttachment[]=[],sender?:string,origin?:NativeOrigin,owned=true,requester?:NativeRequester|null,held=false,chosen?:NativeQueueMode,isolatedSubmission=false,resumedFrom?:string):Promise<NativeAccepted>{
   // How the message is delivered while a run works (native-queue-mode.ts): its prefix (>>, /later → followUp; /now → steer) wins over
   // the mode the caller chose; the prefix is not part of the message. Internal callers pass none: steered, as always.
   const prefixed=held||isolatedSubmission?null:parseQueuePrefix(message);
@@ -2121,7 +2132,7 @@ export class NativeAgentService implements NativeChannelGateway {
   // The pictures are bound before the run can start, so it never starts without them; a repeated request keeps the first one's.
   if(accepted.created)await this.attachments.bindRun(accepted.runId,pictures);
   else await discard();
-  if(accepted.created){await this.emit({id:accepted.runId,sessionId,parentId:null,role:'main'},'run.queued',{position:accepted.position,...mode==='followUp'?{queueMode:'followUp'}:{},...sender?{sender}:{},...origin?{origin}:{},...who?{requester:who}:{},...this.typedKeys.delete(typedKey)?{typed:true}:{},...this.takeWake(sessionId,key,who)});this.pump();
+  if(accepted.created){await this.emit({id:accepted.runId,sessionId,parentId:null,role:'main'},'run.queued',{position:accepted.position,...mode==='followUp'?{queueMode:'followUp'}:{},...sender?{sender}:{},...origin?{origin}:{},...who?{requester:who}:{},...this.typedKeys.delete(typedKey)?{typed:true}:{},...resumedFrom?{resumedFrom}:{},...this.takeWake(sessionId,key,who)});this.pump();
    // A continuation after an upgrade is followed from the run it continues (MainHandoffs.finish).
    if(sender==='AgentOS'&&!key.startsWith('upgrade-resume:'))this.track(this.voiceWork.woken(sessionId,accepted.runId));}
   // followUp: it waits for the run in progress (or earlier messages); with nothing ahead it simply starts, like any message.
@@ -4414,6 +4425,7 @@ export class NativeAgentService implements NativeChannelGateway {
      return this.emit(run,type,payload);
     }}):await this.runAgent(run,prompt+note);}
    catch(error){outcome={state:run.cancelled?'cancelled':run.shuttingDown?'interrupted':'failed',finalText:null,question:null,errorCode:error instanceof AppError?error.code:'internal_error',errorMessage:error instanceof AppError?error.message:'에이전트 실행 중 알 수 없는 오류가 발생했습니다.',tokens:0,turns:0};}
+   if(run.role!=='main'&&(run.expired||outcome.errorCode==='timeout'))outcome={...outcome,state:'interrupted',errorCode:'time_limit',errorMessage:'하위 실행이 시간 한도에 도달하여 중단되었습니다.'};
    tokens+=outcome.tokens;turns+=outcome.turns;
    // A progressive child that says it could not do the task ("FAILED:") climbs its ladder like a failed one (native-model-escalation.ts).
    const reported=outcome.state==='succeeded'&&!run.cli&&!run.cancelled&&!run.shuttingDown&&!this.closed&&run.escalation?.mode==='progressive'&&reportsFailure(outcome.finalText);
@@ -5982,10 +5994,10 @@ export class NativeAgentService implements NativeChannelGateway {
    escalation:ladder([rungLabel(picked.binding.model,effort)],{...picked.binding.pinned?{pinned:true}:{},...approved?{frontierApproval:approved}:{},...progressive&&!pinned?{kind,base:first,...start.deload?{deload:true}:{}}:{},...auto?{auto}:{}})};
  }
  /** Replaces the todo list; the console shows the newest list with the agent's message. `keeps`: open items stay until done or dropped with a reason. */
- private todoTool(keeps:boolean,onWrite:(todos:NativeTodo[])=>void|Promise<void>,check:(list:NativeTodoList)=>Promise<string|null>):AgentTool{
+ private todoTool(keeps:boolean,onWrite:(list:NativeTodoList)=>void|Promise<void>,check:(list:NativeTodoList)=>Promise<string|null>):AgentTool{
   return {
    name:'todo_write',label:'todo_write',executionMode:'sequential',replay:'never',
-   description:'Replace your todo list (the whole list, 1-20 short items). Keep exactly one item in_progress; mark items completed as soon as they are done'+(keeps?'. Open items stay across turns: to leave one out, name it in dropped with a short reason. waitingOn: "owner" (you asked with ask_user) or "work" (a running job or child).':' and drop ones that no longer apply.'),
+   description:'Replace your todo list (the whole list, 1-20 short items). Keep exactly one item in_progress; mark items completed as soon as they are done'+(keeps?'. Open items stay across turns: to leave one out, name it in dropped with a short reason. waitingOn: "owner" (you asked with ask_user) or "work" (a running job or child); optionally record blockedReason and nextStep.':' and drop ones that no longer apply.'),
    parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(keeps?NativeTodoList:NativeChildTodoList,{io:'input'})),
    execute:async(_id,args,signal)=>{
     signal?.throwIfAborted();
@@ -5993,7 +6005,7 @@ export class NativeAgentService implements NativeChannelGateway {
     if(JSON.stringify(args).length>4000)throw new AppError('invalid_input','The todo list is too long to show. Use fewer or shorter items.',422);
     const refused=await check(list);
     if(refused)throw new AppError('invalid_input',refused,422);
-    await onWrite(todos);
+    await onWrite(list);
     const done=todos.filter(todo=>todo.status==='completed').length,current=todos.find(todo=>todo.status==='in_progress');
     return {content:[{type:'text',text:'Todo list saved: '+done+'/'+todos.length+' completed.'+(current?' In progress: '+current.content:done<todos.length?' Mark the next item in_progress before you start it.':' All items are completed.')}],details:null};
    },
@@ -6227,9 +6239,10 @@ export class NativeAgentService implements NativeChannelGateway {
   const notices=new Map<string,Parameters<Agent['steer']>[0]>();
   const maskJob=(value:string,source:string)=>timedStep('background-job.mask',()=>this.maskJobText(redaction,replaceValues(value,this.maskPairs(redaction,source))));
   // Kept with secrets hidden, as the journal has them.
-  const maskTodos=(list:NativeTodo[])=>list.map(todo=>({...todo,content:this.maskJobText(redaction,todo.content)}));
-  const saveTodos=async(list:NativeTodo[])=>{
-   if(run.role==='main'){const kept=maskTodos(list);await writeLedger(this.db,run,kept);todos=kept;wroteTodos=true;gate.written(kept);}
+  const maskText=(text:string)=>this.maskJobText(redaction,text);
+  const maskTodos=(list:NativeTodo[])=>list.map(todo=>({...todo,content:maskText(todo.content),...todo.blockedReason?{blockedReason:maskText(todo.blockedReason)}:{},...todo.nextStep?{nextStep:maskText(todo.nextStep)}:{}}));
+  const saveTodos=async({todos:list,dropped}:NativeTodoList)=>{
+   if(run.role==='main'){const kept=maskTodos(list);await writeLedger(this.db,run,kept,dropped?.map(item=>({content:maskText(item.content),reason:maskText(item.reason)})));todos=kept;wroteTodos=true;gate.written(kept);}
    else todos=list;
    this.todoWritten(run,list);
   };
@@ -7192,7 +7205,7 @@ export class NativeAgentService implements NativeChannelGateway {
    }catch(error){fail(error instanceof Error?error:new Error('event persistence failed'));}
   });
   controller.signal.addEventListener('abort',()=>agent.abort(),{once:true});
-  const timer=setTimeout(()=>fail(new AppError('budget_exceeded','이 실행의 시간 한도를 넘었습니다.',422)),limits.timeoutMs);
+  const timer=setTimeout(()=>{if(run.role!=='main')run.expired=true;fail(new AppError('budget_exceeded','이 실행의 시간 한도를 넘었습니다.',422));},limits.timeoutMs);
   // Background jobs the end of the run cancelled (native-async.ts).
   let cancelled:BackgroundJob[]=[];
   // While its children work, a main run hears how they are doing every few minutes (between its steps), so it can keep doing its

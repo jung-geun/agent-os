@@ -17,6 +17,8 @@ import {parseTrustedSites,safety,trustedSiteLimits} from './safety-runtime.ts';
 import {createNeonAdvisory} from './neon-advisory.ts';
 import {registerAutoModeRoutes} from './auto-mode-routes.ts';
 
+import {continuePipeline,listPipeline} from './native-task-pipeline.ts';
+
 const Id=z.object({id:z.uuid()});
 const After=z.object({after:z.coerce.number().int().nonnegative().default(0)});
 
@@ -42,6 +44,8 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
   try{return await neon(request.body,{signal:controller.signal,assertCurrent});}
   finally{reply.raw.off('close',disconnected);}
  });
+ app.get('/api/native-agent/tasks',async request=>{await owner(request);return listPipeline(agent.db,request.query??{});});
+ app.post('/api/native-agent/tasks/continue',async(request,reply)=>{await owner(request,true);return reply.code(202).send(await continuePipeline(agent,request.body));});
  app.get('/api/native-agent',async request=>{await owner(request);const {sessionId}=z.object({sessionId:z.uuid().optional()}).parse(request.query??{});return agent.status(sessionId);});
  app.put('/api/native-agent/sessions/:id/model',async request=>{await owner(request,true);return agent.setSessionModel(Id.parse(request.params).id,request.body,'picker');});
  // Takes back a model chosen while the conversation works that still waits for the run's next turn (native-model-switch.ts).
