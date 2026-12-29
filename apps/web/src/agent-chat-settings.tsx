@@ -4,7 +4,7 @@ import {useEffect,useState,type FormEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {Link} from 'react-router';
 import {z} from 'zod';
-import {NativeConfig,effectiveEffort,effortsOf,type NativeEffortSetting,NativeDiscordChannelList,NativeDiscordStatus,NativeStatus,type NativeDiscordChannel,type NativeEnvironment} from '@agent-os/contracts/native-agent';
+import {NativeConfig,effectiveEffort,effortSelect,type NativeEffortSetting,NativeDiscordChannelList,NativeDiscordStatus,NativeStatus,type NativeDiscordChannel,type NativeEnvironment} from '@agent-os/contracts/native-agent';
 import {canonicalCatalogModelId,findCatalogModel,geminiTransportName,groupProviders,selectorProviderOf,selectorModelOptions} from '@agent-os/contracts/model-catalog';
 import {api} from './api.ts';
 import {modelBlockedReason} from './subscription-plans.ts';
@@ -68,9 +68,9 @@ export function SettingsPanel({status,open=false}:{status:NativeStatus;open?:boo
    {(()=>{
     // One setting for every conversation; named here with what the chosen model gets from it.
     const chosen=findCatalogModel(pinned?.models??[],config.model),reasons=chosen?.reasoning!==false,cliDefault=transport==='Antigravity CLI'&&!reasons;
-    const levels=!chosen||cliDefault?[]:effortsOf(chosen);
+    const {value,levels}=effortSelect(config.effort,chosen,cliDefault);
     return <label>추론 강도
-     <select value={config.effort==='auto'||!levels.length?'auto':effectiveEffort(config.effort,chosen)} onChange={event=>setConfig({...config,effort:event.target.value as NativeEffortSetting})}>
+     <select value={value} onChange={event=>setConfig({...config,effort:event.target.value as NativeEffortSetting})}>
       <option value="auto">자동 (모델 기본값{chosen?' · '+(cliDefault?'CLI 기본값':reasons?effectiveEffort('auto',chosen):'이 모델은 추론 없음'):''})</option>
       {levels.map(level=><option key={level} value={level}>{level}</option>)}
      </select></label>;
