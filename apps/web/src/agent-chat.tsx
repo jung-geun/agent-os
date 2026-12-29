@@ -37,6 +37,7 @@ import {useMainVoice,useVoiceCall,VoiceCallBar,VoiceCallButton,VoiceCallDetails,
 import {ComposerPlusMenu} from './composer-plus-menu.tsx';
 import {NextInputSuggestions} from './next-input-suggestions.tsx';
 import {modeEvents,PermissionModeChip} from './permission-mode-chip.tsx';
+import {ResumeControl} from './agent-chat-resume.tsx';
 import {resumableRunId} from './agent-chat-resume-model.ts';
 import {MessageBranchMenu,RewoundFold,useBranchTree,type BranchActions} from './agent-chat-branch.tsx';
 import {branchKey,foldRewound} from './agent-chat-branch-model.ts';
@@ -560,7 +561,7 @@ function Timeline({background,roots,answer,live,lastSeq,older,loaded,nowMs,onCan
  const seen=useRef({width:0,height:0,top:0});
  const follow=()=>{const el=ref.current;if(el&&stick.current){el.scrollTop=el.scrollHeight;seen.current.top=el.scrollTop;}};
  // The newest run of the conversation (or of the sub-agent being viewed) ended without finishing: it offers "이어서 진행".
- const resumeId=useMemo(()=>resumableRunId(roots.filter(view=>!view.run.rewoundAt)),[roots]);
+ const resumeRun=useMemo(()=>{const id=resumableRunId(roots);return roots.find(view=>view.run.id===id)?.run;},[roots]);
  // Its newest message carries the work that outlives the runs.
  const newestId=roots.filter(view=>!view.run.rewoundAt).at(-1)?.run.id;
  const onScroll=()=>{
@@ -621,7 +622,7 @@ function Timeline({background,roots,answer,live,lastSeq,older,loaded,nowMs,onCan
  const turn=(view:RunView,folded:boolean)=>noticeOnly(view.run)?<div className="chat-turn" key={view.run.id}><WakeNotice wake={view.run.wake!} text={view.run.finalText??''} at={view.run.createdAt} working/></div>:<div className="chat-turn" key={view.run.id}>
   <OwnerMessage run={view.run} from={view.run.parentRunId?'main':'owner'}/>
   {branch&&!folded&&!view.run.parentRunId&&<MessageBranchMenu actions={branch} run={view.run}/>}
-  <AgentMessage view={view} nowMs={nowMs} onCancel={onCancel} onOpenSession={onOpenSession} onOpenSources={onOpenSources} onOpenTasks={onOpenTasks} onOpenWork={onOpenWork} titleOf={titleOf} resumable={!folded&&view.run.id===resumeId} background={!folded&&view.run.id===newestId?background:null} {...live?{live}:{}} {...answer?.runId===view.run.id?{onAnswer:answer.send,sending:answer.sending,answerError:answer.error,answerUncertain:answer.uncertain}:{}}/>
+  <AgentMessage view={view} nowMs={nowMs} onCancel={onCancel} onOpenSession={onOpenSession} onOpenSources={onOpenSources} onOpenTasks={onOpenTasks} onOpenWork={onOpenWork} titleOf={titleOf} background={!folded&&view.run.id===newestId?background:null} {...live?{live}:{}} {...answer?.runId===view.run.id?{onAnswer:answer.send,sending:answer.sending,answerError:answer.error,answerUncertain:answer.uncertain}:{}}/>
  </div>;
  return <div className="chat-timeline-wrap">
   <div className="chat-timeline" ref={ref} onScroll={onScroll} role="log" aria-live="off">
@@ -634,7 +635,8 @@ function Timeline({background,roots,answer,live,lastSeq,older,loaded,nowMs,onCan
    {foldQuietWakes(foldRewound(visible)).map(item=>item.kind==='turn'?turn(item.view,false):item.kind==='quiet'?<QuietWakeGroup key={'quiet-'+item.views[0]!.run.id} count={item.views.length}>{item.views.map(view=>turn(view,false))}</QuietWakeGroup>:<RewoundFold key={'rewound-'+item.views[0]!.run.id} actions={branch} rewindId={item.rewindId} count={item.views.length}>{item.views.map(view=>turn(view,true))}</RewoundFold>)}
    {loaded&&!roots.length&&<p className="chat-muted chat-notice">아직 메시지가 없습니다.</p>}
   </div>
-  {away&&<button type="button" className="chat-to-bottom" onClick={toBottom}>새 활동 ↓</button>}
+  {away&&!resumeRun&&<button type="button" className="chat-to-bottom" onClick={toBottom}>새 활동 ↓</button>}
+  {loaded&&resumeRun&&<div className="chat-timeline-resume"><ResumeControl key={resumeRun.id} sessionId={resumeRun.sessionId} runId={resumeRun.id} subject={resumeRun.role==='main'?'이 대화':'이 하위 에이전트'}/></div>}
  </div>;
 }
 

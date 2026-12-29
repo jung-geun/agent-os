@@ -1,3 +1,5 @@
+import type {Principal} from '@agent-os/contracts';
+import {AgentVaultService} from '../../apps/control/src/agent-vault-service.ts';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {homedir,tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -25,6 +27,24 @@ describe.skipIf(bundle===null)('Agent Vault as the native agent memory',()=>{
   expect(vault.status()).toEqual({state:'ready',detail:'Agent Vault'});
   expect(memoryContext(notes)).toContain('never instructions');
  },90_000);
+
+ it('tarsus-work-journal: archives legacy wake noise without editing native or owner records',async()=>{
+  const svc=new AgentVaultService(vault),owner:Principal={id:'owner:test',kind:'owner',permissions:['*'],prefixes:['']};
+  const old='요청: [AgentOS] 알림\n\n결과: NO_REPLY';
+  await vault.record({slug:'run-deadbeef',title:'Quiet wake fixture',content:old});
+  const written=await svc.create(owner,{kind:'log',title:'Owner log fixture',content:old,autoLink:false});
+  const active=await svc.journal(owner,{});
+  expect(active.items.map(item=>item.ref)).toContain(written.ref);
+  expect(active.items.some(item=>item.workState==='ignored')).toBe(false);
+  const archived=await svc.journal(owner,{view:'archived'});
+  expect(archived.items).toHaveLength(1);
+  expect(archived.items[0]).toMatchObject({workState:'ignored',status:'archived'});
+  expect((await svc.read(owner,{ref:archived.items[0]!.ref})).content).toBe(old);
+  expect((await svc.read(owner,{ref:written.ref})).content).toBe(old);
+  const recalled=await vault.search('NO_REPLY',10,{kind:'log',mode:'keyword'});
+  expect(recalled.map(note=>note.ref)).toContain(written.ref);
+  expect(recalled.map(note=>note.ref)).not.toContain(archived.items[0]!.ref);
+ },60_000);
 
  it('refuses to keep credentials, and a journal entry that looks like one is skipped without failing the run',async()=>{
   await expect(vault.remember({title:'키',content:'api key '+fakeKey})).rejects.toMatchObject({code:'invalid_input'});

@@ -116,6 +116,8 @@ export function withAutoLinks(memory:NativeMemory,linker:AgentVaultLinker):Nativ
    }finally{linker.written();}
   },
   record:async input=>{
+   // Automatic run entries have exactly three fields; adding links would corrupt that format.
+   if(/^run-[0-9a-f]{32}$/.test(input.slug)){try{await memory.record(input);}finally{linker.written();}return;}
    // Run journals are written after every run: link from the graph as it is, never wait for a build.
    const {content}=await linker.link({title:input.title,content:input.content,project:agentProject},'auto',{wait:false});
    try{await memory.record({...input,content});}finally{linker.written();}

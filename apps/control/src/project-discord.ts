@@ -3,17 +3,10 @@ import type {Project,ProjectAccess,ProjectDiscordForumProblem,ProjectState} from
 import type {Database} from '@agent-os/db';
 import {cachedProjectSettings,readProjectSettings} from './project-setting-rows.ts';
 import {accessAllows,type ProjectActor,type ProjectService} from './projects.ts';
-import {parseChannelSpec,type DiscordProjectHost,type ProjectChannelLink,type ProjectChannelResolver} from './discord-projects.ts';
+import {type DiscordProjectHost,type ProjectChannelLink,type ProjectChannelResolver} from './discord-projects.ts';
 
-/*
- * The project side of projects in Discord (docs/orchestrators.md §11 D4, step O5; the Discord side is discord-projects.ts and
- * discord-channel.ts). A project linked to a Discord text channel has its conversation bound to that channel: the session moves to
- * channel 'discord' with the channel id as its reference, as `/resume` binds a session to a channel (the conversation that talked
- * there before is detached and stays in the web). So messages there go to the task orchestrator, and its answers, questions and
- * resumed work go back there, by the paths every Discord conversation has. Unlinking puts the conversation back in the web only.
- * The channel, server and forum ids live with the project (migration 0041_project_channels.sql).
- */
-const archivedMark='#archived:';
+// A category link changes only the project session's routing key, never a child's channel session.
+// Pre-category links keep working until explicitly converted, unlinked, or removed in Discord.
 const roleWords={owner:'소유자',managers:'관리자',members:'허용된 사용자'} as const;
 const forbidden=(message:string)=>new AppError('forbidden',message,403);
 
@@ -25,9 +18,9 @@ export class ProjectDiscordLinks implements DiscordProjectHost {
  private get db(){return this.options.db;}
  async start(){await readProjectSettings(this.options.store);await this.#reload();}
  async #reload(){
-  const rows=await this.db.sql`SELECT id,slug,name,session_id,state,access,discord_guild_id,discord_channel_id,discord_forum_id,discord_forum_problem FROM projects WHERE discord_channel_id IS NOT NULL AND discord_guild_id IS NOT NULL`;
+  const rows=await this.db.sql`SELECT id,slug,name,session_id,state,access,discord_guild_id,discord_channel_id,discord_category_id,discord_forum_id,discord_forum_problem FROM projects WHERE (discord_category_id IS NOT NULL OR discord_channel_id IS NOT NULL) AND discord_guild_id IS NOT NULL`;
   this.#links=new Map(rows.map(row=>[String(row.id),{projectId:String(row.id),slug:String(row.slug),name:String(row.name),sessionId:String(row.session_id),state:row.state as ProjectState,access:row.access as ProjectAccess,
-   guildId:String(row.discord_guild_id),channelId:String(row.discord_channel_id),forumId:row.discord_forum_id?String(row.discord_forum_id):null,forumProblem:(row.discord_forum_problem??null) as ProjectDiscordForumProblem|null}]));
+   guildId:String(row.discord_guild_id),channelId:row.discord_channel_id?String(row.discord_channel_id):null,categoryId:row.discord_category_id?String(row.discord_category_id):null,forumId:row.discord_forum_id?String(row.discord_forum_id):null,forumProblem:(row.discord_forum_problem??null) as ProjectDiscordForumProblem|null}]));
   for(const listener of this.#listeners){try{listener();}catch(error){this.options.onError?.(error);}}
  }
  links():readonly ProjectChannelLink[]{
@@ -43,11 +36,9 @@ export class ProjectDiscordLinks implements DiscordProjectHost {
   if(link){link.forumId=forumId;link.forumProblem=problem;}
   await this.options.audit('project.discord_forum',{projectId,forumId,problem});
  }
- async channelGone(projectId:string){
-  const [row]=await this.db.sql`SELECT session_id,discord_channel_id FROM projects WHERE id=${projectId}`;
-  if(!row?.discord_channel_id)return;
-  await this.#unbind(projectId,String(row.session_id),String(row.discord_channel_id));
-  await this.options.audit('project.discord_unlinked',{projectId,channelId:String(row.discord_channel_id),reason:'channel_deleted'});
+ async channelGone(projectId:string,placeId:string){
+  if(!await this.#unbind(projectId,placeId))return;
+  await this.options.audit('project.discord_unlinked',{projectId,placeId,reason:'discord_deleted'});
   await this.#reload();
  }
  refusal(link:ProjectChannelLink,user:{userId:string;manager:boolean}):string|null{
@@ -58,46 +49,57 @@ export class ProjectDiscordLinks implements DiscordProjectHost {
  }
  async runText(runId:string){const [row]=await this.db.sql`SELECT prompt FROM native_runs WHERE id=${runId}`;return row?String(row.prompt??''):null;}
 
- /**
-  * Links a project to a Discord text channel (an existing one, or a new private one the bot creates), or unlinks it (`none`). Owner
-  * or manager, like creating a project. The channel's earlier conversation is detached (kept in the web, `/resume` can bind it back
-  * to another channel); a channel already linked to another project is refused.
-  */
- async link(ref:string,channel:string,actor:ProjectActor):Promise<{project:Project;text:string}>{
-  if(actor.role!=='owner'&&actor.role!=='manager')throw forbidden('프로젝트의 Discord 채널은 소유자나 관리자가 요청했을 때만 바꿀 수 있습니다.');
-  const project=await this.options.projects.get(ref),spec=parseChannelSpec(channel);
-  if(spec.kind==='none'){
-   if(!project.discord)return {project,text:'프로젝트 "'+project.name+'"는 Discord 채널에 연결되어 있지 않습니다.'};
-   await this.#unbind(project.id,project.sessionId,project.discord.channelId);
-   await this.options.audit('project.discord_unlinked',{projectId:project.id,channelId:project.discord.channelId,by:actor.requester,viaTool:actor.tool??null});
-   await this.#reload();
-   return {project:await this.options.projects.get(project.id),text:'프로젝트 "'+project.name+'"의 Discord 채널 연결을 풀었습니다(작업 포럼은 그대로 남습니다). 대화는 웹에서 계속됩니다.'};
+ async link(ref:string,categoryId:string,actor:ProjectActor,confirm=false):Promise<{project:Project;text:string}>{
+  if(actor.role!=='owner'&&actor.role!=='manager')throw forbidden('프로젝트의 Discord 카테고리는 소유자나 관리자만 바꿀 수 있습니다.');
+  const project=await this.options.projects.get(ref);
+  if(categoryId==='none'){
+   const previous=project.discord?.categoryId??project.discord?.legacyChannelId;
+   if(previous&&await this.#unbind(project.id,previous)){
+    await this.options.audit('project.discord_unlinked',{projectId:project.id,placeId:previous,by:actor.requester,viaTool:actor.tool??null});
+    await this.#reload();
+   }
+   return {project:await this.options.projects.get(project.id),text:'Discord 연결을 해제했습니다. 프로젝트 대화는 웹에 남습니다.'};
   }
-  if(project.state==='archived')throw new AppError('conflict','보관된 프로젝트는 Discord 채널에 연결하지 않습니다.',409);
-  if(!this.#discord)throw new AppError('service_unavailable','Discord가 연결되어 있지 않아 채널을 확인할 수 없습니다. 설정에서 Discord 연결을 켠 뒤 다시 하세요.',503);
-  const [privateContext]=await this.db.sql`SELECT session_id FROM project_private_contexts WHERE session_id=${project.sessionId}`;
-  if(privateContext)throw new AppError('conflict','This conversation has read private project context and cannot be linked to a channel.',409);
-  const place=await this.#discord.resolve(spec,{slug:project.slug,name:project.name,access:project.access});
-  const [other]=await this.db.sql`SELECT slug FROM projects WHERE discord_channel_id=${place.channelId} AND id<>${project.id}`;
-  if(other)throw new AppError('conflict','이 채널은 이미 프로젝트 '+String(other.slug)+'에 연결되어 있습니다.',409);
-  const changed=project.discord?.channelId!==place.channelId,now=Date.now();
+  if(!/^\d{5,25}$/.test(categoryId))throw new AppError('invalid_input','Discord 카테고리 ID를 입력하세요.',422);
+  if(project.state==='archived')throw new AppError('conflict','보관된 프로젝트는 Discord에 연결하지 않습니다.',409);
+  // Only authenticated owner routes pass confirm; the agent tool cannot approve its own call.
+  const ownerConfirmed=confirm&&actor.role==='owner'&&!actor.tool;
+  const needsConsent=()=>new AppError('confirmation_required','첫 Discord 카테고리 연결은 소유자가 웹 프로젝트 화면에서 확인해야 합니다.',409);
+  const [consent]=await this.db.sql`SELECT id FROM project_discord_category_consent WHERE id=1`;
+  if(!consent&&!ownerConfirmed)throw needsConsent();
+  if(!this.#discord)throw new AppError('service_unavailable','Discord가 연결되어 있지 않아 카테고리를 확인할 수 없습니다.',503);
+  const place=await this.#discord.resolve(categoryId),now=new Date().toISOString();
   await this.db.tx(async sql=>{
+   const [current]=await sql`SELECT state,discord_category_id,discord_channel_id FROM projects WHERE id=${project.id}`;
+   if(!current||current.state==='archived')throw new AppError('conflict','보관되었거나 없는 프로젝트입니다.',409);
    const [privateContext]=await sql`SELECT session_id FROM project_private_contexts WHERE session_id=${project.sessionId}`;
-   if(privateContext)throw new AppError('conflict','비공개 프로젝트 기록을 읽은 대화는 채널에 연결할 수 없습니다.',409);
-   // The conversation that talked in this channel so far leaves it (as `/new` detaches one); the project's conversation takes its place.
-   await sql`UPDATE native_sessions SET external_ref=${place.channelId+archivedMark+now} WHERE channel='discord' AND external_ref=${place.channelId} AND id<>${project.sessionId}`;
-   await sql`UPDATE native_sessions SET channel='discord',external_ref=${place.channelId} WHERE id=${project.sessionId}`;
-   if(changed)await sql`UPDATE projects SET discord_guild_id=${place.guildId},discord_channel_id=${place.channelId},discord_forum_id=NULL,discord_forum_problem=NULL,updated_at=${new Date(now).toISOString()} WHERE id=${project.id}`;
+   if(privateContext)throw new AppError('conflict','비공개 프로젝트 기록을 읽은 대화는 Discord에 연결할 수 없습니다.',409);
+   const [other]=await sql`SELECT id FROM projects WHERE discord_category_id=${categoryId} AND id<>${project.id}
+    UNION ALL SELECT o.project_id FROM project_channel_discovery d JOIN project_origins o ON o.id=d.origin_id
+    WHERE d.platform='discord' AND d.channel_id=${categoryId} AND d.category_id=d.channel_id AND o.revoked_at IS NULL AND o.project_id<>${project.id}`;
+   if(other)throw new AppError('conflict','이 카테고리는 이미 다른 프로젝트에 연결되어 있습니다.',409);
+   if(ownerConfirmed)await sql`INSERT INTO project_discord_category_consent(id) VALUES(1) ON CONFLICT DO NOTHING`;
+   const [approved]=await sql`SELECT id FROM project_discord_category_consent WHERE id=1`;
+   if(!approved)throw needsConsent();
+   if(current.discord_category_id===categoryId)return;
+   const keepLegacy=current.discord_category_id==null;
+   await sql`UPDATE native_sessions SET channel='discord',external_ref=${'discord-category:'+categoryId} WHERE id=${project.sessionId}`;
+   await sql`UPDATE projects SET discord_guild_id=${place.guildId},discord_category_id=${categoryId},
+    discord_channel_id=CASE WHEN ${keepLegacy?1:0}=1 AND discord_guild_id=${place.guildId} THEN discord_channel_id ELSE NULL END,
+    discord_forum_id=CASE WHEN ${keepLegacy?1:0}=1 AND discord_guild_id=${place.guildId} THEN discord_forum_id ELSE NULL END,
+    discord_forum_problem=NULL,updated_at=${now} WHERE id=${project.id}`;
   });
-  await this.options.audit('project.discord_linked',{projectId:project.id,guildId:place.guildId,channelId:place.channelId,created:spec.kind==='new',by:actor.requester,viaTool:actor.tool??null});
+  await this.options.audit('project.discord_linked',{projectId:project.id,guildId:place.guildId,categoryId,by:actor.requester,viaTool:actor.tool??null});
   await this.#reload();
-  const access=project.access==='owner'?' 주의: 접근 범위가 owner라서 Discord에서는 아무도 이 프로젝트에 말할 수 없습니다(소유자는 웹에서).':'';
-  return {project:await this.options.projects.get(project.id),text:'프로젝트 "'+project.name+'"를 Discord 채널 <#'+place.channelId+'>(#'+place.name+')에 '+(spec.kind==='new'?'새로 만들어 ':'')+'연결했습니다. 그 채널의 메시지는 이 프로젝트 대화로 가고, 작업자·하달은 "'+place.name+'-task" 포럼 게시물로 기록됩니다.'+access};
+  return {project:await this.options.projects.get(project.id),text:'프로젝트 "'+project.name+'"를 Discord 카테고리 "'+place.name+'"에 연결했습니다. 기존 Discord 허용 규칙은 그대로 적용됩니다.'};
  }
- async #unbind(projectId:string,sessionId:string,channelId:string){
-  await this.db.tx(async sql=>{
-   await sql`UPDATE native_sessions SET channel='console',external_ref=NULL WHERE id=${sessionId} AND channel='discord' AND external_ref=${channelId}`;
-   await sql`UPDATE projects SET discord_guild_id=NULL,discord_channel_id=NULL,discord_forum_id=NULL,discord_forum_problem=NULL,updated_at=${new Date().toISOString()} WHERE id=${projectId}`;
+ async #unbind(projectId:string,placeId:string){
+  return this.db.tx(async sql=>{
+   const rows=await sql`UPDATE projects SET discord_guild_id=NULL,discord_category_id=NULL,discord_channel_id=NULL,discord_forum_id=NULL,discord_forum_problem=NULL,updated_at=${new Date().toISOString()}
+    WHERE id=${projectId} AND coalesce(discord_category_id,discord_channel_id)=${placeId} RETURNING session_id`;
+   if(!rows.length)return false;
+   await sql`UPDATE native_sessions SET channel='console',external_ref=NULL WHERE id=${String(rows[0]!.session_id)} AND channel='discord' AND (external_ref=${placeId} OR external_ref=${'discord-category:'+placeId})`;
+   return true;
   });
  }
 }
