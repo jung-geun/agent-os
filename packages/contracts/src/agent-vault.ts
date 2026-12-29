@@ -15,6 +15,9 @@ export type AgentVaultSpace=z.infer<typeof AgentVaultSpace>;
 export const AgentVaultKind=z.enum(['knowledge','note','log','worktree','handoff']);
 export type AgentVaultKind=z.infer<typeof AgentVaultKind>;
 export const AgentVaultJournalKind=z.enum(['log','worktree','handoff']);
+export const WorkJournalState=z.enum(['pending','done','ignored','dropped']);
+export type WorkJournalState=z.infer<typeof WorkJournalState>;
+export interface WorkJournalHousekeeping {checkedAt:string;counts:Record<WorkJournalState,number>;archived:number;scanned:number;hasMore:boolean}
 /** A vault project id as the skill accepts it (kebab-case). */
 export const AgentVaultProject=z.string().regex(/^[a-z0-9][a-z0-9-]*[a-z0-9]$/).max(80);
 /** `memory:<id>` for a durable memory or journal entry, or a vault-relative Markdown path. */
@@ -30,6 +33,7 @@ export const AgentVaultListQuery=z.object({
 }).strict();
 export const AgentVaultJournalQuery=z.object({
  space:z.enum(['project','global']).default('project'),project:AgentVaultProject.optional(),kind:AgentVaultJournalKind.default('log'),
+ view:z.enum(['active','archived','all']).default('active'),
  query:z.string().trim().max(500).optional(),from:Day.optional(),to:Day.optional(),week:z.string().regex(/^\d{4}-\d{2}$/).optional(),
  offset:z.coerce.number().int().min(0).max(100_000).default(0),limit:z.coerce.number().int().min(1).max(50).default(20),
 }).strict();
@@ -61,8 +65,9 @@ export const AgentVaultImportApply=z.object({planId:z.string().regex(/^[a-f0-9]{
 export interface AgentVaultItem {
  ref:string;kind:AgentVaultKind;title:string;excerpt:string;date:string|null;
  space:AgentVaultSpace;project:string|null;tags:string[];status:string|null;
+ workState?:WorkJournalState;
 }
-export interface AgentVaultPage {items:AgentVaultItem[];offset:number;limit:number;hasMore:boolean;total:number|null;truncated:boolean}
+export interface AgentVaultPage {items:AgentVaultItem[];offset:number;limit:number;hasMore:boolean;total:number|null;truncated:boolean;nextOffset?:number}
 export interface AgentVaultLink {target:string;ref:string|null;title:string|null}
 export interface AgentVaultNote extends AgentVaultItem {
  content:string;truncated:boolean;totalChars:number|null;sha256:string|null;frontmatter:Record<string,string>;

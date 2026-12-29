@@ -1,6 +1,6 @@
 import {useEffect,useState,type FormEvent,type ReactNode} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
-import type {AgentVaultCounts,AgentVaultImportPlan,AgentVaultImportResult,AgentVaultItem,AgentVaultLinks,AgentVaultNote,AgentVaultPage,AgentVaultStatus} from '@agent-os/contracts/agent-vault';
+import type {AgentVaultCounts,AgentVaultImportPlan,AgentVaultImportResult,AgentVaultItem,AgentVaultLinks,AgentVaultNote,AgentVaultPage,AgentVaultStatus,WorkJournalHousekeeping,WorkJournalState} from '@agent-os/contracts/agent-vault';
 import {api,ApiError} from './api.ts';
 import {VaultMarkdown} from './agent-vault-markdown.tsx';
 
@@ -12,6 +12,7 @@ type Select=(selection:VaultSelection)=>void;
 
 const base='/api/agent-vault';
 const kindLabels:Record<AgentVaultItem['kind'],string>={knowledge:'기억',note:'문서',log:'작업 기록',worktree:'워크트리 기록',handoff:'인계'};
+const workLabels:Record<WorkJournalState,string>={pending:'미결',done:'완료',ignored:'무시',dropped:'중단'};
 const spaceLabel=(item:Pick<AgentVaultItem,'space'|'project'>)=>item.space==='project'?'프로젝트 '+(item.project??''):item.space==='global'?'전역':'사용자';
 export const describeVaultError=(error:unknown)=>{
  if(error instanceof ApiError){
@@ -45,7 +46,7 @@ function ItemList({items,selected,onSelect,empty}:{items:AgentVaultItem[];select
  return <ul className="vault-list">{items.map(item=><li key={item.ref}>
   <button type="button" className="vault-card" aria-current={selected===item.ref?'true':undefined} onClick={()=>onSelect({ref:item.ref,...item.space!=='user'&&!item.ref.endsWith('.md')?{space:item.space,...item.project?{project:item.project}:{}}:{}})}>
    <span className="vault-card-title">{item.title}</span>
-   <span className="vault-card-meta"><span className="badge">{kindLabels[item.kind]}</span> {item.date??'날짜 없음'} · {spaceLabel(item)}{item.status&&item.status!=='active'?' · '+item.status:''}</span>
+   <span className="vault-card-meta"><span className="badge">{kindLabels[item.kind]}</span> {item.date??'날짜 없음'} · {spaceLabel(item)}{item.workState?' · '+workLabels[item.workState]:null}{item.status&&item.status!=='active'?' · '+(item.status==='archived'?'보관':item.status):''}</span>
    {item.excerpt&&item.excerpt!==item.ref&&<span className="vault-card-excerpt">{item.excerpt}</span>}
    <span className="vault-card-ref">{item.ref}</span>
   </button>
@@ -93,16 +94,26 @@ export function VaultNotesPanel({status,scope,setScope,selection,select,onLinks}
 }
 
 export function VaultJournalPanel({status,scope,setScope,selection,select,onLinks}:{status?:AgentVaultStatus|undefined;scope:VaultScope;setScope:(scope:VaultScope)=>void;selection:VaultSelection|null;select:Select;onLinks:(selection:VaultSelection)=>void}){
- const [kind,setKind]=useState<'log'|'worktree'|'handoff'>('log');const [filter,setFilter]=useState({query:'',week:'',from:'',to:''});const [offset,setOffset]=useState(0);
+ const [kind,setKind]=useState<'log'|'worktree'|'handoff'>('log');const [filter,setFilter]=useState({query:'',week:'',from:'',to:''});const [offsets,setOffsets]=useState([0]);const offset=offsets.at(-1)??0;
+ const [view,setView]=useState<'active'|'archived'|'all'>('active');
+ const reset=()=>setOffsets([0]);
  const space=scope.space==='global'?'global':'project';
- const page=useQuery({queryKey:['agent-vault','journal',space,scope.project,kind,filter,offset],queryFn:()=>api<AgentVaultPage>(base+'/journal?'+query({space,...space==='project'?{project:scope.project}:{},kind,...filter,offset,limit:20})),retry:false});
- const submit=(event:FormEvent<HTMLFormElement>)=>{event.preventDefault();const data=new FormData(event.currentTarget);setFilter({query:String(data.get('query')??'').trim(),week:String(data.get('week')??'').trim(),from:String(data.get('from')??''),to:String(data.get('to')??'')});setOffset(0);};
+ const automatic=space==='project'&&kind==='log'&&scope.project===(status?.defaultProject??'agentos-agent');
+ const housekeeping=useQuery({queryKey:['agent-vault','journal-housekeeping'],queryFn:()=>api<WorkJournalHousekeeping|null>(base+'/journal/housekeeping'),enabled:automatic,retry:false,refetchInterval:60_000});
+ const page=useQuery({queryKey:['agent-vault','journal',space,scope.project,kind,view,filter,offset],queryFn:()=>api<AgentVaultPage>(base+'/journal?'+query({space,...space==='project'?{project:scope.project}:{},kind,...automatic?{view}:{},...filter,offset,limit:20})),retry:false});
+ const submit=(event:FormEvent<HTMLFormElement>)=>{event.preventDefault();const data=new FormData(event.currentTarget);setFilter({query:String(data.get('query')??'').trim(),week:String(data.get('week')??'').trim(),from:String(data.get('from')??''),to:String(data.get('to')??'')});reset();};
  return <section aria-labelledby="vault-journal-heading">
   <h2 id="vault-journal-heading">작업 기록 (저널)</h2>
-  <p className="muted">끝난 작업은 자동으로 기록됩니다. 날짜·주(YYYY-WW)·종류로 거를 수 있고, 기록은 바뀌지 않습니다.</p>
+  <p className="muted">자동 기록에는 요청·결과·남은 일만 남습니다. 새 소식 없는 자동 실행은 기록하지 않으며, 기존 잡음은 원본을 지우지 않고 보관합니다.</p>
+  {automatic&&housekeeping.data&&<p className="muted">
+   최근 정리 {new Date(housekeeping.data.checkedAt).toLocaleString()} · 최근 {housekeeping.data.scanned}건 확인{housekeeping.data.hasMore?' (일부)':''} · {' '}
+   {(Object.keys(workLabels) as WorkJournalState[]).map(state=>workLabels[state]+' '+housekeeping.data!.counts[state]).join(' · ')} · 보관 {housekeeping.data.archived}
+  </p>}
+  {automatic&&<ErrorNotice error={housekeeping.error}/>}
   <form className="toolbar vault-filters" onSubmit={submit}>
-   <ScopePicker status={status} scope={scope.space==='user'?{...scope,space:'project'}:scope} onChange={next=>{setScope(next);setOffset(0);}}/>
-   <label>종류<select value={kind} onChange={event=>{setKind(event.target.value as typeof kind);setOffset(0);}}><option value="log">작업 기록</option><option value="worktree">워크트리 기록</option><option value="handoff">인계</option></select></label>
+   <ScopePicker status={status} scope={scope.space==='user'?{...scope,space:'project'}:scope} onChange={next=>{setScope(next);reset();}}/>
+   <label>종류<select value={kind} onChange={event=>{setKind(event.target.value as typeof kind);reset();}}><option value="log">작업 기록</option><option value="worktree">워크트리 기록</option><option value="handoff">인계</option></select></label>
+   {automatic&&<label>보기<select value={view} onChange={event=>{setView(event.target.value as typeof view);reset();}}><option value="active">기본</option><option value="archived">보관만</option><option value="all">모두</option></select></label>}
    <label>검색어<input name="query" type="search" defaultValue={filter.query} maxLength={500}/></label>
    <label>주 (YYYY-WW)<input name="week" defaultValue={filter.week} pattern="\d{4}-\d{2}" placeholder="2026-50"/></label>
    <label>시작일<input name="from" type="date" defaultValue={filter.from}/></label>
@@ -111,7 +122,10 @@ export function VaultJournalPanel({status,scope,setScope,selection,select,onLink
   </form>
   <Browse selection={selection} select={select} onLinks={onLinks} list={<>
    <ErrorNotice error={page.error}/>{page.isPending&&<p role="status" className="muted">불러오는 중…</p>}
-   {page.data&&<><ItemList items={page.data.items} selected={selection?.ref} onSelect={select} empty="해당하는 작업 기록이 없습니다."/><Pager page={page.data} onOffset={setOffset}/></>}
+   {page.data&&<><ItemList items={page.data.items} selected={selection?.ref} onSelect={select} empty="해당하는 작업 기록이 없습니다."/>{(offsets.length>1||page.data.hasMore)&&<div className="vault-pager" role="group" aria-label="페이지">
+    <button type="button" className="secondary" disabled={offsets.length<2} onClick={()=>setOffsets(values=>values.slice(0,-1))}>이전</button>
+    <button type="button" className="secondary" disabled={!page.data.hasMore} onClick={()=>setOffsets(values=>[...values,page.data.nextOffset??offset+page.data.limit])}>다음</button>
+   </div>}</>}
   </>}/>
  </section>;
 }
