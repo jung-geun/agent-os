@@ -1,6 +1,6 @@
 import {useState} from 'react';
 import {useQuery} from '@tanstack/react-query';
-import {canonicalCatalogModelId,geminiTransportName,selectorModelOptions,type CatalogConnection,type ProviderGroup} from '@agent-os/contracts/model-catalog';
+import {canonicalCatalogModelId,selectorModelOptions,type CatalogConnection,type ProviderGroup} from '@agent-os/contracts/model-catalog';
 import {maxFallbacks,NativeFailoverChain,type NativeFallbacks} from '@agent-os/contracts/native-failover';
 import type {NativeConfig} from '@agent-os/contracts/native-agent';
 import {api} from './api.ts';
@@ -22,7 +22,7 @@ export function FallbacksField<C extends CatalogConnection>({config,groups,onCha
  };
  const groupOf=(connectionId:string)=>groups.find(group=>group.connections.some(item=>item.id===connectionId));
  const update=(index:number,group:ProviderGroup<C>|undefined,model:string)=>{
-  const option=group?selectorModelOptions(group,list[index]?.connectionId).find(item=>item.value===model):undefined;
+  const option=group?selectorModelOptions(group,list[index]?.connectionId,{explicitBilling:true}).find(item=>item.value===model):undefined;
   const next=list.slice();
   if(option)next[index]={connectionId:option.connectionId,model:option.model.id};else next.splice(index,1);
   onChange(next);
@@ -37,9 +37,9 @@ export function FallbacksField<C extends CatalogConnection>({config,groups,onCha
   </select>
   {rows.map((entry,index)=>{
    const group=draft?.index===index?groups.find(item=>item.key===draft.key):entry?groupOf(entry.connectionId):undefined;
-   const options=group?selectorModelOptions(group,entry?.connectionId):[];
+   const options=group?selectorModelOptions(group,entry?.connectionId,{explicitBilling:true}):[];
    const pinned=group?.connections.find(item=>item.id===entry?.connectionId);
-   const selected=options.find(option=>option.model.id===canonicalCatalogModelId(pinned?.models??[],entry?.model)&&option.transport===geminiTransportName(pinned?.providerId));
+   const selected=options.find(option=>option.model.id===canonicalCatalogModelId(pinned?.models??[],entry?.model)&&option.accounts.some(account=>account.id===entry?.connectionId));
    return <div key={index} className="chat-fallback-row">
     <span>{index+1}.</span>
     <select aria-label={'전환 '+(index+1)+' 프로바이더'} value={group?.key??''} onChange={event=>{const next=groups.find(item=>item.key===event.target.value);if(next?.key==='google'){setDraft({index,key:next.key});}else{setDraft(undefined);update(index,next,next?.models[0]?.id??'');}}}>

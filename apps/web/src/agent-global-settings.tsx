@@ -1,7 +1,7 @@
 import {useMemo,useRef,useState,type ReactNode} from 'react';
 import {useQuery} from '@tanstack/react-query';
 import {Link} from 'react-router';
-import {NativeEffort,NativeStatus,effectiveEffort,effortsOf,type NativeConfig} from '@agent-os/contracts/native-agent';
+import {NativeStatus,effectiveEffort,effortsOf,type NativeConfig} from '@agent-os/contracts/native-agent';
 import {compactAtChoices,defaultCompactAt} from '@agent-os/contracts/native-context';
 import {canonicalCatalogModelId,findCatalogModel,geminiTransportName,groupProviders,selectorModelOptions,selectorProviderOf,type ProviderGroup} from '@agent-os/contracts/model-catalog';
 import type {NativeFallbacks} from '@agent-os/contracts/native-failover';
@@ -68,10 +68,10 @@ function ModelControl({item,groups,all,state}:{item:SettingItem;groups:Groups;al
 /** 추론 강도: one setting for every conversation, each level named with what the default model gets from it. */
 function EffortControl({item,pinned,model,state}:{item:SettingItem;pinned:ConnectionList[number]|undefined;model:string|null;state:SaveState}){
  const chosen=findCatalogModel(pinned?.models??[],model),cli=geminiTransportName(pinned?.providerId)==='Antigravity CLI';
- const reasons=chosen?.reasoning!==false,cliDefault=cli&&!reasons,levels=cliDefault?[]:effortsOf(chosen);
- return <select className="mac-popup" aria-label="추론 강도 (agent.effort)" value={String(item.value)} disabled={state.busy===item.key||!item.canChange} onChange={event=>void state.save(item.key,event.target.value)}>
+ const reasons=chosen?.reasoning!==false,cliDefault=cli&&!reasons,levels=!chosen||cliDefault?[]:effortsOf(chosen);
+ return <select className="mac-popup" aria-label="추론 강도 (agent.effort)" value={!chosen||!levels.length||item.value==='auto'?'auto':effectiveEffort(item.value as NativeConfig['effort'],chosen)} disabled={state.busy===item.key||!item.canChange} onChange={event=>void state.save(item.key,event.target.value)}>
   <option value="auto">자동 (모델 기본값{chosen?' · '+(cliDefault?'CLI 기본값':reasons?effectiveEffort('auto',chosen):'이 모델은 추론 없음'):''})</option>
-  {NativeEffort.options.map(level=><option key={level} value={level} disabled={cli&&!levels.includes(level)&&level!==item.value}>{level}{chosen&&!levels.includes(level)?' (이 모델 미지원)':''}</option>)}
+  {levels.map(level=><option key={level} value={level}>{level}</option>)}
  </select>;
 }
 /** 자동 압축 기준: a share of each model's context window; 자동 is the default share. */
