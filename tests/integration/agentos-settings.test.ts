@@ -214,7 +214,8 @@ describe('agentos_settings: the agent reads and, for a manager, changes AgentOS 
  },60000);
 
  it('/settings answers beside the conversation without the model; /effort from a non-manager is refused',async()=>{
-  const model=scriptedModel(settingsScript),service=await make(model);
+  // The same model twice: /effort offers only the levels the conversation's model supports, so `high` needs one that reasons.
+  const spec={...nativeSpec},model=scriptedModel(settingsScript,[spec]),service=await make(model);
   expect(isSideCommand(parseNativeCommand('/settings')!)).toBe(true);
   const side=await service.sideCommand({message:'/settings'});
   expect(side.text).toContain('AgentOS 설정');
@@ -226,6 +227,9 @@ describe('agentos_settings: the agent reads and, for a manager, changes AgentOS 
   expect(model.requests).toHaveLength(0);
   expect((await fromDiscord(service,MEMBER,'/effort high')).finalText).toContain('관리자만 바꿀 수 있습니다');
   expect((await service.status()).config.effort).toBe('auto');
+  expect((await fromDiscord(service,MANAGER,'/effort high')).finalText).toContain('추론 강도는 `auto`, `off` 중 하나입니다');
+  expect((await service.status()).config.effort).toBe('auto');
+  spec.reasoning=true;
   expect((await fromDiscord(service,MANAGER,'/effort high')).finalText).toContain('바꿨습니다');
   expect((await service.status()).config.effort).toBe('high');
  },60000);
