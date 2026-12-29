@@ -31,7 +31,8 @@ export async function projectCategories(db:Database){
  const rows=await db.sql`SELECT coalesce(o.project_id,d.telegram_project_id) AS project_id,d.platform,d.connector_id,d.team_id,d.category,d.category_id
   FROM project_channel_discovery d LEFT JOIN project_origins o ON o.id=d.origin_id AND o.revoked_at IS NULL
   JOIN project_channel_rollout r ON r.id=1 AND r.state='active'
-  WHERE d.present=1 AND d.opted_out=0 AND coalesce(o.project_id,d.telegram_project_id) IS NOT NULL ORDER BY d.stable_key`;
+  WHERE d.present=1 AND d.opted_out=0 AND coalesce(o.project_id,d.telegram_project_id) IS NOT NULL
+   AND (d.platform<>'discord' OR r.discord_categories_approved=0 OR d.channel_id=d.category_id) ORDER BY d.stable_key`;
  const categories=new Map<string,{category:string;categoryKey:string}>();
  for(const row of rows){
   const id=String(row.project_id);

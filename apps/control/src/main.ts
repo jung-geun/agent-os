@@ -579,7 +579,7 @@ nativeAgent.messengerProjects=messengerProjects;
 discord.connectMessengerProjects(messengerProjects);slack.connectMessengerProjects(messengerProjects);telegram.connectMessengerProjects(messengerProjects);
 // A project's report route is the default of the automations that belong to it (automation.ts routeOf).
 automations.connectProjects({find:ref=>projects.reportOf(ref)});
-// A project's Discord text channel and its "<channel>-task" forum (project-discord.ts, discord-projects.ts; docs/orchestrators.md §11 D4, O5).
+// Discord category links and legacy project task forums (docs/orchestrators.md §14).
 const projectDiscord=new ProjectDiscordLinks({db,projects,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Project Discord channels reported a problem')});
 await projectDiscord.start();discord.connectProjects(projectDiscord);
 installProjects(nativeAgent,projects,projectDiscord);registerProjectRoutes(app,{projects,auth:ownerAuth,discord:projectDiscord,sidebar:new ProjectSidebarGroups(db),workspaces:workspaceProjects,messenger:messengerProjects});

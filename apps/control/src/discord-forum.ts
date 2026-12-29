@@ -41,6 +41,7 @@ export class ChannelFactsCache {
   fresh.value=this.lookup(id).then(raw=>{
    const parsed=ChannelFacts.safeParse(raw);
    if(!parsed.success)throw new Error('unreadable channel');
+   if(this.#pending.get(id)!==fresh)return this.known(id)??null;
    this.#keep(parsed.data);
    return parsed.data;
   }).catch(()=>{fresh.until=this.#now()+(this.options.failMs??60_000);return null;});
@@ -57,6 +58,7 @@ export class ChannelFactsCache {
   this.#pending.set(merged.id,{until:this.#now()+(this.options.ttlMs??600_000),value:Promise.resolve(merged)});
   this.#trim();
  }
+ clear(){this.#pending.clear();this.#settled.clear();}
  drop(id:string){this.#pending.delete(id);this.#settled.delete(id);}
  #keep(facts:ChannelFacts){this.#settled.delete(facts.id);this.#settled.set(facts.id,facts);}
  #trim(){
@@ -92,6 +94,8 @@ export const BoardPost=z.object({
  post:Snowflake,kind:z.enum(['forum','thread']),board:Snowflake,guildId:Snowflake.nullable(),
  /** The conversation's channel (the parent post or thread) and its run that started the child. */
  parentChannel:Snowflake,parentRunId:z.uuid().nullable(),
+ /** Keep a worker bound to the project that opened its post, even after a channel move. */
+ projectId:z.uuid().optional(),
  childSessionId:z.uuid(),childRunId:z.uuid(),title:z.string().max(200).default(''),at:z.number(),
  /** The child works in a worktree (its post carries the "워크트리" tag). */
  worktree:z.boolean().optional(),

@@ -21,13 +21,13 @@ import type {ProjectDiscordLinks} from './project-discord.ts';
  * Sub-agents get neither. Every action is checked here against the run's role (run policy `write-own` lets members reach the tool;
  * creating and pausing need an owner or manager, handing work needs the project's access).
  * Wiring (main.ts): installProjects(nativeAgent,projects,discordLinks) after installAgentOSSettings (which replaces runTools).
- * Step O5: create and update take `discordChannel` (a text channel id, new, or none): the project talks in that Discord channel.
+ * Step O5: create and update take `discordCategory` (a category id or none): the project talks in that Discord category.
  *  - project_todo (a project's conversation and its sub-agents; an optional tool): the project TODO board they share
  *    (project-todos.ts). Membership is read from the run's own conversation, never from arguments.
  */
 export const projectDescription='Projects: long-lived work led by a resident task orchestrator (its own conversation, heavy model, up to 8 workers). '
- +'list; status {project} (status summary, open hand-overs, cost); create {name, workDir, charter?, slug?, discordChannel?} (only for an owner\'s or manager\'s request; the owner is told); '
- +'update {project, discordChannel?, checkMinutes?, reportRoute?}: its Discord text channel (id, new, none; workers get posts in "<channel>-task"), its periodic check interval (minutes, 0 off, null default), its default report route for its automations and notices (discord:<guildId>/<channelId>[/<threadId>], telegram:<chatId>, slack:<channelId>, null = managers\' DM; only when the owner or a manager asked); '
+ +'list; status {project} (status summary, open hand-overs, cost); create {name, workDir, charter?, slug?, discordCategory?} (only for an owner\'s or manager\'s request; the owner is told); '
+ +'update {project, discordCategory?, checkMinutes?, reportRoute?}: its Discord category (id or none; the first link requires confirmation in the owner console), its periodic check interval (minutes, 0 off, null default), its default report route for its automations and notices (discord:<guildId>/<channelId>[/<threadId>], telegram:<chatId>, slack:<channelId>, null = managers\' DM; only when the owner or a manager asked); '
  +'assign {project, message, priority?}: hand it a self-contained piece of work (its result comes back to this conversation as a notice, also after your run ended); '
  +'pause / resume {project, reason}. Hand a project\'s work to it instead of doing it here.';
 export const projectTodoDescription='This project\'s shared TODO board (all its agents and the owner; not your own todo_write list). '
@@ -90,14 +90,14 @@ export function projectTool(service:ProjectService,run:NativeRunContext,roleOf:(
     const project=await service.create({name:need(input.name,'name'),workDir:need(input.workDir,'workDir'),...input.slug?{slug:input.slug}:{},...input.charter!==undefined?{charter:input.charter}:{}},who);
     let linked='';
     // The Discord channel goes with it (step O5); the project stays when linking fails, and the reason is said.
-    if(input.discordChannel&&input.discordChannel!=='none'){
-     if(!discord)linked=' Discord 채널은 연결하지 못했습니다(Discord 연동이 없습니다).';
-     else try{linked=' '+(await discord.link(project.id,input.discordChannel,who)).text;}catch(error){linked=' Discord 채널은 연결하지 못했습니다: '+(error instanceof Error?error.message:String(error));}
+    if(input.discordCategory&&input.discordCategory!=='none'){
+     if(!discord)linked=' Discord 카테고리는 연결하지 못했습니다(Discord 연동이 없습니다).';
+     else try{linked=' '+(await discord.link(project.id,input.discordCategory,who)).text;}catch(error){linked=' Discord 카테고리는 연결하지 못했습니다: '+(error instanceof Error?error.message:String(error));}
     }
     return text('프로젝트를 만들었습니다: '+project.slug+' ("'+project.name+'", 작업 폴더 '+project.workDir+'). 소유자에게 알렸습니다. 일은 project assign으로 하달하세요.'+linked);
    }
    if(input.action==='update'){
-    if(input.discordChannel===undefined&&input.checkMinutes===undefined&&input.reportRoute===undefined)throw new AppError('invalid_input','update는 discordChannel(채널 ID, new, none), checkMinutes(정기 점검 주기, 분; 0 끄기, null 기본값)나 reportRoute(보고 경로, null 관리자 DM)를 바꿉니다.',422);
+    if(input.discordCategory===undefined&&input.checkMinutes===undefined&&input.reportRoute===undefined)throw new AppError('invalid_input','update는 discordCategory(카테고리 ID 또는 none), checkMinutes(정기 점검 주기, 분; 0 끄기, null 기본값)나 reportRoute(보고 경로, null 관리자 DM)를 바꿉니다.',422);
     const who={requester:actor.requester,role:actor.role,tool:{sessionId:run.sessionId,runId:run.runId}},said:string[]=[];
     // Step O4: the project's own check interval (owner or manager, like its other settings).
     if(input.checkMinutes!==undefined){
@@ -108,9 +108,9 @@ export function projectTool(service:ProjectService,run:NativeRunContext,roleOf:(
      const project=await service.setReportRoute(ref(),{route:input.reportRoute},who);
      said.push('프로젝트 "'+project.name+'"의 보고 경로: '+(project.reportRoute?project.reportRoute.label+' ('+project.reportRoute.route+')':'관리자 DM (기본)')+'. 이 프로젝트에 속한 자동화는 따로 정하지 않으면 여기로 보고합니다.');
     }
-    if(input.discordChannel!==undefined){
+    if(input.discordCategory!==undefined){
      if(!discord)throw new AppError('service_unavailable','Discord 연동이 없어 프로젝트 채널을 바꿀 수 없습니다.',503);
-     said.push((await discord.link(ref(),input.discordChannel,who)).text);
+     said.push((await discord.link(ref(),input.discordCategory,who)).text);
     }
     return text(said.join(' '));
    }
