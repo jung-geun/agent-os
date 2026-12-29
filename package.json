@@ -25,7 +25,9 @@
     "supervisor:build": "tsx scripts/build-supervisor.ts",
     "vz:build": "tsx scripts/build-vz.ts",
     "agent-os": "tsx scripts/agent-os.ts",
-    "dev": "tsx apps/control/src/main.ts"
+    "dev": "tsx apps/control/src/main.ts",
+    "build:demo": "tsx apps/demo/src/build.ts",
+    "demo": "node apps/demo/src/main.ts"
   },
   "dependencies": {
     "@agent-os/contracts": "workspace:*",
