@@ -1,3 +1,4 @@
+import {ProjectSharing} from './collaboration-settings.tsx';
 import {groupProjects} from './project-groups.ts';
 import {ProjectRunSettingsPanel} from './project-run-settings.tsx';
 import {ProjectMessenger} from './project-messenger.tsx';
@@ -178,6 +179,7 @@ export function ProjectDetails({id,item,onNotice,onError}:{id:string;item:Projec
   {key:'tokens',label:'토큰',render:row=>tokensLabel(row.tokens),sortValue:row=>row.tokens,align:'end',nowrap:true},
  ];
  return <section id={id} className="projects-details" aria-label={item.name+' 비용·점검'}>
+  <ProjectSharing id={item.id} archived={item.state==='archived'}/>
   <h3>비용</h3>
   <p className="muted projects-details-note">구독 사용분은 API 가격으로 환산한 금액, API 키 사용분은 실제 청구 금액입니다. 표시만 하며 비용 때문에 실행을 멈추지 않습니다.{cost.since?' 누계는 '+new Date(cost.since).toLocaleDateString('ko-KR')+'부터.':''}</p>
   <MacTable caption="기간별 비용" columns={windowColumns} rows={windows} rowKey={row=>row.key}/>
