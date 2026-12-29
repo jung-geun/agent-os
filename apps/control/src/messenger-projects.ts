@@ -60,7 +60,10 @@ export class MessengerProjects implements MessengerDiscovery {
   await this.db.tx(async sql=>{
    const [previous]=await sql`SELECT category_id,observed_at FROM project_channel_discovery WHERE stable_key=${key}`;
    if(previous&&Number(previous.observed_at)>stamp)return;
-   if(platform==='discord'&&previous&&previous.category_id!==categoryId)await this.detachDiscordSession(sql,channelId);
+   if(platform==='discord'&&previous&&previous.category_id!==categoryId) {
+    const [rollout]=await sql`SELECT discord_categories_approved FROM project_channel_rollout WHERE id=1`;
+    if(rollout?.discord_categories_approved)await this.detachDiscordSession(sql,channelId);
+   }
    await sql`INSERT INTO project_channel_discovery(stable_key,platform,connector_id,team_id,channel_id,name,category,category_id,observed_at)
     VALUES(${key},${platform},${connectorId},${teamId},${channelId},${name},${category},${categoryId},${stamp})
     ON CONFLICT(stable_key) DO UPDATE SET name=excluded.name,category=excluded.category,category_id=excluded.category_id,present=1,observed_at=excluded.observed_at
@@ -348,7 +351,14 @@ export class MessengerProjects implements MessengerDiscovery {
     JOIN project_channel_rollout r ON r.id=1 AND r.state='active' AND r.discord_categories_approved=1
     WHERE d.platform='discord' AND d.channel_id=${channel} AND d.channel_id<>d.category_id AND d.present=1 AND d.opted_out=0
      AND (${team??null} IS NULL OR d.team_id=${team??null})`;
-   return rows.length===1?rows[0]:undefined;
+   if(rows.length)return rows.length===1?rows[0]:undefined;
+   // Until the upgrade is approved (or after undo), keep existing channel-era links working.
+   const legacy=await sql`SELECT d.stable_key,o.id,o.project_id FROM project_channel_discovery d
+    JOIN project_origins o ON o.id=d.origin_id AND o.revoked_at IS NULL
+    JOIN project_channel_rollout r ON r.id=1 AND r.state='active' AND r.discord_categories_approved=0
+    WHERE d.platform='discord' AND d.channel_id=${channel} AND (d.category_id IS NULL OR d.channel_id<>d.category_id)
+     AND d.present=1 AND d.opted_out=0 AND (${team??null} IS NULL OR d.team_id=${team??null})`;
+   return legacy.length===1?legacy[0]:undefined;
   }
   const rows=await sql`SELECT d.stable_key,o.id,coalesce(o.project_id,d.telegram_project_id) AS project_id
    FROM project_channel_discovery d LEFT JOIN project_origins o ON o.id=d.origin_id AND o.revoked_at IS NULL
