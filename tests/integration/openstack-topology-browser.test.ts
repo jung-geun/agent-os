@@ -42,7 +42,10 @@ describe.skipIf(chrome===null)('OpenStack 네트워크 연결 in a real browser'
    const reply=topologyAnswer(method,url.pathname)??(method==='GET'?answer(method,url.pathname,url.searchParams):null);
    return reply?json(reply.body,reply.status??200):json({error:{code:'fake',message:'no fixture'}},method==='GET'?404:409);
   });
-  await page.goto(`${base}/audit.html?path=${encodeURIComponent('/agent-settings/remote-vm')}&width=${width}&height=900${mobile?'&mobile=1':''}`);
+  // Chrome drops every request in flight when a network interface of the host changes (a container starting on a shared machine): open again.
+  let interrupted=false;page.on('requestfailed',request=>{if(request.failure()?.errorText==='net::ERR_NETWORK_CHANGED')interrupted=true;});
+  const address=`${base}/audit.html?path=${encodeURIComponent('/agent-settings/remote-vm')}&width=${width}&height=900${mobile?'&mobile=1':''}`;
+  for(let attempt=0;attempt<4;attempt++){interrupted=false;errors.length=0;requests.length=0;await page.goto(address);if(!interrupted)break;}
   await page.getByRole('button',{name:'네트워크 연결',exact:true}).click({timeout:20_000});
   return {page,errors,requests,state};
  }
