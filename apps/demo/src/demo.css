@@ -1,0 +1,16 @@
+body{background:var(--bg);color:var(--text)}
+.demo-header{max-width:1120px;margin:auto;padding:28px 20px 16px}
+.demo-heading,.demo-header nav,.demo-composer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.demo-heading strong{font-size:24px;letter-spacing:-.04em}
+.demo-heading span{color:var(--accent-text);background:var(--accent-soft);padding:4px 9px;border-radius:20px}
+.demo-header nav a{font-weight:600;padding:5px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.demo-workspace{max-width:1120px;margin:0 auto;padding:0 20px 36px;display:grid;gap:24px}
+.demo-workspace>section{min-width:0;border:1px solid var(--border-strong);border-radius:12px;overflow:hidden;scroll-margin-top:12px}
+.demo-workspace>section:target{outline:2px solid var(--accent-text);outline-offset:3px}
+.demo-workspace .mac-app{height:auto}
+.demo-workspace .projects-list{margin:0}
+.demo-workspace button:disabled,.demo-workspace textarea:disabled{cursor:not-allowed;opacity:.69}
+.demo-chat{max-width:740px;margin:auto}
+.demo-chat .chat-message{margin-bottom:12px}
+.demo-composer{margin-top:18px;padding-top:14px;border-top:1px solid var(--border)}
+.demo-composer textarea{flex:1;min-width:min(210px,100%);resize:none}

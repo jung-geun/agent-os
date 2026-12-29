@@ -4,7 +4,7 @@ import {isOllamaProvider} from '@agent-os/contracts/ollama';
 import {antigravityGemini} from '@agent-os/contracts/antigravity-gemini';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {AgentMessage} from '@earendil-works/pi-agent-core';
-import {canonicalCatalogModelId,findCatalogModel,compareModels,groupProviders,providerKey} from '@agent-os/contracts/model-catalog';
+import {canonicalCatalogModelId,findCatalogModel,compareModels,groupProviders,modelBillingFamily,providerKey} from '@agent-os/contracts/model-catalog';
 import {failoverLine,maxFallbacks,type NativeChainModel,type NativeFailoverChain,type NativeFailureKind,type NativeFallbacks} from '@agent-os/contracts/native-failover';
 import type {NativeEventType,NativeRole,NativeTier} from '@agent-os/contracts/native-agent';
 import {autoEligible} from './model-allowlist.ts';
@@ -403,7 +403,7 @@ export class NativeFailover {
  private exhausted(list:readonly RouterConnection[],binding:Binding):boolean{
   const own=list.find(item=>item.id===binding.connectionId);
   if(!own||payPerUse(own))return false;
-  const accounts=family(list,own).filter(item=>!payPerUse(item)&&sameAstraRoute(own,item,binding.model)&&findCatalogModel(item.models,binding.model));
+  const accounts=list.filter(item=>usable(item)&&modelBillingFamily(own)===modelBillingFamily(item)&&!payPerUse(item)&&!astraAccessReason(item,binding.model)&&findCatalogModel(item.models,binding.model));
   return accounts.length>0&&accounts.every(item=>this.host.accounts?.quotaConfirmed?.(item,binding.model)??confirmedSpentWindows(item,binding.model,Date.now()).length>0);
  }
  private paidAllowed(list:readonly RouterConnection[],from:Binding,to:Binding):boolean{
@@ -412,18 +412,19 @@ export class NativeFailover {
   if(!payPerUse(target))return true;
   if(from.pinnedBilling==='subscription'||!this.host.fallbacks()?.length)return false;
   const origin=list.find(item=>item.id===from.connectionId);
-  if(!origin||isGatedModel(from.model)&&isOpenAIChatGPT(origin))return false;
+  if(!origin)return false;
+  if(!payPerUse(origin))return modelBillingFamily(origin)===modelBillingFamily(target)&&canonicalCatalogModelId(origin.models,from.model)===canonicalCatalogModelId(target.models,to.model)&&this.exhausted(list,from)&&this.host.fallbacks()?.some(entry=>entry.connectionId===to.connectionId&&modelKey(list,entry)===modelKey(list,to))===true;
   // A configured API fallback grants permission, not evidence. An explicitly API-only start keeps its billing route.
-  const covered=family(list,target).filter(item=>!payPerUse(item)&&sameAstraRoute(target,item,to.model)&&findCatalogModel(item.models,to.model));
-  return (payPerUse(origin)||this.exhausted(list,from))&&covered.every(item=>this.host.accounts?.quotaConfirmed?.(item,to.model)??confirmedSpentWindows(item,to.model,Date.now()).length>0);
+  const covered=list.filter(item=>usable(item)&&modelBillingFamily(item)===modelBillingFamily(target)&&!payPerUse(item)&&findCatalogModel(item.models,to.model));
+  return covered.every(item=>this.host.accounts?.quotaConfirmed?.(item,to.model)??confirmedSpentWindows(item,to.model,Date.now()).length>0);
  }
  private async paidAlternate(list:readonly RouterConnection[],run:FailoverRun,from:Binding,state:RunState):Promise<Binding|null>{
   if(state.origin||!this.host.accounts||!this.exhausted(list,from)||run.role!=='main'&&this.host.childAllowsApi&&!await this.host.childAllowsApi())return null;
   const origin=list.find(item=>item.id===from.connectionId);
   for(const entry of this.host.fallbacks()??[]){
    const target=list.find(item=>item.id===entry.connectionId);
-   if(!origin||!target||!payPerUse(target)||providerKey(origin)!==providerKey(target)||!sameAstraRoute(origin,target,from.model)||modelKey(list,entry)!==modelKey(list,from))continue;
-   if(permitsBinding(await this.host.frontierPolicy?.()??{},list,entry)&&this.paidAllowed(list,from,entry)&&await this.host.accounts.servable(list,entry))return entry;
+   if(!origin||!target||!payPerUse(target)||modelBillingFamily(origin)!==modelBillingFamily(target)||canonicalCatalogModelId(target.models,entry.model)!==canonicalCatalogModelId(origin.models,from.model))continue;
+   if((run.role==='main'||permitsBinding(await this.host.frontierPolicy?.()??{},list,entry))&&this.paidAllowed(list,from,entry)&&await this.host.accounts.servable(list,entry))return entry;
   }
   return null;
  }
@@ -444,6 +445,7 @@ export class NativeFailover {
  /** The next model of the run's chain that was not tried yet and is not skipped by the breaker, or null. `servable` also skips models no account can serve now. */
  private async next(list:readonly RouterConnection[],run:FailoverRun,state:RunState,current:Binding,servable?:(binding:Binding)=>Promise<boolean>,exhaustion=false):Promise<Binding|null>{
   const currentKey=modelKey(list,current),chain=await this.chain(list,run,state.origin??current);
+  const source=list.find(item=>item.id===(state.origin??current).connectionId);
   const allowsApi=run.role==='main'||!this.host.childAllowsApi||!list.some(account=>payPerUse(account)&&chain.some(item=>item.connectionId===account.id))||await this.host.childAllowsApi();
   // Healthy models first; one whose every account is set aside (provider-health.ts) only when nothing healthy is left.
   // Out of quota without an owner's list: a model of the same tier first, else the nearest tier the chain found. A provider may have
@@ -456,7 +458,7 @@ export class NativeFailover {
   for(const healthyOnly of [true,false])for(const item of order){
    const key=modelKey(list,item);
    const account=list.find(connection=>connection.id===item.connectionId);
-   if(!account||reauthenticationRequired(account)&&unservable(list,item)||!allowsApi&&payPerUse(account)||!this.paidAllowed(list,state.origin??current,item))continue;
+   if(!account||reauthenticationRequired(account)&&unservable(list,item)||payPerUse(account)&&(!allowsApi||!source||!payPerUse(source))||!this.paidAllowed(list,state.origin??current,item))continue;
    if(key===currentKey||state.tried.has(key)||this.breaker.isOpen(key))continue;
    if(healthyOnly&&unservable(list,item))continue;
    if(servable&&!await servable(item))continue;
@@ -514,7 +516,7 @@ export class NativeFailover {
   state.origin??=from;state.tried.add(modelKey(list,from));state.retries=0;
   run.requested=to;
   const fromName=this.names(list,from),toName=this.names(list,to);
-  await this.host.emit(run,'run.failover',{from:{...from,name:fromName},to:{...to,name:toName},model:to.model,kind,reason,text:failoverLine(fromName,toName,kind),...run.tier?{tier:run.tier}:{}});
+  await this.host.emit(run,'run.failover',{from:{...from,name:fromName},to:{...to,name:toName},model:to.model,kind,reason,text:failoverLine(fromName,toName,kind)+(list.some(item=>item.id===to.connectionId&&payPerUse(item))?' · API 사용 (별도 과금)':''),...run.tier?{tier:run.tier}:{}});
  }
  /** Before the first attempt: a run whose model the breaker skips starts on the next model of its chain. */
  async prepare(run:FailoverRun):Promise<void>{
@@ -522,12 +524,17 @@ export class NativeFailover {
   if(!run.requested)return;
   if(run.requested.pinned)return;
   let list=await this.host.connections();
+  const saved=run.requested;
+  const account=list.find(item=>item.id===saved.connectionId);
+  // Older selections may point directly at a key. A new run always starts from a matching sign-in if one is configured.
+  const signIn=account&&payPerUse(account)&&list.find(item=>usable(item)&&!payPerUse(item)&&modelBillingFamily(item)===modelBillingFamily(account)&&!astraAccessReason(item,saved.model)&&findCatalogModel(item.models,saved.model));
+  if(signIn)run.requested={connectionId:signIn.id,model:saved.model};
   if(await this.host.refreshQuota?.(list,run.requested))list=await this.host.connections();
   const origin=list.find(item=>item.id===run.requested?.connectionId);
   if(astraAccessReason(origin,run.requested.model))return;
   const key=modelKey(list,run.requested),billing=origin&&(this.host.accounts?.billingBlocked?.(origin)??needsPayment(origin));
-  if(this.host.accounts&&(this.exhausted(list,run.requested)||billing)&&!await this.host.accounts.servable(list,run.requested)){
-   const state=this.state(run), to=await this.fableStandIn(list,run.requested)??await this.paidAlternate(list,run,run.requested,state)??await this.next(list,run,state,run.requested,undefined,true);
+  if(this.host.accounts&&(this.exhausted(list,run.requested)||billing)&&!await this.host.accounts.servable(origin&&!payPerUse(origin)?list.filter(item=>!payPerUse(item)):list,run.requested)){
+   const state=this.state(run), to=await this.paidAlternate(list,run,run.requested,state)??await this.fableStandIn(list,run.requested)??await this.next(list,run,state,run.requested,undefined,true);
    if(to){await this.switchTo(run,state,list,run.requested,to,'quota',billing?'API 크레딧 부족':'구독 사용량 한도 소진 확인');return;}
   }
   // A setting that points at a missing, disconnected, unreadable or set-aside connection (or a model it no longer offers) does
@@ -630,7 +637,9 @@ export class NativeFailover {
     // A limit is no fault of the model: the breaker is left alone. What the limit is about rests already (limitOf).
     const spent=(run.binding??from).connectionId,accounts=this.host.accounts;
     if(spent&&!limit){if(accounts)accounts.cool(spent,outcome.errorMessage,this.host.coolingMs,from.model,outcome.errorCode);else this.host.cooling.set(spent,Date.now()+this.host.coolingMs);}
-    const other=state.accountSwitches>=maxAccountSwitches?null:accounts?await accounts.other(burst&&!payPerUse(origin??{id:'',status:'',models:[]})?list.filter(item=>!payPerUse(item)):list,from,spent):rankAccounts(list,from,{cooling:this.host.cooling}).find(item=>item.id!==spent&&!((this.host.cooling.get(item.id)??0)>Date.now()))??null;
+    // Account retries cannot change billing. Only the confirmed-quota path below can enter paid routing.
+    const eligible=list.filter(item=>!payPerUse(item)||!!origin&&payPerUse(origin));
+    const other=state.accountSwitches>=maxAccountSwitches?null:accounts?await accounts.other(eligible,from,spent):rankAccounts(eligible,from,{cooling:this.host.cooling}).find(item=>item.id!==spent&&!((this.host.cooling.get(item.id)??0)>Date.now()))??null;
     // A reset pass (mode auto-on-exhausted) comes after another subscription and before a pay-per-use key, another model or
     // giving up: the service refuses while `other` is a subscription. Reset: this account continues the run's transcript.
     // Only a used-up allowance can be reset: a pass is not spent on a burst or an unexplained refusal.
@@ -657,7 +666,7 @@ export class NativeFailover {
     if(burst){const held=await this.holdBurst(run,state,outcome,burst,last,true);if(held!==null)return held;}
     if(state.recoveries>=this.options.maxRecoveries)return false;
     // Only a model some account can serve now is tried: a used-up account blocks all of its models, a model's own limit only that one.
-    const to=await this.fableStandIn(list,from)??await this.paidAlternate(list,run,from,state)??await this.next(list,run,state,from,accounts?binding=>accounts.servable(list,binding):undefined,true);
+    const to=(!burst?await this.paidAlternate(list,run,from,state):null)??await this.fableStandIn(list,from)??await this.next(list,run,state,from,accounts?binding=>accounts.servable(list,binding):undefined,true);
     if(!to){
      // A refusal nobody explained, and nowhere else to go: its short rest is waited out before giving up.
      if(limit?.kind==='unknown'&&(state.unknownWaits??0)<2&&limit.waitMs<=60_000){state.unknownWaits=(state.unknownWaits??0)+1;return this.hold(run,limit,'quota',{attempt:state.unknownWaits+1,of:3},last);}
@@ -696,7 +705,7 @@ export class NativeFailover {
   const failed=list.find(item=>item.id===spent),refusal=failed&&modelRefused(failed,from.model,now);
   let other:RouterConnection|null=null;
   if(state.accountSwitches<maxAccountSwitches){
-   const protect=(refusal||outcome.errorCode===reauthenticationCode)&&failed&&!payPerUse(failed);
+   const protect=!failed||!payPerUse(failed);
    const eligible=list.filter(item=>item.id===from.connectionId||(!modelRefused(item,from.model,now)&&(!protect||!payPerUse(item))));
    other=accounts?await accounts.other(eligible,from,spent):rankAccounts(eligible,from,{cooling:this.host.cooling}).find(item=>item.id!==spent&&!resting(item))??null;
    if(other&&quarantined(other,from.model,now))other=null;

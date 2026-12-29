@@ -65,6 +65,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['GET','/api/agent-vault/status','deny'],
  ['GET','/api/agent-vault/notes','deny'],
  ['GET','/api/agent-vault/journal','deny'],
+ ['GET','/api/agent-vault/journal/housekeeping','deny'],
  ['GET','/api/agent-vault/note','deny'],
  ['GET','/api/agent-vault/search','deny'],
  ['GET','/api/agent-vault/links','deny'],

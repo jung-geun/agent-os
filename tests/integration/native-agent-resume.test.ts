@@ -62,7 +62,9 @@ describe('resuming sessions and sub-agents',()=>{
   const session=await agent.createSession({title:'실패할 작업'});
   const first=await agent.submit(session.id,{message:'정리 작업을 해 줘',idempotencyKey:'k1'});
   expect(await finish(agent,first.runId)).toMatchObject({state:'failed',errorMessage:'Provider returned an error'});
-  const resumed=await agent.resumeSession(session.id,{note:'마무리만 해',idempotencyKey:'press-1'});
+  const stale='00000000-0000-4000-8000-000000000001';
+  await expect(agent.resumeSession(session.id,{expectedRunId:stale})).rejects.toMatchObject({code:'conflict'});
+  const resumed=await agent.resumeSession(session.id,{note:'마무리만 해',idempotencyKey:'press-1',expectedRunId:first.runId});
   expect(resumed).toMatchObject({kind:'main',created:true,attached:false,sessionId:session.id});
   expect(resumed.text).toContain('실패(Provider returned an error)');
   await until(()=>model.requests.length===3,'continuation request');
@@ -81,7 +83,7 @@ describe('resuming sessions and sub-agents',()=>{
   // Nothing left to continue once it finished.
   await expect(agent.resumeSession(session.id,{})).rejects.toMatchObject({code:'nothing_to_resume'});
   // /resume from the web composer (a side command): also refused with a reason, as text.
-  expect((await agent.sideCommand({message:'/resume',sessionId:session.id})).text).toContain('이어서 진행하지 못했습니다');
+  expect((await agent.sideCommand({message:'/continue',sessionId:session.id})).text).toContain('이어서 진행하지 못했습니다');
  },60000);
 
  it('tarsus-task-pipeline: resumes an unfinished todo from a normally ended run and deduplicates the selected action',async()=>{

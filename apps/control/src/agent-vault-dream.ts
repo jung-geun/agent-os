@@ -1,3 +1,4 @@
+import {reviewWorkJournal} from './work-journal.ts';
 import {isLeaderProcess} from './control-generation.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
@@ -168,7 +169,7 @@ export class AgentVaultDream {
   const home=this.deps.home;
   const from=localDay(addDays(now,-1)),to=result.day;
   const records=async(args:Row)=>{const body=await vault.tool('history',args);return Array.isArray(body.records)?body.records as Row[]:[];};
-  const logs=(await records({scope:'project',project:agentProject,kind:'log',from,to,limit:50})).map(row=>noteOf(row,'project')).filter((note):note is Note=>note!==null);
+  const logs=(await records({scope:'project',project:agentProject,kind:'log',from,to,limit:50})).map(row=>{const review=reviewWorkJournal(row);return review?.archived?null:noteOf(review?{...row,content:review.content}:row,'project');}).filter((note):note is Note=>note!==null);
   const knowledge=[
    ...(await records({scope:'project',project:agentProject,kind:'knowledge',limit:40})).map(row=>noteOf(row,'project')),
    ...(await records({scope:'global',kind:'knowledge',limit:20}).catch(()=>[])).map(row=>noteOf(row,'global')),

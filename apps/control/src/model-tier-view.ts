@@ -47,6 +47,7 @@ export interface TierModelView {
  accounts:TierAccountView[];
  /** The accounts whose catalog lists it but that refused a request for it (absent: none). Optional: older screens ignore it. */
  unavailable?:TierRefusalView[];
+ efforts:readonly string[];
 }
 export interface TierAccessCheckView {connectionId:string;label:string;modelId:string;modelLabel:string;state:Exclude<ModelAccessState,'confirmed'>}
 export interface TierPinView {id:string;missing:boolean;otherTier?:NativeTier;usedTier?:NativeTier}
@@ -171,7 +172,7 @@ export function modelTierView(input:ModelTierViewInput):ModelTierView{
   })) as Record<NativeTier,TierCellView>;
   const models=[...all].sort(compareModels).map((model):TierModelView=>{
    const entry=tierEntry(model),unavailable=refusedBy(model.id);
-   return {id:model.id,...model.name?{name:model.name}:{},tier:autoTierOf(model),listedTier:listedTier.get(model.id)??null,
+   return {efforts:effortsOf(model),id:model.id,...model.name?{name:model.name}:{},tier:autoTierOf(model),listedTier:listedTier.get(model.id)??null,
     ...entry?.price?{price:entry.price}:{},...entry?.context?{context:entry.context}:{},...entry?.effort?{effort:entry.effort}:{},accounts:offeredBy(model.id),...unavailable.length?{unavailable}:{}};
   });
   // The ladder of a failing child (native-agent `climb`): the tier's start effort, high, the model's highest, then the next tier that has another model.

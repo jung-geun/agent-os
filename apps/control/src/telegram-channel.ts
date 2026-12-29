@@ -43,6 +43,7 @@ export const telegramReactions:Record<ReactionState,string>={read:'👀',queued:
 export const telegramCommands=[
  {command:'help',description:'쓸 수 있는 명령어를 봅니다'},
  {command:'new',description:'새 세션으로 맥락 없이 다시 시작합니다'},
+ {command:'continue',description:'현재 세션에서 멈춘 작업을 이어서 진행합니다'},
  {command:'resume',description:'멈춘 작업을 이어서 진행합니다 (세션 id: 이전 세션으로)'},
  {command:'sessions',description:'이 채팅의 최근 세션 목록을 봅니다'},
  {command:'model',description:'이 대화의 모델을 보거나 바꿉니다'},
