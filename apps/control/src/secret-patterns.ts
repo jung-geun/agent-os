@@ -81,6 +81,7 @@ function keyValueKind(name:string):string{
 }
 
 export const SECRET_PATTERNS:readonly SecretPattern[]=[
+ {id:'agentos-tui-device',kind:'token',pattern:/aos_tui_[A-Za-z0-9_-]{43}/g,replacement:'[redacted: token]'},
  {id:'private-key',kind:'private-key',pattern:PEM,replacement:'[redacted: private key]'},
  // kubeconfig: the client's private key inline (base64 of a PEM).
  {id:'kube-client-key',kind:'private-key',pattern:/(\bclient-key-data:[ \t]*["']?)[A-Za-z0-9+/=]{20,}/g,replacement:'$1[redacted: private key]'},
