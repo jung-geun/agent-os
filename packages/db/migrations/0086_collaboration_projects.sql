@@ -1,4 +1,5 @@
--- aos:compat expand
+-- aos:compat breaking
+-- Share invalidation triggers change existing tables; use drain-and-restart.
 CREATE TABLE collaboration_project_members (
   project_id uuid NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   member_id text NOT NULL REFERENCES collaboration_members(user_id) ON DELETE CASCADE,

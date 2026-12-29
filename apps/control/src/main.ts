@@ -5,6 +5,7 @@ import {registerGoogleChatRoutes} from './google-chat-routes.ts';
 import {isMessengerRef} from '@agent-os/contracts/native-chat-channels';
 import {CollaborationShares,registerCollaborationShareRoutes} from './collaboration-shares.ts';
 import {CollaborationProjects,registerCollaborationProjectRoutes} from './collaboration-projects.ts';
+import {CollaborationDevices,registerCollaborationDeviceRoutes} from './collaboration-devices.ts';
 import {installMemberBoundary,memberAccess,registerCollaborationAccountRoutes} from './collaboration-routes.ts';
 import {meetRealtimeFor} from './meet-realtime.ts';
 import {meetTools} from './meet-tools.ts';
@@ -832,6 +833,7 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>googleChat.close());aw
  registerCollaborationShareRoutes(app,{auth:ownerAuth,shares:memberShares});
  const memberProjects=new CollaborationProjects(db,nativeAgent.shares);
  registerCollaborationProjectRoutes(app,ownerAuth,memberProjects);
+ registerCollaborationDeviceRoutes(app,(ownerAuth).members,new CollaborationDevices(db),memberProjects);
  app.get('/member',memberAccess,async(_request,reply)=>reply.header('referrer-policy','no-referrer').type('text/html').send(await readFile(join(webDir,'index.html'))));
  app.route({method:['GET','POST','PUT','PATCH','DELETE','OPTIONS'],url:'/api/auth/*',handler:authRoute});
  app.route({method:['GET','POST','DELETE'],url:'/api/owner/*',handler:authRoute});

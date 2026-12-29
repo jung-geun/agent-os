@@ -57,7 +57,7 @@ export function MemberHome(){
   </>:<>
    <p>{session.data.name}님, {explanation}</p>
    <button type="button" aria-expanded={security} onClick={()=>setSecurity(value=>!value)}>{security?'대화 목록':'로그인 보안'}</button>
-   {security?<MemberLoginSecurity/>:<MemberConversations onLogout={()=>void cache.invalidateQueries({queryKey:['member-session']})}/>}
+   {security?<><MemberLoginSecurity/><MemberTuiDevices/></>:<MemberConversations onLogout={()=>void cache.invalidateQueries({queryKey:['member-session']})}/>}
   </>}
  </div></main>;
 }
@@ -105,4 +105,23 @@ function MemberConversations({onLogout}:{onLogout:()=>void}){
    {history.messages.map((item,index)=><article className="collab-message" key={index}><strong>{item.role==='user'?'사용자':'에이전트'}</strong><p>{item.text}</p></article>)}
   </section>}
  </>;
+}
+
+type TuiDevice={id:string;label:string;expiresAt:string};
+function MemberTuiDevices(){
+ const path='/api/member/tui-devices',key=['member-tui-devices'];
+ const cache=useQueryClient(),devices=useQuery({queryKey:key,queryFn:()=>api<{devices:TuiDevice[]}>(path)});
+ const [fresh,setFresh]=useState<(TuiDevice&{token:string})|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ async function act(work:()=>Promise<void>){setBusy(true);setError('');try{await work();await cache.invalidateQueries({queryKey:key});}catch(reason){setError(errorText(reason));}finally{setBusy(false);}}
+ function issue(event:FormEvent<HTMLFormElement>){
+  event.preventDefault();const form=event.currentTarget,label=new FormData(form).get('label');
+  void act(async()=>{setFresh(null);setFresh(await api(path,{label}));form.reset();});
+ }
+ return <section className="collab-settings"><h2>원격 TUI 기기</h2>
+  <p>기기마다 토큰을 하나 만드세요. 토큰은 30일 뒤 만료되고, 원격 TUI에서 공유 프로젝트를 읽는 데만 쓸 수 있습니다.</p>
+  <form className="collab-form" onSubmit={issue}><label>기기 이름<input name="label" required maxLength={80}/></label><button disabled={busy}>기기 토큰 만들기</button></form>
+  {fresh&&<div className="collab-form"><p>토큰은 지금만 보입니다. 원격 TUI에 붙여넣으세요. 대화, 명령 인수, 주소에 넣지 마세요.</p><label>기기 토큰<input readOnly value={fresh.token} autoComplete="off" spellCheck={false} onFocus={event=>event.target.select()}/></label><button type="button" onClick={()=>setFresh(null)}>숨기기</button></div>}
+  <ul className="collab-member-list">{devices.data?.devices.map(device=><li className="collab-row" key={device.id}><span>{device.label} · {new Date(device.expiresAt).toLocaleDateString('ko-KR')} 만료</span><button type="button" disabled={busy} onClick={()=>void act(async()=>{await api(path+'/'+device.id,undefined,'DELETE');if(fresh?.id===device.id)setFresh(null);})}>폐기</button></li>)}</ul>
+  {(error||devices.error)&&<p className="collab-error" role="alert">{error||errorText(devices.error)}</p>}
+ </section>;
 }
