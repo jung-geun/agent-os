@@ -94,8 +94,8 @@ describe.skipIf(chrome===null)('Agent Vault window in real Chrome',()=>{
 
  it('tarsus-work-journal: shows the daily classification and opens archived originals',async()=>{
   const page=await open('/vault?tab=journal');
-  await page.getByText(/미결 1 · 완료 0 · 무시 1 · 중단 0 · 보관 1/).waitFor();
-  await page.locator('.vault-card',{hasText:'배포 검토'}).locator('.vault-card-meta').filter({hasText:'미결'}).waitFor();
+  await page.getByText(/미처리 1 · 완료 0 · 무시 1 · 폐기 0 · 보관 1/).waitFor();
+  await page.locator('.vault-card',{hasText:'배포 검토'}).locator('.vault-card-meta').filter({hasText:'미처리'}).waitFor();
   expect(await page.locator('.vault-card',{hasText:'새 소식 없는 자동 실행'}).count()).toBe(0);
   await page.getByLabel('보기',{exact:true}).selectOption('archived');
   await page.locator('.vault-card',{hasText:'새 소식 없는 자동 실행'}).click();

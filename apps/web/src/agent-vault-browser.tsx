@@ -12,7 +12,7 @@ type Select=(selection:VaultSelection)=>void;
 
 const base='/api/agent-vault';
 const kindLabels:Record<AgentVaultItem['kind'],string>={knowledge:'기억',note:'문서',log:'작업 기록',worktree:'워크트리 기록',handoff:'인계'};
-const workLabels:Record<WorkJournalState,string>={pending:'미결',done:'완료',ignored:'무시',dropped:'중단'};
+const workLabels:Record<WorkJournalState,string>={pending:'미처리',done:'완료',ignored:'무시',dropped:'폐기'};
 const spaceLabel=(item:Pick<AgentVaultItem,'space'|'project'>)=>item.space==='project'?'프로젝트 '+(item.project??''):item.space==='global'?'전역':'사용자';
 export const describeVaultError=(error:unknown)=>{
  if(error instanceof ApiError){
