@@ -141,3 +141,7 @@ pnpm agent-os install-cli   # 创建 ~/.local/bin/agentos 链接
 ---
 
 译自韩文原文 [README.md](README.md)。原文基准日期: 2026-12-17。
+
+## 许可证
+
+[MIT](LICENSE)。随附的第三方库和商标遵循其各自的许可与权利。

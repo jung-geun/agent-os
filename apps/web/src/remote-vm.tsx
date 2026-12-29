@@ -3,6 +3,8 @@ import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,ApiError} from './api.ts';
 import {SecretInput,SecretStatus} from './secret-input.tsx';
 import './remote-vm.css';
+import {MacSegmented} from './mac-app/index.ts';
+import {OpenStackTopology} from './openstack-topology.tsx';
 import {errorText,when,monthDayTime} from './format.ts';
 
 /*
@@ -389,16 +391,20 @@ function VmGroups({account,vms,onChanged}:{account:Account;vms:Vm[];onChanged:()
 function VmPanel({account,onAccountsChanged}:{account:Account;onAccountsChanged:()=>void}){
  const key=['remote-vm-vms',account.id],cache=useQueryClient();
  const vms=useQuery({queryKey:key,queryFn:()=>api<VmList>('/api/remote-vm/accounts/'+account.id+'/vms'),retry:false,refetchOnWindowFocus:false});
- const [creating,setCreating]=useState(false);
+ const [creating,setCreating]=useState(false),[view,setView]=useState<'vms'|'network'>('vms');
  const refresh=()=>{void cache.invalidateQueries({queryKey:key});onAccountsChanged();};
+ const openstack=account.provider==='openstack',network=openstack&&view==='network';
+ const views=openstack&&<MacSegmented label="보기" value={view} onChange={setView} options={[{value:'vms',label:'VM'},{value:'network',label:'네트워크 연결'}]}/>;
  return <section className="rvm-card" aria-labelledby={'rvm-vms-'+account.id}>
+  {network?<><header className="rvm-head"><h3 id={'rvm-vms-'+account.id}>{account.label}의 네트워크 연결</h3><div className="rvm-actions">{views}</div></header><OpenStackTopology accountId={account.id}/></>:<>
   <header className="rvm-head"><h3 id={'rvm-vms-'+account.id}>{account.label}의 VM</h3>
-   <div className="rvm-actions"><button type="button" className="secondary" disabled={vms.isFetching} onClick={()=>void vms.refetch()}>{vms.isFetching?'조회 중…':'새로 고침'}</button><button type="button" aria-expanded={creating} disabled={account.created>=account.maxCreated} title={account.created>=account.maxCreated?'만들기 상한에 도달했습니다':undefined} onClick={()=>setCreating(value=>!value)}>VM 만들기…</button></div></header>
+   <div className="rvm-actions">{views}<button type="button" className="secondary" disabled={vms.isFetching} onClick={()=>void vms.refetch()}>{vms.isFetching?'조회 중…':'새로 고침'}</button><button type="button" aria-expanded={creating} disabled={account.created>=account.maxCreated} title={account.created>=account.maxCreated?'만들기 상한에 도달했습니다':undefined} onClick={()=>setCreating(value=>!value)}>VM 만들기…</button></div></header>
   {creating&&<CreateWizard account={account} onCreated={refresh} onClose={()=>setCreating(false)}/>}
   {vms.error?<div role="alert"><p className="error">VM 목록을 불러오지 못했습니다: {errorText(vms.error)}</p>{vms.error instanceof ApiError&&vms.error.code==='remote_vm_auth_failed'&&<p className="muted">계정의 비밀값이나 권한을 확인하고 연결 테스트를 다시 하세요.</p>}</div>
    :!vms.data?<p role="status">VM 목록을 불러오는 중…</p>
    :vms.data.vms.length?<VmGroups account={account} vms={vms.data.vms} onChanged={refresh}/>
    :<p className="muted">이 계정{account.provider==='aws'?'의 '+account.settings.region+' 리전':''}에 VM이 없습니다.</p>}
+  </>}
  </section>;
 }
 

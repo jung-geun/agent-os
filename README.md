@@ -137,3 +137,7 @@ pnpm agent-os install-cli   # ~/.local/bin/agentos 링크 생성
 | [모바일·앱 설치](https://jung-geun.github.io/agent-os/mobile/) | 홈 화면에 추가 |
 
 설치 방법과 운영 원칙은 [DEPLOYMENT.md](DEPLOYMENT.md)에 있다.
+
+## 라이선스
+
+[MIT](LICENSE). 함께 배포되는 외부 라이브러리와 상표는 각자의 라이선스와 권리를 따릅니다.
