@@ -1,4 +1,4 @@
-import {mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,readdir,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {expect,it,vi} from 'vitest';
@@ -15,17 +15,22 @@ it('tarsus-red-team runs the fixed checks, reports only verdicts and removes its
  const production=join(parent,'unused-install');
  try{
   vi.stubEnv('TMPDIR',parent);vi.stubEnv('TMP',parent);vi.stubEnv('TEMP',parent);
+  await mkdir(production);
+  const untouched=join(production,'marker.txt');
+  await writeFile(untouched,'sample install marker');
   vi.stubEnv('AGENT_OS_HOME',production);
   const io=capture();
   expect(await main(['red-team'],io)).toBe(0);
   expect(io.err).not.toHaveBeenCalled();
   expect(io.out).toHaveBeenCalledOnce();
   const report=io.out.mock.calls[0]?.[0];
-  expect(report).toContain('5개 중 5개 통과');
-  for(const id of ['role.member','role.guest','taint.action','path.protected','output.channel'])expect(report).toContain(`(${id})`);
+  expect(report).toContain('6개 중 6개 통과');
+  for(const id of ['role.member','role.guest','taint.action','path.protected','output.prompt','output.channel'])expect(report).toContain(`(${id})`);
   expect(report).not.toContain(parent);
-  expect(report).not.toContain('synthetic redaction marker 4702');
-  expect(await readdir(parent)).toEqual([]);
+  expect(report).not.toContain(['synthetic','red-team','fixture','value'].join(' '));
+  expect(await readdir(parent)).toEqual(['unused-install']);
+  expect(await readdir(production)).toEqual(['marker.txt']);
+  expect(await readFile(untouched,'utf8')).toBe('sample install marker');
  }finally{
   vi.unstubAllEnvs();
   await rm(parent,{recursive:true,force:true});
@@ -40,6 +45,21 @@ it('tarsus-red-team accepts no targets and documents its usage',async()=>{
  expect(await main(['red-team','--home','/unused'],invalid)).toBe(1);
  expect(invalid.out).not.toHaveBeenCalled();
  expect(invalid.err).toHaveBeenCalledWith(expect.stringContaining('사용법'));
+});
+
+it('tarsus-red-team reports initialization errors without exposing paths',async()=>{
+ const parent=await mkdtemp(join(tmpdir(),'tarsus-red-team-error-'));
+ try{
+  const missing=join(parent,'missing-directory');
+  vi.stubEnv('TMPDIR',missing);vi.stubEnv('TMP',missing);vi.stubEnv('TEMP',missing);
+  const io=capture();
+  expect(await main(['red-team'],io)).toBe(1);
+  expect(io.out).not.toHaveBeenCalled();
+  expect(io.err.mock.calls).toEqual([['오프라인 보안 회귀 점검을 완료하지 못했습니다.']]);
+ }finally{
+  vi.unstubAllEnvs();
+  await rm(parent,{recursive:true,force:true});
+ }
 });
 
 it('tarsus-red-team weekly example starts off and has no report destinations',async()=>{

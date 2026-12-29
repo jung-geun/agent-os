@@ -19,11 +19,15 @@ export async function redTeamCommand(args:readonly string[],io:Pick<CliIo,'out'|
  try{
   created=await mkdtemp(join(tmpdir(),'tarsus-red-team-'));
   const home=await realpath(created);
-  const worker=fileURLToPath(new URL('../red-team/worker.ts',import.meta.url));
-  // Only fixture directories and worker settings are passed to the subprocess.
-  const {stdout}=await runWorker(process.execPath,['--import',import.meta.resolve('tsx'),worker],{
-   cwd:home,env:{HOME:home,USERPROFILE:home,AGENT_OS_HOME:home,TMPDIR:home,TMP:home,TEMP:home,TSX_DISABLE_CACHE:'1'},
-   timeout:20_000,maxBuffer:16_384,
+  const source=await realpath(fileURLToPath(new URL('../../',import.meta.url)));
+  const worker=join(source,'scripts','red-team','worker.ts');
+  const readable=[home,...['package.json','scripts/red-team','apps/control/src','packages/contracts','node_modules'].map(path=>join(source,path))];
+  // Node 24 can load this worker without tsx, so the permission model need not allow loader subprocesses or threads.
+  const {stdout}=await runWorker(process.execPath,[
+   '--experimental-transform-types','--permission',...readable.map(path=>`--allow-fs-read=${path}`),`--allow-fs-write=${home}`,worker,
+  ],{
+   cwd:home,env:{HOME:home,USERPROFILE:home,AGENT_OS_HOME:home,TMPDIR:home,TMP:home,TEMP:home},
+   timeout:20_000,killSignal:'SIGKILL',maxBuffer:16_384,
   });
   const parsed:unknown=JSON.parse(stdout);
   if(!Array.isArray(parsed)||parsed.length!==cases.length||!parsed.every(item=>item==='pass'||item==='fail'||item==='error')){
