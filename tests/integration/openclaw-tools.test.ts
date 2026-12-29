@@ -32,15 +32,15 @@ const memoryStore=()=>{const files=new Map<string,string>();return {files,get:as
 const rules=(patch:Partial<ToolRules>={}):ToolRules=>({profile:'agentos',allow:[],deny:[],...patch});
 
 describe('OpenClaw tool catalogue',()=>{
- it('answers every one of the 70 OpenClaw built-in tools',async()=>{
-  expect(openClawTools).toHaveLength(70);
-  expect(new Set(openClawTools.map(tool=>tool.name)).size).toBe(70);
+ it('answers the 70 OpenClaw built-in tools and the AgentOS task lookup',async()=>{
+  expect(openClawTools).toHaveLength(71);
+  expect(new Set(openClawTools.map(tool=>tool.name)).size).toBe(71);
   for(const tool of openClawTools){
    expect(tool.note.length,tool.name).toBeGreaterThan(3);
    if(tool.status==='skipped')expect(tool.agentos,tool.name).toEqual([]);else expect(tool.agentos.length,tool.name).toBeGreaterThan(0);
    if(tool.status==='same')expect(tool.agentos,tool.name).toContain(tool.name);
   }
-  expect([...openClawNewTools].sort()).toEqual(['apply_patch','code_execution','image_generate','message','progress_card','secrets','sessions_history','sessions_list','sessions_send','theme','tts','view_image']);
+  expect([...openClawNewTools].sort()).toEqual(['apply_patch','code_execution','image_generate','message','progress_card','secrets','sessions_history','sessions_list','sessions_send','tasks_list','theme','tts','view_image']);
   // Every added tool is optional (behind enable_tools once on) and classified for the run policy.
   for(const name of openClawNewTools){expect(isOptional(name),name).toBe(true);expect(toolRisk(name),name).not.toBeNull();}
   // The parity document lists each of them.
@@ -92,7 +92,7 @@ describe('OpenClaw tool catalogue',()=>{
   // The owner's own run in "메인" gets the conversation tools with the default profile; a deny or another profile still decides there.
   expect(hiddenReason(rules(),'sessions_send')).toMatch(/메인 대화에서만/);
   for(const name of openClawNewTools){
-   const mains=['sessions_list','sessions_history','sessions_send'].includes(name);
+   const mains=['sessions_list','sessions_history','sessions_send','tasks_list'].includes(name);
    expect(ruleHides(rules(),name),name).toBe(true);
    expect(ruleHides(rules(),name,new Set(),true),name).toBe(!mains);
    for(const patch of [{deny:[name]},{deny:['*']},{profile:'minimal'}] as Partial<ToolRules>[])expect(ruleHides(rules(patch),name,new Set(),true),name).toBe(true);

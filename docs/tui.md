@@ -90,7 +90,8 @@ TUI는 Control에서 도는 대화에 붙는 화면이다. **열면 새 대화�
 
 | 여는 법 | 본문과 동작 |
 |---|---|
-| `← ←` (빈 입력에서 0.5초 안에 두 번) 또는 `/tasks` | 모든 대화의 하위 에이전트와 백그라운드 작업. 진행 중이 먼저, 다음이 최근 24시간에 끝난 것이고 각각 지금 대화의 것이 앞에 온다. 열려 있는 동안 2초마다 갱신. `↑↓` 고르기, `Enter` 에이전트의 세션 열기(읽기 전용, `Esc`로 원래 대화) 또는 작업의 정보, `x` 진행 중인 에이전트 멈추기(확인 후), `r` 새로고침, `Esc`/`→` 닫기. 백그라운드 작업은 여기서 멈추지 못한다(취소 경로가 실행 단위). 명령 출력은 보여 주지 않는다. |
+| `/tasks` | [소유자 작업 목록](task-pipeline.md): `s` 상태, `/` 검색, `PgUp`/`PgDn` 페이지, `Enter` 대화 |
+| `← ←` (빈 입력에서 0.5초 안에 두 번) 또는 `/workers` | 모든 대화의 하위 에이전트와 백그라운드 작업. 진행 중이 먼저, 다음이 최근 24시간에 끝난 것이고 각각 지금 대화의 것이 앞에 온다. 열려 있는 동안 2초마다 갱신. `↑↓` 고르기, `Enter` 에이전트의 세션 열기(읽기 전용, `Esc`로 원래 대화) 또는 작업의 정보, `x` 진행 중인 에이전트 멈추기(확인 후), `r` 새로고침, `Esc`/`→` 닫기. 백그라운드 작업은 여기서 멈추지 못한다(취소 경로가 실행 단위). 명령 출력은 보여 주지 않는다. |
 | `/settings` | 구역별 키·요약 값·확인/소유자 배지. 설명과 허용 값은 목록 아래에 고정된다. `/` 키 검색(Enter 유지, Esc 해제), `Space` 토글, `←→` 열거형 값 전환, `Enter` 원문 인라인 편집(Enter 저장/Esc 취소), `r` 다시 읽기. 위험한 값은 여전히 Control이 확인을 요구한다. 비밀 값은 상태만 표시한다. |
 | `/status` · `/models` | 상태 화면 · 모델 등급 화면 |
 | `/doctor` | 화면이 아니라 `agentos doctor`와 같은 점검 결과를 대화 옆에 보여 준다. |
@@ -167,7 +168,7 @@ TUI는 Control에서 도는 대화에 붙는 화면이다. **열면 새 대화�
 
 ### 2.3 슬래시 명령
 
-TUI 자체: `/new [제목]` `/resume [세션 id|메모]` `/sessions` `/stop` `/status` `/models` `/tasks` `/setup` `/doctor` `/settings` `/logs`(안내만) `/mouse`
+TUI 자체: `/new [제목]` `/resume [세션 id|메모]` `/sessions` `/stop` `/status` `/models` `/tasks` `/workers` `/setup` `/doctor` `/settings` `/logs`(안내만) `/mouse`
 `/thinking` `/expand` `/web` `/quota`(먼저 쓰기·5시간 창 미리 열기, [quota-control.md](quota-control.md)) `/git`(Git 소스 로그인·등록·시험·삭제, [git-sources.md](git-sources.md)) `/help` `/exit`, `/update [rollback [버전]]`(설정 › 업데이트와 같은 선택: 새 릴리스와 변경 내용, 보관된
 릴리스로 되돌리기 → 확인 → `agentos update apply|rollback --version X --yes --when-idle`, 한 번에 하나, 결과는 `agentos update status`; 진행 중인 업데이트가 있으면 그 단계를 알려 주고, 시작한 업데이트는 단계마다 한 줄과 결과를 표시). 나머지는 Control의 채팅 명령(`nativeCommands`) 그대로: `/model` `/effort` `/mode`
 `/compact` `/btw` `/goal` `/review` `/usage` `/fork` `/rewind` `/queue` … — 설정·조회 명령은 곁가지 답(⎿)으로, 나머지는 대화로 간다.

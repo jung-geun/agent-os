@@ -163,6 +163,17 @@ describe('tarsus collaboration on Control',()=>{
   await expect(control.auth.ownerPrincipal(new Headers({cookie:member.cookie} as Record<string,string>))).rejects.toMatchObject({status:401});
  },60_000);
 
+ it('tarsus-member: only the owner can list tasks; mutation also requires CSRF',async()=>{
+  const read='/api/native-agent/tasks',write=read+'/continue';
+  expect((await call('GET',read,owner)).statusCode).toBe(200);
+  for(const headers of [{},member]){
+   expect([401,403]).toContain((await call('GET',read,headers)).statusCode);
+   expect([401,403]).toContain((await call('POST',write,headers,{})).statusCode);
+  }
+  expect((await call('POST',write,{cookie:owner.cookie!},{})).statusCode).toBe(403);
+  expect([400,422]).toContain((await call('POST',write,owner,{})).statusCode);
+ });
+
  it('tarsus-member: keeps the owner sign-in and the owner session usable beside a member cookie, and gives the member nothing',async()=>{
   for(const url of ['/','/sign-in']){
    const page=await call('GET',url,{cookie:member.cookie!});
