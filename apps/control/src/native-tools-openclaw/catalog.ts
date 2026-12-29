@@ -45,6 +45,7 @@ export const openClawTools:readonly OpenClawTool[]=[
  t('presence','sessions','renamed',['agentos_status'],'연결된 채널·서비스 상태로 대신(장치별 접속 표시는 없음).',true),
  t('sessions','sessions','renamed',['sessions_list','sessions_history','sessions_send'],'대화 목록·기록·보내기 세 도구로 나뉨.'),
  t('sessions_create','sessions','renamed',['sessions_send'],'sessions_send의 new(제목)로 새 콘솔 대화를 만들고 첫 메시지를 보냄.'),
+ t('tasks_list','sessions','new',['tasks_list'],'소유자 작업 목록을 상태와 검색어로 읽습니다.'),
  t('sessions_list','sessions','new',['sessions_list'],'소유자 콘솔 대화 목록(게스트·채널 대화 제외).'),
  t('sessions_history','sessions','new',['sessions_history'],'다른 소유자 대화의 최근 요청·답(채널 메시지 기록은 chat_history).'),
  t('sessions_search','sessions','renamed',['session_search'],'지난 대화 검색.'),
@@ -119,7 +120,7 @@ export const openClawNewTools:readonly string[]=[...new Set(openClawTools.filter
  * owner's other conversations. No other conversation, requester or sub-agent does, and agent.toolsDeny, a chosen narrower profile and the
  * 도구·스킬 app's switch still take them away.
  */
-export const ownerMainTools:ReadonlySet<string>=new Set(['sessions_list','sessions_history','sessions_send']);
+export const ownerMainTools:ReadonlySet<string>=new Set(['tasks_list','sessions_list','sessions_history','sessions_send']);
 const byName=new Map(openClawTools.map(tool=>[tool.name,tool]));
 export const openClawTool=(name:string)=>byName.get(name.toLowerCase());
 
