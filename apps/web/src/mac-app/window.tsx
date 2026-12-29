@@ -1,7 +1,8 @@
-import {useRef,type ReactNode,type Ref} from 'react';
+import {useRef} from 'react';
 import {Navigate,useLocation,useNavigate,useNavigationType} from 'react-router';
 import {useOwnerGate} from '../shell.tsx';
 import {MacIconButton} from './controls.tsx';
+import {MacWindowFrame,type MacWindowFrameProps} from './window-frame.tsx';
 import './mac-app.css';
 
 /** Back/forward of one window (its own in-window history, like a macOS toolbar's ‹ ›). */
@@ -30,52 +31,15 @@ export function MacHistoryButtons({navigation}:{navigation:MacNavigation}){
  </div>;
 }
 
-export interface MacWindowProps{
- /** Toolbar title (the window's h1) and, unless windowTitle says otherwise, the desktop window's title. */
- title:string;
+export interface MacWindowProps extends Omit<MacWindowFrameProps,'navigation'>{
+ /** Override the title of the enclosing desktop window. */
  windowTitle?:string;
- subtitle?:ReactNode;
- className?:string;
- /** ‹ › in the toolbar (useMacHistory()). */
  navigation?:MacNavigation|null;
- /** Toolbar items before the title (a compact back button) and after it (segmented control, search, icon buttons, the main action). */
- leading?:ReactNode;
- toolbar?:ReactNode;
- sidebar?:ReactNode;
- sidebarLabel?:string;
- inspector?:ReactNode;
- inspectorLabel?:string;
- /** A window narrower than ~1280px puts the inspector under the content (beside the sidebar) instead of a third column. */
- foldInspector?:boolean;
- /**
-  * Narrow windows (≤700px): "stack" puts the sidebar above the content as a wrapping row; "navigate" shows one pane at a time —
-  * the sidebar list or the content, chosen by `pane` (iOS Settings; also the mobile shell at every width).
-  */
- compact?:'stack'|'navigate';
- pane?:'sidebar'|'content';
- /** "grouped": the grey pane behind inset group boxes (System Settings); "plain" (default): the window surface. */
- tone?:'plain'|'grouped';
- contentLabel?:string;
- contentRef?:Ref<HTMLElement>;
- children?:ReactNode;
 }
-/**
- * One macOS-style app window: sidebar (source list) | toolbar over content | optional inspector. It replaces Shell for kit apps and
- * keeps Shell's owner check (useOwnerGate) around the content. The content pane is the scroller and the `app-window` container, so
- * a page inside it lays out for the pane's width.
- */
-export function MacWindow({title,windowTitle,subtitle,className,navigation,leading,toolbar,sidebar,sidebarLabel,inspector,inspectorLabel,foldInspector,compact='stack',pane='content',tone='plain',contentLabel,contentRef,children}:MacWindowProps){
+
+/** The console's owner-gated macOS-style window. */
+export function MacWindow({title,windowTitle,navigation,children,...frame}:MacWindowProps){
  const {signedOut,gate}=useOwnerGate(windowTitle??title);
  if(signedOut)return <Navigate to="/sign-in" replace/>;
- return <div className={'window-page mac-app'+(className?' '+className:'')} data-sidebar={sidebar?'':undefined} data-inspector={inspector?'':undefined} data-inspector-fold={inspector&&foldInspector?'':undefined} data-compact={compact} data-pane={pane} data-pane-tone={tone}>
-  {sidebar&&<nav className="mac-sidebar" aria-label={sidebarLabel??title+' 사이드바'}>{sidebar}</nav>}
-  <header className="mac-toolbar">
-   {navigation&&<MacHistoryButtons navigation={navigation}/>}
-   {leading}
-   <div className="mac-toolbar-title"><h1>{title}</h1>{subtitle&&<span className="mac-toolbar-subtitle">{subtitle}</span>}</div>
-   {toolbar&&<div className="mac-toolbar-items">{toolbar}</div>}
-  </header>
-  <main ref={contentRef} className="workspace mac-content" tabIndex={-1} aria-label={contentLabel}>{gate(children)}</main>
-  {inspector&&<aside className="mac-inspector" aria-label={inspectorLabel??'속성'}>{inspector}</aside>}
- </div>;
+ return <MacWindowFrame {...frame} title={title} navigation={navigation&&<MacHistoryButtons navigation={navigation}/>}>{gate(children)}</MacWindowFrame>;
 }
