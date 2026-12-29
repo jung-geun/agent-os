@@ -1676,7 +1676,7 @@ export class DiscordChannelService {
  async #projectPlace(channelId:string):Promise<{link:ProjectChannelLink;post:string|null;legacy:boolean}|null>{
   const links=this.#projects?.links()??[];
   if(!links.length)return null;
-  const own=links.find(link=>!link.categoryId&&link.channelId===channelId);
+  const own=links.find(link=>!link.categoryId&&(link.channelId===channelId||link.forumId===channelId));
   if(own)return {link:own,post:null,legacy:true};
   const channel=this.#facts.known(channelId)??await this.#facts.facts(channelId);
   if(!channel?.parent_id)return null;
