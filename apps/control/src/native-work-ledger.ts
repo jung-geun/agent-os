@@ -1,66 +1,141 @@
 import type {Database} from '@agent-os/db';
-import {NativeTodo,type NativeTodoList} from '@agent-os/contracts/native-agent';
+import {createHash} from 'node:crypto';
+import {AppError} from '@agent-os/contracts';
+import {NativeRequester,NativeTodo,TodoId,TodoRemovalCategory,TodoCommand} from '@agent-os/contracts/native-agent';
 import {z} from 'zod';
+import {requesterRank} from './native-requester.ts';
 import {modeCall} from './native-permission-mode.ts';
 import {readOnlyCommand} from './tool-permissions.ts';
 
-/*
- * Keep going until the work is done, for every model alike (hooked from NativeAgentService):
- *
- * - The work ledger: a conversation's todo list outlives the run that wrote it (native_work_ledgers). A new list may leave an open item
- *   out only by naming it in `dropped` with a reason.
- * - The finish gate: a main run that stops with open items goes on, unless each of them waits for the owner or for work still running.
- *   It goes on only while something moves: after `stallLimit` continuations in a row without progress the run ends and says what is left.
- */
 export const stallLimit=2;
+const key=(content:string)=>content.normalize('NFC').replace(/\s+/g,' ').trim().toLowerCase();
+const identifier=(sessionId:string,content:string)=>createHash('sha256').update(sessionId+'\n'+key(content)).digest('hex').slice(0,32);
+const StoredItem=z.object({...NativeTodo.shape,content:z.string().min(1),id:TodoId.optional(),parentId:TodoId.optional(),
+ phase:z.enum(['deferred','removed']).optional(),reason:z.string().optional(),category:TodoRemovalCategory.optional(),relatedId:TodoId.optional(),autoEligible:z.boolean().optional(),
+ /** Server-recorded: the lowest requester that ever wrote the item (null: unknown). An automatic return runs with no more than this. */
+ by:NativeRequester.nullable().optional(),
+ /** Automatic returns so far: each doubles the idle time of the next one. */
+ wakes:z.number().int().min(0).optional(),
+});
+const Stored=z.array(StoredItem);
+export type LedgerTodo=z.infer<typeof StoredItem>&{id:string};
+export interface WorkLedger {todos:LedgerTodo[];stopped:boolean}
+const json=(raw:unknown):unknown=>typeof raw==='string'?JSON.parse(raw):raw;
+const at=(value:unknown)=>value?new Date(value as string|Date).getTime():0;
 
-// Loose on length: a masked secret can be longer than what it hides.
-const Stored=z.array(z.object({...NativeTodo.shape,content:z.string().min(1)}));
-export interface WorkLedger {todos:NativeTodo[];/** The owner stopped the conversation's work after this list was written: nothing pushes it on until a run writes the list again. */stopped:boolean}
-
-/** The conversation's current list: the newest one of a run that was not rewound. */
-export async function readLedger(db:Database,sessionId:string):Promise<WorkLedger>{
+export async function readLedger(db:Pick<Database,'sql'>,sessionId:string):Promise<WorkLedger>{
  const [row]=await db.sql`SELECT l.todos,l.updated_at FROM native_work_ledgers l JOIN native_runs r ON r.id=l.run_id
   WHERE l.session_id=${sessionId} AND r.rewound_at IS NULL ORDER BY l.updated_at DESC,l.rowid DESC LIMIT 1`;
  if(!row)return {todos:[],stopped:false};
- const raw:unknown=typeof row.todos==='string'?JSON.parse(row.todos):row.todos,todos=Stored.parse(raw);
- // A run cancelled while it worked, or `/stop`. A waiting message taken back stopped no work.
+ const todos=Stored.parse(json(row.todos)).map(todo=>({...todo,id:todo.id??identifier(sessionId,todo.content)}));
  const [stop]=await db.sql`SELECT max(finished_at) AS at FROM native_runs WHERE session_id=${sessionId} AND role='main' AND rewound_at IS NULL
-  AND (state='cancelled' AND started_at IS NOT NULL OR trim(prompt)='/stop' AND final_text LIKE '⏹%')`;
- const at=(value:unknown)=>value?new Date(value as string|Date).getTime():0;
+  AND ((state='cancelled' AND started_at IS NOT NULL) OR (trim(prompt)='/stop' AND final_text LIKE '⏹%'))`;
  return {todos,stopped:at(stop?.at)>=at(row.updated_at)};
 }
-export const openTodos=(todos:readonly NativeTodo[])=>todos.filter(todo=>todo.status!=='completed');
-const key=(content:string)=>content.normalize('NFC').replace(/\s+/g,' ').trim().toLowerCase();
-interface TaskChange {key:string;title:string;status:string;at:string;reason?:string;nextStep?:string}
-/** Keep deltas, not a second task store. Closed items omitted from a later list remain visible. */
-export async function writeLedger(db:Database,run:{id:string;sessionId:string},todos:readonly NativeTodo[],dropped:NativeTodoList['dropped']=[]):Promise<void>{
- const now=new Date().toISOString(),list=JSON.stringify(todos);
- await db.tx(async sql=>{
-  const [previous]=await sql`SELECT l.todos FROM native_work_ledgers l JOIN native_runs r ON r.id=l.run_id
-   WHERE l.session_id=${run.sessionId} AND r.rewound_at IS NULL ORDER BY l.updated_at DESC,l.rowid DESC LIMIT 1`;
-  const [current]=await sql`SELECT task_changes,todos,updated_at FROM native_work_ledgers WHERE run_id=${run.id}`;
-  const parse=(raw:unknown)=>typeof raw==='string'?JSON.parse(raw):raw;
-  const before=new Map(Stored.parse(parse(previous?.todos)??[]).map(todo=>[key(todo.content),todo]));
-  const change=(todo:NativeTodo,at:string):TaskChange=>({key:key(todo.content),title:todo.content,at,status:todo.status==='completed'?'done':todo.blockedReason?'blocked':todo.waitingOn==='owner'?'waiting_on_owner':todo.waitingOn==='work'?'waiting_on_work':todo.status==='pending'?'planned':'in_progress',...todo.blockedReason?{reason:todo.blockedReason}:{},...todo.nextStep?{nextStep:todo.nextStep}:{}});
-  const prior=(parse(current?.task_changes)??(current?Stored.parse(parse(current.todos)).map(todo=>change(todo,String(current.updated_at))):[])) as TaskChange[];
-  const changes=new Map(prior.map(item=>[item.key,item]));
-  for(const todo of todos){
-   const old=before.get(key(todo.content)),item=change(todo,now);
-   if(!old||JSON.stringify(change(old,now))!==JSON.stringify(item))changes.set(item.key,item);
-  }
-  for(const item of dropped)changes.set(key(item.content),{key:key(item.content),title:item.content,status:'dropped',at:now,reason:item.reason});
-  const json=JSON.stringify([...changes.values()]);
-  await sql`INSERT INTO native_work_ledgers(run_id,session_id,todos,updated_at,task_changes) VALUES(${run.id},${run.sessionId},${list},${now},${json})
-   ON CONFLICT(run_id) DO UPDATE SET todos=excluded.todos,updated_at=excluded.updated_at,task_changes=excluded.task_changes`;
- });
+export const openTodos=<T extends NativeTodo&{phase?:string}>(todos:readonly T[])=>todos.filter(todo=>!todo.phase&&todo.status!=='completed');
+const invalid=(message:string):never=>{throw new AppError('invalid_input',message,422);};
+interface TaskChange {key:string;title:string;status:string;at:string;id?:string;reason?:string;nextStep?:string}
+function delta(todo:LedgerTodo,now:string):TaskChange{
+ return {key:key(todo.content),id:todo.id,title:todo.content,at:now,
+  status:todo.phase??(todo.status==='completed'?'done':todo.waitingOn==='owner'?'waiting_on_owner':todo.blockedReason?'blocked':todo.waitingOn==='work'?'waiting_on_work':todo.status==='pending'?'planned':'in_progress'),
+  reason:todo.phase==='removed'?[todo.category,todo.relatedId,todo.reason].filter(Boolean).join(' '):todo.reason??todo.blockedReason,nextStep:todo.nextStep};
 }
 
-/** Why a new list may not replace the old one: open items it neither keeps nor drops with a reason; null when it may. */
-export function lostItems(before:readonly NativeTodo[],next:NativeTodoList):string|null{
- const named=new Set([...next.todos,...next.dropped??[]].map(item=>key(item.content)));
- const lost=openTodos(before).filter(todo=>!named.has(key(todo.content)));
- return lost.length?'Not saved: open items are missing from the new list. Keep them, or name them in dropped with a short reason:\n'+lost.map(todo=>'- '+todo.content).join('\n'):null;
+/** One mutation, applied to the latest snapshot inside the existing ledger transaction. */
+export async function mutateLedger(sql:Database['sql'],run:{id:string;sessionId:string},command:TodoCommand,
+ options:{canRemove?:boolean;auto?:boolean;requester?:NativeRequester|null;wake?:'auto'|'owner';validate?:(before:LedgerTodo[],after:LedgerTodo[])=>Promise<string|null>}={}):Promise<LedgerTodo[]>{
+ const {todos:before}=await readLedger({sql},run.sessionId);
+ const todos=applyTodo(before,run.sessionId,command,options);
+ if(todos===before||JSON.stringify(todos)===JSON.stringify(before))return before;
+ const refused=await options.validate?.(before,todos);
+ if(refused)invalid(refused);
+ const [current]=await sql`SELECT task_changes,todos,updated_at FROM native_work_ledgers WHERE run_id=${run.id}`;
+ const now=new Date().toISOString();
+ const prior=(json(current?.task_changes)??(current?Stored.parse(json(current.todos)).map(todo=>delta({...todo,id:todo.id??identifier(run.sessionId,todo.content)},String(current.updated_at))):[])) as TaskChange[];
+ const changes=new Map(prior.map(change=>[change.key,change]));
+ const old=new Map(before.map(todo=>[todo.id,todo]));
+ for(const todo of todos)if(JSON.stringify(old.get(todo.id))!==JSON.stringify(todo))changes.set(key(todo.content),delta(todo,now));
+ const list=JSON.stringify(todos),changeList=JSON.stringify([...changes.values()]);
+ await sql`INSERT INTO native_work_ledgers(run_id,session_id,todos,updated_at,task_changes) VALUES(${run.id},${run.sessionId},${list},${now},${changeList})
+  ON CONFLICT(run_id) DO UPDATE SET todos=excluded.todos,updated_at=excluded.updated_at,task_changes=excluded.task_changes`;
+ return todos;
+}
+
+export function applyTodo(before:LedgerTodo[],sessionId:string,command:TodoCommand,options:{canRemove?:boolean;auto?:boolean;requester?:NativeRequester|null;wake?:'auto'|'owner'}={}):LedgerTodo[]{
+ const after=patch(before,sessionId,command,options),{requester}=options;
+ const working=(list:LedgerTodo[])=>openTodos(list).filter(todo=>todo.status==='in_progress').length;
+ if(working(after)>1&&working(after)>working(before))invalid('Only one item can be in_progress at a time; set the other one to pending first.');
+ if(after===before||requester===undefined)return after;
+ const old=new Map(before.map(todo=>[todo.id,JSON.stringify(todo)]));
+ return after.map(todo=>old.get(todo.id)===JSON.stringify(todo)||todo.by!==undefined&&requesterRank(todo.by)<=requesterRank(requester)?todo:{...todo,by:requester});
+}
+function patch(before:LedgerTodo[],sessionId:string,command:TodoCommand,{canRemove=false,auto=false,wake}:{canRemove?:boolean;auto?:boolean;wake?:'auto'|'owner'}):LedgerTodo[]{
+ const todos=[...before];
+ const find=(id:string)=>todos.find(todo=>todo.id===id)??invalid('Unknown TODO ID: '+id);
+ const add=(todo:NativeTodo,parentId?:string)=>{
+  const id=identifier(sessionId,todo.content),index=todos.findIndex(item=>item.id===id),old=todos[index];
+  // A finished or removed title asked for again is new work; it keeps its own protection, never gains a parent.
+  if(old){
+   if(old.phase==='removed'||!old.phase&&old.status==='completed'&&todo.status==='pending')todos[index]={...todo,id,...old.parentId?{parentId:old.parentId}:{},...old.by!==undefined?{by:old.by}:{}};
+   return;
+  }
+  if(parentId){const parent=find(parentId);if(parent.phase||parent.status==='completed')invalid('A subtask needs a current parent.');}
+  todos.push({...todo,id,...parentId?{parentId}:{}});
+ };
+ if('todos' in command){
+  let updated=0;
+  for(const todo of command.todos){
+   const old=before.find(item=>item.id===identifier(sessionId,todo.content));
+   if(!old){add(todo);continue;}
+   if(old.phase)continue;
+   const next={...old,status:todo.status};
+   for(const field of ['waitingOn','blockedReason','nextStep'] as const)if(todo[field]!==undefined)Object.assign(next,{[field]:todo[field]});
+   if(JSON.stringify(old)===JSON.stringify(next))continue;
+   if(++updated>1)invalid('Update exactly one existing TODO per call. Omitted items are unchanged.');
+   todos[todos.indexOf(old)]=next;
+  }
+ }else if(command.action==='list')return before;
+ else if(command.action==='add')for(const item of command.items)add({content:item.content,status:'pending'},item.parentId);
+ else{
+  const old=find(command.id),next={...old};
+  if(old.phase==='removed')invalid('Removed TODOs are read-only.');
+  switch(command.action){
+   case 'update':
+    if(old.phase)invalid('Resume a deferred TODO before updating it.');
+    for(const [field,value] of Object.entries(command.changes)){
+     if(value===null)Reflect.deleteProperty(next,field);else Object.assign(next,{[field]:value});
+    }
+    break;
+   case 'defer':
+    if(old.status==='completed')invalid('Completed TODOs cannot be deferred.');
+    // An automatic run cannot arm another wake, even through a newly created item.
+    next.phase='deferred';next.reason=command.reason;next.autoEligible=old.phase==='deferred'?old.autoEligible:!auto;
+    break;
+   case 'resume':
+    if(old.phase!=='deferred')invalid('Only deferred TODOs can be resumed.');
+    delete next.phase;delete next.reason;delete next.autoEligible;next.status='pending';
+    if(wake==='auto')next.wakes=(old.wakes??0)+1;else if(wake==='owner')delete next.wakes;
+    break;
+   case 'remove': {
+    if((!old.parentId||command.category==='user-requested')&&!canRemove)throw new AppError('forbidden','Protected TODO: the owner or a manager must start this run with /todo-remove '+old.id,403);
+    const linked=command.category==='duplicate-of'||command.category==='superseded-by';
+    if(linked){
+     if(!command.relatedId||command.relatedId===old.id)invalid('A different, existing related TODO ID is required.');
+     const related=find(command.relatedId!);if(related.phase==='removed')invalid('The related TODO was removed.');
+    }else if(command.relatedId)invalid('This removal category does not take a related ID.');
+    next.phase='removed';next.reason=command.reason;next.category=command.category;next.relatedId=command.relatedId;
+    break;
+   }
+  }
+  todos[todos.indexOf(old)]=next;
+ }
+ return todos;
+}
+
+export function todoDigest(todos:readonly LedgerTodo[],includeRemoved=false,offset=0){
+ const visible=todos.filter(todo=>todo.phase==='deferred'||(!todo.phase&&todo.status!=='completed')||(includeRemoved&&todo.phase==='removed'));
+ return visible.slice(offset,offset+25).map(todo=>`- [${todo.phase??todo.status}${todo.waitingOn?', waiting on '+todo.waitingOn:''}] ${todo.content} (${todo.id})${todo.reason?' — '+todo.reason:''}`).join('\n')
+  +(visible.length>offset+25?`\n… ${visible.length-offset-25} more items. Use list with offset ${offset+25}.`:'');
 }
 
 /** Whether every open item waits for something that is really there: an open question to the owner, or work still running. */
@@ -92,4 +167,50 @@ export class FinishGate {
   if(this.stalls>=stallLimit)return false;
   this.stalls++;return true;
  }
+}
+
+export const todoWakeIdleMs=(value=process.env.AGENTOS_TODO_IDLE_MINUTES)=>{
+ const minutes=Number(value);
+ return Number.isFinite(minutes)&&minutes>=1?Math.min(minutes,7*24*60)*60_000:2*60*60_000;
+};
+
+// Shared by the scanner and its transactional recheck. The latest unrewound snapshot alone is authoritative.
+const wakeCandidates=`WITH snapshots AS (
+ SELECT l.*,row_number() OVER (PARTITION BY l.session_id ORDER BY l.updated_at DESC,l.rowid DESC) AS newest
+ FROM native_work_ledgers l JOIN native_runs r ON r.id=l.run_id WHERE r.rewound_at IS NULL
+), eligible AS (
+ SELECT l.session_id,l.run_id,l.updated_at,json_extract(j.value,'$.id') AS item_id
+ FROM snapshots l JOIN native_sessions s ON s.id=l.session_id JOIN json_each(l.todos) j
+ LEFT JOIN project_sessions ps ON ps.session_id=s.id LEFT JOIN projects p ON p.id=coalesce(s.project_id,ps.project_id)
+ WHERE l.newest=1 AND s.parent_session_id IS NULL AND s.archived_at IS NULL AND s.voice_owner_id IS NULL
+ AND (p.id IS NULL OR p.state<>'archived') AND l.updated_at<=$1
+ AND ($2 IS NULL OR s.id=$2) AND ($3 IS NULL OR json_extract(j.value,'$.id')=$3)
+ AND json_extract(j.value,'$.phase')='deferred' AND json_extract(j.value,'$.autoEligible')=1
+ AND coalesce(json_extract(j.value,'$.waitingOn'),'')<>'owner'
+ AND NOT EXISTS(SELECT 1 FROM native_runs r WHERE r.session_id=s.id AND r.rewound_at IS NULL AND r.role='main'
+  AND (r.state IN ('queued','running') OR coalesce(r.finished_at,r.started_at,r.created_at)>$1
+   OR (r.finished_at>=l.updated_at AND ((r.state='cancelled' AND r.started_at IS NOT NULL) OR (trim(r.prompt)='/stop' AND r.final_text LIKE '⏹%')))))
+ AND NOT EXISTS(SELECT 1 FROM native_events e WHERE e.session_id=s.id AND e.type='run.question' AND json_extract(e.payload,'$.state')='asked'
+  AND NOT EXISTS (SELECT 1 FROM native_events d WHERE d.session_id=e.session_id AND d.type=e.type AND d.seq>e.seq
+   AND json_extract(d.payload,'$.askId')=json_extract(e.payload,'$.askId') AND json_extract(d.payload,'$.state') IN ('answered','closed','refused')))
+) SELECT session_id,run_id,item_id,updated_at FROM eligible ORDER BY updated_at,session_id,item_id`;
+export async function idleTodos(sql:Database['sql'],before:string,sessionId:string|null=null,id:string|null=null){
+ return sql.unsafe<{session_id:string;run_id:string;item_id:string;updated_at:string}[]>(wakeCandidates,[before,sessionId,id]);
+}
+export async function verifyIdleTodo(sql:Database['sql'],sessionId:string,id:string,before:string){
+ if(!(await idleTodos(sql,before,sessionId,id)).length)throw new AppError('task_changed','TODO is no longer eligible for an idle wake.',409);
+}
+
+export const todoWakeLimit=3;
+/** Whether an eligible item is due: the idle time doubles with each automatic return, and ends after `todoWakeLimit`. */
+export function wakeDue(todo:LedgerTodo,updatedAt:string,now:number,idleMs:number):boolean{
+ const wakes=todo.wakes??0;
+ return wakes<todoWakeLimit&&at(updatedAt)<=now-idleMs*2**wakes;
+}
+
+/** External CLI events are advisory data: accept only the non-destructive compatibility patch. */
+export function cliTodoPatch(name:string,input:unknown):Extract<TodoCommand,{todos:NativeTodo[]}>|null{
+ if(!/^(?:todo_?write|write_todos)$/i.test(name))return null;
+ const parsed=TodoCommand.safeParse(input);
+ return parsed.success&&'todos' in parsed.data?parsed.data:null;
 }

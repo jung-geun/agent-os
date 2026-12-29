@@ -39,7 +39,7 @@ import {Agent,type AgentEvent,type AgentMessage,type AgentTool,type AgentToolCal
 import {Type} from 'typebox';
 import {validateToolArguments,type ImageContent,type Model,type TextContent,type ToolResultMessage,type UserMessage} from '@earendil-works/pi-ai';
 import {AppError,type ModelSpec,type ModelStreamEvent,type ModelStreamRequest} from '@agent-os/contracts';
-import {nativeQueueLimits,NativeQueueMode,NativeQueue,parseQueuePrefix,type NativeQueueItem,NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeAskUserInput,NativeQuestion,NativeRun,NativeChildTodoList,NativeTodoList,NativeSession,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,type NativeSessionTrait,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
+import {nativeQueueLimits,NativeQueueMode,NativeQueue,parseQueuePrefix,type NativeQueueItem,NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeAskUserInput,NativeQuestion,NativeRun,TodoCommand,TodoInput,NativeSession,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,type NativeSessionTrait,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
 import {copyTranscript,nativeTranscriptCacheBytes,sameTranscriptInode,transcriptEntries,transcriptVersion,type TranscriptVersion} from './native-transcript-cache.ts';
 import {decodeHistoryCursor,historyCursor,historyLastSeq,historyPageBytes,historyPageTurns,historyPinned,historyRoots,historyRows,historyScope,historySizes} from './native-history-page.ts';
 import type {Database} from '@agent-os/db';
@@ -56,7 +56,7 @@ import type {PrivateStore} from './config.ts';
 import type {NativeAskAnswered,NativeAskClosed,NativeAskedRun,NativeChannelGateway,NativeChildMessage,NativeResumeChoice,NativeResumeSwitch,NativeTitled,NativeCompletion as Completion} from './native-channel.ts';
 import {nativeEnvironment} from './native-environment.ts';
 import {LoopGuard,pollingTools} from './native-loop-guard.ts';
-import {allWaiting,changesState,cliToolChanges,FinishGate,lostItems,openTodos,readLedger,writeLedger} from './native-work-ledger.ts';
+import {allWaiting,changesState,cliToolChanges,applyTodo,cliTodoPatch,FinishGate,idleTodos,mutateLedger,openTodos,readLedger,todoDigest,todoWakeIdleMs,verifyIdleTodo,wakeDue,type LedgerTodo} from './native-work-ledger.ts';
 import {compactToolResult,readToolOutputLimitKb,toolOutputLimits} from './native-tool-output.ts';
 import {webToolSet,type WebToolDeps} from './native-web-tools.ts';
 import {basePrompt,carriedToolNames,OptionalTools,isOptional,memoryGuide,readEagerTools,slimTool,startsLoaded,withoutHiddenTools} from './native-prompt.ts';
@@ -1012,8 +1012,16 @@ export class NativeAgentService implements NativeChannelGateway {
  async resumePipelineTask(item:PipelineTask,runId:string,idempotencyKey:string){
   if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);
   // Return an already accepted request even if its run has since become the live run.
-  const [accepted]=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${item.sessionId} AND idempotency_key=${'resume:'+idempotencyKey} AND rewound_at IS NULL
+  const todoKey=item.ledgerId?'todo-resume:'+idempotencyKey+':'+item.ledgerId:null;
+  const [todoAccepted]=todoKey?await this.db.sql`SELECT id FROM native_runs WHERE session_id=${item.sessionId} AND idempotency_key=${todoKey} AND rewound_at IS NULL`:[];
+  const [accepted]=todoAccepted?[todoAccepted]:await this.db.sql`SELECT id FROM native_runs WHERE session_id=${item.sessionId} AND idempotency_key=${'resume:'+idempotencyKey} AND rewound_at IS NULL
    UNION ALL SELECT e.run_id FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id=${item.sessionId} AND e.type='run.queued' AND r.rewound_at IS NULL AND json_extract(e.payload,'$.resumeKey')=${'key:'+idempotencyKey} LIMIT 1`;
+  // A deferred item goes back to the list as the owner's own resume; anything else continues the conversation as before.
+  if(todoKey&&(todoAccepted||!accepted&&item.status==='deferred')){
+   if(!accepted&&(!item.canContinue||item.runId!==runId))throw new AppError('task_changed','작업 상태가 바뀌었습니다. 작업 목록을 새로 고치세요.',409);
+   const queued=await this.enqueue(item.sessionId,'[AgentOS] 소유자가 작업 목록에서 TODO '+item.ledgerId+'의 재개를 요청했습니다.',todoKey,[],'AgentOS',undefined,true,{kind:'owner'},false,'followUp',false,undefined,undefined,{ids:[item.ledgerId!]});
+   return {runId:queued.runId,sessionId:item.sessionId,state:queued.state,created:!accepted,kind:'main' as const,attached:false,text:'미룬 작업을 재개했습니다.'};
+  }
   if(!accepted&&(!item.canContinue||item.runId!==runId))throw new AppError('task_changed','작업 상태가 바뀌었습니다. 작업 목록을 새로 고치세요.',409);
   return this.resumer.resume(item.sessionId,{requester:{kind:'owner'},expectedRunId:runId,idempotencyKey,unfinishedTodo:item.kind==='todo',note:item.kind==='todo'?'작업 목록에서 선택한 항목: '+item.title:undefined});
  }
@@ -1095,6 +1103,39 @@ export class NativeAgentService implements NativeChannelGateway {
   await this.boards.expire();
   this.boardExpiry=setInterval(()=>this.track(this.boards.expire()),3_600_000);this.boardExpiry.unref();
   this.pokeBoards();
+  this.todoWakeTimer=setInterval(()=>this.track(this.wakeDeferredTodos()),60_000);this.todoWakeTimer.unref();
+ }
+ private todoWakeTimer:NodeJS.Timeout|undefined;
+ private todoWakeBusy=false;
+ private readonly todoWakeBackoff=new Map<string,number>();
+ /** Uses the normal queue (including run limits, current permissions and model selection). */
+ async wakeDeferredTodos(now=Date.now()){
+  if(this.todoWakeBusy||this.closed||this.draining||!this.accepting||!this.config.enabled)return;
+  this.todoWakeBusy=true;
+  const idle=todoWakeIdleMs(),before=new Date(now-idle).toISOString();
+  try{
+   for(const [session,until] of this.todoWakeBackoff)if(until<=now)this.todoWakeBackoff.delete(session);
+   const sessions=new Map<string,{id:string;updatedAt:string}[]>();
+   for(const row of await idleTodos(this.db.sql,before))sessions.set(row.session_id,[...sessions.get(row.session_id)??[],{id:row.item_id,updatedAt:row.updated_at}]);
+   let woken=0;
+   for(const [session,rows] of sessions){
+    if(woken>=5)break;
+    if(this.todoWakeBackoff.has(session)||this.questions.open(session).length)continue;
+    const saved=new Map((await readLedger(this.db,session)).todos.map(todo=>[todo.id,todo]));
+    // Only items whose recorded writers may still act as owner or manager today.
+    const due=rows.flatMap(row=>{const todo=saved.get(row.id),role=todo?.by?this.requesterRole(todo.by):null;return todo&&(role==='owner'||role==='manager')&&wakeDue(todo,row.updatedAt,now,idle)?[todo]:[];});
+    if(!due.length||(await this.permissionMode(session)).mode==='plan')continue;
+    // Even a refused admission backs off; successful admission also moves the DB idle clock forward.
+    this.todoWakeBackoff.set(session,now+15*60_000);
+    const requester=inherited(due[0]!.by??null,due.slice(1).map(todo=>todo.by??null)),ids=due.map(todo=>todo.id);
+    const key='todo-auto:'+createHash('sha256').update(session+rows[0]!.updatedAt+ids.join()).digest('hex');
+    this.wakeKeys.set(session+'\n'+key,makeWake('notice','미룬 TODO 자동 복귀'));
+    try{await this.enqueue(session,'[AgentOS] 유휴 시간이 지나 미룬 TODO '+ids.length+'개('+ids.slice(0,20).join(', ')+')가 현재 작업으로 돌아왔습니다. 기존 권한과 예산 안에서 이어서 진행하세요.',key,[],'AgentOS',undefined,true,requester,false,'followUp',false,undefined,undefined,{ids,idleBefore:before});woken++;}
+    catch(error){if(!(error instanceof AppError))this.options.onError?.(error);}
+    finally{this.wakeKeys.delete(session+'\n'+key);}
+   }
+  }catch(error){this.options.onError?.(error);}
+  finally{this.todoWakeBusy=false;}
  }
  /**
   * After a restart (start): open questions live in memory only (AsyncQuestions), so the ones the journal still shows open – asked
@@ -1477,7 +1518,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const jobs=new BackgroundJobs({signal:new AbortController().signal,deliver:()=>false,changed:()=>undefined});
   const on=(tools:AgentTool[])=>tools.filter(tool=>!off.has(tool.name)&&(keepDisabled||!this.toolHidden(tool.name,ownerMain))).map(tool=>backgroundTools.has(tool.name)?jobs.wrap(tool):tool);
   return {
-   builtin:on([...workspaceTools(context),this.todoTool(role==='main',()=>undefined,async()=>null),...this.options.browser&&role!=='coding'?[browserTool(context)]:[],...role==='main'?[...this.childTools(standIn),...planMode?[this.exitPlanModeTool(standIn,askWaitLimits.defaultMinutes)]:[],this.askTool(standIn,askWaitLimits.defaultMinutes),this.askWaitTool(standIn)]:[],jobs.tool()]),
+   builtin:on([...workspaceTools(context),this.todoTool(async()=>[]),...this.options.browser&&role!=='coding'?[browserTool(context)]:[],...role==='main'?[...this.childTools(standIn),...planMode?[this.exitPlanModeTool(standIn,askWaitLimits.defaultMinutes)]:[],this.askTool(standIn,askWaitLimits.defaultMinutes),this.askWaitTool(standIn)]:[],jobs.tool()]),
    memory:on(memory?memoryTools(memory):[]),
    extra:on([...role==='main'?[renameTool(this,this.runContext(standIn)),...this.extraMainTools()]:[],...this.runTools(this.runContext(standIn)),...webToolSet({store:this.options.store,db:this.db,role,sessionId:sessionId??''})]),
   };
@@ -1904,7 +1945,11 @@ export class NativeAgentService implements NativeChannelGateway {
   const spoken=await this.voice?.withTranscripts(this.attachments,pictures,value.message);
   // Delivery while a run works: chosen for this message (web Alt+Enter, the CLI), else the owner's default (agent.queueMode); a prefix (>>, /later, /now) wins in enqueue.
   const mode=value.queueMode??await readQueueMode(this.options.store);
-  return this.enqueue(sessionId,spoken||value.message||'사진을 보냈습니다.',value.idempotencyKey,pictures,undefined,undefined,false,who,false,mode,isolatedSubmission);
+  return this.enqueue(sessionId,spoken||value.message||'사진을 보냈습니다.',value.idempotencyKey,pictures,undefined,undefined,false,who,false,mode,isolatedSubmission,undefined,isolatedSubmission?undefined:this.todoRemovalRequest(value.message,who));
+ }
+ private todoRemovalRequest(message:string,requester:NativeRequester):string|undefined{
+  if(currentAgentAuthority()||!wasManager(requester)||('guest' in requester&&requester.guest))return;
+  return /^\/todo-remove ([0-9a-f]{32})$/.exec(message.trim())?.[1];
  }
  /** Stores one picture sent from the web chat; the message that uses it is sent afterwards with its id. */
  async uploadAttachment(input:unknown){
@@ -1945,7 +1990,7 @@ export class NativeAgentService implements NativeChannelGateway {
    const role=this.requesterRole(requester),restricted=role==='guest'||role==='member';
    const normalized=restricted?normalizeInput(spoken):{text:spoken,removed:0},suspected=restricted?suspectInjection(spoken):[];
    // A chat message follows agent.queueMode unless it starts with a prefix (>>, /later, /now: parsed in enqueue).
-   const accepted=await this.enqueue(sessionId,normalized.text||'(첨부만 보냈습니다.)',input.spoken?spokenCallKey(input.idempotencyKey):input.idempotencyKey,pictures,sender,origin?.success?origin.data:undefined,true,requester,false,await readQueueMode(this.options.store));
+   const accepted=await this.enqueue(sessionId,normalized.text||'(첨부만 보냈습니다.)',input.spoken?spokenCallKey(input.idempotencyKey):input.idempotencyKey,pictures,sender,origin?.success?origin.data:undefined,true,requester,false,await readQueueMode(this.options.store),false,undefined,input.spoken?undefined:this.todoRemovalRequest(input.message,requester));
    if(suspected.length)await this.emit({id:accepted.runId,sessionId,parentId:null,role:'main'},'safety.injection_suspected',{rules:suspected,count:suspected.length,removedHidden:normalized.removed,role,requester}).catch(error=>this.options.onError?.(error));
    return accepted;
   }
@@ -2006,12 +2051,13 @@ export class NativeAgentService implements NativeChannelGateway {
   if(accepted.created&&accepted.attached)tell(accepted.runId,parentRunId);
   return {runId:accepted.runId,mode:'resumed',attached:accepted.attached,parentRunId,text:accepted.text};
  }
- private async enqueue(sessionId:string,message:string,key:string,pictures:readonly NativeAttachment[]=[],sender?:string,origin?:NativeOrigin,owned=true,requester?:NativeRequester|null,held=false,chosen?:NativeQueueMode,isolatedSubmission=false,resumedFrom?:string):Promise<NativeAccepted>{
+ private async enqueue(sessionId:string,message:string,key:string,pictures:readonly NativeAttachment[]=[],sender?:string,origin?:NativeOrigin,owned=true,requester?:NativeRequester|null,held=false,chosen?:NativeQueueMode,isolatedSubmission=false,resumedFrom?:string,todoRemoveId?:string,todoResume?:{ids:string[];idleBefore?:string}):Promise<NativeAccepted>{
   // How the message is delivered while a run works (native-queue-mode.ts): its prefix (>>, /later → followUp; /now → steer) wins over
   // the mode the caller chose; the prefix is not part of the message. Internal callers pass none: steered, as always.
   const prefixed=held||isolatedSubmission?null:parseQueuePrefix(message);
   if(prefixed?.mode&&prefixed.text.trim()){message=prefixed.text.trim();chosen=prefixed.mode;}
-  const mode:NativeQueueMode=isolatedSubmission?'followUp':chosen??'steer';
+  if(todoRemoveId)message='The requester explicitly asks to remove TODO '+todoRemoveId+'. Use todo_write remove with category user-requested and a reason.';
+  const mode:NativeQueueMode=isolatedSubmission||todoRemoveId||todoResume?'followUp':chosen??'steer';
   // Words the owner typed (ownerTyped), before anything expands them: only those count as the owner's wish in auto mode (auto-mode.ts).
   const typedKey=sessionId+'\n'+key,typedText=message;
   if(sender!=='AgentOS'&&requester?.kind!=='automation')this.monitorWakes.delete(sessionId);
@@ -2076,7 +2122,7 @@ export class NativeAgentService implements NativeChannelGateway {
   // Generation mode: the conversation's run may work in another generation (an update in progress); the message is steered there.
   // "끝난 뒤 보내기" (followUp) skips both and waits as a run of its own; only the answer to a question a call waits for still goes in.
   const planningOnly=neonFallbackLimit(key)!==null;
-  const steered=held||isolatedSubmission||planningOnly?null:await this.steer(sessionId,message,key,hash,pictures,sender,origin,who??null,mode,chat)??(mode==='followUp'&&!this.questions.match(sessionId,message)?null:await this.forwardSteer(sessionId,message,key,pictures,sender,origin,who??null));
+  const steered=held||isolatedSubmission||planningOnly||todoRemoveId||todoResume?null:await this.steer(sessionId,message,key,hash,pictures,sender,origin,who??null,mode,chat)??(mode==='followUp'&&!this.questions.match(sessionId,message)?null:await this.forwardSteer(sessionId,message,key,pictures,sender,origin,who??null));
   if(steered){if(!steered.created)await discard();return steered.accepted;}
   const queuedOwner=await this.queuedOwner();
   const accepted=await this.db.tx(async sql=>{
@@ -2104,14 +2150,20 @@ export class NativeAgentService implements NativeChannelGateway {
    const projectMax=this.projects?.maxQueued?.(sessionId)??null,queueMax=projectMax??this.queueMax;
    if(position>=1+queueMax){
     // Full: the message joins the newest queued run (it has not started, so it reads both as one request); refused only when it cannot.
-    const into=held||isolatedSubmission||planningOnly?null:await this.mergeQueued(sql,sessionId,{message,key,hash,pictures,who:who??null});
+    const into=held||isolatedSubmission||planningOnly||todoRemoveId||todoResume?null:await this.mergeQueued(sql,sessionId,{message,key,hash,pictures,who:who??null});
     if(!into)throw new AppError('capacity_exceeded',projectMax===null?'이 대화의 대기열('+queueMax+'개)이 가득 찼고, 대기 중인 메시지에 합칠 수도 없습니다. 진행 중인 작업이 끝난 뒤 다시 보내세요.':'이 프로젝트의 대기열('+queueMax+'개)이 가득 찼고, 대기 중인 메시지에 합칠 수도 없습니다. 진행 중인 작업이 끝난 뒤 다시 보내세요.',409);
     await sql`UPDATE native_sessions SET updated_at=${new Date().toISOString()} WHERE id=${sessionId}`;
     return {runId:into.runId,state:'queued' as const,position:position-1,created:true,merged:true,previousHash:into.previousHash};
    }
    if(held&&position>0)throw new AppError('conflict','이 대화에서 다른 작업이 진행 중이라 미리 시작하지 않습니다.',409);
+   if(todoResume?.idleBefore){
+    if(this.closed||this.draining||!this.accepting||this.questions.open(sessionId).length)throw new AppError('task_changed','Conversation no longer idle.',409);
+    for(const item of todoResume.ids)await verifyIdleTodo(sql,sessionId,item,todoResume.idleBefore);
+   }
    const id=randomUUID();
-   await sql`INSERT INTO native_runs(channel_delivery_version,owner_generation,id,session_id,role,idempotency_key,prompt,prompt_hash,state,model) VALUES(1,${queuedOwner},${id},${sessionId},'main',${key},${message},${hash},'queued',${binding?.model??null})`;
+   await sql`INSERT INTO native_runs(channel_delivery_version,owner_generation,id,session_id,role,idempotency_key,prompt,prompt_hash,state,model,todo_remove_id) VALUES(1,${queuedOwner},${id},${sessionId},'main',${key},${message},${hash},'queued',${binding?.model??null},${todoRemoveId??null})`;
+   // An automatic return counts toward the item's backoff; the owner's own resume starts it over.
+   for(const item of todoResume?.ids??[])await mutateLedger(sql,{id,sessionId},{action:'resume',id:item},{wake:todoResume!.idleBefore?'auto':'owner'});
    // Held from the start, before any pump can claim the run.
    if(held)this.heldRuns.set(id,{sessionId,marker:null});
    await sql`UPDATE native_sessions SET updated_at=${new Date().toISOString()} WHERE id=${sessionId}`;
@@ -3640,6 +3692,7 @@ export class NativeAgentService implements NativeChannelGateway {
   await this.neonCache?.close().catch(error=>this.options.onError?.(error));
   for(const id of [...this.fullTimers.keys()])this.clearFullExpiry(id);
   clearInterval(this.boardExpiry);
+  clearInterval(this.todoWakeTimer);
   this.closeGraphCards();await this.graphsCache?.close();
   // Background jobs go on: the next Control takes them over.
   this.detachedJobs.release();this.wakeCache?.close();
@@ -4488,7 +4541,16 @@ export class NativeAgentService implements NativeChannelGateway {
     if(homeless)throw homeless;
     // A child past agent.limits waits for a running slot here (spawn_agent and resume_agent alike), recorded as queued.
     if(!slotted&&run.role!=='main'){slotted=true;if(!await this.childSlot(run))throw new AppError('cancelled','하위 에이전트가 시작 차례를 기다리는 중에 멈췄습니다.',409);}
-    outcome=run.cli?await runCliChild(this.cliAgents,{...run.cli,prompt:prompt+(run.cli.note??'')+await this.cliProjectBackground(run),scope:this.toolContext().scope,signal:run.controller.signal,emit:(type,payload)=>{
+    outcome=run.cli?await runCliChild(this.cliAgents,{...run.cli,prompt:prompt+(run.cli.note??'')+await this.cliProjectBackground(run)+openWorkNote(todoDigest((await readLedger(this.db,run.sessionId)).todos),false),onTool:async tool=>{
+     const patch=cliTodoPatch(tool.name,tool.input);if(!patch)return;
+     await this.db.tx(async sql=>{
+      run.controller.signal.throwIfAborted();
+      const [live]=await sql`SELECT 1 FROM native_runs WHERE id=${run.id} AND state='running' AND rewound_at IS NULL`;
+      if(!live)throw new AppError('conflict','This run is no longer active.',409);
+      await mutateLedger(sql,run,{todos:patch.todos.map(todo=>({...todo,content:redactSecretPatterns(todo.content).text,
+       ...todo.blockedReason?{blockedReason:redactSecretPatterns(todo.blockedReason).text}:{},...todo.nextStep?{nextStep:redactSecretPatterns(todo.nextStep).text}:{}}))},{requester:run.tainted?null:this.todoRequester(run)});
+     });
+    },scope:this.toolContext().scope,signal:run.controller.signal,emit:(type,payload)=>{
      if(type==='run.started'&&run.cli)this.observeArena(run,prompt,run.cli.model??`${run.cli.engine} (기본 모델 미확인)`,null);
      return this.emit(run,type,payload);
     }}):await this.runAgent(run,prompt+note);}
@@ -6087,21 +6149,18 @@ export class NativeAgentService implements NativeChannelGateway {
   return {binding:picked.binding,...picked.binding.pinned&&tier&&!approved?{orderedTier:tier}:{},...tier?{tier}:{},...effort?{effort}:{},note,billing:picked.billing==='subscription'?'구독':picked.fallback?'API 대체: '+picked.fallback:'API',
    escalation:ladder([rungLabel(picked.binding.model,effort)],{...picked.binding.pinned?{pinned:true}:{},...approved?{frontierApproval:approved}:{},...progressive&&!pinned?{kind,base:first,...start.deload?{deload:true}:{}}:{},...auto?{auto}:{}})};
  }
- /** Replaces the todo list; the console shows the newest list with the agent's message. `keeps`: open items stay until done or dropped with a reason. */
- private todoTool(keeps:boolean,onWrite:(list:NativeTodoList)=>void|Promise<void>,check:(list:NativeTodoList)=>Promise<string|null>):AgentTool{
+ /** Whom the run's TODO writes are recorded for: the lowest of the run's requesters. */
+ private todoRequester(run:ActiveRun):NativeRequester|null{return inherited(run.requester??(run.consoleSession?{kind:'owner'}:null),run.steered??[]);}
+ private todoTool(apply:(command:TodoCommand)=>Promise<LedgerTodo[]>):AgentTool{
   return {
    name:'todo_write',label:'todo_write',executionMode:'sequential',replay:'never',
-   description:keeps?'Replace your whole todo list (1-20 short items). Keep one in_progress; complete each once done. Open items persist; remove only via dropped. waitingOn: owner (ask_user) or work (job/child).':'Replace your todo list (the whole list, 1-20 short items). Keep exactly one item in_progress; mark items completed as soon as they are done and drop ones that no longer apply.',
-   parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(keeps?NativeTodoList:NativeChildTodoList,{io:'input'})),
+   description:'Persistent TODOs: list (IDs), add many (parentId: your subtask), update/defer/resume/remove one by ID. Defer unfinished work, don\'t remove it. todos only patches: one existing item per call.',
+   parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(TodoInput,{io:'input'})),
    execute:async(_id,args,signal)=>{
     signal?.throwIfAborted();
-    const list=NativeTodoList.parse(args),{todos}=list;
-    if(JSON.stringify(args).length>4000)throw new AppError('invalid_input','The todo list is too long to show. Use fewer or shorter items.',422);
-    const refused=await check(list);
-    if(refused)throw new AppError('invalid_input',refused,422);
-    await onWrite(list);
-    const done=todos.filter(todo=>todo.status==='completed').length,current=todos.find(todo=>todo.status==='in_progress');
-    return {content:[{type:'text',text:'Todo list saved: '+done+'/'+todos.length+' completed.'+(current?' In progress: '+current.content:done<todos.length?' Mark the next item in_progress before you start it.':' All items are completed.')}],details:null};
+    if(JSON.stringify(args).length>4000)throw new AppError('invalid_input','TODO changes exceed 4000 characters.',422);
+    const command=TodoCommand.parse(args),todos=await apply(command);
+    return {content:[{type:'text',text:todoDigest(todos,true,'action' in command&&command.action==='list'?command.offset:undefined)||'No open or removed TODOs on this page.'}],details:{todos:todos.filter(todo=>!todo.phase).slice(0,60).map(({content,status,waitingOn})=>({content:preview(content,120),status,...waitingOn?{waitingOn}:{}}))}};
    },
   };
  }
@@ -6321,10 +6380,9 @@ export class NativeAgentService implements NativeChannelGateway {
   run.userWait={open:0,since:0,totalMs:0};
   const worked=()=>{const wait=run.userWait!;return Date.now()-startedAt-wait.totalMs-(wait.open?Date.now()-wait.since:0);};
   let checkpoint=null as string|null,warned=false,forced=false,nudged=false;
-  // The todo list: a child's own, or the conversation's, which its main runs carry on (native-work-ledger.ts). `wroteTodos`: this run took
-  // the list up itself. `reminders`: how often a child was sent back to it.
-  const ledger=run.role==='main'?await readLedger(this.db,run.sessionId).catch(error=>{this.options.onError?.(error);return null;}):null;
-  let todos=ledger?.todos??[],wroteTodos=false,stalled=[] as NativeTodo[],reminders=0,jobsReminded=false;
+  // Read the existing conversation ledger, independently of the transcript and its compaction.
+  const ledger=await readLedger(this.db,run.sessionId);
+  let todos=ledger.todos,wroteTodos=false,stalled=[] as NativeTodo[],reminders=0,jobsReminded=false;
   const gate=new FinishGate(todos);
   // Every agent shares Agent Vault, sub-agents included: the same memory tools, guide and recalled notes as the main agent.
   const memory=this.memoryNow();
@@ -6334,12 +6392,37 @@ export class NativeAgentService implements NativeChannelGateway {
   const maskJob=(value:string,source:string)=>timedStep('background-job.mask',()=>this.maskJobText(redaction,replaceValues(value,this.maskPairs(redaction,source))));
   // Kept with secrets hidden, as the journal has them.
   const maskText=(text:string)=>this.maskJobText(redaction,text);
-  const maskTodos=(list:NativeTodo[])=>list.map(todo=>({...todo,content:maskText(todo.content),...todo.blockedReason?{blockedReason:maskText(todo.blockedReason)}:{},...todo.nextStep?{nextStep:maskText(todo.nextStep)}:{}}));
-  const saveTodos=async({todos:list,dropped}:NativeTodoList)=>{
-   if(run.role==='main'){const kept=maskTodos(list);await writeLedger(this.db,run,kept,dropped?.map(item=>({content:maskText(item.content),reason:maskText(item.reason)})));todos=kept;wroteTodos=true;gate.written(kept);}
-   else todos=list;
-   this.todoWritten(run,list);
+  const writeTodos=async(command:TodoCommand)=>{
+   // Mask text at rest without allowing metadata supplied by the model to set provenance.
+   if('todos' in command)command={todos:command.todos.map(todo=>({...todo,content:maskText(todo.content),
+    ...todo.blockedReason?{blockedReason:maskText(todo.blockedReason)}:{},...todo.nextStep?{nextStep:maskText(todo.nextStep)}:{}}))};
+   else if(command.action==='add')command={...command,items:command.items.map(item=>({...item,content:maskText(item.content)}))};
+   else if(command.action==='update')command={...command,changes:{...command.changes,
+    ...command.changes.blockedReason?{blockedReason:maskText(command.changes.blockedReason)}:{},
+    ...command.changes.nextStep?{nextStep:maskText(command.changes.nextStep)}:{}}};
+   else if('reason' in command)command={...command,reason:maskText(command.reason)};
+   const sourceFor=async(sql:Database['sql'])=>{
+    const [source]=await sql`SELECT todo_remove_id,idempotency_key FROM native_runs WHERE id=${run.id} AND state='running' AND rewound_at IS NULL`;
+    if(!source)throw new AppError('conflict','This run is no longer active.',409);
+    const role=this.runRole(run);
+    return {auto:String(source.idempotency_key).startsWith('todo-auto:'),
+     // A tainted run's writes never arm an automatic return.
+     requester:run.tainted?null:this.todoRequester(run),
+     canRemove:!('todos' in command)&&command.action==='remove'&&source.todo_remove_id===command.id&&!run.tainted&&(role==='owner'||role==='manager')};
+   };
+   const old=(await readLedger(this.db,run.sessionId)).todos,before=JSON.stringify(old);
+   const proposed=applyTodo(old,run.sessionId,command,await sourceFor(this.db.sql));
+   if(JSON.stringify(proposed)!==before){
+    const blocked=await hookRun.tasks(old,proposed);
+    if(blocked)throw new AppError('invalid_input',blocked,422);
+   }
+   const next=await this.db.tx(async sql=>mutateLedger(sql,run,command,{...await sourceFor(sql),validate:async latest=>JSON.stringify(latest)===before?null:'The TODO list changed; list again and retry.'}));
+   if(JSON.stringify(todos)!==JSON.stringify(next)){todos=next;wroteTodos=true;gate.written(next);this.todoWritten(run,next.filter(todo=>!todo.phase));}
+   return next;
   };
+  // Several calls of one reply run beside each other: each change is made on the list the one before it left.
+  let todoQueue:Promise<unknown>=Promise.resolve();
+  const saveTodos=(command:TodoCommand)=>{const mine=todoQueue.then(()=>writeTodos(command));todoQueue=mine.catch(()=>undefined);return mine;};
   const jobs=new BackgroundJobs({
    runningLimit:()=>this.agentLimits.backgroundJobs,
    ...interactiveRun(run.role,run.requester)?{foreground:await foregroundPolicy(this.options.store)}:{},
@@ -6374,7 +6457,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const agentHint=run.role==='main'?definitionsHint(await this.agentDefinitions.usable().catch(()=>[])):'';
   const board=(!run.quotaRetry&&(run.role==='main'||await this.boards.enrolled(run.sessionId,run.parentId)))?[this.boardTool(run)]:[];
   const agyWaits=new Map<string,AgyWait>();
-  const tools=withExecutionModes([...board,...workspaceTools(context),this.todoTool(run.role==='main',saveTodos,async list=>(run.role==='main'?lostItems(todos,{...list,todos:maskTodos(list.todos),dropped:list.dropped?.map(item=>({...item,content:this.maskJobText(redaction,item.content)}))}):null)??await hookRun.tasks(todos,list.todos)),...memory?memoryTools(memory,run.role==='main'?{db:this.db,sessionId:run.sessionId}:undefined):[],...this.options.browser&&run.role!=='coding'?[browserTool(context)]:[],...run.role==='main'?[]:[this.worktreeToolFor(run,await this.mainSession(run.sessionId).catch(()=>run.sessionId))],...run.role==='main'?[renameTool(this,this.runContext(run)),...this.childTools(run,agentHint,undefined,agyWaits),...this.extraMainTools(),this.exitPlanModeTool(run,askMinutes),this.askTool(run,askMinutes),this.askWaitTool(run)]:[],...this.runTools(this.runContext(run)),this.paneToolFor(run),...webToolSet({store:this.options.store,db:this.db,role:run.role,sessionId:run.sessionId,search:{onUsage:usage=>void this.recordUsage(run,searchUsage(usage))},...this.options.webGuard?{guard:this.options.webGuard}:{}})]).map(tool=>backgroundTools.has(tool.name)?jobs.wrap(tool,id=>agyWaits.has(id)):tool).concat(withExecutionModes([jobs.tool()]));
+  const tools=withExecutionModes([...board,...workspaceTools(context),this.todoTool(saveTodos),...memory?memoryTools(memory,run.role==='main'?{db:this.db,sessionId:run.sessionId}:undefined):[],...this.options.browser&&run.role!=='coding'?[browserTool(context)]:[],...run.role==='main'?[]:[this.worktreeToolFor(run,await this.mainSession(run.sessionId).catch(()=>run.sessionId))],...run.role==='main'?[renameTool(this,this.runContext(run)),...this.childTools(run,agentHint,undefined,agyWaits),...this.extraMainTools(),this.exitPlanModeTool(run,askMinutes),this.askTool(run,askMinutes),this.askWaitTool(run)]:[],...this.runTools(this.runContext(run)),this.paneToolFor(run),...webToolSet({store:this.options.store,db:this.db,role:run.role,sessionId:run.sessionId,search:{onUsage:usage=>void this.recordUsage(run,searchUsage(usage))},...this.options.webGuard?{guard:this.options.webGuard}:{}})]).map(tool=>backgroundTools.has(tool.name)?jobs.wrap(tool,id=>agyWaits.has(id)):tool).concat(withExecutionModes([jobs.tool()]));
   // `neon_plan`, only while this conversation's Neon switch is on (neon-plans.ts).
   if(!sandbox&&this.options.store){const a2a=await outgoingA2aTool(this.options.store,this.runContext(run));if(a2a)tools.push(a2a);}
   if(run.role==='main'&&!sandbox){const neon=await this.neon.tool(this.runContext(run)).catch(()=>null);if(neon)tools.push(...withExecutionModes([neon]));}
@@ -7016,7 +7099,7 @@ export class NativeAgentService implements NativeChannelGateway {
      const reportedReply=event.toolName===a2aToolName?ReportedReply.safeParse(details?.reportedReply).data:undefined;
      const externalName=event.toolName===a2aToolName?z.string().regex(/^[a-z][a-z0-9-]{0,31}$/).safeParse(details?.externalName).data:undefined;
      const loaded=['tool_search','enable_tools','mcp_tool_search'].includes(event.toolName)&&Array.isArray(details?.loaded)?details.loaded.filter((n):n is string=>typeof n==='string').slice(0,100):[];
-     await this.emit(run,'tool.result',{toolCallId:event.toolCallId,name:event.toolName,...externalReply?{reply:externalReply}:{},...reportedReply?{reportedReply}:{},...externalName?{externalName}:{},...details?.externalFailed===true?{externalFailed:true}:{},...loaded.length?{loaded}:{},...isMcp?{mcpCalled:typeof details?.serverId==='string',mcpServerId:details?.serverId,mcpTool:details?.tool,mcpFailed:details?.failed===true||details?.isError===true}:{},...['exec','dev_sync'].includes(event.toolName)&&typeof details?.host==='string'?{devHost:details.host}:{},...fullCalls.has(event.toolCallId)?{permissionMode:'full'}:{},isError:event.isError,permissionRefused:permissionRefused||isMcp&&details?.permissionRefused===true,durationMs:event.durationMs??null,summary:preview(said,2000),...agyCall?{agyCall:agyCallRecord(event.toolName,agyCall,said,event.isError,maskAgy)}:{},...hookRun.lines.has(event.toolCallId)?{hook:hookRun.lines.get(event.toolCallId)}:{},...sources?{sources}:{},...exitCode!==undefined?{exitCode}:{}});
+     await this.emit(run,'tool.result',{toolCallId:event.toolCallId,name:event.toolName,...externalReply?{reply:externalReply}:{},...reportedReply?{reportedReply}:{},...externalName?{externalName}:{},...details?.externalFailed===true?{externalFailed:true}:{},...loaded.length?{loaded}:{},...isMcp?{mcpCalled:typeof details?.serverId==='string',mcpServerId:details?.serverId,mcpTool:details?.tool,mcpFailed:details?.failed===true||details?.isError===true}:{},...['exec','dev_sync'].includes(event.toolName)&&typeof details?.host==='string'?{devHost:details.host}:{},...fullCalls.has(event.toolCallId)?{permissionMode:'full'}:{},isError:event.isError,permissionRefused:permissionRefused||isMcp&&details?.permissionRefused===true,durationMs:event.durationMs??null,summary:preview(said,2000),...event.toolName==='todo_write'&&!event.isError&&Array.isArray(details?.todos)?{todos:details.todos}:{},...agyCall?{agyCall:agyCallRecord(event.toolName,agyCall,said,event.isError,maskAgy)}:{},...hookRun.lines.has(event.toolCallId)?{hook:hookRun.lines.get(event.toolCallId)}:{},...sources?{sources}:{},...exitCode!==undefined?{exitCode}:{}});
     }
   };
   const readSteers=async(keys:readonly string[],flushFirst=false)=>{
@@ -7369,7 +7452,7 @@ export class NativeAgentService implements NativeChannelGateway {
    const said=run.role==='main'?await hookRun.beforePrompt(prompt,{fresh:!messages.length,seen:known,...cause?{source:cause}:{}}).catch(error=>{this.options.onError?.(error);return {text:''} as {block?:string;text:string};}):await hookRun.subagentStart().catch(error=>{this.options.onError?.(error);return {text:''};}) as {block?:string;text:string};
    if(run.role==='main')this.hookSessions.add(run.sessionId);
    if(said.block){finalText=said.block;await this.emit(run,'message.final',{text:said.block});}
-   else{await agent.prompt(prompt+said.text+(run.role==='main'?checkpointNote(prompt)+resumeNote+resumedNote+answeredNote+(startTools.has('todo_write')&&openTodos(todos).length?openWorkNote(openTodos(todos),!!ledger?.stopped):''):'')+attachmentNote(this.attachments,pictures,seen),seen?await this.images(pictures):undefined);await agent.waitForIdle();}
+   else{await agent.prompt(prompt+said.text+(run.role==='main'?checkpointNote(prompt)+resumeNote+resumedNote+answeredNote:'')+(startTools.has('todo_write')?openWorkNote(todoDigest(todos),ledger.stopped):'')+attachmentNote(this.attachments,pictures,seen),seen?await this.images(pictures):undefined);await agent.waitForIdle();}
    }
    // Context overflow: drop the failed reply, compact before the next request and send the same context once more.
    if(overflow.pending&&!controller.signal.aborted){

@@ -1,6 +1,6 @@
 import {wakeIcons,wakeLine,wakeOf,type NativeWake} from '@agent-os/contracts/native-wake';
 import {externalModelLabels,externalToolHeading,externalToolReply,externalToolSource,replyTokenText,replyPurposeLabels,ReplyPurpose,ModelReply,ReportedReply,type ExternalToolReply} from '@agent-os/contracts/native-reply';
-import {NativeQuestion,NativeTodoList,nativeTerminalStates,type NativeEvent,type NativeRun,type NativeRunState,type NativeSessionDetail,type NativeTodo} from '@agent-os/contracts/native-agent';
+import {NativeQuestion,NativeTodo,NativeTodoList,nativeTerminalStates,type NativeEvent,type NativeRun,type NativeRunState,type NativeSessionDetail} from '@agent-os/contracts/native-agent';
 import {handoffNotice,shortDuration,thinkingHidden,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
 import {applyRunStatus,newRunStatus,runSummaryLine,modelBreakdown,type RunStatus} from '@agent-os/contracts/native-run-status';
 import {clip,painter,wrap,type Paint} from './text.ts';
@@ -14,7 +14,7 @@ export type ChatItem=
  |{kind:'owner';text:string;sender?:string|undefined}
  |{kind:'text';text:string}
  |{kind:'thinking';text:string;live:boolean;hidden:boolean}
- |{kind:'tool';id:string;name:string;input:unknown;source?:'antigravity-cli';state:'running'|'done'|'failed';summary?:string;durationMs?:number|null;exitCode?:number|undefined;external?:ExternalToolReply|undefined}
+ |{kind:'tool';id:string;name:string;input:unknown;todoSnapshot?:unknown;source?:'antigravity-cli';state:'running'|'done'|'failed';summary?:string;durationMs?:number|null;exitCode?:number|undefined;external?:ExternalToolReply|undefined}
  |{kind:'notice';text:string;tone:'muted'|'warn'|'error'};
 export interface ChatRun {
  id:string;role:string;parentRunId:string|null;state:NativeRunState;prompt:string;rewoundAt?:string|null|undefined;sender:string|null;/** Why AgentOS itself started it (native-wake.ts): its prompt is then not a person's. */wake?:NativeWake|null;
@@ -103,7 +103,7 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
   case 'tool.result':{
    const id=str(p.toolCallId),existing=run.items.find((item):item is Extract<ChatItem,{kind:'tool'}>=>item.kind==='tool'&&item.id===id);
    const external=p.source==='antigravity-cli'?undefined:externalToolReply(p);
-   const result={...external?{external}:{},state:(p.isError===true||p.externalFailed===true?'failed':'done') as 'done'|'failed',summary:str(p.summary),durationMs:typeof p.durationMs==='number'?p.durationMs:null,exitCode:typeof p.exitCode==='number'?p.exitCode:undefined};
+   const result={...Array.isArray(p.todos)?{todoSnapshot:p.todos}:{},...external?{external}:{},state:(p.isError===true||p.externalFailed===true?'failed':'done') as 'done'|'failed',summary:str(p.summary),durationMs:typeof p.durationMs==='number'?p.durationMs:null,exitCode:typeof p.exitCode==='number'?p.exitCode:undefined};
    if(existing)Object.assign(existing,result);
    else run.items.push({kind:'tool',id,name:str(p.name),input:undefined,...p.source==='antigravity-cli'?{source:'antigravity-cli'}:{},...result});
    break;
@@ -180,6 +180,10 @@ export function latestTodos(model:ChatModel):{todos:NativeTodo[];stopped:boolean
   if(run.parentRunId!==null)continue;
   for(const item of [...run.items].reverse()){
    if(item.kind!=='tool'||item.name!=='todo_write'||item.source==='antigravity-cli'||item.state!=='done')continue;
+   if(Array.isArray(item.todoSnapshot)){
+    const todos=item.todoSnapshot.flatMap(raw=>{const parsed=NativeTodo.safeParse(raw);return parsed.success?[parsed.data]:[];});
+    return todos.length?{todos,stopped:['failed','cancelled','interrupted'].includes(run.state)}:null;
+   }
    const parsed=NativeTodoList.safeParse(item.input);
    if(parsed.success)return !parsed.data.todos.length?null:{todos:parsed.data.todos,stopped:['failed','cancelled','interrupted'].includes(run.state)};
   }
