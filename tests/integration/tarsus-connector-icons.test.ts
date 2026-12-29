@@ -9,8 +9,7 @@ describe('tarsus-connector-icons',()=>{
   for(const id of ['figma','linear','supabase'] as const){
    const html=renderToStaticMarkup(createElement(ConnectorIcon,{id,connected:true}));
    expect(html).toContain('<image ');
-   if(id==='figma')expect(html).not.toContain('conn-icon-badge');
-   else expect(html).toContain('conn-icon-badge');
+   expect(html).not.toContain('conn-icon-badge');
    expect(html).not.toMatch(/\bhref=["']https?:\/\//i);
   }
  });
@@ -18,6 +17,7 @@ describe('tarsus-connector-icons',()=>{
   const globe=renderToStaticMarkup(createElement(ConnectorIcon,{id:'custom-remote'}));
   expect(globe).toContain('<circle');
   expect(globe).not.toContain('<image');
+  expect(renderToStaticMarkup(createElement(ConnectorIcon,{id:'custom-remote',connected:true}))).toContain('conn-icon-badge');
   const registry=readFileSync(new URL('../../apps/web/src/mcp-registry.tsx',import.meta.url),'utf8');
   expect(registry.match(/<ConnectorIcon id="custom-remote"/g)).toHaveLength(2);
  });
