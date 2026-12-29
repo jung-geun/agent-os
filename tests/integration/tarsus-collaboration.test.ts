@@ -45,6 +45,7 @@ const id=randomUUID(),runId=randomUUID(),password='tarsus test '+randomBytes(16)
 const hiddenSecret='tarsus-pattern-'+randomUUID();
 const allowed=new Set([
  'GET /member','GET /assets/tarsus-index.js','GET /api/member/session','GET /api/member/security','GET /api/member/history',
+ 'GET /api/member/projects','GET /api/member/projects/:projectId/shared/:sessionId',
  'GET /api/member/shared/:id','GET /api/member/shared/:id/live','POST /api/member/shared/:id/copy','GET /api/member/copies/:id',
  'POST /api/member/accept','POST /api/member/login/password','POST /api/member/login/passkey/options','POST /api/member/login/second-factor','POST /api/member/login/cancel','POST /api/member/logout',
  'POST /api/member/security/reauth','POST /api/member/security/mode','POST /api/member/security/passkeys/challenge','POST /api/member/security/passkeys',
@@ -202,6 +203,49 @@ describe('tarsus collaboration on Control',()=>{
   for(const hidden of [hiddenSecret,homedir(),'tarsus-owner@example.com','tarsus hidden reasoning','tarsus private tool data','tarsus private project','tarsus approval','tarsus rewound'])expect(view.body).not.toContain(hidden);
   expect((await call('GET',shared,other)).statusCode).toBe(404);
   expect((await call('POST',shared+'/copy',member,{})).statusCode).toBe(403);
+ });
+
+ it('tarsus-project: requires membership and explicit sharing, isolates project IDs and revokes on move',async()=>{
+  const project=randomUUID(),foreign=randomUUID(),orchestrator=randomUUID(),foreignSession=randomUUID(),workspace=randomUUID(),unshared=randomUUID();
+  await f.db.tx(async sql=>{
+   for(const [session,title] of [[orchestrator,'private orchestrator'],[foreignSession,'foreign dialogue'],[workspace,'workspace dialogue'],[unshared,'private workspace']]){
+    await sql`INSERT INTO native_sessions(id,title,channel) VALUES(${session!},${title!},'console')`;
+   }
+   for(const [projectId,session,slug] of [[project,orchestrator,'project-local'],[foreign,foreignSession,'project-foreign']]){
+    await sql`INSERT INTO projects(id,slug,name,work_dir,vault_project,session_id) VALUES(${projectId!},${slug!},${'tarsus '+slug},'workspace','private-vault',${session!})`;
+    await sql`UPDATE native_sessions SET project_id=${projectId!} WHERE id=${session!}`;
+   }
+   for(const session of [workspace,unshared])await sql`INSERT INTO project_sessions(session_id,project_id) VALUES(${session},${project})`;
+  });
+  const base='/api/collaboration/projects/'+project,grants=base+'/members/'+memberId,shares=base+'/shares/';
+  const history=(session:string,projectId=project)=>'/api/member/projects/'+projectId+'/shared/'+session;
+  const lists='/api/member/projects';
+  expect((await call('GET',lists)).statusCode).toBe(401);
+  expect((await call('GET',lists,member)).json()).toEqual({projects:[]});
+  expect((await call('PUT',grants,member,{role:'viewer'})).statusCode).toBe(403);
+  expect((await call('PUT',grants,owner,{role:'editor'})).statusCode).toBe(422);
+  expect((await call('PUT',grants,owner,{role:'viewer'})).statusCode).toBe(200);
+  expect((await call('GET',history(orchestrator),member)).statusCode).toBe(404);
+  expect((await call('PUT',shares+foreignSession,owner,{shared:true})).statusCode).toBe(404);
+  for(const session of [orchestrator,workspace])expect((await call('PUT',shares+session,owner,{shared:true})).statusCode).toBe(200);
+  const listing=await call('GET',lists,member);
+  expect(listing.headers['cache-control']).toBe('no-store');
+  expect(listing.json().projects).toEqual([{id:project,name:'tarsus project-local',conversations:expect.arrayContaining([{id:orchestrator,title:'private orchestrator'},{id:workspace,title:'workspace dialogue'}])}]);
+  expect(listing.body).not.toMatch(/private workspace|private-vault|foreign/);
+  expect((await call('GET',lists,other)).json()).toEqual({projects:[]});
+  expect((await call('GET',history(workspace),other)).statusCode).toBe(404);
+  expect((await call('GET',history(workspace,foreign),member)).statusCode).toBe(404);
+  expect((await call('GET',history(unshared),member)).statusCode).toBe(404);
+  expect((await call('GET',history(workspace),member)).json()).toEqual({title:'workspace dialogue',messages:[]});
+  expect((await call('POST','/api/member/shared/'+workspace+'/copy',member,{})).statusCode).toBe(404);
+  expect((await call('DELETE',grants,owner)).statusCode).toBe(200);
+  expect((await call('GET',history(workspace),member)).statusCode).toBe(404);
+  expect((await call('PUT',grants,owner,{role:'viewer'})).statusCode).toBe(200);
+  expect((await call('PUT',shares+orchestrator,owner,{shared:false})).statusCode).toBe(200);
+  expect((await call('GET',history(orchestrator),member)).statusCode).toBe(404);
+  await f.db.sql`UPDATE project_sessions SET project_id=${foreign} WHERE session_id=${workspace}`;
+  await f.db.sql`UPDATE project_sessions SET project_id=${project} WHERE session_id=${workspace}`;
+  expect((await call('GET',history(workspace),member)).statusCode).toBe(404);
  });
 
  it('tarsus-member: leaves out what AgentOS or another agent put in as a prompt, and keeps the answers',async()=>{

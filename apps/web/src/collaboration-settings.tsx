@@ -40,3 +40,26 @@ export function NamedShareForm({id}:{id:string}){
   {(error||members.error||grants.error)&&<p role="alert" className="collab-error">{error||text(members.error??grants.error)}</p>}
  </div>;
 }
+
+export function ProjectSharing({id,archived}:{id:string;archived:boolean}){
+ const cache=useQueryClient(),members=useMembers(),base='/api/collaboration/projects/'+id,key=['collaboration-projects',id];
+ const grants=useQuery({queryKey:[...key,'members'],queryFn:()=>api<{members:{memberId:string;role:'viewer'}[]}>(base+'/members')});
+ const shares=useQuery({queryKey:[...key,'shares'],queryFn:()=>api<{conversations:{id:string;title:string;shared:boolean}[]}>(base+'/shares')});
+ const [selected,setSelected]=useState(''),[conversation,setConversation]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ const active=members.data?.members.filter(member=>member.enabled&&!grants.data?.members.some(grant=>grant.memberId===member.id))??[];
+ const selectedShare=shares.data?.conversations.find(item=>item.id===conversation);
+ async function act(work:()=>Promise<unknown>){setBusy(true);setError('');try{await work();await cache.invalidateQueries({queryKey:key});}catch(reason){setError(text(reason));}finally{setBusy(false);}}
+ return <section className="collab-settings"><h3>프로젝트 공유</h3>
+  <p>프로젝트 멤버는 여기서 공개한 대화만 읽을 수 있습니다. 새 멤버에게도 이미 공개한 대화가 보입니다. 공개하기 전에 대화 제목과 내용을 확인하세요.</p>
+  {!archived&&<form className="collab-form" onSubmit={event=>{event.preventDefault();void act(async()=>{await api(base+'/members/'+selected,{role:'viewer'},'PUT');setSelected('');});}}>
+   <label>멤버<select required value={selected} onChange={event=>setSelected(event.target.value)}><option value="">선택</option>{active.map(member=><option key={member.id} value={member.id}>{member.name} ({member.username})</option>)}</select></label>
+   <button disabled={busy||!selected}>읽기 전용 멤버 추가</button>
+  </form>}
+  <ul className="collab-member-list">{grants.data?.members.map(grant=><li className="collab-row" key={grant.memberId}><span>{members.data?.members.find(item=>item.id===grant.memberId)?.name??'멤버'} · 읽기 전용</span><button type="button" disabled={busy} onClick={()=>void act(()=>api(base+'/members/'+grant.memberId,undefined,'DELETE'))}>제외</button></li>)}</ul>
+  <form className="collab-form" onSubmit={event=>{event.preventDefault();if(selectedShare)void act(()=>api(base+'/shares/'+selectedShare.id,{shared:!selectedShare.shared},'PUT'));}}>
+   <label>대화<select value={conversation} onChange={event=>setConversation(event.target.value)}><option value="">선택</option>{shares.data?.conversations.map(item=><option key={item.id} value={item.id}>{item.title} {item.shared?'(공유 중)':''}</option>)}</select></label>
+   <button disabled={busy||!selectedShare||archived&&!selectedShare.shared}>{selectedShare?.shared?'프로젝트 공유 철회':'프로젝트 멤버에게 공유'}</button>
+  </form>
+  {(error||members.error||grants.error||shares.error)&&<p role="alert" className="collab-error">{error||text(members.error??grants.error??shares.error)}</p>}
+ </section>;
+}

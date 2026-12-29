@@ -9,6 +9,7 @@ import './collaboration.css';
 type Conversation={id:string;title:string};
 type Shared=Conversation&{mode:'watch'|'copy'};
 type History={title:string;messages:{role:'user'|'assistant';text:string}[]};
+type SharedProject={id:string;name:string;conversations:Conversation[]};
 const explanation='멤버는 아직 메시지를 보내거나 에이전트를 실행할 수 없습니다. 개인별 실행 환경과 모델 사용 방식이 준비되면 사용할 수 있습니다.';
 const errorText=(value:unknown)=>value instanceof Error?value.message:'요청을 처리하지 못했습니다.';
 const authPath='/api/member/login/';
@@ -63,11 +64,16 @@ export function MemberHome(){
 
 function MemberConversations({onLogout}:{onLogout:()=>void}){
  const cache=useQueryClient(),list=useQuery({queryKey:['member-history'],queryFn:()=>api<{shared:Shared[];copies:Conversation[]}>('/api/member/history')});
- const [chosen,setChosen]=useState<{id:string;copy:boolean}|null>(null),[history,setHistory]=useState<History|null>(null),[error,setError]=useState(''),[copying,setCopying]=useState(false);
- const id=chosen?.id,copy=chosen?.copy;
+ const projects=useQuery({queryKey:['member-projects'],queryFn:()=>api<{projects:SharedProject[]}>('/api/member/projects')});
+ const [chosen,setChosen]=useState<{id:string;copy:boolean;project?:string}|null>(null),[history,setHistory]=useState<History|null>(null),[error,setError]=useState(''),[copying,setCopying]=useState(false);
+ const id=chosen?.id,copy=chosen?.copy,project=chosen?.project;
  useEffect(()=>{
   if(!id)return;
   const controller=new AbortController();
+  if(project){
+   void api<History>('/api/member/projects/'+project+'/shared/'+id,undefined,'GET',controller.signal).then(value=>{if(!controller.signal.aborted)setHistory(value);},reason=>{if(!controller.signal.aborted){setError(errorText(reason));void cache.invalidateQueries({queryKey:['member-projects']});}});
+   return ()=>controller.abort();
+  }
   if(copy){void api<History>('/api/member/copies/'+id,undefined,'GET',controller.signal).then(value=>{if(!controller.signal.aborted)setHistory(value);},reason=>{if(!controller.signal.aborted)setError(errorText(reason));});return ()=>controller.abort();}
   const events=new EventSource('/api/member/shared/'+id+'/live');
   events.addEventListener('history',event=>{if(!controller.signal.aborted)setHistory(JSON.parse(event.data) as History);});
@@ -77,20 +83,25 @@ function MemberConversations({onLogout}:{onLogout:()=>void}){
    void cache.invalidateQueries({queryKey:['member-history']});
   };
   return ()=>{controller.abort();events.close();};
- },[cache,id,copy]);
+ },[cache,id,copy,project]);
  useEffect(()=>{if(isAuthError(list.error))onLogout();},[list.error,onLogout]);
- const open=(id:string,copy:boolean)=>{setHistory(null);setError('');setChosen({id,copy});};
+ const open=(id:string,copy:boolean,project?:string)=>{setHistory(null);setError('');setChosen({id,copy,...project?{project}:{}});};
  const makeCopy=async()=>{if(!id)return;setCopying(true);setError('');try{const result=await api<Conversation>('/api/member/shared/'+id+'/copy',{});await cache.invalidateQueries({queryKey:['member-history']});open(result.id,true);}catch(reason){setError(errorText(reason));}finally{setCopying(false);}};
- const allowed=list.data?.shared.find(item=>item.id===id)?.mode==='copy';
+ const allowed=!project&&list.data?.shared.find(item=>item.id===id)?.mode==='copy';
  return <>
   {list.error&&<p className="collab-error" role="alert">{errorText(list.error)}</p>}
   <div className="collab-columns">
-   <section><h2>나에게 공유된 대화</h2>{list.data?.shared.length?<ul>{list.data.shared.map(item=><li key={item.id}><button type="button" aria-pressed={id===item.id&&!copy} onClick={()=>open(item.id,false)}>{item.title} · {item.mode==='copy'?'복사해서 이어가기':'지켜보기'}</button></li>)}</ul>:<p>공유된 대화가 없습니다.</p>}</section>
+   <section><h2>나에게 공유된 대화</h2>{list.data?.shared.length?<ul>{list.data.shared.map(item=><li key={item.id}><button type="button" aria-pressed={id===item.id&&!copy&&!project} onClick={()=>open(item.id,false)}>{item.title} · {item.mode==='copy'?'복사해서 이어가기':'지켜보기'}</button></li>)}</ul>:<p>공유된 대화가 없습니다.</p>}</section>
    <section><h2>내 복사본</h2>{list.data?.copies.length?<ul>{list.data.copies.map(item=><li key={item.id}><button type="button" aria-pressed={id===item.id&&copy===true} onClick={()=>open(item.id,true)}>{item.title}</button></li>)}</ul>:<p>복사본이 없습니다.</p>}</section>
   </div>
+  <section><h2>공유 프로젝트</h2>{projects.error&&<p role="alert" className="collab-error">{errorText(projects.error)}</p>}
+   {projects.data?.projects.length?projects.data.projects.map(item=><section key={item.id}><h3>{item.name}</h3>
+    {item.conversations.length?<ul>{item.conversations.map(chat=><li key={chat.id}><button type="button" aria-pressed={project===item.id&&id===chat.id} onClick={()=>open(chat.id,false,item.id)}>{chat.title}</button></li>)}</ul>:<p>공유된 대화가 없습니다.</p>}
+   </section>):<p>공유 프로젝트가 없습니다.</p>}
+  </section>
   {error&&<p className="collab-error" role="alert">{error}</p>}
   {history&&<section aria-label="읽기 전용 대화"><div className="collab-row"><h2>{history.title}</h2>{!copy&&allowed&&<button type="button" disabled={copying} onClick={()=>void makeCopy()}>복사해서 이어가기</button>}</div>
-   <p>{copy?'읽기 전용 복사본':'지켜보기 · 입력하거나 승인할 수 없습니다.'}</p>
+   <p>{copy?'읽기 전용 복사본':project?'프로젝트 공유 · 읽기 전용':'지켜보기 · 입력하거나 승인할 수 없습니다.'}</p>
    {history.messages.map((item,index)=><article className="collab-message" key={index}><strong>{item.role==='user'?'사용자':'에이전트'}</strong><p>{item.text}</p></article>)}
   </section>}
  </>;
