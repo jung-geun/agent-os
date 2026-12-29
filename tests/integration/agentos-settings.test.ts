@@ -165,11 +165,13 @@ describe('agentos_settings: the agent reads and, for a manager, changes AgentOS 
   await discord!.update({enabled:false,allowedUserIds:[MANAGER,MEMBER]});
   expect(NativeDiscordStatus.parse(discord!.status()).managerUserIds).toEqual([MANAGER]);
   const fromManager=await fromDiscord(service,MANAGER,'SET discord.managerUserIds ["'+MANAGER+'","'+MEMBER+'"]');
-  expect(fromManager.finalText).toContain('웹 콘솔 소유자만 바꿀 수 있습니다');
-  // A Discord manager cannot demote another manager by taking them off the allowed list either.
+  expect(fromManager.finalText).toContain('직접 변경');
+  // Even an owner-requested agent run cannot change roles; the owner must use a direct client.
   const session=await service.createSession({});
-  expect((await ask(service,session.id,'SET discord.managerUserIds ["'+OTHER+'"]','o1')).finalText).toContain('관리자는 허용된 사용자여야 합니다');
-  expect((await ask(service,session.id,'SET discord.managerUserIds ["'+MANAGER+'","'+MEMBER+'"]','o2')).finalText).toContain('변경했습니다');
+  expect((await ask(service,session.id,'SET discord.managerUserIds ["'+MANAGER+'","'+MEMBER+'"]','o2')).finalText).toContain('직접 변경');
+  await expect(settings.ownerSet({key:'discord.managerUserIds',value:[OTHER],reason:'test'})).rejects.toThrow('관리자는 허용된 사용자여야 합니다');
+  await settings.ownerSet({key:'discord.managerUserIds',value:[MANAGER,MEMBER],reason:'test'});
+  // A Discord manager cannot demote another manager by taking them off the allowed list either.
   expect(discord!.status().managerUserIds).toEqual([MANAGER,MEMBER]);
   expect((await fromDiscord(service,MANAGER,'SET discord.allowedUserIds ["'+MANAGER+'"]')).finalText).toContain('관리자는 허용된 사용자여야 합니다');
   expect(discord!.status().allowedUserIds).toEqual([MANAGER,MEMBER]);
