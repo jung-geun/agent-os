@@ -478,7 +478,7 @@ export class WorkspaceProjectService {
   const [row]=await this.db.sql`SELECT * FROM project_origins WHERE stable_key=${key} AND revoked_at IS NULL`;
   if(row||address.platform!=='discord')return row??null;
   return this.serial('origin\n'+key,()=>this.db.tx(async sql=>{
-   const [project]=await sql`SELECT id FROM projects WHERE discord_guild_id=${address.teamId} AND discord_channel_id=${address.channelId}`;
+   const [project]=await sql`SELECT id FROM projects WHERE discord_guild_id=${address.teamId} AND discord_channel_id=${address.channelId} AND discord_category_id IS NULL`;
    if(!project)return null;
    // Once taken over (even if revoked since, or under another connector), the old link is not taken over again.
    const [taken]=await sql`SELECT id FROM project_origins WHERE platform='discord' AND team_id=${address.teamId} AND channel_id=${address.channelId} AND legacy=1`;

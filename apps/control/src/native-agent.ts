@@ -2892,6 +2892,8 @@ export class NativeAgentService implements NativeChannelGateway {
  private async channelCommand(command:{name:NativeCommandName;args:string},target:{channel:string;ref:string}|null):Promise<NativeSideAnswer>{
   const name=command.name;
   if(!target)return {command:name,text:'이 대화는 Discord 같은 채널에 연결되어 있지 않습니다. 웹에서는 ＋ 새 세션을 쓰세요.',channelBound:false};
+  if(target.ref.startsWith('discord-category:')||target.ref.includes('#category-left:'))
+   return {command:name,text:'카테고리 프로젝트의 대화 연결은 웹 프로젝트 화면에서 관리하세요.',channelBound:false};
   const {channel,ref}=target,mine=ref+archivedMark,sql=this.db.sql;
   const rows=await sql`SELECT id,title,external_ref,updated_at FROM native_sessions WHERE channel=${channel} AND parent_session_id IS NULL AND (external_ref=${ref} OR substr(external_ref,1,${mine.length})=${mine}) ORDER BY updated_at DESC,rowid DESC LIMIT 200`;
   const current=rows.find(row=>row.external_ref===ref);
@@ -2949,7 +2951,8 @@ export class NativeAgentService implements NativeChannelGateway {
    (SELECT json_extract(o.payload,'$.origin') FROM native_events o WHERE o.session_id=s.id AND o.type IN ('run.queued','run.steered') AND json_extract(o.payload,'$.origin') IS NOT NULL ORDER BY o.seq DESC LIMIT 1) AS origin,
    (SELECT r.state FROM native_runs r WHERE r.session_id=s.id AND r.role='main' AND r.prompt NOT LIKE '/%' AND coalesce(r.idempotency_key,'') NOT LIKE 'resume-notice:%' ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1) AS last_state,
    (SELECT count(*) FROM native_runs r WHERE r.session_id=s.id) AS runs
-   FROM native_sessions s WHERE s.parent_session_id IS NULL AND NOT EXISTS(SELECT 1 FROM project_private_contexts pc WHERE pc.session_id=s.id) AND (s.channel='console' OR (s.channel=${channel} AND coalesce(s.external_ref,'') NOT LIKE 'telegram:%' AND coalesce(s.external_ref,'') NOT LIKE 'slack:%' AND coalesce(s.external_ref,'') NOT LIKE 'googlechat:%'))
+   FROM native_sessions s WHERE s.parent_session_id IS NULL AND NOT EXISTS(SELECT 1 FROM project_private_contexts pc WHERE pc.session_id=s.id)
+   AND coalesce(s.external_ref,'') NOT LIKE 'discord-category:%' AND instr(coalesce(s.external_ref,''),'#category-left:')=0 AND (s.channel='console' OR (s.channel=${channel} AND coalesce(s.external_ref,'') NOT LIKE 'telegram:%' AND coalesce(s.external_ref,'') NOT LIKE 'slack:%' AND coalesce(s.external_ref,'') NOT LIKE 'googlechat:%'))
    ORDER BY s.updated_at DESC,s.rowid DESC LIMIT 300`;
   const here=(row:Record<string,unknown>)=>row.channel===channel&&typeof row.external_ref==='string'&&(row.external_ref===ref||row.external_ref.startsWith(mine));
   const items=rows.filter(row=>row.external_ref===ref&&row.channel===channel||Number(row.runs)>0).map(row=>{
@@ -2969,7 +2972,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);
   const {channel,externalRef:ref}=input,id=z.uuid().parse(input.sessionId),mine=ref+archivedMark,sql=this.db.sql;
   const [target]=await sql`SELECT id,title,channel,external_ref,parent_session_id FROM native_sessions WHERE id=${id}`;
-  const foreign=typeof target?.external_ref==='string'&&isMessengerRef(target.external_ref);
+  const foreign=typeof target?.external_ref==='string'&&(isMessengerRef(target.external_ref)||target.external_ref.startsWith('discord-category:')||target.external_ref.includes('#category-left:'));
   if(!target||nullable(target.parent_session_id)!==null||foreign||target.channel!=='console'&&target.channel!==channel)throw new AppError('not_found','이 세션으로 전환할 수 없습니다. 목록에 없는 세션입니다.',404);
   const [last]=await sql`SELECT state FROM native_runs WHERE session_id=${id} AND role='main' AND prompt NOT LIKE '/%' AND coalesce(idempotency_key,'') NOT LIKE 'resume-notice:%' ORDER BY created_at DESC,rowid DESC LIMIT 1`;
   const state=last?NativeRun.shape.state.parse(last.state):null;
@@ -2978,7 +2981,9 @@ export class NativeAgentService implements NativeChannelGateway {
   let previous:string|null=null,changed=false;
   await this.db.tx(async tx=>{
    const [privateContext]=await tx`SELECT session_id FROM project_private_contexts WHERE session_id=${id}`;
-   if(privateContext)throw new AppError('not_found','이 세션으로 전환할 수 없습니다. 목록에 없는 세션입니다.',404);
+   const [protectedLink]=await tx`SELECT id FROM native_sessions WHERE id=${id}
+    AND (external_ref LIKE 'discord-category:%' OR instr(external_ref,'#category-left:')>0)`;
+   if(protectedLink||privateContext||ref.startsWith('discord-category:')||ref.includes('#category-left:'))throw new AppError('not_found','이 세션으로 전환할 수 없습니다. 목록에 없는 세션입니다.',404);
    const [current]=await tx`SELECT id,title FROM native_sessions WHERE channel=${channel} AND external_ref=${ref}`;
    if(current&&String(current.id)===id)return;
    if(current){await tx`UPDATE native_sessions SET external_ref=${mine+Date.now()} WHERE id=${String(current.id)}`;previous=String(current.title);}

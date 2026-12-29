@@ -5,7 +5,7 @@ import {useId,useState,type FormEvent} from 'react';
 import {useNavigate} from 'react-router';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {ProjectDetail,ProjectList,projectLimits,type ProjectSummary,type ProjectUsageLine} from '@agent-os/contracts/projects';
-import {api} from './api.ts';
+import {api,ApiError} from './api.ts';
 import {MacSearchField,MacSourceList,MacTable,MacWindow,MacEmptyState,type MacColumn} from './mac-app/index.ts';
 import {DesktopIcon} from './desktop-icons.tsx';
 import {requestChatSession} from './agent-chat-open.ts';
@@ -36,7 +36,8 @@ const forumProblems={denied:'봇에 채널 관리 권한이 없어 작업 포럼
 export function discordLine(item:Pick<ProjectSummary,'discord'>):string{
  const link=item.discord;
  if(!link)return '연결 안 됨';
- return '채널 '+link.channelId+' · '+(link.forumId?'작업 포럼 '+link.forumId:link.forumProblem?forumProblems[link.forumProblem]:'작업 포럼 확인 중');
+ if(link.categoryId)return '카테고리 '+link.categoryId;
+ return '기존 채널 '+link.legacyChannelId+' · '+(link.forumId?'작업 포럼 '+link.forumId:link.forumProblem?forumProblems[link.forumProblem]:'작업 포럼 확인 중');
 }
 
 type ProjectFilter='all'|'active'|'paused'|'archived'|'todo';
@@ -117,21 +118,24 @@ function ProjectCard({item,onNotice,onError,onTodos}:{item:ProjectSummary;onNoti
  </li>;
 }
 
-/** Links the project to a Discord text channel (its id), a new private channel the bot makes, or unlinks it. */
+/** Links the project to a Discord category, or unlinks it. */
 function DiscordLink({item,onNotice,onError}:{item:ProjectSummary;onNotice:(text:string)=>void;onError:(text:string)=>void}){
  const cache=useQueryClient(),[busy,setBusy]=useState(false),[channel,setChannel]=useState(''),id=useId();
- const send=async(value:string)=>{
+ const send=async(value:string,confirm=false)=>{
   setBusy(true);
-  try{const result=await api<{message:string}>('/api/projects/'+item.id+'/discord',{channel:value});onNotice(result.message);setChannel('');await cache.invalidateQueries({queryKey:projectsKey});}
-  catch(error){onError(errorText(error));}finally{setBusy(false);}
+  try{const result=await api<{message:string}>('/api/projects/'+item.id+'/discord',{category:value,confirm});onNotice(result.message);setChannel('');await cache.invalidateQueries({queryKey:projectsKey});}
+  catch(error){
+   const message=errorText(error);
+   if(!confirm&&value!=='none'&&error instanceof ApiError&&error.code==='confirmation_required'&&window.confirm('첫 카테고리 연결을 승인할까요? 기존 허용 규칙은 그대로이며, 새 채널도 카테고리에 속하면 같은 프로젝트로 연결됩니다.'))await send(value,true);
+   else onError(message);
+  }finally{setBusy(false);}
  };
  return <details className="projects-discord">
-  <summary>Discord 채널 {item.discord?'바꾸기':'연결'}</summary>
-  <p className="muted">채널의 메시지는 이 프로젝트 대화로 가고, 작업자·하달은 같은 카테고리의 "채널이름-task" 포럼 게시물로 기록됩니다(없으면 봇이 같은 권한으로 만듭니다).</p>
+  <summary>Discord 카테고리 {item.discord?'바꾸기':'연결'}</summary>
+  <p className="muted">카테고리 안에서 기존 Discord 허용 규칙을 통과한 메시지가 이 프로젝트로 갑니다. 카테고리 밖으로 이동한 채널은 연결이 해제됩니다.</p>
   <div className="projects-actions">
-   <label htmlFor={id}>채널 ID<input id={id} value={channel} inputMode="numeric" pattern="[0-9]{5,25}" onChange={event=>setChannel(event.target.value.trim())} placeholder="예: 1234567890"/></label>
+   <label htmlFor={id}>카테고리 ID<input id={id} value={channel} inputMode="numeric" pattern="[0-9]{5,25}" onChange={event=>setChannel(event.target.value.trim())} placeholder="예: 1234567890"/></label>
    <button type="button" disabled={busy||!/^\d{5,25}$/.test(channel)} onClick={()=>void send(channel)}>연결</button>
-   <button type="button" className="secondary" disabled={busy} onClick={()=>void send('new')}>새 비공개 채널 만들기</button>
    {item.discord&&<button type="button" className="danger" disabled={busy} onClick={()=>void send('none')}>연결 해제</button>}
   </div>
  </details>;
@@ -139,21 +143,19 @@ function DiscordLink({item,onNotice,onError}:{item:ProjectSummary;onNotice:(text
 
 function CreateForm({onDone,onError}:{onDone:(name:string)=>void;onError:(text:string)=>void}){
  const cache=useQueryClient(),[busy,setBusy]=useState(false),base=useId();
- const [name,setName]=useState(''),[slug,setSlug]=useState(''),[charter,setCharter]=useState(''),[discord,setDiscord]=useState('');
+ const [name,setName]=useState(''),[slug,setSlug]=useState(''),[charter,setCharter]=useState('');
  const submit=async(event:FormEvent)=>{
   event.preventDefault();setBusy(true);
   try{
-   const made=await api<{discordError?:string}>('/api/projects',{name:name.trim(),...slug.trim()?{slug:slug.trim()}:{},...charter.trim()?{charter}:{},...discord.trim()?{discordChannel:discord.trim()}:{}});
+   await api('/api/projects',{name:name.trim(),...slug.trim()?{slug:slug.trim()}:{},...charter.trim()?{charter}:{}});
    void cache.invalidateQueries({queryKey:['native-agent','sessions']});
    await cache.invalidateQueries({queryKey:projectsKey});onDone(name.trim());
-   if(made?.discordError)onError('프로젝트는 만들었지만 Discord 채널은 연결하지 못했습니다: '+made.discordError);
   }catch(error){onError(errorText(error));}finally{setBusy(false);}
  };
  return <form className="projects-create" onSubmit={event=>void submit(event)} aria-label="새 프로젝트">
   <div className="projects-create-grid">
    <label htmlFor={base+'name'}>이름<input id={base+'name'} value={name} maxLength={projectLimits.nameMax} required onChange={event=>setName(event.target.value)} placeholder="예: 결제 모듈 개편"/></label>
    <label htmlFor={base+'slug'}>slug (선택)<input id={base+'slug'} value={slug} maxLength={40} pattern="[a-z0-9][a-z0-9\-]{1,38}[a-z0-9]" onChange={event=>setSlug(event.target.value)} placeholder="비우면 이름에서 만듭니다"/></label>
-   <label htmlFor={base+'discord'}>Discord 채널 (선택)<input id={base+'discord'} value={discord} pattern="[0-9]{5,25}|new" onChange={event=>setDiscord(event.target.value)} placeholder="채널 ID 또는 new"/></label>
    <label htmlFor={base+'charter'} className="projects-create-wide">헌장 (선택: 목표·범위·완료 기준·하지 말 것)<textarea id={base+'charter'} rows={4} value={charter} maxLength={projectLimits.charterMax} onChange={event=>setCharter(event.target.value)}/></label>
   </div>
   <p>AgentOS가 작업 폴더를 자동으로 만듭니다.</p>
