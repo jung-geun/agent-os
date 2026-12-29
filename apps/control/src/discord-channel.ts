@@ -2232,7 +2232,7 @@ export class DiscordChannelService {
   };
   // A worker of a project (its post in the project's task forum) is managed under the project's access.
   const project=(await this.#projectPlace(board.board))?.link;
-  const refusal=project?this.#projectRefusal(project,author.id):null;
+  const refusal=board.projectId&&board.projectId!==project?.projectId?'이 작업 게시물은 더 이상 원래 프로젝트에 연결되어 있지 않습니다.':project?this.#projectRefusal(project,author.id):null;
   if(refusal){await reply('🔒 '+refusal);return;}
   if(!text){if(message.attachments?.length)await reply('하위 게시물에서는 글로 지시해 주세요. 사진·파일은 원래 대화 게시물로 보내 주세요.');return;}
   if(isStop(text)){await this.#stopChild(connection,board,reply);return;}
@@ -2282,7 +2282,7 @@ export class DiscordChannelService {
   if(!board||!this.#config.allowedUserIds.includes(reaction.user_id))return;
   if(!await this.#ruleOf(board.board,reaction.guild_id))return;
   const project=(await this.#projectPlace(board.board))?.link;
-  if(project&&this.#projectRefusal(project,reaction.user_id))return;
+  if(board.projectId&&board.projectId!==project?.projectId||project&&this.#projectRefusal(project,reaction.user_id))return;
   const key='stop:'+reaction.message_id+':'+reaction.user_id;
   if(this.#recent.has(key))return;
   this.#recent.add(key);
@@ -2656,7 +2656,8 @@ export class DiscordChannelService {
   // or of a text channel's thread get sibling posts or threads, since Discord has no thread inside a thread.
   const place:Promise<Place>=guild?placeOf(this.#facts,channelId).catch(():Place=>({kind:'channel'})):Promise.resolve({kind:'channel'});
   // A project's channel (discord-projects.ts): its children get posts in the project's task forum instead of threads of the channel.
-  const childPlace:Promise<Place>=Promise.all([place,guild?this.#projectPlace(channelId).catch(()=>null):null]).then(([where,project])=>project&&!project.link.categoryId&&!project.post&&project.link.forumId?{kind:'forum',board:project.link.forumId,post:channelId}:where);
+  const projectPlace=guild?this.#projectPlace(channelId).catch(()=>null):Promise.resolve(null);
+  const childPlace:Promise<Place>=Promise.all([place,projectPlace]).then(([where,project])=>project&&!project.link.categoryId&&!project.post&&project.link.forumId?{kind:'forum',board:project.link.forumId,post:channelId}:where);
   if(deferred.visible)void place.then(async where=>{
    // The title a model writes from the first message usually follows within seconds: waited for briefly, so the post starts with a real name instead of spending a rename on the owner's.
    const wait=this.options.threadTitleWaitMs??4_000;
@@ -2846,7 +2847,8 @@ export class DiscordChannelService {
       if(board){
        child.board=board;introduced=board.kind==='forum';
        if(introduced&&child.worktree)child.worktreeShown=worktreeKey(child.worktree);
-       await this.#boards.put({post:thread,kind:board.kind,board:board.board,guildId:guildId??null,parentChannel:channelId,parentRunId:runId,childSessionId:event.sessionId,childRunId:event.runId,title:clip(child.title??'',200),at:Date.now(),...child.worktree?{worktree:true}:{}});
+       const projectId=(await projectPlace)?.link.projectId;
+       await this.#boards.put({post:thread,...projectId?{projectId}:{},kind:board.kind,board:board.board,guildId:guildId??null,parentChannel:channelId,parentRunId:runId,childSessionId:event.sessionId,childRunId:event.runId,title:clip(child.title??'',200),at:Date.now(),...child.worktree?{worktree:true}:{}});
       }
       if(!child.fold.terminal)child.stopTyping=this.#typing(connection,'child:'+event.runId,thread);
       refresh();
