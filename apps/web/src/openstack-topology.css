@@ -1,0 +1,106 @@
+/* 설정 → 원격 VM → 네트워크 연결 (openstack-topology.tsx). Networks are switches, every port is one cable. By default (narrow) each port row
+   ends in a short cable and the network's name; from 480px (the settings window opens at about 670px here), with at most six networks,
+   networks become columns and the cable runs to its column. Colours are decoration: every state and network is also written out. */
+.otp{container:otp/inline-size;display:grid;gap:10px;min-width:0;font-size:14px}
+.otp ul{list-style:none;margin:0;padding:0}
+.otp p{margin:0}
+.otp code{overflow-wrap:anywhere}
+.otp .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+.otp-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}
+.otp-note,.otp-summary,.otp-subnet,.otp-empty,.otp-idle,.otp-legend{color:var(--muted);overflow-wrap:anywhere}
+.otp-error{color:var(--error);overflow-wrap:anywhere}
+.otp-warning{padding:8px 12px;border:1px solid var(--border);border-left:4px solid var(--warning);border-radius:var(--card-r);background:var(--warning-soft);color:var(--warning);overflow-wrap:anywhere}
+.otp-filters{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;min-width:0}
+.otp-filter{display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0;max-width:100%}
+.otp-filters select{width:auto;min-width:0;max-width:100%}
+.otp-check{display:flex;gap:6px;align-items:center}
+.otp-check input{width:auto;margin:0}
+.otp-legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px}
+.otp-legend span{display:inline-flex;align-items:center;gap:6px}
+.otp-legend i{width:24px;border-top:3px solid var(--text)}
+
+/* Cable and switch colours: one per internal network, a grey-blue for external ones. */
+.otp [data-net="0"]{--otp-net:#2563eb;--otp-net:light-dark(#2563eb,#7aa7ff)}
+.otp [data-net="1"]{--otp-net:#0f766e;--otp-net:light-dark(#0f766e,#4fd1c5)}
+.otp [data-net="2"]{--otp-net:#9333ea;--otp-net:light-dark(#9333ea,#c59bff)}
+.otp [data-net="3"]{--otp-net:#b45309;--otp-net:light-dark(#b45309,#f0b35a)}
+.otp [data-net="4"]{--otp-net:#be185d;--otp-net:light-dark(#be185d,#f589b9)}
+.otp [data-net="5"]{--otp-net:#4d7c0f;--otp-net:light-dark(#4d7c0f,#a3d167)}
+.otp [data-net="external"]{--otp-net:#475569;--otp-net:light-dark(#475569,#aab6c6)}
+
+.otp-led{display:inline-block;flex:0 0 auto;width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.otp-led[data-state="up"]{background:var(--success)}
+.otp-led[data-state="building"]{background:var(--warning)}
+.otp-led[data-state="error"]{background:var(--error)}
+.otp-led[data-state="disabled"]{background:transparent;border:2px solid var(--muted)}
+/* A socket (RJ45 face): the box, its contacts and the link light. */
+.otp-socket{display:inline-flex;flex:0 0 auto;align-items:center;justify-content:center;width:18px;height:16px;border:2px solid var(--otp-net,var(--border-strong));border-radius:3px 3px 5px 5px;background:var(--surface)}
+
+.otp ul.otp-switches{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:8px}
+.otp-switch{display:grid;align-content:start;gap:4px;min-width:0;padding:8px 10px;border:1px solid var(--border);border-top:5px solid var(--otp-net);border-radius:var(--card-r)}
+.otp button.otp-switch-name{display:flex;justify-content:flex-start;align-items:center;gap:8px;width:100%;min-width:0;min-height:var(--control-h-sm);padding:2px 6px;border:1px solid transparent;border-radius:var(--control-r);background:transparent;color:var(--text);text-align:left}
+.otp button.otp-switch-name:hover{background:var(--accent-soft)}
+.otp button.otp-switch-name[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-soft)}
+.otp-switch-name strong{min-width:0;overflow-wrap:anywhere}
+.otp-tags{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-size:12px;color:var(--muted);min-width:0}
+.otp-tag{display:inline-block;padding:0 7px;border:1px solid var(--border);border-radius:10px;font-size:12px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
+.otp-tag[data-state="up"]{color:var(--success)}
+.otp-tag[data-state="building"]{color:var(--warning)}
+.otp-tag[data-state="error"]{color:var(--error);border-color:var(--error)}
+.otp-floating{color:var(--text);border-color:var(--accent)}
+.otp-subnet{font-size:12px}
+
+/* Narrow: device cards, each port row is socket, address, cable, network. */
+.otp-board{display:grid;gap:8px;min-width:0}
+.otp-rail-head,.otp-board .otp-rail{display:none}
+.otp ul.otp-devices{display:grid;gap:8px}
+.otp-device{min-width:0;border:1px solid var(--border);border-radius:var(--card-r)}
+.otp-device-head{display:flex;min-width:0;padding:8px 10px}
+.otp-device-name{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
+.otp-device-name strong{overflow-wrap:anywhere}
+.otp-port{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0;padding:6px 10px;border-top:1px solid var(--border)}
+.otp-jack{display:flex;align-items:center;gap:8px;min-width:0}
+.otp-info{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
+.otp-address{font-variant-numeric:tabular-nums;overflow-wrap:anywhere;min-width:0}
+.otp-cable{flex:0 0 32px;border-top:3px solid var(--otp-net)}
+.otp-far{display:inline-flex;align-items:center;gap:6px;min-width:0;overflow-wrap:anywhere}
+/* A link that is not up: the same line style in the diagram and in the legend. */
+.otp-cable[data-state="down"],.otp-legend i[data-state="down"]{border-top-style:dashed;border-top-color:var(--muted)}
+.otp-cable[data-state="unknown"]{border-top-color:var(--muted)}
+.otp-cable[data-state="building"],.otp-legend i[data-state="building"]{border-top-style:dashed;border-top-color:var(--warning)}
+.otp-cable[data-state="error"],.otp-legend i[data-state="error"]{border-top-style:double;border-top-width:5px;border-top-color:var(--error)}
+.otp-cable[data-state="disabled"],.otp-legend i[data-state="disabled"]{border-top-style:dotted;border-top-color:var(--muted)}
+
+/* Wide: one column per network. The rail header and every row share the same columns, so a cable ends on its network's line. */
+@container otp (min-width:480px){
+ .otp-board[data-fit="rails"]{gap:0;--otp-columns:clamp(180px,32%,260px) repeat(var(--otp-rails),minmax(0,1fr))}
+ .otp-board[data-fit="rails"] .otp-rail-head{display:grid;grid-template-columns:var(--otp-columns);position:sticky;top:0;z-index:2;background:var(--surface)}
+ .otp-rail-head>span{display:grid;align-content:end;justify-items:center;min-width:0;padding:4px 3px;text-align:center}
+ .otp-rail-head>span:first-child{justify-content:start;justify-items:start;padding-left:0;font-size:12px;color:var(--muted)}
+ .otp-rail-head>span[data-net]{border:1px solid var(--border);border-top:5px solid var(--otp-net);border-radius:6px 6px 0 0;margin:0 2px;background:var(--surface-2)}
+ .otp-rail-head strong,.otp-rail-head small{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+ .otp-rail-head strong{font-size:13px}
+ .otp-rail-head small{font-size:11px;color:var(--muted)}
+ .otp-board[data-fit="rails"] ul.otp-devices{gap:0}
+ .otp-board[data-fit="rails"] .otp-device{border:0;border-top:1px solid var(--border);border-radius:0}
+ .otp-board[data-fit="rails"] :is(.otp-device-head,.otp-port){display:grid;grid-template-columns:var(--otp-columns);gap:0;align-items:center;padding:0;border:0}
+ .otp-board[data-fit="rails"] :is(.otp-device-head,.otp-port)>*{grid-row:1}
+ .otp-board[data-fit="rails"] :is(.otp-device-name,.otp-device-head>.otp-empty){grid-column:1;padding:8px 8px 4px 0}
+ /* The socket is the last thing before the cable and stays level with it, however many lines the address and tags take. */
+ .otp-board[data-fit="rails"] .otp-jack{grid-column:1;justify-content:flex-end;padding:6px 0;text-align:right}
+ .otp-board[data-fit="rails"] .otp-jack>.otp-socket{order:1}
+ .otp-board[data-fit="rails"] .otp-info{justify-content:flex-end}
+ .otp-board[data-fit="rails"] .otp-rail{display:block;align-self:stretch;position:relative;min-height:100%}
+ .otp-rail::before{content:"";position:absolute;top:-1px;bottom:0;left:calc(50% - 2px);width:4px;background:var(--otp-net);opacity:.45}
+ /* The cable ends in the middle of its column: half a column short of the grid area it spans. */
+ .otp-board[data-fit="rails"] .otp-cable{position:relative;z-index:1;align-self:center;margin-right:calc(50% / var(--otp-span))}
+ .otp-board[data-fit="rails"] .otp-cable::after{content:"";position:absolute;right:-9px;top:-9.5px;width:18px;height:16px;border:2px solid var(--otp-net);border-radius:3px 3px 5px 5px;background:var(--surface)}
+ .otp-board[data-fit="rails"] .otp-cable[data-state="error"]::after{border-color:var(--error);top:-10.5px}
+ .otp-board[data-fit="rails"] .otp-cable:is([data-state="down"],[data-state="disabled"])::after{border-style:dashed}
+ .otp-board[data-fit="rails"] .otp-far{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+}
+
+/* Touch and the mobile shell: at least 36px to press (docs/ui-tokens.md). */
+.web-desktop[data-shell="mobile"] .otp :is(button,select){min-height:36px}
+@media (pointer:coarse){.otp button.otp-switch-name,.otp select{min-height:36px}}
