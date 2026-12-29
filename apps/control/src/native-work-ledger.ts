@@ -30,14 +30,32 @@ export async function readLedger(db:Database,sessionId:string):Promise<WorkLedge
  const at=(value:unknown)=>value?new Date(value as string|Date).getTime():0;
  return {todos,stopped:at(stop?.at)>=at(row.updated_at)};
 }
-export async function writeLedger(db:Database,run:{id:string;sessionId:string},todos:readonly NativeTodo[]):Promise<void>{
- const now=new Date().toISOString(),list=JSON.stringify(todos);
- await db.sql`INSERT INTO native_work_ledgers(run_id,session_id,todos,updated_at) VALUES(${run.id},${run.sessionId},${list},${now})
-  ON CONFLICT(run_id) DO UPDATE SET todos=excluded.todos,updated_at=excluded.updated_at`;
-}
-
 export const openTodos=(todos:readonly NativeTodo[])=>todos.filter(todo=>todo.status!=='completed');
 const key=(content:string)=>content.normalize('NFC').replace(/\s+/g,' ').trim().toLowerCase();
+interface TaskChange {key:string;title:string;status:string;at:string;reason?:string;nextStep?:string}
+/** Keep deltas, not a second task store. Closed items omitted from a later list remain visible. */
+export async function writeLedger(db:Database,run:{id:string;sessionId:string},todos:readonly NativeTodo[],dropped:NativeTodoList['dropped']=[]):Promise<void>{
+ const now=new Date().toISOString(),list=JSON.stringify(todos);
+ await db.tx(async sql=>{
+  const [previous]=await sql`SELECT l.todos FROM native_work_ledgers l JOIN native_runs r ON r.id=l.run_id
+   WHERE l.session_id=${run.sessionId} AND r.rewound_at IS NULL ORDER BY l.updated_at DESC,l.rowid DESC LIMIT 1`;
+  const [current]=await sql`SELECT task_changes,todos,updated_at FROM native_work_ledgers WHERE run_id=${run.id}`;
+  const parse=(raw:unknown)=>typeof raw==='string'?JSON.parse(raw):raw;
+  const before=new Map(Stored.parse(parse(previous?.todos)??[]).map(todo=>[key(todo.content),todo]));
+  const change=(todo:NativeTodo,at:string):TaskChange=>({key:key(todo.content),title:todo.content,at,status:todo.status==='completed'?'done':todo.blockedReason?'blocked':todo.waitingOn==='owner'?'waiting_on_owner':todo.waitingOn==='work'?'waiting_on_work':todo.status==='pending'?'planned':'in_progress',...todo.blockedReason?{reason:todo.blockedReason}:{},...todo.nextStep?{nextStep:todo.nextStep}:{}});
+  const prior=(parse(current?.task_changes)??(current?Stored.parse(parse(current.todos)).map(todo=>change(todo,String(current.updated_at))):[])) as TaskChange[];
+  const changes=new Map(prior.map(item=>[item.key,item]));
+  for(const todo of todos){
+   const old=before.get(key(todo.content)),item=change(todo,now);
+   if(!old||JSON.stringify(change(old,now))!==JSON.stringify(item))changes.set(item.key,item);
+  }
+  for(const item of dropped)changes.set(key(item.content),{key:key(item.content),title:item.content,status:'dropped',at:now,reason:item.reason});
+  const json=JSON.stringify([...changes.values()]);
+  await sql`INSERT INTO native_work_ledgers(run_id,session_id,todos,updated_at,task_changes) VALUES(${run.id},${run.sessionId},${list},${now},${json})
+   ON CONFLICT(run_id) DO UPDATE SET todos=excluded.todos,updated_at=excluded.updated_at,task_changes=excluded.task_changes`;
+ });
+}
+
 /** Why a new list may not replace the old one: open items it neither keeps nor drops with a reason; null when it may. */
 export function lostItems(before:readonly NativeTodo[],next:NativeTodoList):string|null{
  const named=new Set([...next.todos,...next.dropped??[]].map(item=>key(item.content)));
