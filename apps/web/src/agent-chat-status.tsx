@@ -5,7 +5,7 @@ import {AntigravityEffortAliases} from '@agent-os/contracts/antigravity-gemini';
 import {useEffect,useId,useRef,useState,type MutableRefObject,type ReactNode,type ToggleEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {z} from 'zod';
-import {NativeConfig,NativeEffort,effectiveEffort,effortText,effortsOf,type NativeEffortSetting,type NativeStatus} from '@agent-os/contracts/native-agent';
+import {NativeConfig,NativeEffort,effectiveEffort,effortSelect,effortText,type NativeEffortSetting,type NativeStatus} from '@agent-os/contracts/native-agent';
 import {shortModelName} from '@agent-os/contracts/native-failover';
 import {modelLabel} from '@agent-os/contracts/native-run-status';
 import {canonicalCatalogModelId,findCatalogModel,geminiTransportName,groupProviders,providerKey,providerOf,selectorProviderOf,selectorModelOptions,type ProviderGroup} from '@agent-os/contracts/model-catalog';
@@ -185,7 +185,7 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
   (back??panel.querySelector<HTMLButtonElement>('.chat-model-step li button:not(:disabled)')??panel.querySelector<HTMLButtonElement>('.chat-model-back')??panel.querySelector<HTMLButtonElement>('li button:not(:disabled)'))?.focus();
  },[open,step,connections.isPending]);
  const effortModel=model,cliDefault=geminiTransportName(activeConnection?.providerId)==='Antigravity CLI'&&effortModel?.reasoning===false;
- const effortLevels=!effortModel||cliDefault?[]:effortsOf(effortModel),autoLevel=effectiveEffort('auto',effortModel);
+ const effortChoice=effortSelect(config?.effort??'auto',effortModel,cliDefault),autoLevel=effectiveEffort('auto',effortModel);
  return <>
   {subsSlot}
   {error&&<span role="alert" className="chat-controls-error" title={error}>{error}</span>}
@@ -255,9 +255,9 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
    <footer>
     {config&&<label className="chat-model-effort-control" title="모든 대화에 공통입니다. 자동이면 모델마다 기본 강도를 씁니다.">
      <span>추론 강도</span>
-     <select value={config.effort==='auto'||!effortLevels.length?'auto':effectiveEffort(config.effort,effortModel)} disabled={saving} onChange={event=>void chooseEffort(event.target.value as NativeEffortSetting)}>
+     <select value={effortChoice.value} disabled={saving} onChange={event=>void chooseEffort(event.target.value as NativeEffortSetting)}>
       <option value="auto">{cliDefault?'자동 (CLI 기본값)':effortModel?.reasoning===false?'자동 (이 모델은 추론 없음)':'자동 ('+autoLevel+')'}</option>
-      {effortLevels.map(level=><option key={level} value={level}>{level}</option>)}
+      {effortChoice.levels.map(level=><option key={level} value={level}>{level}</option>)}
      </select>
     </label>}
     {own&&<button type="button" className="chat-popover-action" disabled={saving} onClick={()=>void makeDefault()}>이 모델을 기본으로 지정</button>}

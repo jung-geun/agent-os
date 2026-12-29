@@ -3,7 +3,7 @@ import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {api} from './api.ts';
 import './collaboration.css';
 
-type Member={id:string;name:string;username:string;email:string;enabled:boolean};
+type Member={id:string;name:string;username:string;email:string;enabled:boolean;copyDailyTokenCap:number};
 type Mode='watch'|'copy';
 const membersKey=['collaboration-members'];
 const useMembers=()=>useQuery({queryKey:membersKey,queryFn:()=>api<{members:Member[]}>('/api/collaboration/members')});
@@ -19,8 +19,13 @@ export function CollaborationSettings(){
   <form className="collab-form" onSubmit={invite}><label>표시 이름<input name="name" required maxLength={100}/></label><button disabled={busy}>초대 링크 만들기</button></form>
   {fresh&&<div className="collab-form"><label>초대 링크<input readOnly value={url} onFocus={event=>event.target.select()}/></label><p>만료: {new Date(fresh.expiresAt).toLocaleString('ko-KR')}</p><div className="collab-row"><button type="button" onClick={()=>void act(async()=>{await navigator.clipboard.writeText(url);setNotice('링크를 복사했습니다.');})}>복사</button><button type="button" onClick={()=>setFresh(null)}>닫기</button></div></div>}
   {notice&&<p role="status">{notice}</p>}{(error||members.error)&&<p role="alert" className="collab-error">{error||text(members.error)}</p>}
-  <p>계정을 비활성화하면 모든 로그인 세션과 신뢰 기기를 종료합니다.</p>
-  {members.data?.members.length?<ul className="collab-member-list">{members.data.members.map(member=><li key={member.id} className="collab-row"><span><strong>{member.name}</strong> · {member.username}<br/><small>{member.email} · {member.enabled?'활성':'비활성'}</small></span><button type="button" disabled={busy} onClick={()=>void act(async()=>{await api('/api/collaboration/members/'+member.id,{enabled:!member.enabled},'PATCH');await cache.invalidateQueries({queryKey:membersKey});})}>{member.enabled?'비활성화':'다시 활성화'}</button></li>)}</ul>:<p>{members.isPending?'확인 중…':'등록된 멤버가 없습니다.'}</p>}
+  <p>계정을 비활성화하면 모든 로그인 세션과 신뢰 기기를 종료하고 복사본 실행을 끕니다.</p>
+  <p>복사본 실행은 도구 없는 텍스트 전용입니다. UTC 일일 토큰 한도는 0(끄기) 또는 201,024 이상으로 설정하세요. 실행에는 전용 모델 키가 필요합니다.</p>
+  {members.data?.members.length?<ul className="collab-member-list">{members.data.members.map(member=><li key={member.id} className="collab-row"><span><strong>{member.name}</strong> · {member.username}<br/><small>{member.email} · {member.enabled?'활성':'비활성'}</small></span><button type="button" disabled={busy} onClick={()=>void act(async()=>{await api('/api/collaboration/members/'+member.id,{enabled:!member.enabled},'PATCH');await cache.invalidateQueries({queryKey:membersKey});})}>{member.enabled?'비활성화':'다시 활성화'}</button>
+  {member.enabled&&<form className="collab-form" key={member.copyDailyTokenCap} onSubmit={event=>{
+   event.preventDefault();const dailyTokenCap=Number(new FormData(event.currentTarget).get('cap'));
+   void act(async()=>{await api('/api/collaboration/members/'+member.id+'/copy-execution',{dailyTokenCap},'PUT');await cache.invalidateQueries({queryKey:membersKey});setNotice(member.name+'의 복사본 실행 설정을 저장했습니다.');});
+  }}><label>복사본 일일 토큰 한도<input name="cap" type="number" required min={0} max={10000000} defaultValue={member.copyDailyTokenCap}/></label><button disabled={busy}>한도 저장</button></form>}</li>)}</ul>:<p>{members.isPending?'확인 중…':'등록된 멤버가 없습니다.'}</p>}
  </section>;
 }
 

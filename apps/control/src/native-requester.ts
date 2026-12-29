@@ -83,6 +83,8 @@ export interface NativeRunContext {
  artifactSaved?(event:StudioSavedEvent):Promise<void>;
  /** The folder the run works in (its worktree, a child's working directory, else the workspace), for project files such as .mcp.json. */
  cwd?:string;
+ /** Server-owned settings confirmation; never exposed as a callable approval tool. */
+ approveSetting?(card:{key:string;diff:string;ownerOnly:boolean},options:{toolCallId:string;signal?:AbortSignal|undefined}):Promise<boolean>;
  /** Asks whoever the run works for with the conversation's question card (main runs; an MCP server's elicitation): the answer, or null. */
  ask?(question:unknown,options:{toolCallId:string;signal?:AbortSignal|undefined}):Promise<string|null>;
  /** A one-time, owner-only confirmation card for the exact artifact delivery. */

@@ -1,5 +1,7 @@
 import {mkdir,writeFile} from 'node:fs/promises';
+import {homedir,hostname} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import type {ModelStreamRequest} from '@agent-os/contracts';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
@@ -25,6 +27,7 @@ import {automationTools} from '../../apps/control/src/automation-tools.ts';
 import type {AutomationService} from '../../apps/control/src/automation.ts';
 import {installPluginAgent} from '../../apps/control/src/plugin-wiring.ts';
 import {upgradeTool} from '../../apps/control/src/native-agent-tools.ts';
+import {resolveExecIsolation} from '../../apps/control/src/native-exec-sandbox.ts';
 import {upgradeGuide} from '../../apps/control/src/plugins/agent-upgrade/server.ts';
 import {updateGuide,updateTool} from '../../apps/control/src/plugins/agent-update/tool.ts';
 import {memoryGuide,optionalTools} from '../../apps/control/src/native-prompt.ts';
@@ -45,6 +48,10 @@ const toolsOf=(request:ModelStreamRequest)=>((request.context as {tools?:Tool[]}
 const tokens=(chars:number)=>Math.round(chars/3.5);
 const toolChars=(tools:Tool[])=>JSON.stringify(tools.map(({name,description,parameters})=>({name,description,parameters}))).length;
 
+/** This computer's names, of which both prompts carry some, count as fixed short ones: the sizes are the same on every machine and in every checkout. */
+const checkout=fileURLToPath(new URL('../../',import.meta.url));
+const portable=(system:string,workspace:string)=>system.replaceAll(workspace,'/work').replace('directly on '+hostname()+' (','directly on host (').replace('(home '+homedir()+')','(home /home/owner)');
+
 /** Pi (@earendil-works/pi-coding-agent 1.4) with its default tools read/bash/edit/write: the yardstick. */
 async function piBaseline(){
  const base='../../node_modules/@earendil-works/pi-coding-agent/dist/core/';
@@ -52,8 +59,8 @@ async function piBaseline(){
  const tools=await import(/* @vite-ignore */ base+'tools/index.js') as Record<string,(cwd:string)=>{name:string;description:string;parameters:unknown;promptSnippet?:string;promptGuidelines?:string[]}>;
  const defs=['createReadToolDefinition','createBashToolDefinition','createEditToolDefinition','createWriteToolDefinition'].map(name=>tools[name]!('/work'));
  const system=prompt.buildSystemPrompt({selectedTools:['read','bash','edit','write'],toolSnippets:Object.fromEntries(defs.flatMap(def=>def.promptSnippet?[[def.name,def.promptSnippet]]:[])),toolGuidelines:Object.fromEntries(defs.flatMap(def=>def.promptGuidelines?[[def.name,def.promptGuidelines]]:[])),cwd:'/work'});
- // The docs section names Pi's install paths (long pnpm paths here); counted as it is.
- return {system,tools:defs.map(def=>({name:def.name,description:def.description,parameters:def.parameters}))};
+ // The docs section names Pi's install paths (long pnpm paths here); counted from the checkout on.
+ return {system:system.replaceAll(checkout,'/agent-os/'),tools:defs.map(def=>({name:def.name,description:def.description,parameters:def.parameters}))};
 }
 
 /** Every optional tool there is: a run asks tool_search for all of them, and what it loaded is what it offered. */
@@ -78,6 +85,8 @@ describe('native agent prompt size',()=>{
  let pi:{system:string;tools:Tool[]};
  beforeAll(async()=>{
   f=await integrationFixture();
+  // The exec description names the sandbox found so far; without this it changes during the test, by what this computer has and how fast it answers.
+  await resolveExecIsolation(async()=>'sandbox-exec');
   const workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});
   const model=scriptedModel(request=>{
    const system=systemPromptOf(request);
@@ -142,7 +151,7 @@ describe('native agent prompt size',()=>{
  afterAll(async()=>{await service?.close();await f?.close();},60000);
 
  const roles=['main','coding','task','channel-manager','channel-member','channel-guest','automation','project'] as const;
- const measure=(request:ModelStreamRequest)=>{const system=systemPromptOf(request),tools=toolsOf(request);return {system:system.length,tools:tools.length,toolChars:toolChars(tools),total:system.length+toolChars(tools)};};
+ const measure=(request:ModelStreamRequest)=>{const system=portable(systemPromptOf(request),join(f.config.home,'native-workspace')),tools=toolsOf(request);return {system:system.length,tools:tools.length,toolChars:toolChars(tools),total:system.length+toolChars(tools)};};
 
  it('reports the standing prompt of every role next to Pi\'s',async()=>{
   for(const role of roles)expect(captured.has(role),role).toBe(true);
@@ -183,7 +192,8 @@ describe('native agent prompt size',()=>{
  it('stays within the budget of every role, at most three times Pi\'s own harness for a main run',()=>{
   for(const role of roles)expect(measure(captured.get(role)!).total,role).toBeLessThanOrEqual(budgets[role]);
   // 2026-12-19: 3.2 → 3.22 for the read_document line of enable_tools (documents: PDF, HWP, DOCX… in one optional tool).
-  expect(measure(captured.get('main')!).total).toBeLessThanOrEqual(3.2*(pi.system.length+toolChars(pi.tools)));
+  // 2026-12-29: 3.2 → 3.23, now that the paths of the machine and the sandbox it finds are out of the count: as strict as before in a usual checkout.
+  expect(measure(captured.get('main')!).total).toBeLessThanOrEqual(3.23*(pi.system.length+toolChars(pi.tools)));
   // Memory recall: a few short lines, never the notes themselves.
   const recall=/\n\nMaybe relevant from Agent Vault[^\n]*((?:\n- [^\n]*)*)/.exec(systemPromptOf(captured.get('main')!));
   expect(recall).not.toBeNull();

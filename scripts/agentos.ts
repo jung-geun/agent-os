@@ -66,6 +66,8 @@ const outputPaint=(io:Pick<CliIo,'styled'|'colour'>):Paint=>io.styled?painter(io
 
 /** Runs one invocation; resolves with the exit code. */
 export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Promise<number>{
+ // This command must not resolve an installed home or contact Control.
+ if(argv[0]==='red-team'){const {redTeamCommand}=await import('./agentos-cli/red-team.ts');return redTeamCommand(argv.slice(1),io);}
  // `agentos vm …`: the Linux VM on this Mac (scripts/linux-vm.ts). Passed through before parseCli, whose strict options would refuse --disk and the like.
  if(argv[0]==='vm'){const vm=await import('./linux-vm.ts');return await vm.main(argv.slice(1),vm.terminalIo());}
  // npm-package commands (scripts/agentos-cli/update.ts): update, setup/install, migrate-to-package, package verify, service install|uninstall,
