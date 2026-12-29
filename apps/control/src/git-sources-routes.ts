@@ -6,6 +6,7 @@ import {requireOwner} from '@agent-os/contracts/security';
 import {currentAgentAuthority} from './agent-principal.ts';
 import type {registerDevHostRoutes} from './dev-hosts-routes.ts';
 import type {GitSourceService} from './git-sources.ts';
+import type {RemoteWatch} from './remote-watch.ts';
 import {requestHeaders} from './settings.ts';
 
 /*
@@ -17,7 +18,7 @@ import {requestHeaders} from './settings.ts';
  */
 const loginId=(request:FastifyRequest)=>z.object({login:z.uuid()}).parse(request.params).login;
 type Auth=Parameters<typeof registerDevHostRoutes>[1]['auth'];
-export function registerGitSourceRoutes(app:FastifyInstance,{gitSources,auth}:{gitSources:GitSourceService;auth:Auth}){
+export function registerGitSourceRoutes(app:FastifyInstance,{gitSources,auth,remoteWatch}:{gitSources:GitSourceService;auth:Auth;remoteWatch?:RemoteWatch}){
  const owner=async(request:FastifyRequest,mutation=false)=>{
   if(currentAgentAuthority())throw new AppError('agent_forbidden_account_scope','Git 소스 관리는 실제 소유자만 사용할 수 있습니다',403);
   const principal=await(mutation?auth.requireOwnerMutation(requestHeaders(request)):auth.ownerPrincipal(requestHeaders(request)));
@@ -28,6 +29,14 @@ export function registerGitSourceRoutes(app:FastifyInstance,{gitSources,auth}:{g
  const id=(request:FastifyRequest)=>GitSourceId.parse(z.object({id:z.string()}).parse(request.params).id);
  app.addHook('onRequest',async(request,reply)=>{if(/^\/api\/git-(?:sources|logins)/.test(request.url))reply.header('cache-control','no-store');});
  app.addHook('onClose',async()=>gitSources.close());
+ if(remoteWatch){
+  app.get('/api/git-sources/watch',async request=>{await owner(request);return remoteWatch.list();});
+  app.patch('/api/git-sources/watch/:id',{bodyLimit:1024},async request=>{
+   await owner(request,true);
+   const {id}=z.object({id:z.string().regex(/^[a-f0-9]{32}$/)}).parse(request.params);
+   return remoteWatch.setEnabled(id,z.object({enabled:z.boolean()}).strict().parse(request.body).enabled);
+  });
+ }
  app.get('/api/git-sources',async request=>{await owner(request);return gitSources.list();});
  app.post('/api/git-sources',{bodyLimit:16_384},async request=>{await owner(request,true);return gitSources.create(request.body);});
  app.post('/api/git-sources/host-keys',{bodyLimit:1024},async request=>{await owner(request,true);return gitSources.scanHostKeys(request.body);});
