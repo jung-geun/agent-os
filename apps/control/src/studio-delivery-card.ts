@@ -21,7 +21,9 @@ function pageText(html:string):string{
   const open=html.indexOf('<',at);
   if(open<0)return out+html.slice(at);
   out+=html.slice(at,open)+' ';
-  const raw=html.startsWith('<!--',open)?'-->':/^<(?:script|style|template|title)(?=[\s/>])/i.exec(html.slice(open,open+12))?.[0].replace('<','</');
+  const tag=/^<(script|style|template|title)(?=[\s/>])/i.exec(html.slice(open,open+12))?.[1];
+  // A browser also ends a comment at "--!>".
+  const raw=html.startsWith('<!--',open)?'--!?>':tag?'</'+tag:undefined;
   let end=open;
   if(raw){const close=new RegExp(raw,'gi');close.lastIndex=open+4;end=close.exec(html)?.index??-1;}
   end=end<0?-1:html.indexOf('>',end);

@@ -307,6 +307,8 @@ export class GoogleChatChannelService implements ChatTransport {
  }
  /** One Chat API call as the app. Repeats are safe: a new message carries a request id, an edit and a deletion say the same again. */
  async #api(target:ChatTarget,method:'POST'|'PATCH'|'DELETE',path:string,body?:object,signal?:AbortSignal):Promise<unknown>{
+  // Space, thread and message names come from events: only Chat resource paths under the fixed host are requested.
+  if(!/^spaces\/[A-Za-z0-9_-]+\/messages(?:\/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)?(?:\?[A-Za-z0-9_.=&%-]*)?$/.test(path))throw new Error('잘못된 Google Chat 경로입니다.');
   const connection=this.#live(),fetcher=this.options.fetch??fetch,stop=AbortSignal.any([connection.controller.signal,...signal?[signal]:[]]);
   for(let attempt=0;;attempt++){
    const bearer=await this.appAuth.accessToken(connection.key);

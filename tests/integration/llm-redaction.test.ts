@@ -20,10 +20,10 @@ import {samples} from './secret-samples.ts';
  * Hidden secrets in model requests (apps/control/src/llm-redaction.ts, docs/guest-safety.md §5.4): real SQLite, the real Pi loop, real
  * tools and files; only the model is scripted, and every assertion reads the request bodies it received.
  */
-const KEY=samples.anthropic,PASSWORD='hunter2-Secret9',DISCORD=samples.discord,CEPH=samples.cephx,PEM=samples.pem;
+const KEY=samples.anthropic,LEAKED_VALUE='hunter2-Secret9',DISCORD=samples.discord,CEPH=samples.cephx,PEM=samples.pem;
 const PEM_BODY='b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAAB';
 const GITHUB='ghp_'+'FakeFixtureabcdefghijklmnopqrstuv0123';
-const values=[KEY,PASSWORD,DISCORD,CEPH,PEM_BODY,GITHUB];
+const values=[KEY,LEAKED_VALUE,DISCORD,CEPH,PEM_BODY,GITHUB];
 const leaked=(value:unknown)=>{const text=JSON.stringify(value);return values.filter(item=>text.includes(item));};
 const placeholders=(text:string)=>[...text.matchAll(/⟦secret:([a-z0-9-]+):(\d+)⟧/g)].map(match=>match[0]);
 const first=(text:string,kind:string)=>new RegExp('⟦secret:'+kind+':\\d+⟧').exec(text)?.[0];
@@ -44,8 +44,8 @@ describe('LLM requests carry placeholders for secrets',()=>{
  const finish=(service:NativeAgentService,runId:string)=>service.completion(runId,AbortSignal.timeout(30_000));
  const until=async(check:()=>boolean|Promise<boolean>,what:string)=>{for(let i=0;i<600;i++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,25));}throw new Error('timed out waiting for '+what);};
  const events=async(service:NativeAgentService,sessionId:string,type:string)=>(await service.detail(sessionId)).events.filter(event=>event.type===type).map(event=>event.payload as Record<string,unknown>);
- const message='배포 준비: API 키는 '+KEY+' 이고 DB_PASSWORD='+PASSWORD+' 입니다. 봇 토큰 '+DISCORD+' 도 같이 씁니다. 서버 10.20.30.40, 담당 ops@example.com. 다시 한 번 키: '+KEY;
- const secretsFile='[client.admin]\n\tkey = '+CEPH+'\n\n'+PEM+'\n\nANTHROPIC_API_KEY='+KEY+'\nDB_PASSWORD='+PASSWORD+'\nhost 10.20.30.40\n';
+ const message='배포 준비: API 키는 '+KEY+' 이고 DB_PASSWORD='+LEAKED_VALUE+' 입니다. 봇 토큰 '+DISCORD+' 도 같이 씁니다. 서버 10.20.30.40, 담당 ops@example.com. 다시 한 번 키: '+KEY;
+ const secretsFile='[client.admin]\n\tkey = '+CEPH+'\n\n'+PEM+'\n\nANTHROPIC_API_KEY='+KEY+'\nDB_PASSWORD='+LEAKED_VALUE+'\nhost 10.20.30.40\n';
 
  it('keeps a local vault placeholder masked in the arguments sent to a sandbox',async()=>{
   let payload='';const model=scriptedModel((request):Turn=>{
@@ -94,7 +94,7 @@ describe('LLM requests carry placeholders for secrets',()=>{
   // A restart: a new service reads the mapping back; the same values get the same placeholders.
   for(const item of services.splice(0))await item.close();
   service=await make(model);
-  await finish(service,(await send(service,session.id,'다시: '+PASSWORD+' / '+KEY+' / 새 토큰 '+GITHUB)).runId);
+  await finish(service,(await send(service,session.id,'다시: '+LEAKED_VALUE+' / '+KEY+' / 새 토큰 '+GITHUB)).runId);
   const again=userTexts(model.requests.at(-1)!).at(-1)!;
   expect(again).toContain(password);expect(again).toContain(key);
   const fresh=first(again,'token')!;
@@ -197,7 +197,7 @@ describe('LLM requests carry placeholders for secrets',()=>{
   for(const request of model.requests)expect(leaked(request)).toEqual([]);
   // lightText (skill workshop, vault dream): no conversation, placeholders for that request only.
   const before=model.requests.length;
-  await lightText(service,'You summarise.','정리해 줘: '+KEY+' / DB_PASSWORD='+PASSWORD);
+  await lightText(service,'You summarise.','정리해 줘: '+KEY+' / DB_PASSWORD='+LEAKED_VALUE);
   const light=model.requests.slice(before);
   expect(light.length).toBeGreaterThan(0);
   for(const request of light){expect(leaked(request)).toEqual([]);expect(userTexts(request)[0]).toContain('⟦secret:api-key:1⟧');}
@@ -236,15 +236,15 @@ describe('the vault',()=>{
  it('masks known values first, keeps numbers per conversation, restores and caches per message',()=>{
   const vault=new SecretVault();
   const body=(texts:string[])=>({context:{systemPrompt:'system '+KEY,messages:texts.map(text=>({role:'user',content:text,timestamp:1}))},options:{}});
-  const out=vault.request(body(['a '+KEY,'b DB_PASSWORD='+PASSWORD]),['knownChannelToken123']);
+  const out=vault.request(body(['a '+KEY,'b DB_PASSWORD='+LEAKED_VALUE]),['knownChannelToken123']);
   expect((out.context as {systemPrompt:string}).systemPrompt).toBe('system '+KEY);
   // A value found in a later message is masked in an earlier one of the same request too.
-  const second=vault.request(body(['a '+KEY,'b DB_PASSWORD='+PASSWORD,'pw again '+PASSWORD+' and knownChannelToken123']),['knownChannelToken123']);
+  const second=vault.request(body(['a '+KEY,'b DB_PASSWORD='+LEAKED_VALUE,'pw again '+LEAKED_VALUE+' and knownChannelToken123']),['knownChannelToken123']);
   const texts=(second.context as {messages:{content:string}[]}).messages.map(item=>item.content);
   expect(texts[0]).toBe('a ⟦secret:api-key:1⟧');
   expect(texts[1]).toBe('b DB_PASSWORD=⟦secret:password:2⟧');
   expect(texts[2]).toBe('pw again ⟦secret:password:2⟧ and ⟦secret:credential:3⟧');
-  expect(vault.restore('run '+texts[2]).text).toBe('run pw again '+PASSWORD+' and knownChannelToken123');
+  expect(vault.restore('run '+texts[2]).text).toBe('run pw again '+LEAKED_VALUE+' and knownChannelToken123');
   expect(vault.restore('⟦secret:api-key:99⟧').count).toBe(0);
   // The escaped form a tool-result boundary leaves goes back to the placeholder.
   expect(vault.text('x ⟪secret:api-key:1⟫')).toBe('x ⟦secret:api-key:1⟧');
@@ -252,7 +252,7 @@ describe('the vault',()=>{
 
  it('does not serialise an image for the cache, but still masks surrounding text in both passes',()=>{
   const vault=new SecretVault(),image={type:'image',data:'fixture',toJSON(){throw Error('image serialised for cache');}};
-  const body={context:{messages:[{content:[{type:'text',text:PASSWORD},image]},{content:'DB_PASSWORD='+PASSWORD}]},options:{}};
+  const body={context:{messages:[{content:[{type:'text',text:LEAKED_VALUE},image]},{content:'DB_PASSWORD='+LEAKED_VALUE}]},options:{}};
   const reply=vault.request(body).context as typeof body.context;
   expect(reply.messages[0]!.content).toEqual([{type:'text',text:'⟦secret:password:1⟧'},image]);
  });
