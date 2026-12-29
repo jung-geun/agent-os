@@ -275,6 +275,11 @@ describe('messenger projects (fake servers only)',()=>{
    VALUES(${key},'discord',${BOT},${GUILD},${CHANNEL},'old-channel','agent-os',${category},${origin},1,'old-channel-batch')`;
   await f.db.sql`INSERT INTO project_sessions(session_id,project_id,origin_id,thread_id,messenger_managed,messenger_key)
    VALUES(${history},${before.id},${origin},${'messenger:'+history},1,${key})`;
+  expect(await messenger.hasChannel(CHANNEL)).toBe(true);
+  await messenger.seen({...discordPlace,categoryId:undefined});
+  expect(await messenger.hasChannel(CHANNEL)).toBe(true);
+  expect((await f.db.sql`SELECT external_ref FROM native_sessions WHERE id=${history}`)[0]).toEqual({external_ref:CHANNEL});
+  await messenger.seen(discordPlace);
   const sibling='4242420912';
   await messenger.seen({...discordPlace,channelId:sibling});
   expect(await messenger.hasChannel(sibling)).toBe(false);
@@ -283,13 +288,15 @@ describe('messenger projects (fake servers only)',()=>{
   expect(await messenger.hasChannel(sibling)).toBe(true);
   expect(await rows()).toHaveLength(1);
   expect((await f.db.sql`SELECT project_id,origin_id FROM project_sessions WHERE session_id=${history}`)[0]).toEqual({project_id:before.id,origin_id:origin});
-  expect((await f.db.sql`SELECT external_ref FROM native_sessions WHERE id=${history}`)[0]).toEqual({external_ref:CHANNEL});  await messenger.undo();
+  expect((await f.db.sql`SELECT external_ref FROM native_sessions WHERE id=${history}`)[0]).toEqual({external_ref:CHANNEL});
+  await messenger.undo();
+  expect(await messenger.hasChannel(CHANNEL)).toBe(true);
   expect(await messenger.hasChannel(sibling)).toBe(false);
   expect((await f.db.sql`SELECT state,batch_id,discord_categories_approved FROM project_channel_rollout WHERE id=1`)[0]).toEqual({state:'active',batch_id:'old-channel-batch',discord_categories_approved:0});
   expect((await f.db.sql`SELECT project_id,origin_id FROM project_sessions WHERE session_id=${history}`)[0]).toEqual({project_id:before.id,origin_id:origin});
  });
  it('declares only expand-compatible migrations',async()=>{
-  for(const name of ['0077_messenger_projects.sql','0078_project_run_defaults.sql','0084_discord_project_categories.sql']){
+  for(const name of ['0077_messenger_projects.sql','0078_project_run_defaults.sql','0085_discord_project_categories.sql']){
    const text=await readFile(new URL('../../packages/db/migrations/'+name,import.meta.url),'utf8');
    expect(text.split('\n')[0]).toBe('-- aos:compat expand');expect(classifyMigration(name,text).compat).toBe('expand');
   }
