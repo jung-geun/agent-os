@@ -1,7 +1,7 @@
 import {ModelReply,ReportedReply,withoutAccountEmail} from '@agent-os/contracts/native-reply';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {createHash,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
-import {stat} from 'node:fs/promises';
+import {realpath,stat} from 'node:fs/promises';
 import {resolve as resolvePath,sep} from 'node:path';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {createMcpHandler,McpServer,ResourceTemplate,type AuthInfo} from '@modelcontextprotocol/server';
@@ -28,6 +28,7 @@ import {queueAnswerMessage} from './native-question-queue.ts';
 import type {McpRoster} from './run-policy.ts';
 import {safety} from './safety-runtime.ts';
 import {requestHeaders} from './settings.ts';
+import {matchesTaskOAuthOrigin,registerTaskOAuth,taskOAuthTokenLifetime,type TaskOAuthOwner} from './mcp-agent-oauth.ts';
 
 /*
  * AgentOS as an MCP server for external agents (docs/mcp-server.md; contracts in packages/contracts/src/mcp-agent.ts).
@@ -60,6 +61,8 @@ const kinds={
  a2a:{file:'a2a-clients.json',label:'A2A',prefix:a2aTokenPrefix,pattern:a2aTokenPattern,path:a2aEndpointPath,audit:'a2a_agent.'},
 } as const;
 const probeMs=60_000;
+const taskMark=['aos','task','oauth',''].join('_');
+const oauthPattern=new RegExp('^'+taskMark+'([A-Za-z0-9_-]{12})_([A-Za-z0-9_-]{43})$');
 /** How to send the token, for the answer to a request without one. */
 const bearerHint=(prefix:string)=>'HTTP 헤더 Author'+'ization에 "Bearer '+prefix+'…"를 넣어 보내세요.';
 const Task=z.object({id:z.uuid(),createdAt:z.string(),outputSchema:z.record(z.string(),z.unknown()).optional()});
@@ -70,19 +73,22 @@ const ClientRecord=z.object({
  salt:z.string().min(16).max(64),hash:z.string().regex(/^[a-f0-9]{64}$/),
  createdAt:z.string(),expiresAt:z.string().nullable(),revokedAt:z.string().nullable(),lastUsedAt:z.string().nullable(),
  tasks:z.array(Task).max(500),
+ oauth:z.object({resource:z.string(),clientId:z.string()}).optional(),
 });
 type ClientRecord=z.infer<typeof ClientRecord>;
 const StoreFile=z.object({version:z.literal(1),enabled:z.boolean(),clients:z.array(ClientRecord)});
 type StoreFile=z.infer<typeof StoreFile>;
 /** Who is calling: the verified client, as every tool sees it. */
-export interface McpClient {id:string;name:string;access:McpAccess;trust:McpTrust;allowedRoots:string[]|null;allowedModes:z.infer<typeof McpMode>[];rateLimitPerMinute:number;maxConcurrent:number}
+export interface McpClient {id:string;name:string;access:McpAccess;trust:McpTrust;allowedRoots:string[]|null;allowedModes:z.infer<typeof McpMode>[];rateLimitPerMinute:number;maxConcurrent:number;oauth?:boolean}
 
+const withinRoots=(path:string,roots:readonly string[])=>roots.some(root=>path===root||path.startsWith(root.endsWith(sep)?root:root+sep));
 const digest=(salt:string,token:string)=>createHash('sha256').update(salt+'\0'+token).digest('hex');
 const dummy={salt:'0000000000000000',hash:'0'.repeat(64)};
 const preview=(text:string,max:number)=>{const line=text.replace(/\s+/g,' ').trim();return line.length>max?line.slice(0,max-1)+'…':line;};
 
 export interface McpClientDeps {
  kind?:ExternalAgentKind;
+ oauthResource?:string;
  /** The connection's switch and scope (external-agent-access.ts). */
  access:Pick<ExternalAgentAccess,'enabled'|'setEnabled'>;
  store:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
@@ -104,6 +110,7 @@ export class McpClientService {
  readonly kind:ExternalAgentKind;
  private readonly is:(typeof kinds)[ExternalAgentKind];
  constructor(private deps:McpClientDeps){this.kind=deps.kind??'mcp';this.is=kinds[this.kind];}
+ get oauthResource(){return this.kind==='mcp'?this.deps.oauthResource:undefined;}
  get label(){return this.is.label;}
  private now(){return this.deps.now?.()??Date.now();}
  private iso(time=this.now()){return new Date(time).toISOString();}
@@ -136,12 +143,12 @@ export class McpClientService {
   return 'active';
  }
  private view(record:ClientRecord):McpClientView{
-  return {id:record.id,name:record.name,access:record.access,scope:mcpScopeOf(record.access),trust:record.trust,prefix:this.is.prefix+record.id,
+  return {id:record.id,name:record.name,access:record.access,scope:mcpScopeOf(record.access),trust:record.trust,prefix:(record.oauth?taskMark:this.is.prefix)+record.id,
    allowedRoots:record.allowedRoots,allowedModes:record.allowedModes,rateLimitPerMinute:record.rateLimitPerMinute,maxConcurrent:record.maxConcurrent,
    createdAt:record.createdAt,expiresAt:record.expiresAt,revokedAt:record.revokedAt,lastUsedAt:record.lastUsedAt,state:this.state(record),tasks:record.tasks.length};
  }
  private identity(record:ClientRecord):McpClient{
-  return {id:record.id,name:record.name,access:record.access,trust:record.trust,allowedRoots:record.allowedRoots,allowedModes:record.allowedModes,rateLimitPerMinute:record.rateLimitPerMinute,maxConcurrent:record.maxConcurrent};
+  return {id:record.id,name:record.name,access:record.access,trust:record.trust,allowedRoots:record.allowedRoots,allowedModes:record.allowedModes,rateLimitPerMinute:record.rateLimitPerMinute,maxConcurrent:record.maxConcurrent,...record.oauth?{oauth:true}:{}};
  }
  private async audit(type:string,payload:Record<string,unknown>){await this.deps.audit?.(type,payload).catch(error=>this.deps.onError?.(error));}
 
@@ -155,11 +162,11 @@ export class McpClientService {
  /** `enabled` in the file, read only by versions before the separate scopes (external-agent-access.ts keeps it no more open than the scope). */
  async olderEnabled(){return (await this.load()).enabled;}
  async setOlderEnabled(value:boolean){await this.update(data=>{data.enabled=value;});}
- private mint(){
+ private mint(oauth=false){
   const id=randomBytes(9).toString('base64url');
   const secretPart=randomBytes(32).toString('base64url');
-  const token=[this.is.prefix+id,secretPart].join('_');
-  if(!this.is.pattern.test(token))throw new AppError('internal_error','토큰을 만들지 못했습니다.',500);
+  const token=[(oauth?taskMark:this.is.prefix)+id,secretPart].join('_');
+  if(!(oauth?oauthPattern:this.is.pattern).test(token))throw new AppError('internal_error','토큰을 만들지 못했습니다.',500);
   return {id,token,salt:randomBytes(16).toString('base64url')};
  }
  /** A read-only token for the owner's connection test; `end` makes it worthless at once. */
@@ -172,14 +179,22 @@ export class McpClientService {
  private find(data:StoreFile,id:string|undefined){return typeof id==='string'?data.clients.find(item=>item.id===id)??this.probes.get(id):undefined;}
  async create(input:unknown):Promise<McpClientCreated>{
   const value=McpClientCreate.parse(input??{});
-  const {id,token,salt}=this.mint();
+  return this.issue(value);
+ }
+ async issueOAuth(clientId:string,scope:'agent'|'agent:read',roots:string[]){
+  const resource=this.oauthResource;
+  if(!resource||!this.enabled()||(scope==='agent'&&!roots.length))throw new AppError('forbidden','Task OAuth is unavailable',403);
+  return this.issue(McpClientCreate.parse({name:'OAuth · '+clientId,access:scope==='agent'?'agent':'read',allowedRoots:roots}),{clientId,resource});
+ }
+ private async issue(value:z.output<typeof McpClientCreate>,oauth?:ClientRecord['oauth']):Promise<McpClientCreated>{
+  const {id,token,salt}=this.mint(Boolean(oauth));
   const now=this.now();
   // A standard client never gets auto: commands would run without the owner's cards.
   const modes=value.allowedModes?[...new Set(value.allowedModes)]:mcpDefaultModes[value.trust];
   if(value.trust==='standard'&&modes.includes('auto'))throw new AppError('invalid_input','표준 신뢰 클라이언트에는 auto 모드를 허용할 수 없습니다 (명령마다 확인 카드 없이 실행됨). 신뢰 수준을 "신뢰"로 하세요.',422);
   const record:ClientRecord={id,name:value.name,access:value.access,trust:value.trust,allowedRoots:value.allowedRoots?[...new Set(value.allowedRoots.map(root=>resolvePath(root)))]:null,
    allowedModes:modes,rateLimitPerMinute:value.rateLimitPerMinute??mcpLimits.defaultPerMinute,maxConcurrent:value.maxConcurrent??mcpLimits.defaultConcurrent,
-   salt,hash:digest(salt,token),createdAt:this.iso(now),expiresAt:value.expiresInDays===null?null:this.iso(now+value.expiresInDays*86_400_000),revokedAt:null,lastUsedAt:null,tasks:[]};
+   salt,hash:digest(salt,token),createdAt:this.iso(now),expiresAt:oauth?this.iso(now+taskOAuthTokenLifetime*1000):value.expiresInDays===null?null:this.iso(now+value.expiresInDays*86_400_000),revokedAt:null,lastUsedAt:null,tasks:[],...oauth?{oauth}:{}};
   await this.update(data=>{
    if(data.clients.filter(item=>this.state(item)==='active').length>=mcpLimits.maxActive)throw new AppError('capacity_exceeded','사용 중인 '+this.label+' 클라이언트 토큰이 너무 많습니다 (최대 '+mcpLimits.maxActive+'개). 쓰지 않는 토큰을 폐기하세요.',409);
    while(data.clients.length>=mcpLimits.maxStored){const index=data.clients.findIndex(item=>this.state(item)!=='active');if(index<0)break;data.clients.splice(index,1);}
@@ -193,6 +208,7 @@ export class McpClientService {
   const record=await this.update(data=>{
    const found=data.clients.find(item=>item.id===id);
    if(!found)throw new AppError('not_found','이 '+this.label+' 클라이언트가 없습니다.',404);
+   if(found.oauth)throw new AppError('forbidden','OAuth grants are immutable; revoke and authorize again.',403);
    if(found.revokedAt)throw new AppError('invalid_input','폐기된 토큰은 바꿀 수 없습니다.',409);
    if(value.name!==undefined)found.name=value.name;
    if(value.access!==undefined)found.access=value.access;
@@ -218,30 +234,36 @@ export class McpClientService {
   return this.view(record);
  }
  /** `Authorization: Bearer aos_mcp_…` → the client; 401 (code invalid_token / expired_token / revoked_token) otherwise. Never logs the value. */
- async verify(authorization:string|null|undefined):Promise<McpClient>{
-  const match=/^Bearer ([^\s]+)$/i.exec(authorization??''),token=match?.[1]??'',parts=this.is.pattern.exec(token);
+ async verify(authorization:string|null|undefined,resource?:string):Promise<McpClient>{
+  const match=/^Bearer ([^\s]+)$/i.exec(authorization??''),token=match?.[1]??'',oauth=oauthPattern.exec(token),parts=oauth??this.is.pattern.exec(token);
   const data=await this.load();
   const record=this.find(data,parts?.[1]);
   const equal=timingSafeEqual(Buffer.from((record??dummy).hash,'hex'),Buffer.from(digest((record??dummy).salt,token),'hex'));
   if(!authorization)throw new AppError('missing_token',this.label+' 클라이언트 토큰이 없습니다. '+bearerHint(this.is.prefix),401);
-  if(!record||!parts||!equal)throw new AppError('invalid_token',!parts&&/^aos_/.test(token)?'이 토큰은 '+this.label+' 연결용이 아닙니다. 설정 → 외부 에이전트 연결에서 '+this.label+' 토큰('+this.is.prefix+'…)을 발급하세요.':this.label+' 클라이언트 토큰이 올바르지 않습니다.',401);
+  if(!record||!parts||!equal||Boolean(oauth)!==Boolean(record.oauth)||record.oauth&&(!resource||resource!==this.oauthResource||resource!==record.oauth.resource))throw new AppError('invalid_token',!parts&&/^aos_/.test(token)?'이 토큰은 '+this.label+' 연결용이 아닙니다. 설정 → 외부 에이전트 연결에서 '+this.label+' 토큰('+this.is.prefix+'…)을 발급하세요.':this.label+' 클라이언트 토큰이 올바르지 않습니다.',401);
   const state=this.state(record);
   if(state==='revoked')throw new AppError('revoked_token','폐기된 '+this.label+' 클라이언트 토큰입니다.',401);
   if(state==='expired')throw new AppError('expired_token','만료된 '+this.label+' 클라이언트 토큰입니다.',401);
   return this.identity(record);
  }
+ /** RFC 7009: unknown tokens and tokens issued to another public client are a no-op. */
+ async revokeOAuth(clientId:string,token:string){
+  if(!this.oauthResource||!oauthPattern.test(token))return;
+  const client=await this.verify('Bearer '+token,this.oauthResource).catch(error=>{if(error instanceof AppError&&error.status===401)return null;throw error;});
+  if(client&&(await this.load()).clients.find(record=>record.id===client.id)?.oauth?.clientId===clientId)await this.revoke(client.id);
+ }
  /** The client as it is now (a tool call reads it again: a revoke or a trust change applies at once). */
  async current(id:string):Promise<McpClient>{
   const data=await this.load(),record=this.find(data,id);
   if(!this.enabled())throw new AppError('not_found','외부 에이전트('+this.label+') 연결이 꺼져 있습니다.',404);
-  if(!record||this.state(record)!=='active')throw new AppError('revoked_token','이 '+this.label+' 클라이언트 토큰은 더 이상 쓸 수 없습니다.',401);
+  if(!record||this.state(record)!=='active'||record.oauth&&record.oauth.resource!==this.oauthResource)throw new AppError('revoked_token','이 '+this.label+' 클라이언트 토큰은 더 이상 쓸 수 없습니다.',401);
   return this.identity(record);
  }
  /** For the run policy (run-policy.ts roleOf), read on every tool call: null when the token no longer works. */
  trust(clientId:string):McpTrust|null{
   if(!this.data)return this.kind==='mcp'?'standard':null;
   const record=this.data.clients.find(item=>item.id===clientId);
-  return record&&this.state(record)==='active'?record.trust:null;
+  return record&&this.state(record)==='active'&&(!record.oauth||record.oauth.resource===this.oauthResource)?record.trust:null;
  }
  roster():McpRoster{return {trust:clientId=>this.trust(clientId)};}
  async tasks(clientId:string){return (await this.load()).clients.find(item=>item.id===clientId)?.tasks??[];}
@@ -377,8 +399,8 @@ export class McpAgentTasks {
  }
  private async checkCwd(client:McpClient,cwd:string){
   if(!cwd.startsWith('/'))throw new AppError('invalid_input','cwd는 절대 경로여야 합니다.',422);
-  const path=resolvePath(cwd);
-  if(client.allowedRoots&&!client.allowedRoots.some(root=>path===root||path.startsWith(root.endsWith(sep)?root:root+sep)))throw new AppError('forbidden','이 클라이언트는 이 작업 폴더를 쓸 수 없습니다 (허용 폴더: '+client.allowedRoots.join(', ')+').',403);
+  const path=client.oauth?await realpath(cwd).catch(()=>{throw new AppError('invalid_input','Working folder does not exist.',422);}):resolvePath(cwd);
+  if(client.allowedRoots&&!withinRoots(path,client.allowedRoots))throw new AppError('forbidden','이 클라이언트는 이 작업 폴더를 쓸 수 없습니다 (허용 폴더: '+client.allowedRoots.join(', ')+').',403);
   if(!(await stat(path).catch(()=>undefined))?.isDirectory())throw new AppError('invalid_input','작업 폴더가 없습니다: '+path,422);
   return path;
  }
@@ -655,10 +677,14 @@ export class McpAgentTasks {
   this.watch(session.id);
   return {taskId:session.id,askId:ask.id,state:ask.state,runId:accepted.runId};
  }
- async projects(){
-  if(!this.deps.projects)return {projects:[]};
+ async projects(client?:McpClient){
+  if(!this.deps.projects||client?.oauth&&!client.allowedRoots?.length)return {projects:[]};
   const {items}=await this.deps.projects.list();
-  return {projects:items.map(item=>({id:item.id,slug:item.slug,name:this.guard(item.name),workDir:this.guard(item.workDir),state:item.state}))};
+  const visible=client?.oauth?await Promise.all(items.map(async item=>{
+   const path=await realpath(item.workDir).catch(()=>null);
+   return path&&withinRoots(path,client.allowedRoots??[])?item:null;
+  })):items;
+  return {projects:visible.filter(item=>item!==null).map(item=>({id:item.id,slug:item.slug,name:this.guard(item.name),workDir:this.guard(item.workDir),state:item.state}))};
  }
 }
 
@@ -669,13 +695,14 @@ export interface McpAgentRouteDeps {
  tasks:McpAgentTasks;
  /** This connection's own switch and network scope (never the API tokens' exposure switches). */
  access:ExternalAgentAccess;
+ oauthOwner?:TaskOAuthOwner;
  onError?:(error:unknown)=>void;
 }
 /** The code of a write refused to a read-only token (RFC 6750). */
 export const readOnlyRefusal='insufficient_scope';
 export interface Refusal {status:number;code:string;message:string;headers:Record<string,string>;network?:ApiClientNetwork}
 /** Match only configured addresses. A loopback peer alone does not make a public virtual host local. */
-async function mcpAccess(request:FastifyRequest,access:ExternalAgentAccess):Promise<ApiClientNetwork>{
+async function mcpAccess(request:FastifyRequest,access:ExternalAgentAccess,browserNavigation=false):Promise<ApiClientNetwork>{
  if(!access.enabled('mcp'))throw new AppError('mcp_disabled','외부 에이전트(MCP) 연결이 꺼져 있습니다. 설정 → 외부 에이전트 연결에서 MCP를 켜세요.',404);
  const known=await access.origins(),local=new URL(known.local);
  const loopbackOrigins=[local,...['localhost','[::1]'].map(host=>new URL(local.protocol+'//'+host+(local.port?':'+local.port:'')))];
@@ -690,7 +717,7 @@ async function mcpAccess(request:FastifyRequest,access:ExternalAgentAccess):Prom
  const accepted=[...loopbackOrigins,...known.public.map(url=>new URL(url)),...known.tailnet&&network==='tailnet'?[new URL(known.tailnet)]:[]].filter(url=>url.host===host);
  if(!accepted.length)throw new AppError('host_not_allowed','MCP Host가 이 AgentOS의 주소와 다릅니다. 설정 → 원격 접속의 주소와 프록시의 Host 전달을 확인하세요.',403);
  const origin=request.headers.origin;
- if(request.headers['sec-fetch-site']==='cross-site'||(typeof origin==='string'&&!accepted.some(url=>url.origin===origin)))
+ if(!browserNavigation&&request.headers['sec-fetch-site']==='cross-site'||(typeof origin==='string'&&!accepted.some(url=>url.origin===origin)))
   throw new AppError('origin_not_allowed','MCP Origin이 접속 주소와 다릅니다. 같은 주소에서 실행하거나 Origin을 보내지 않는 네이티브 MCP 클라이언트를 쓰세요.',403);
  return network;
 }
@@ -716,8 +743,9 @@ export async function admitExternal(request:FastifyRequest,{clients,access}:{cli
   return result;
  }
  const header=request.headers.authorization;
+ const oauthResource=clients.oauthResource&&matchesTaskOAuthOrigin(request,new URL(clients.oauthResource))?clients.oauthResource:undefined;
  let client:McpClient;
- try{client=await clients.verify(header);}
+ try{client=await clients.verify(header,oauthResource);}
  catch(error){
   const failure=errorText(error);
   if(failure.code==='internal_error')throw error;
@@ -726,6 +754,7 @@ export async function admitExternal(request:FastifyRequest,{clients,access}:{cli
   const metadataUrl=kind==='mcp'?await access.originFor(network,request.headers.host)+mcpResourceMetadataPath:null;
   const parts=['realm="agentos-'+kind+'"'];
   if(header)parts.push('error="invalid_token"');
+  if(oauthResource)parts.push('scope="agent:read"');
   if(metadataUrl)parts.push(['resource','metadata'].join('_')+'="'+metadataUrl+'"');
   return refused(401,failure.code,failure.message,{'www-authenticate':'Bearer '+parts.join(', ')});
  }
@@ -750,6 +779,7 @@ function refusal(status:number,code:string,message:string,headers:Record<string,
 
 export function registerMcpAgentRoutes(app:FastifyInstance,deps:McpAgentRouteDeps):{close():Promise<void>}{
  const {clients,tasks,access}=deps;
+ const oauth=clients.oauthResource&&deps.oauthOwner?registerTaskOAuth(app,{resource:clients.oauthResource,clients,owner:deps.oauthOwner,checkAccess:(request,navigation)=>mcpAccess(request,access,navigation)}):undefined;
  const admitted=new AsyncLocalStorage<McpClient>();
  const verified=new WeakMap<Request,McpClient>();
  const handler=createMcpHandler(async context=>{
@@ -794,7 +824,7 @@ export function registerMcpAgentRoutes(app:FastifyInstance,deps:McpAgentRouteDep
   tool('agentos_task_cancel','태스크의 진행 중·대기 실행을 취소합니다.',I.task_cancel,true,async(input,fresh)=>tasks.cancel(fresh,input));
   tool('agentos_questions_list','이 클라이언트의 태스크가 기다리는 질문과 확인 카드 목록.',I.questions_list,false,async(input,fresh)=>tasks.questions(fresh,input));
   tool('agentos_task_answer','태스크의 질문에 답합니다. 확인 카드(위험 작업 승인)는 소유자가 "신뢰"로 지정한 클라이언트만 approve/refuse/abort로 답할 수 있습니다.',I.task_answer,true,async(input,fresh)=>tasks.answer(fresh,input));
-  tool('agentos_projects_list','AgentOS 프로젝트(오케스트레이터) 목록: 이름, 작업 폴더, 상태.',I.projects_list,false,async()=>tasks.projects());
+  tool('agentos_projects_list','AgentOS 프로젝트(오케스트레이터) 목록: 이름, 작업 폴더, 상태.',I.projects_list,false,async(_input,fresh)=>tasks.projects(fresh));
   // Resources: one per task of this client; resources/updated is published when a task finishes or asks (subscriptions/listen).
   server.registerResource('task',new ResourceTemplate('agentos://task/{taskId}',{list:async()=>{
    const own=(await clients.tasks(client.id)).slice(-100).reverse();
@@ -833,7 +863,8 @@ export function registerMcpAgentRoutes(app:FastifyInstance,deps:McpAgentRouteDep
      const params=message&&typeof message==='object'?(message as {method?:unknown;params?:{name?:unknown}}):undefined;
      if(params?.method==='tools/call'&&typeof params.params?.name==='string'&&writeNames.includes(params.params.name)){
       clients.record({clientId:client.id,clientName:client.name,tool:params.params.name,taskId:null,runId:null,ok:false,code:'insufficient_scope'});
-      return refusal(403,'insufficient_scope','이 토큰의 범위(agent:read)로는 '+params.params.name+'을(를) 쓸 수 없습니다. 범위 agent 토큰이 필요합니다.',{'www-authenticate':'Bearer realm="agentos-mcp", error="insufficient_scope", scope="agent"'});
+      const metadata=client.oauth&&clients.oauthResource?', resource_metadata="'+new URL(clients.oauthResource).origin+mcpResourceMetadataPath+'"':'';
+      return refusal(403,'insufficient_scope','이 토큰의 범위(agent:read)로는 '+params.params.name+'을(를) 쓸 수 없습니다. 범위 agent 토큰이 필요합니다.',{'www-authenticate':'Bearer realm="agentos-mcp", error="insufficient_scope", scope="agent"'+metadata});
      }
     }
    }
@@ -861,11 +892,12 @@ export function registerMcpAgentRoutes(app:FastifyInstance,deps:McpAgentRouteDep
   reply.hijack();
   await admitted.run(door.client,()=>nodeHandler(request.raw,reply.raw,request.body));
  }});
- // RFC 9728: says that a bearer token goes in the header. No authorization server: the owner issues these tokens by hand.
+ // RFC 9728: advertise the separate task issuer only at the configured OAuth origin.
  app.get(mcpResourceMetadataPath,async(request,reply)=>{
   reply.header('cache-control','no-store');
   if(currentAgentAuthority())throw new AppError('forbidden','에이전트 자격 증명으로는 쓸 수 없습니다.',403);
   const network=await mcpAccess(request,access);
+  if(oauth?.matches(request))return oauth.resourceMetadata;
   return {resource:await access.originFor(network,request.headers.host)+mcpEndpointPath,resource_name:'AgentOS',bearer_methods_supported:['header'],scopes_supported:['agent','agent:read']};
  });
 

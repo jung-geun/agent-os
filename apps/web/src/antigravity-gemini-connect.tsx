@@ -4,6 +4,7 @@ import {checkSummary,type ConnectionCheckResult} from '@agent-os/contracts/model
 import {api} from './api.ts';
 import './cli-agent-connect.css';
 import {errorText} from './format.ts';
+import {quotaLine} from './provider-quota.tsx';
 
 /*
  * "Gemini (Antigravity CLI)": the Gemini subscription through the owner's own Antigravity CLI (`agy`), as a model connection
@@ -43,7 +44,7 @@ export function AntigravityGeminiConnect(){
   {connection&&<>
    <p>연결: <strong>{connection.label}</strong> · 모델 {connection.models.length}개 ({connection.modelSource==='cli'?'CLI가 알려 준 목록':connection.modelSource==='catalog'?'기본 목록':'CLI 기본 모델만'})</p>
    <ul className="cli-agent-detail">{connection.models.map(model=><li key={model.id}>{model.name} <code>{model.id}</code></li>)}</ul>
-   {lines&&<p className="cli-agent-detail">남은 한도: {lines.available?lines.lines.join(' · '):'조회 불가'+(lines.reason?' — '+lines.reason:'')}</p>}
+   {lines&&<p className="cli-agent-detail">남은 한도: {lines.available?quotaLine({antigravityUsage:lines}):'조회 불가'+(lines.reason?' — '+lines.reason:'')}</p>}
   </>}
   <div className="cli-agent-actions">
    <button type="button" className="secondary" disabled={busy} onClick={()=>void status.refetch()}>{status.isFetching?'확인 중…':'다시 확인'}</button>

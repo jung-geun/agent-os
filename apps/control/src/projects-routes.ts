@@ -5,7 +5,7 @@ import {AppError} from '@agent-os/contracts';
 import {requireOwner} from '@agent-os/contracts/security';
 import {currentAgentAuthority} from './agent-principal.ts';
 import type {AuthService} from './auth.ts';
-import {ProjectCreate,ProjectDiscordLink} from '@agent-os/contracts/projects';
+import {ManagedProjectCreate,WebProjectCreate,ProjectDiscordLink} from '@agent-os/contracts/projects';
 import {ProjectTodoFilter} from '@agent-os/contracts/project-todos';
 import type {WorkspaceProjectService} from './workspace-projects.ts';
 import type {ProjectSidebarGroups} from './project-sidebar.ts';
@@ -66,11 +66,18 @@ export function registerProjectRoutes(app:FastifyInstance,{projects,auth,discord
    return messenger.optOut(key,optedOut);
   });
  }
+ app.post('/api/projects/session/:sessionId',async(request,reply)=>{
+  await only(request,true);
+  const {sessionId}=SessionId.parse(request.params);
+  // Only the name is needed here; the existing session keeps its runtime context and channel.
+  const value=ManagedProjectCreate.pick({name:true}).parse(request.body);
+  return reply.code(201).send(await projects.createManaged(value,owner,sessionId));
+ });
  app.get('/api/projects',async request=>{await only(request);return projects.list();});
  app.post('/api/projects',async(request,reply)=>{
   await only(request,true);
-  const channel=ProjectCreate.parse(request.body).discordChannel;
-  const project=await projects.create(request.body,owner);
+  const {workDir,...value}=WebProjectCreate.parse(request.body),channel=value.discordChannel;
+  const project=workDir===undefined?await projects.createManaged(value,owner):await projects.create({...value,workDir},owner);
   if(!channel||channel==='none')return reply.code(201).send(project);
   try{
    if(!discord)throw new AppError('service_unavailable','Discord 연동이 없습니다.',503);

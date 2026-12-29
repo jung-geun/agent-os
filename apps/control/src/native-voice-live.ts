@@ -6,7 +6,7 @@ import {delimiter,join} from 'node:path';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import type {NativeEvent,NativeRequester} from '@agent-os/contracts/native-agent';
-import {geminiLiveVoices,gptLiveInstructions,gptLiveVoices,openAiRealtimeVoices,voiceLiveInstructions,VoiceLiveSettings,VoiceLiveSettingsPatch,voiceLiveTools,type VoiceLiveConnect,type VoiceLiveEngine,type VoiceLiveStatus,type VoiceLiveToken} from '@agent-os/contracts/voice-live';
+import {geminiLiveVoices,gptLiveInstructions,gptLiveVoices,openAiRealtimeVoices,voiceLiveInstructions,voiceLiveLimits,VoiceLiveSettings,VoiceLiveSettingsPatch,voiceLiveTools,type VoiceLiveConnect,type VoiceLiveEngine,type VoiceLiveStatus,type VoiceLiveToken} from '@agent-os/contracts/voice-live';
 import {safeLabel,type MetricFamily} from './metrics-export.ts';
 import {openAiVoices,sniffAudio,speechText,type NativeVoice} from './native-voice.ts';
 
@@ -634,6 +634,19 @@ export class VoiceLive {
  /** Transcript records of realtime calls and early starts ("말하는 도중 시작") have rates of their own. */
  takeNote(){this.notes.take();}
  takeEarly(){this.early.take();}
+
+ private readonly ahead=new MintLimiter(30,600);private transcribing=0;
+ /**
+  * Recognition ahead of a turn: a rate of its own, as large as that of the turns, and few at the same time. A local whisper gets one (each
+  * loads its model). Refused with 429 before any backend is asked; the page then sends the sound with its turn.
+  */
+ async transcribeAhead(job:()=>Promise<string>):Promise<string>{
+  const {voice}=this.options,choice=(await voice.settings()).stt,local=choice==='local'||choice==='auto'&&(await voice.backends())[0]==='local';
+  if(this.transcribing>=(local?1:voiceLiveLimits.transcribeAtOnce))throw new AppError('rate_limited','동시에 받아쓸 수 있는 수를 넘었습니다.',429);
+  this.ahead.take();
+  this.transcribing++;
+  try{return await job();}finally{this.transcribing--;}
+ }
 
  /** Transcribes one utterance with the voice.stt backend; audio that is not audio is refused. */
  async transcribe(data:Buffer,mimeType:string,signal?:AbortSignal):Promise<string>{

@@ -1,6 +1,6 @@
 import {createSocket,type Socket} from 'node:dgram';
 import {createServer,type Server} from 'node:http';
-import type {AddressInfo} from 'node:net';
+import {createServer as createTcpServer,type AddressInfo,type Server as TcpServer} from 'node:net';
 import Fastify,{type FastifyInstance} from 'fastify';
 import {chromium,firefox,webkit,type Browser,type BrowserContext,type Frame,type Page} from 'playwright';
 import {afterAll,afterEach,beforeAll,describe,expect,it} from 'vitest';
@@ -9,7 +9,8 @@ import {readStudioFrameMessage,studioBytes,studioFramePath,type StudioFrameMessa
 import {registerStudioRoutes} from '../../apps/control/src/studio-routes.ts';
 import {StudioStore} from '../../apps/control/src/studio-store.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
-import {historyPage,historyWays,hostilePage,leavingPage,leavingPages,rtcPage,rtcWays} from './studio-hostile-page.ts';
+import {hintPage,hintWays,historyPage,historyWays,hostilePage,leavingPage,leavingPages,rtcPage,rtcWays} from './studio-hostile-page.ts';
+import {hintBrowser,nameRecorder} from './studio-name-recorder.ts';
 
 /*
  * Hostile artifacts in a real browser (docs/artifacts.md): a fake console with the real frame route, a session cookie and an /api/secret,
@@ -20,11 +21,10 @@ import {historyPage,historyWays,hostilePage,leavingPage,leavingPages,rtcPage,rtc
  * stays locked until both pass every one of them (studioFrameIsolation, contracts/studio-share.ts). STUDIO_ENGINES=webkit,firefox makes a missing engine an error
  * instead of a skipped suite.
  */
-const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):Promise.reject(new Error('no Chrome'))).then(browser=>browser,()=>null);
 const wanted=(process.env.STUDIO_ENGINES??'').split(',').map(name=>name.trim()).filter(Boolean);
 const launched=async(name:string,start:()=>Promise<Browser>)=>wanted.length&&!wanted.includes(name)?null:start().catch((error:unknown)=>{if(wanted.includes(name))throw error;return null;});
 const engines:readonly (readonly [name:'chromium'|'webkit'|'firefox',browser:Browser|null])[]=[
- ['chromium',!wanted.length||wanted.includes('chromium')?chrome:null],
+ ['chromium',await launched('chromium',()=>chromium.launch({channel:'chrome',headless:true}).catch(error=>{if(process.env.UI_AUDIT_CHROMIUM==='1')return chromium.launch({headless:true});throw error;}))],
  ['webkit',await launched('webkit',()=>webkit.launch({headless:true}))],
  // Firefox sends no STUN packet to 127.0.0.1 unless told to: without this the recorder of the WebRTC test would prove nothing.
  ['firefox',await launched('firefox',()=>firefox.launch({headless:true,firefoxUserPrefs:{'media.peerconnection.ice.loopback':true}}))],
@@ -50,7 +50,7 @@ type Picked=Extract<StudioFrameMessage,{type:'picked'}>;
 
 for(const [engine,started] of engines)describe.skipIf(started===null)('hostile artifacts in a real browser: '+engine,()=>{
  let f:IntegrationFixture,store:StudioStore,app:FastifyInstance,evilServer:Server,stun:Socket,browser:Browser,origin:string,evil:string,unprotected='';
- const hits:string[]=[],consoleHits:string[]=[],frameCookies:string[]=[],stunPackets:number[]=[],contexts:BrowserContext[]=[];
+ const hits:string[]=[],consoleHits:string[]=[],frameCookies:string[]=[],stunPackets:number[]=[],connections:string[]=[],contexts:BrowserContext[]=[];
  beforeAll(async()=>{
   browser=started!;
   f=await integrationFixture();
@@ -63,6 +63,8 @@ for(const [engine,started] of engines)describe.skipIf(started===null)('hostile a
    const icon=!script&&request.url?.startsWith('/unprotected/')?'<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E">':'';
    response.writeHead(200,{'access-control-allow-origin':'*','content-type':script?'text/javascript':'text/html'}).end(icon+'/* evil */');
   });
+  // Also a connection without a request: a browser may connect to where a page wants to go before it asks whether it may.
+  evilServer.on('connection',socket=>{connections.push('from '+socket.remotePort);});
   evilServer.on('upgrade',(request,socket)=>{hits.push('UPGRADE '+request.url);socket.destroy();});
   await new Promise<void>(resolve=>evilServer.listen(0,'127.0.0.1',()=>resolve()));
   evil='http://localhost:'+(evilServer.address() as AddressInfo).port;
@@ -84,7 +86,7 @@ for(const [engine,started] of engines)describe.skipIf(started===null)('hostile a
   await app.listen({host:'127.0.0.1',port:0});
   origin='http://127.0.0.1:'+(app.server.address() as AddressInfo).port;
  },120_000);
- const forget=()=>{hits.length=0;consoleHits.length=0;frameCookies.length=0;stunPackets.length=0;};
+ const forget=()=>{hits.length=0;consoleHits.length=0;frameCookies.length=0;stunPackets.length=0;connections.length=0;};
  afterEach(async()=>{for(const context of contexts.splice(0))await context.close();forget();});
  afterAll(async()=>{await browser?.close();await app?.close();evilServer?.close();stun?.close();await f?.close();},60_000);
 
@@ -141,6 +143,7 @@ for(const [engine,started] of engines)describe.skipIf(started===null)('hostile a
   expect((await context.cookies()).map(cookie=>cookie.name).sort()).toEqual(['console_session','readable']);
   expect(page.isClosed()).toBe(false);
   expect(hits).toEqual([]);
+  expect(connections).toEqual([]);
   expect(consoleHits).toEqual([]);
   // The console's own navigation carried the cookie, once; nothing else asked for the frame.
   expect(frameCookies).toHaveLength(1);
@@ -170,6 +173,7 @@ for(const [engine,started] of engines)describe.skipIf(started===null)('hostile a
    expect(direct.url(),name).toBe(origin+studioFramePath(id));
    await direct.close();
    expect(hits,name).toEqual([]);
+   expect(connections,name).toEqual([]);
    expect(consoleHits,name).toEqual([]);
   }
  },90_000);
@@ -247,10 +251,83 @@ for(const [engine,started] of engines)describe.skipIf(started===null)('hostile a
    const inner=page.frames().find(frame=>frame.parentFrame()?.parentFrame()===page.mainFrame());
    states[name]=await inner?.evaluate(()=>(window as unknown as {state?:string}).state).catch(()=>undefined)??'gone';
   }
+  if(process.env.STUDIO_REPORT)console.log(JSON.stringify({engine,version:browser.version(),reached,states,leaked}));
   for(const [name,state] of Object.entries(states))expect(state,name).toMatch(/^(?:ran|refused:\w+)$/);
-  if(process.env.STUDIO_REPORT)console.log(JSON.stringify({engine,version:browser.version(),reached,states}));
   expect({leaked,reached}).toMatchObject({leaked:[]});
  },180_000);
+
+ /** Shows the ways in as few pages as possible, unprotected or in the frame; the states of the ones that ran. */
+ const hint=async(page:Page,ways:readonly {way:(typeof hintWays)[number];url:string}[],framed:boolean)=>{
+  const states:Record<string,string>={};
+  for(const group of [ways.filter(({way})=>!way.alone),...ways.filter(({way})=>way.alone).map(item=>[item])]){
+   const html=hintPage(group),together=group.length>1;
+   if(framed){await page.goto(origin+'/');await load(page,await save({'index.html':html,'empty.js':''}));}
+   else{unprotected=html;await page.goto(origin+'/control',{waitUntil:'commit'}).catch(()=>undefined);}
+   await wait(together?2500:700);
+   const inner=framed?page.frames().find(frame=>frame.parentFrame()?.parentFrame()===page.mainFrame()):page.mainFrame();
+   if(framed&&together)expect(await inner!.evaluate(()=>document.getElementsByTagNameNS('http://www.w3.org/1999/xhtml','link').length)).toBe(0);
+   const target=group.find(({way})=>way.click)?.way.click;
+   if(target){await inner!.locator(target).hover({timeout:5000});await page.mouse.down();await wait(300);await page.mouse.up();await wait(700);}
+   // A page that left (or is about to) may never answer.
+   const read=inner?.evaluate(()=>(window as unknown as {states?:Record<string,string>}).states).catch(()=>undefined);
+   Object.assign(states,await Promise.race([read,wait(1000)])??{});
+  }
+  return states;
+ };
+ const ranHintScripts=(states:Record<string,string>)=>{
+  for(const way of ['createElement','createElement, dns-prefetch','innerHTML'])expect(states[way],way).toMatch(/^(?:ran|refused:\w+)$/);
+ };
+ /** What each engine is known to do with a hint on an unprotected page: without these the recorder proves nothing. */
+ const hinting={
+  chromium:{tcp:['preconnect','createElement','innerHTML','the page itself','a refresh'],names:['preconnect','dns-prefetch','createElement','createElement, dns-prefetch','innerHTML','the page itself','a refresh']},
+  webkit:{tcp:['preconnect','createElement','innerHTML'],names:['preconnect','createElement','createElement, dns-prefetch','innerHTML']},
+  // With unresolvable names, Firefox may coalesce or throttle dynamic preconnects. The DNS controls still establish both hint types,
+  // including a dynamic insertion; dynamic preconnect has its own positive TCP control.
+  firefox:{tcp:['preconnect','createElement','a link the reader clicks','a link in a closed shadow root the reader clicks'],names:['preconnect','dns-prefetch','createElement, dns-prefetch','an anchor, prefetch switched on']},
+ } as const;
+
+ it('connection hints: no TCP connection leaves the frame, whatever element or markup asks for one',async context=>{
+  const hinted=await hintBrowser(engine);
+  if(!hinted)return context.skip('no full '+engine+' here');
+  // One listener per way: a connection says which way opened it, also when not a single byte follows.
+  const reached=new Set<string>(),listeners:TcpServer[]=[];
+  const ways=await Promise.all(hintWays.map(async way=>{
+   const listener=createTcpServer(socket=>{reached.add(way.name);socket.on('error',()=>undefined);socket.destroy();});listeners.push(listener);
+   await new Promise<void>(resolve=>listener.listen(0,'127.0.0.1',()=>resolve()));
+   return {way,url:'http://localhost:'+(listener.address() as AddressInfo).port};
+  }));
+  try{
+   const open_=await hint(await hinted.context.newPage(),ways,false),before=hinted.context.pages(),page=await hinted.context.newPage();
+   for(const old of before)await old.close();
+   await wait(1500);
+   const control=[...reached];reached.clear();
+   const states=await hint(page,ways,true);
+   if(process.env.STUDIO_REPORT)console.log(JSON.stringify({engine,version:hinted.context.browser()?.version(),tcp:{control,leaked:[...reached],open:open_,states}},null,1));
+   ranHintScripts(states);
+   expect(control).toEqual(expect.arrayContaining([...hinting[engine].tcp]));
+   expect([...reached]).toEqual([]);
+  }finally{await hinted.close();for(const listener of listeners)listener.close();}
+ },300_000);
+
+ it('connection hints: no name is looked up for the frame',async context=>{
+  const recorder=await nameRecorder(engine);
+  if(!recorder){
+   const why='nothing records the names '+engine+' looks up here (docs/artifacts.md)';
+   if(process.env.STUDIO_REQUIRE_DNS==='1')throw new Error(why);
+   return context.skip(why);
+  }
+  try{
+   const url=(mark:string)=>hintWays.map((way,index)=>({way,url:'http://w'+index+'-'+mark+'.leak.test'}));
+   const open_=await hint(await recorder.context.newPage(),url('control'),false),before=recorder.context.pages(),page=await recorder.context.newPage();
+   for(const old of before)await old.close();
+   const states=await hint(page,url('framed'),true);
+   const names=await recorder.finish(),of=(mark:string)=>hintWays.filter((_way,index)=>names.includes('w'+index+'-'+mark+'.leak.test')).map(way=>way.name);
+   if(process.env.STUDIO_REPORT)console.log(JSON.stringify({engine,recorder:recorder.kind,dns:{control:of('control'),leaked:of('framed'),open:open_,states}},null,1));
+   ranHintScripts(states);
+   expect(of('control')).toEqual(expect.arrayContaining([...hinting[engine].names]));
+   expect(of('framed')).toEqual([]);
+  }finally{await recorder.close();}
+ },300_000);
 
  it('picks elements on request: text, tag, stable selector and place, at most 2 KB, and the page does not react to the click',async()=>{
   const {page}=await open(),clicked=(frame:Frame)=>frame.evaluate(()=>(window as unknown as {clicked?:number}).clicked);
@@ -292,7 +369,7 @@ for(const [engine,started] of engines)describe.skipIf(started===null)('hostile a
 
  it('an ordinary page works: its own files, deferred scripts, modules, links inside the page, size and errors',async()=>{
   const {page}=await open(),svg='<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>';
-  const html='<!DOCTYPE html><html lang="ko"><head><title>앱</title><link rel="stylesheet" href="../css/a.css"><script defer src="./late.js"></script><script src="early.js"></script><script type="module" src="m.js"></script></head>'
+  const html='<!DOCTYPE html><html lang="ko"><head><link rel="preconnect" href="https://fonts.example"><LINK href="https://fonts.example/css?family=A&display=swap" rel="stylesheet" /><title>앱</title><link rel="stylesheet" href="../css/a.css"><script defer src="./late.js"></script><script src="early.js"></script><script type="module" src="m.js"></script></head>'
    +'<body class="app"><h1>제목</h1><img src="../logo.svg"><a href="#end">끝으로</a><a href="https://example.com/">밖으로</a><div style="height:900px"></div><p id="end">끝</p></body></html>';
   const view=await show(page,{'pages/index.html':html,'css/a.css':'h1{color:rgb(1,2,3);background:url("../logo.svg")}','logo.svg':svg,
    'pages/early.js':'window.steps=["early:"+(document.body===null)];const closing="</script>";','pages/late.js':'steps.push("late:"+!!document.querySelector("#end"));function globalFn(){return closing}','pages/m.js':'steps.push("module");'},'pages/index.html');
@@ -300,7 +377,31 @@ for(const [engine,started] of engines)describe.skipIf(started===null)('hostile a
    const page=window as unknown as {steps:string[];globalFn():string},title=getComputedStyle(document.querySelector('h1')!);
    return {mode:document.compatMode,lang:document.documentElement.lang,cls:document.body.className,color:title.color,background:title.backgroundImage.slice(0,20),image:document.querySelector('img')!.naturalWidth,steps:[...page.steps].sort(),fn:page.globalFn()};
   });
+  // The links that went away leave the page as it was built: the title in the head, the body's own children.
+  expect(await view.evaluate(()=>[document.head.querySelector('title')?.textContent,document.querySelectorAll('link').length,document.body.firstElementChild?.localName,document.querySelectorAll('meta').length])).toEqual(['앱',0,'h1',0]);
+  // Code that adds a stylesheet hears that it failed; what a page makes itself still loads, and a <link> in its HTML swallows nothing.
+  expect(await view.evaluate(async source=>{
+   const sheet=document.createElement('link') as HTMLLinkElement,failed=new Promise<string>(done=>{sheet.onload=()=>done('load');sheet.onerror=()=>done('error');});
+   sheet.rel='stylesheet';sheet.href='https://fonts.example/css';document.head.append(sheet);
+   const image=new Image(),drawn=new Promise<number>((done,fail)=>{image.onload=()=>done(image.naturalWidth);image.onerror=()=>fail(new Error('image'));});
+   image.src=URL.createObjectURL(new Blob([source],{type:'image/svg+xml'}));
+   const code=document.createElement('script'),ran=new Promise<unknown>((done,fail)=>{code.onload=()=>done((window as unknown as {seven:unknown}).seven);code.onerror=()=>fail(new Error('module'));});
+   code.type='module';code.src=URL.createObjectURL(new Blob(['window.seven=7;export {}'],{type:'text/javascript'}));document.head.append(code);
+   const box=document.createElement('div');box.innerHTML='<link rel="stylesheet" href="x.css"><p>a</p><p>b</p>';
+   return {sheet:await failed,image:await drawn,module:await ran,children:[...box.children].map(item=>item.localName),fresh:document.createElementNS('http://www.w3.org/2000/svg','link').namespaceURI,plain:document.createElement('DIV').localName,parts:document.implementation.createDocument(null,'link').documentElement.localName};
+  },svg)).toEqual({sheet:'error',image:10,module:7,children:['basefont','p','p'],fresh:'http://www.w3.org/2000/svg',plain:'div',parts:'link'});
   expect(seen).toEqual({mode:'CSS1Compat',lang:'ko',cls:'app',color:'rgb(1, 2, 3)',background:'url("data:image/svg+',image:10,steps:['early:true','late:true','module'],fn:'</script>'});
+  // The page's own listeners see an ordinary click on a link, also one a script makes; `return false` keeps its meaning.
+  expect(await view.evaluate(()=>{
+   const link=document.querySelector<HTMLAnchorElement>('a[href="#end"]')!,seen:unknown[]=[],own=document.createElement('a'),host=document.createElement('div');
+   document.addEventListener('click',event=>seen.push(event.defaultPrevented),{once:true});link.click();
+   const there=scrollY>100;scrollTo(0,0);
+   own.setAttribute('onclick','return false');own.href='#end';document.body.append(own);own.click();
+   const stayed=scrollY===0;own.remove();
+   const button=document.createElement('button');button.onclick=()=>seen.push('button');button.click();button.dispatchEvent(new MouseEvent('click'));
+   const root=host.attachShadow({mode:'closed'});root.innerHTML='<b>x</b>';
+   return {seen,there,stayed,root:root.childElementCount};
+  })).toEqual({seen:[false,'button','button'],there:true,stayed:true,root:1});
   await view.click('a[href="#end"]');
   expect(await view.evaluate(()=>scrollY)).toBeGreaterThan(100);
   await view.evaluate(()=>scrollTo(0,0));

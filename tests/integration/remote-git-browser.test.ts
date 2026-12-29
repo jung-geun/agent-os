@@ -8,7 +8,7 @@ import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {remoteClone,remoteDraft,remoteProject,remoteRepositories} from './remote-git-ui-fixtures.ts';
 import {answer,tarsusProjectAnswer,tarsusProjectOpened,tarsusProjects,tarsusShowList} from './ui-window-audit-fixtures.ts';
 
-/** 새 프로젝트 › "GitHub·GitLab에서 열기" and a project's PR/MR dialog in a real browser, over answers of a made-up GitLab. */
+/** "GitHub·GitLab에서 열기" and a project's PR/MR dialog in a real browser, over answers of a made-up GitLab. */
 const root=fileURLToPath(new URL('../..',import.meta.url)),shots=process.env.TARSUS_PROJECT_SHOTS??join(root,'.agentos','shots');
 const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>chromium.launch({headless:true})).catch(()=>null);
 type Change={method:string;path:string;payload:unknown};
@@ -40,7 +40,7 @@ describe.skipIf(!chrome)('tarsus remote repositories in Chrome',()=>{
   return {page,changes,errors};
  }
  const dialog=(page:Page)=>page.locator('dialog[open]');
- const remote=async(page:Page)=>{await page.getByRole('button',{name:'＋ 새 프로젝트',exact:true}).click();await page.getByRole('button',{name:'GitHub·GitLab에서 열기'}).click();await dialog(page).getByRole('list',{name:'저장소'}).getByRole('button').first().waitFor();};
+ const remote=async(page:Page)=>{await page.getByRole('button',{name:'GitHub·GitLab에서 열기'}).click();await dialog(page).getByRole('list',{name:'저장소'}).getByRole('button').first().waitFor();};
  const focused=(page:Page)=>page.evaluate(()=>document.activeElement?.textContent??'');
  const fits=async(page:Page)=>{const box=dialog(page);expect(await box.evaluate(node=>[node,...node.querySelectorAll('*')].filter(item=>item.scrollWidth-item.clientWidth>1&&!['INPUT','TEXTAREA','SELECT','OPTION'].includes(item.tagName)&&getComputedStyle(item).display!=='inline').map(item=>item.tagName+'.'+item.className))).toEqual([]);
   const rect=(await box.boundingBox())!;expect(rect.x).toBeGreaterThanOrEqual(0);expect(rect.x+rect.width).toBeLessThanOrEqual(page.viewportSize()!.width);expect(rect.y+rect.height).toBeLessThanOrEqual(page.viewportSize()!.height);};
@@ -53,7 +53,6 @@ describe.skipIf(!chrome)('tarsus remote repositories in Chrome',()=>{
    return null;
   });
   try{
-   await page.getByRole('button',{name:'＋ 새 프로젝트',exact:true}).click();
    const entry=page.getByRole('button',{name:'GitHub·GitLab에서 열기'});await entry.focus();await page.keyboard.press('Enter');
    // Two hosts: the keyboard starts at the choice of the host, then the search, then the list.
    await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('SELECT');
@@ -94,7 +93,7 @@ describe.skipIf(!chrome)('tarsus remote repositories in Chrome',()=>{
   try{
    await remote(page);await dialog(page).getByRole('list',{name:'저장소'}).getByRole('button').first().click();await dialog(page).getByRole('button',{name:'받아서 열기'}).click();
    await dialog(page).getByText('저장소를 받는 중 42%').waitFor();await page.keyboard.press('Escape');await dialog(page).waitFor({state:'detached'});
-   await page.getByRole('button',{name:'＋ 새 프로젝트',exact:true}).click();await page.getByRole('button',{name:'GitHub·GitLab에서 열기'}).click();
+   await page.getByRole('button',{name:'GitHub·GitLab에서 열기'}).click();
    await dialog(page).getByText('저장소를 받는 중 42%').waitFor();await dialog(page).getByRole('button',{name:'취소'}).click();
    await dialog(page).getByRole('list',{name:'저장소'}).waitFor();expect(changes.some(item=>item.method==='DELETE')).toBe(true);
    await dialog(page).getByRole('list',{name:'저장소'}).getByRole('button').first().click();await dialog(page).getByRole('button',{name:'받아서 열기'}).click();

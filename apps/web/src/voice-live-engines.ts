@@ -1,8 +1,8 @@
 import {VoiceMainUpdates,voiceUtterance} from '@agent-os/contracts/voice-live';
-import {VoiceLiveConnect,VoiceLiveEarly,VoiceLiveToken,VoiceLiveTurnEvent,type VoiceCallTurn,type VoiceLiveEngine,type VoiceLiveSettings} from '@agent-os/contracts/voice-live';
+import {VoiceLiveConnect,VoiceLiveEarly,voiceLiveLimits,VoiceLiveToken,VoiceLiveTranscribe,VoiceLiveTurnEvent,type VoiceCallTurn,type VoiceLiveEngine,type VoiceLiveSettings} from '@agent-os/contracts/voice-live';
 import {api,ApiError} from './api.ts';
 import {BrowserListener,MicInput,Speaker} from './voice-live-audio.ts';
-import {commentaryChunks,concatFloat,downsample,earlyLength,encodeWav,floatTo16,fromBase64,geminiActions,geminiAudio,geminiInject,geminiToolResponse,gptLiveActions,gptLiveAppend,gptLiveClose,LineReader,openAiActions,openAiFunctionOutput,openAiInject,pcm16Base64ToFloat,rms,SampleRing,toBase64,TranscriptLines,TurnLog,vadConfig,vadInit,vadStep,type AgentTurnResult,type GptLiveAction,type RealtimeAction,type TurnMark,type VadState} from './voice-live-model.ts';
+import {commentaryChunks,concatFloat,downsample,earlyLength,encodeWav,floatTo16,fromBase64,geminiActions,geminiAudio,geminiInject,geminiToolResponse,gptLiveActions,gptLiveAppend,gptLiveClose,LineReader,openAiActions,openAiFunctionOutput,openAiInject,pcm16Base64ToFloat,rms,SampleRing,SpokenOrder,toBase64,TranscriptLines,TurnLog,vadConfig,vadInit,vadStep,type AgentTurnResult,type GptLiveAction,type RealtimeAction,type TurnMark,type VadState} from './voice-live-model.ts';
 
 // Realtime providers render the conversation; the main agent is submitted exactly once from the transcript.
 // The pipeline runs through the same main endpoint and renders the streamed reply, without a realtime provider session.
@@ -102,6 +102,9 @@ export async function runAgentTurn(body:TurnBody,onEvent:(event:VoiceLiveTurnEve
 
 const isAbort=(reason:unknown)=>reason instanceof DOMException&&reason.name==='AbortError';
 const message=(reason:unknown)=>reason instanceof Error?reason.message:String(reason);
+/** fetch and its stream fail with a TypeError when the connection does: nobody knows whether the server took the request. */
+const connectionLost=(reason:unknown)=>reason instanceof TypeError;
+type SpokenInput={audio:{data:string;mimeType:string}}|{text:string};
 
 class EarlyStart {
  private result:VoiceLiveEarly|null|undefined;private abandoned=false;
@@ -141,7 +144,7 @@ export class PipelineEngine implements LiveEngine {
  private ring:SampleRing|null=null;
  private chunks:Float32Array[]=[];
  private capturing=false;private talking=false;private stopped=false;
- private turn:PipelineTurn|null=null;private submission=Promise.resolve();
+ private turn:PipelineTurn|null=null;private readonly order=new SpokenOrder(voiceLiveLimits.transcribeAtOnce);
  private working:string|null=null;
  private rate=48000;
  private readonly log:TurnLog;private readonly journal:MainCallJournal;
@@ -179,25 +182,28 @@ export class PipelineEngine implements LiveEngine {
  private get browserTts(){return this.options.plan?.tts==='browser';}
  private get lang(){return this.options.language??'ko-KR';}
  async start(){
-  this.options.hooks.state('connecting');await this.journal.start();if(this.stopped)return;
+  this.options.hooks.state('connecting');
   // Browser recognition listens on the browser's own microphone; this stream only drives the level meter (no sample frames needed).
   this.mic=await MicInput.open(this.options.deviceId,!this.browserStt);
   if(this.stopped){this.mic.close();return;}
   this.log.facts.deviceRate=rateOf(this.mic.context?.sampleRate);
-  this.options.speaker.onSpeaking=on=>{if(on){if(this.browserTts)Object.assign(this.log.facts,{model:'브라우저',voice:this.options.speaker.browserVoiceName,sampleRate:null});this.log.sound(performance.now());}this.refresh();if(!on)this.readLater();};
+  this.options.speaker.onSpeaking=on=>{this.refresh();if(!on)this.readLater();};
   if(this.browserStt){
    const hooks=this.options.hooks;
    this.listener=new BrowserListener(this.lang,{
     interim:text=>{
+     if(this.stopped||this.muted)return;
      if(!this.capturing){this.capturing=true;this.log.started();this.refresh();}
      if(this.earlyOn&&!this.early&&earlyLength(text)>=this.options.settings.earlyStartChars)this.early=new EarlyStart({text},hooks);
     },
-    final:text=>{this.log.ended(performance.now());this.capturing=false;const early=this.early;this.early=null;this.interrupt();hooks.caption('user',text,'final');void this.send({text},early);},
+    final:text=>{if(this.stopped||this.muted)return;this.capturing=false;const early=this.early;this.early=null;this.interrupt();hooks.caption('user',text,'final');void this.send({text},early);},
     error:value=>{this.capturing=false;this.dropEarly();hooks.error(value);this.refresh();},
    });
    if(!this.options.settings.pushToTalk)this.listener.start();
   }else this.mic.onFrame((frame,rate)=>this.frame(frame,rate));
   this.refresh();
+  // The main session is already known; a slow journal poll must not delay listening.
+  void this.journal.start();
  }
  /** Browser recognition does not run while the assistant speaks (it would hear itself); it resumes afterwards. */
  private syncListener(){
@@ -236,7 +242,7 @@ export class PipelineEngine implements LiveEngine {
    this.capturing=true;this.chunks=[this.ring.take(),frame];this.speechAt=performance.now();this.dropEarly();this.refresh();return;
   }
   if(this.capturing){this.chunks.push(frame);if(step.event!=='end')this.maybeEarly();}else this.ring.push(frame);
-  if(step.event==='end'){this.log.ended(step.state.voiceAt);this.finish();}
+  if(step.event==='end')this.finish(step.state.voiceAt);
  }
  private interrupt(){
   if(this.options.speaker.speaking||this.turn){
@@ -245,27 +251,52 @@ export class PipelineEngine implements LiveEngine {
    this.working=null;this.options.speaker.stop();this.options.hooks.agent(null);
   }
  }
- private finish(){
+ private finish(endedAt?:number){
   if(this.browserStt){this.listener?.stop();this.capturing=false;this.refresh();return;}
   const samples=concatFloat(this.chunks),early=this.early;
   this.chunks=[];this.capturing=false;this.early=null;
   if(samples.length<this.rate*0.3){early?.drop();this.refresh();return;}
+  if(endedAt!==undefined)this.log.ended(endedAt);
   const wav=encodeWav(floatTo16(downsample(samples,this.rate,16000)),16000);
   void this.send({audio:{data:toBase64(wav),mimeType:'audio/wav'}},early);
  }
- private async send(input:{audio:{data:string;mimeType:string}}|{text:string},early:EarlyStart|null=null){
+ /**
+  * The words of an utterance said while an earlier one is still handed over, recognised meanwhile. When the server has no free place for
+  * that (429) or is an older one without it (404), the sound goes with its own turn as usual. A failure is kept until the turn comes, so
+  * nothing overtakes.
+  */
+ private ahead(input:{audio:{data:string;mimeType:string}},mark:TurnMark):Promise<{input:SpokenInput}|{reason:unknown}>{
+  return this.order.recognise(()=>api('/api/native-agent/voice/live/transcribe',input)).then(value=>{
+   const {text}=VoiceLiveTranscribe.parse(value);
+   if(!this.stopped)this.log.recognized(mark,performance.now());
+   return {input:{text}};
+  }).catch((reason:unknown)=>reason instanceof ApiError&&[404,429].includes(reason.status)?{input}:{reason});
+ }
+ private async send(input:SpokenInput,early:EarlyStart|null=null){
   const controller=new AbortController(),turn:PipelineTurn={controller,cut:false,runId:null,played:false};
   this.turn=turn;this.working=null;this.refresh();
-  const hooks=this.options.hooks,sessionId=hooks.sessionId(),mark=this.log.take(performance.now());
-  const previous=this.submission;let accepted!:()=>void;
-  this.submission=new Promise<void>(resolve=>{accepted=resolve;});
+  const hooks=this.options.hooks,sessionId=hooks.sessionId(),readyAt=performance.now(),mark=this.log.take(readyAt,false);
+  if('text' in input)this.log.recognized(mark,readyAt);
+  const onSound=()=>{
+   if(turn.cut||this.stopped)return;
+   if(this.browserTts)Object.assign(this.log.facts,{model:'브라우저',voice:this.options.speaker.browserVoiceName,sampleRate:null});
+   this.log.sound(performance.now(),mark);
+  };
+  // One key for the utterance, whatever is sent again: the server starts at most one run for it.
+  const place=this.order.enter(),idempotencyKey=crypto.randomUUID(),words='audio' in input&&place.ahead?this.ahead(input,mark):{input};
   try{
    // Keep a finished utterance in order through transcription and acceptance. Barge-in only cancels its playback.
-   await previous;
+   await place.before;
+   if(!this.stopped)this.log.queued(mark,performance.now()-readyAt);
+   const heard=await words;
+   if('reason' in heard){early?.drop();throw heard.reason;}
+   const said=heard.input;
+   if('audio' in input&&'text' in said&&!turn.cut)hooks.caption('user',said.text,'final');
    const started=await early?.take();
-   await runAgentTurn({sessionId,...input,...this.options.callId?{callId:this.options.callId}:{},speak:!turn.cut&&!this.browserTts,...turn.cut?{acceptedOnly:true}:{},source:'pipeline',idempotencyKey:crypto.randomUUID(),...started?{early:started}:{}},event=>{
+   const submit=()=>runAgentTurn({sessionId,...said,...this.options.callId?{callId:this.options.callId}:{},speak:!turn.cut&&!this.browserTts,...turn.cut?{acceptedOnly:true}:{},source:'pipeline',idempotencyKey,...started?{early:started}:{}},event=>{
+    if(event.type==='transcript'&&!this.stopped)this.log.recognized(mark,performance.now());
     if(event.type==='run'){
-     turn.runId=event.runId;accepted();
+     turn.runId=event.runId;place.leave();
      if(!this.stopped)this.log.handed(mark,performance.now());
      if(turn.cut)controller.abort();else this.streamed.add(event.runId);
     }
@@ -275,18 +306,26 @@ export class PipelineEngine implements LiveEngine {
      case 'session':if(event.created)hooks.session(event.sessionId);break;
      case 'speech_error':hooks.error('이 통화의 목소리로 읽지 못했어요. 답은 메인에 남아 있어요.');break;
      case 'status':this.working=event.text;hooks.agent(event.text);break;
-     case 'sentence':hooks.caption('ai',event.text+' ','delta');if(this.browserTts){turn.played=true;void this.options.speaker.speakBrowser(event.text,this.lang);}break;
+     case 'sentence':hooks.caption('ai',event.text+' ','delta');if(this.browserTts){turn.played=true;void this.options.speaker.speakBrowser(event.text,this.lang,onSound);}break;
      case 'voice':Object.assign(this.log.facts,{model:event.model,voice:event.voice,sampleRate:event.sampleRate});break;
-     case 'audio':turn.played=true;void this.options.speaker.enqueue(new Blob([fromBase64(event.data) as Uint8Array<ArrayBuffer>],{type:event.mimeType}));break;
+     case 'audio':turn.played=true;void this.options.speaker.enqueue(new Blob([fromBase64(event.data) as Uint8Array<ArrayBuffer>],{type:event.mimeType}),onSound);break;
      case 'final':hooks.caption('ai','','final');hooks.agent(null);break;
      default:break;
     }
     this.refresh();
    },controller.signal);
+   try{await submit();}
+   catch(reason){
+    // Never for sound (it would be recognised, and paid, again) or an early start (it was already continued or taken back).
+    if(!connectionLost(reason)||turn.runId||controller.signal.aborted||started||'audio' in said)throw reason;
+    turn.cut=true; // Only its acceptance is asked again; the answer comes through the journal.
+    await new Promise(resolve=>setTimeout(resolve,700));
+    await submit();
+   }
   }catch(reason){
    if(!this.stopped&&!isAbort(reason)&&!controller.signal.aborted&&!(reason instanceof ApiError&&reason.code==='voice_empty'))hooks.error(message(reason));
   }finally{
-   accepted();
+   place.leave();
    if(this.turn===turn){this.turn=null;this.working=null;hooks.agent(null);}
    this.refresh();this.readLater();
   }
@@ -305,7 +344,7 @@ export class PipelineEngine implements LiveEngine {
    return;
   }
   if(down){this.interrupt();this.capturing=true;this.chunks=this.ring?[this.ring.take()]:[];this.speechAt=performance.now();this.dropEarly();this.refresh();}
-  else this.finish();
+  else if(this.capturing)this.finish(performance.now());
  }
  level(){return this.mic?.level()??0;}
  stop(){
@@ -383,8 +422,9 @@ abstract class RealtimeBase implements LiveEngine {
  }
  protected applyMic(){this.mic?.setMuted(this.muted||this.options.settings.pushToTalk&&!this.talking);}
  protected firstAudio(){this.log.sound(performance.now());}
- protected userEnd(at=performance.now()){
-  this.log.ended(at);this.hearing=false;this.schedule();this.settle();
+ protected userEnd(at:number|null=performance.now()){
+  if(at!==null)this.log.ended(at);
+  this.hearing=false;this.schedule();this.settle();
  }
  /**
   * Gemini's `inputTranscription.finished` is in its SDK types but not in the API reference, and is reported never to arrive
@@ -421,7 +461,7 @@ abstract class RealtimeBase implements LiveEngine {
   const text=this.said.user.trim();this.said.user='';this.before='';this.replied=false;clearTimeout(this.settling);
   if(!text)return;
   this.flushLocal();this.options.hooks.caption('user',text,'final');
-  const kind=voiceUtterance(text),key=crypto.randomUUID(),mark=this.log.take(performance.now());this.suppress=kind==='quiet';
+  const at=performance.now(),kind=voiceUtterance(text),key=crypto.randomUUID(),mark=this.log.take(at,false);this.log.recognized(mark,at);this.suppress=kind==='quiet';
   if(kind==='request')this.journal.submit(text,key,()=>this.log.handed(mark,performance.now()));
   else if(kind==='local'){this.local={text,key};if(this.outputEnded)this.flushLocal();}
   else this.journal.exchange(text,'',key);
@@ -436,7 +476,7 @@ abstract class RealtimeBase implements LiveEngine {
    case 'ready':this.connected=true;hooks.state('listening');this.usage.start();this.drainTyped();this.schedule();break;
    case 'user_transcript':
     if(action.final&&action.id&&action.id===this.lastInputId)break;
-    if(action.final&&this.hearing)this.userEnd();
+    if(action.final&&this.hearing)this.userEnd(null); // Final text is not a separate speech-stop event.
     this.said.user=action.final&&!action.append?action.text:this.said.user+action.text;
     if(action.final){if(action.id)this.lastInputId=action.id;this.finishUser();}
     else{hooks.caption('user',action.text,'delta');this.settle();}
@@ -636,6 +676,7 @@ export class GptLiveEngine implements LiveEngine {
   const hooks=this.options.hooks,now=Date.now();
   switch(action.kind){
    case 'ready':this.usage.start();this.show('listening');break;
+   // GPT-Live has no speech-stop event here; use the last user caption chunk as the legacy end proxy.
    case 'user_transcript':this.log.ended(now);this.lines.push('user',action.text,now);hooks.caption('user',action.text,'delta');break;
    // The words come with the voice: the nearest sign of its first sound on this connection.
    case 'assistant_transcript':this.log.facts.sampleRate=peerRate(this.peer);this.log.sound(now);this.lines.push('ai',action.text,now);hooks.caption('ai',action.text,'delta');break;
@@ -650,7 +691,7 @@ export class GptLiveEngine implements LiveEngine {
    this.options.hooks.caption(line.who,'','final');
    if(line.who==='user'){
     if(this.local)this.journal.exchange(this.local.text,'',this.local.key);this.local=null;
-    const kind=voiceUtterance(line.text),key=crypto.randomUUID(),mark=this.log.take(Date.now());
+    const at=Date.now(),kind=voiceUtterance(line.text),key=crypto.randomUUID(),mark=this.log.take(at);this.log.recognized(mark,at);
     if(kind==='request')this.journal.submit(line.text,key,()=>this.log.handed(mark,Date.now()));
     else if(kind==='local')this.local={text:line.text,key};
     else this.journal.exchange(line.text,'',key);

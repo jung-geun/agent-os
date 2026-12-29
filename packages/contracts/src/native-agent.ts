@@ -109,7 +109,7 @@ export const NativeOrigin=z.object({
  channelName:z.string().max(100).optional(),guildId:z.string().max(40).optional(),guildName:z.string().max(100).optional(),
  userId:z.string().max(40).optional(),userName:z.string().max(100).optional(),
  /** The chat platform when it is not Discord (absent: Discord). Telegram and Slack conversations are stored like Discord ones (session channel 'discord', ref 'telegram:…'/'slack:…'). */
- platform:z.enum(['telegram','slack']).optional(),
+ platform:z.enum(['telegram','slack','googlechat']).optional(),
  /** The sender is a guest: not on the allow list, let in by `<channel>.guestAccess` (docs/guest-safety.md §2). Their own session, chat only. */
  guest:z.literal(true).optional(),
  /**
@@ -128,6 +128,7 @@ const requesterOwner=z.object({kind:z.literal('owner')}).strict();
 const requesterDiscord=z.object({kind:z.literal('discord'),userId:z.string().max(40),manager:z.boolean(),guest:z.literal(true).optional()}).strict();
 const requesterTelegram=z.object({kind:z.literal('telegram'),userId:z.string().max(40),manager:z.boolean(),guest:z.literal(true).optional()}).strict();
 const requesterSlack=z.object({kind:z.literal('slack'),userId:z.string().max(40),manager:z.boolean(),guest:z.literal(true).optional()}).strict();
+const requesterGoogleChat=z.object({kind:z.literal('googlechat'),userId:z.string().max(40),manager:z.boolean(),guest:z.literal(true).optional()}).strict();
 /** `untrusted`: the run works on text from outside (a webhook, a feed) and is a guest (docs/hooks-webhooks.md): chat only unless the owner allowed more. */
 const requesterAutomation=z.object({kind:z.literal('automation'),id:z.string().max(100),untrusted:z.literal(true).optional()}).strict();
 /**
@@ -137,10 +138,10 @@ const requesterAutomation=z.object({kind:z.literal('automation'),id:z.string().m
  */
 const requesterMcp=z.object({kind:z.literal('mcp'),clientId:z.string().max(40),name:z.string().max(80),trust:z.enum(['standard','trusted'])}).strict();
 /** A person or automation: every requester except an orchestrator's hand-over. */
-export const NativeDirectRequester=z.discriminatedUnion('kind',[requesterOwner,requesterDiscord,requesterTelegram,requesterSlack,requesterAutomation,requesterMcp]);
+export const NativeDirectRequester=z.discriminatedUnion('kind',[requesterOwner,requesterDiscord,requesterTelegram,requesterSlack,requesterGoogleChat,requesterAutomation,requesterMcp]);
 export type NativeDirectRequester=z.infer<typeof NativeDirectRequester>;
 export const NativeRequester=z.discriminatedUnion('kind',[
- requesterOwner,requesterDiscord,requesterTelegram,requesterSlack,requesterAutomation,requesterMcp,
+ requesterOwner,requesterDiscord,requesterTelegram,requesterSlack,requesterGoogleChat,requesterAutomation,requesterMcp,
  /**
   * Work a main conversation handed to a project (docs/orchestrators.md §5.2, `project assign`): it counts with the role of `on`, the
   * requester the handing run worked for (never more), and never as a manager (no settings changes through a hand-over).
@@ -505,12 +506,14 @@ export const NativeUsageAccount=z.object({connectionId:z.string().max(100),label
  /** Set while a recent request found the connection (or a model on it) broken and it is set aside (apps/control/src/provider-health.ts): why and until when. */
  issue:z.string().max(400).optional(),
  /**
-  * Set when the windows come from a reading AgentOS keeps and this view does not refresh (the Antigravity CLI): `problem` says why there
+  * Set when the windows come from a reading AgentOS keeps and this view does not wait for (the Antigravity CLI): `problem` says why there
   * are none. Read it through stored-quota.ts. Older clients refuse unknown fields, so HTTP answers carry it only on `storedQuota=1`.
   */
  stored:z.object({problem:z.string().max(300).nullable()}).strict().optional()}).strict();
 export type NativeUsageAccount=z.infer<typeof NativeUsageAccount>;
-export const NativeUsageProvider=z.object({key:z.string().max(200),name:z.string().max(200),state:NativeUsageState,accounts:z.array(NativeUsageAccount).max(50)}).strict();
+export const NativeUsageProvider=z.object({key:z.string().max(200),name:z.string().max(200),state:NativeUsageState,accounts:z.array(NativeUsageAccount).max(50),
+ /** Display-only, not an account or part of provider state. The same reading appears under Claude and OpenAI. */
+ sharedQuota:z.object({source:z.literal('antigravity'),checkedAt:z.string(),windows:z.array(NativeUsageWindow).max(12)}).strict().optional()}).strict();
 export type NativeUsageProvider=z.infer<typeof NativeUsageProvider>;
 /** `/usages`: every signed-in provider with its accounts and their quota windows, at once. */
 export const NativeUsages=z.object({checkedAt:z.string(),providers:z.array(NativeUsageProvider).max(50),

@@ -7,7 +7,7 @@ import type {ReleaseWatchStatus} from '@agent-os/contracts/upgrade';
  */
 export interface UpdateCheck{at:string;channel:string;distTag:string;current:string|null;latest:string|null;available:boolean;downloaded:string|null;error:string|null;source?:'npm'|'github';applying?:string|null}
 export interface InstalledReleases{releases:{version:string;installedAt:string}[];last:{at:string;from:string|null;to:string|null;outcome:string;error:string|null}|null;rolledBack:Record<string,number>}
-export interface UpdateSettingsView{channel:string;auto:string;keepReleases?:number;watchMinutes?:number;periodicCheck?:boolean}
+export interface UpdateSettingsView{channel:string;auto:string;keepReleases?:number;watchMinutes?:number;periodicCheck?:boolean;onTui?:boolean}
 /** Whether the running database can be used by a kept release (apps/control/src/update-service.ts switchCompat). */
 export interface SwitchCompatView{downgrade:boolean;ok:boolean;reason:string|null;migrations:string[];breaking:{name:string;reasons:string[]}[]}
 export interface KeptReleaseView{version:string;installedAt:string|null;current:boolean;previous:boolean;rolledBack:number;bundle:boolean;compat:SwitchCompatView|null}

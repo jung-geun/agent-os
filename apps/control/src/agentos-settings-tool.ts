@@ -51,8 +51,8 @@ interface SettingsHost {
  runTools:(run:NativeRunContext)=>AgentTool[];
  extraGuide:(role:NativeRole)=>string;
  discordManager:(userId:string)=>boolean;
- chatManager:(platform:'telegram'|'slack',userId:string)=>boolean;
- chatRoster:(platform:'discord'|'telegram'|'slack')=>{isAllowed(userId:string):boolean;isManager(userId:string):boolean}|undefined;
+ chatManager:(platform:'telegram'|'slack'|'googlechat',userId:string)=>boolean;
+ chatRoster:(platform:'discord'|'telegram'|'slack'|'googlechat')=>{isAllowed(userId:string):boolean;isManager(userId:string):boolean}|undefined;
  settingsText:(()=>Promise<string>)|undefined;
 }
 

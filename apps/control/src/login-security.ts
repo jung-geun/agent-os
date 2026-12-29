@@ -1,3 +1,4 @@
+import {memberLoginPath,memberSecurityPath,memberSessionCookie} from './collaboration-accounts.ts';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {createCipheriv,createDecipheriv,createHash,createHmac,hkdfSync,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import {isIP} from 'node:net';
@@ -40,6 +41,7 @@ import {WebAuthnError,b64url,supportedAlgorithms,verifyAssertion,verifyRegistrat
 
 /** Set while this module (or an already signed-in owner request) creates a Better Auth session; see auth.ts databaseHooks. */
 export const sessionAdmission=new AsyncLocalStorage<true>();
+export const memberSessionAdmission=new AsyncLocalStorage<string>();
 export const sessionAdmitted=()=>sessionAdmission.getStore()===true;
 
 export interface LoginAuthContext {
@@ -57,6 +59,8 @@ export interface LoginSecurityDeps {
  authContext:()=>Promise<LoginAuthContext>;
  store:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
  now?:()=>number;
+ member?:boolean;
+ limitPasswordWork?:<T>(work:()=>Promise<T>)=>Promise<T>;
 }
 export interface RequestContext {remoteAddress?:string|undefined;clientAddress?:string|undefined}
 export interface OwnerSessionRef {userId:string;sessionId:string}
@@ -103,7 +107,7 @@ export class LoginThrottle {
 
 interface SecurityRow {mode:LoginMode;totpSecret:string|null;totpConfirmedAt:string|null;totpLastStep:number;tokenSalt:string|null;tokenHash:string|null;tokenCreatedAt:string|null;userHandle:string|null}
 interface PasskeyRow {id:string;credentialId:string;publicKey:string;alg:number;signCount:number;name:string;transports:string[];userVerified:boolean;confirmedAt:string|null;createdAt:string;lastUsedAt:string|null}
-interface Pending {userId:string;first:'password'|'token';expiresAt:number;failures:number;oauthQuery:string|null}
+interface Pending {epoch?:number;userId:string;first:'password'|'token';expiresAt:number;failures:number;oauthQuery:string|null}
 interface Challenge {challenge:string;purpose:'register'|'confirm'|'login'|'reauth';userId:string;expiresAt:number;sessionId?:string;pending?:string;credentialId?:string;requireUV:boolean}
 
 const Identity=z.object({identity:z.string().trim().min(1).max(320).optional(),username:z.string().trim().min(1).max(320).optional(),email:z.string().trim().min(1).max(320).optional(),password:z.string().min(1).max(128),trustDevice:z.boolean().optional(),oauthQuery:z.string().max(8192).optional()}).strict();
@@ -147,6 +151,7 @@ export class LoginSecurity {
   this.throttle=new LoginThrottle(()=>this.now());
  }
  now(){return this.deps.now?.()??Date.now();}
+ private get loginPath(){return this.deps.member?memberLoginPath:loginPath;}
  private get db(){return this.deps.db.sql;}
  private get secure(){return this.deps.config.origin.startsWith('https:');}
 
@@ -182,6 +187,7 @@ export class LoginSecurity {
 
  // ---- audit (events table + the page's recent list; never a secret value) ----
  async audit(type:string,summary:string,extra:Record<string,unknown>={}):Promise<void>{
+  if(this.deps.member)return; // The owner audit contains owner-only details.
   const at=new Date(this.now()).toISOString();
   await appendEvent(this.db,{type:'auth.'+type,payload:{at,summary,...extra}}).catch(()=>undefined);
   const next=this.writing.then(async()=>{let items:LoginAuditView[]=[];try{const text=await this.deps.store.get(auditFile);items=text?z.array(z.object({at:z.string(),type:z.string(),summary:z.string()})).parse(JSON.parse(text)):[];}catch{items=[];}items.push({at,type,summary});await this.deps.store.set(auditFile,JSON.stringify(items.slice(-auditLimit)));});
@@ -227,10 +233,13 @@ export class LoginSecurity {
 
  // ---- factor checks ----
  private async verifyPassword(userId:string,password:string):Promise<boolean>{
-  const context=await this.deps.authContext();
-  const [account]=await this.db`SELECT password FROM auth_account WHERE user_id=${userId} AND provider_id='credential'`;
-  if(typeof account?.password!=='string'){this.dummyHash??=context.password.hash(randomUUID());await context.password.verify({hash:await this.dummyHash,password});return false;}
-  return context.password.verify({hash:account.password,password});
+  const verify=async()=>{
+   const context=await this.deps.authContext();
+   const [account]=await this.db`SELECT password FROM auth_account WHERE user_id=${userId} AND provider_id='credential'`;
+   if(typeof account?.password!=='string'){this.dummyHash??=context.password.hash(randomUUID());await context.password.verify({hash:await this.dummyHash,password});return false;}
+   return context.password.verify({hash:account.password,password});
+  };
+  return this.deps.limitPasswordWork?this.deps.limitPasswordWork(verify):verify();
  }
  /** The owner whose identity (username or email) and password match, or undefined. Unknown identities take the same hashing path. */
  private async passwordOwner(identity:string,password:string):Promise<string|undefined>{
@@ -266,26 +275,41 @@ export class LoginSecurity {
  }
 
  // ---- throttle keys ----
- private keys(context:RequestContext,request:Request){
+ /** `memberId`: whose failures these are. Members never share a count (or a lock) with each other; until one is known only the address counts. */
+ private keys(context:RequestContext,request:Request,memberId?:string){
   const local=loopback(context.remoteAddress)&&![...request.headers.keys()].some(name=>name==='forwarded'||name==='x-real-ip'||name.startsWith('x-forwarded-'));
   const ip='ip:'+(context.clientAddress??context.remoteAddress??'unknown');
+  if(this.deps.member){
+   const account=memberId?['member:'+memberId]:[];
+   return {ip,check:[ip,...account],fail:[{key:ip,limit:limits.ipFailures},...account.map(key=>({key,limit:limits.accountFailures}))],client:context.clientAddress??context.remoteAddress??null};
+  }
   return {ip,check:local?[ip]:[ip,'account'],fail:local?[{key:ip,limit:limits.ipFailures}]:[{key:ip,limit:limits.ipFailures},{key:'account',limit:limits.accountFailures}],client:context.clientAddress??context.remoteAddress??null};
  }
- private async failed(method:string,request:Request,context:RequestContext,reason:string):Promise<void>{
-  const keys=this.keys(context,request);this.throttle.fail(keys.fail);
+ private async failed(method:string,request:Request,context:RequestContext,reason:string,memberId?:string):Promise<void>{
+  const keys=this.keys(context,request,memberId);this.throttle.fail(keys.fail);
   await this.audit('login.failed',method+' 실패: '+reason+(keys.client?' ('+short(keys.client,60)+')':''),{method,client:keys.client});
  }
 
  // ---- sessions and cookies ----
- private cookie(name:string,value:string,maxAge:number,path=loginPath){return serializeCookie(name,value,{path,httpOnly:true,secure:this.secure,sameSite:'strict',maxAge});}
- private clearCookie(name:string,path=loginPath){return this.cookie(name,'',0,path);}
+ private cookie(name:string,value:string,maxAge:number,path=this.loginPath){return serializeCookie(name,value,{path,httpOnly:true,secure:this.secure,sameSite:'strict',maxAge});}
+ private clearCookie(name:string,path=this.loginPath){return this.cookie(name,'',0,path);}
  private async createSession(userId:string,request:Request,context:RequestContext):Promise<{id:string;setCookie:string}>{
   const auth=await this.deps.authContext();
-  const session=await sessionAdmission.run(true,()=>auth.internalAdapter.createSession(userId,false,{ipAddress:short(context.clientAddress??'',100),userAgent:short(request.headers.get('user-agent')??'',500)}));
+  const create=()=>auth.internalAdapter.createSession(userId,false,{ipAddress:short(context.clientAddress??'',100),userAgent:short(request.headers.get('user-agent')??'',500)});
+  const session=await (this.deps.member?memberSessionAdmission.run(userId,create):sessionAdmission.run(true,create));
   if(!session)throw new AppError('internal_error','로그인 세션을 만들지 못했습니다.',500);
-  return {id:session.id,setCookie:serializeCookie(auth.authCookies.sessionToken.name,signedCookieValue(session.token,auth.secret),{...auth.authCookies.sessionToken.attributes,maxAge:auth.sessionConfig.expiresIn})};
+  const setCookie=this.deps.member?memberSessionCookie(session.token,auth.secret,this.secure,auth.sessionConfig.expiresIn):serializeCookie(auth.authCookies.sessionToken.name,signedCookieValue(session.token,auth.secret),{...auth.authCookies.sessionToken.attributes,maxAge:auth.sessionConfig.expiresIn});
+  return {id:session.id,setCookie};
  }
- private async finish(userId:string,method:string,request:Request,context:RequestContext,options:{trustDevice?:boolean|undefined;oauthQuery?:string|null|undefined;clearPending?:boolean}):Promise<Response>{
+ private async finish(userId:string,method:string,request:Request,context:RequestContext,options:{trustDevice?:boolean|undefined;oauthQuery?:string|null|undefined;clearPending?:boolean;epoch?:number|undefined;expectedMode?:LoginMode}):Promise<Response>{
+  if(this.deps.member)return this.deps.db.tx(async()=>{
+   const [row]=await this.db`SELECT login_epoch FROM collaboration_members WHERE user_id=${userId} AND enabled`;
+   if(!row||Number(row.login_epoch)!==options.epoch||(options.expectedMode&&await this.mode(userId)!==options.expectedMode))throw new AppError('login_restart','로그인을 처음부터 다시 하세요.',401);
+   return this.finishSession(userId,method,request,context,options);
+  });
+  return this.finishSession(userId,method,request,context,options);
+ }
+ private async finishSession(userId:string,method:string,request:Request,context:RequestContext,options:{trustDevice?:boolean|undefined;oauthQuery?:string|null|undefined;clearPending?:boolean}):Promise<Response>{
   const session=await this.createSession(userId,request,context),cookieList=[session.setCookie];
   const mode=await this.mode(userId);
   if(options.trustDevice&&modeNeedsSecondFactor(mode)){
@@ -299,7 +323,7 @@ export class LoginSecurity {
   if(options.clearPending!==false)cookieList.push(this.clearCookie(pendingCookie));
   const keys=this.keys(context,request);this.throttle.clear(keys.ip);
   await this.audit('login.succeeded',loginModeLabel[mode]+' 로그인 ('+method+')'+(keys.client?' '+short(keys.client,60):''),{method,mode,client:keys.client,sessionId:session.id.slice(0,8)});
-  return json({signedIn:true,redirect:oauthResumeUrl(options.oauthQuery)},200,cookieList);
+  return json({signedIn:true,redirect:this.deps.member?null:oauthResumeUrl(options.oauthQuery)},200,cookieList);
  }
  private async trustedDevice(userId:string,request:Request):Promise<string|undefined>{
   const raw=cookies(request.headers.get('cookie')).get(trustedCookie);
@@ -316,15 +340,15 @@ export class LoginSecurity {
   if(!entry)return;if(entry.expiresAt<=this.now()){this.pending.delete(key);return;}
   return {key,entry};
  }
- private async afterFirstFactor(userId:string,first:'password'|'token',request:Request,context:RequestContext,options:{trustDevice?:boolean|undefined;oauthQuery?:string|undefined}):Promise<Response>{
+ private async afterFirstFactor(userId:string,first:'password'|'token',request:Request,context:RequestContext,options:{trustDevice?:boolean|undefined;oauthQuery?:string|undefined;epoch?:number}):Promise<Response>{
   const row=await this.row(userId);
-  if(await this.trustedDevice(userId,request))return this.finish(userId,first+'+신뢰 기기',request,context,options);
+  if(await this.trustedDevice(userId,request))return this.finish(userId,first+'+신뢰 기기',request,context,{...options,expectedMode:row.mode});
   const methods=await this.secondFactors(userId,row);
   if(!methods.length)throw new AppError('second_factor_missing','2차 인증 수단이 없습니다. 이 Mac에서 agentos auth reset 으로 복구하세요.',409);
   const now=this.now();for(const [key,value] of this.pending)if(value.expiresAt<=now)this.pending.delete(key);
   while(this.pending.size>=100)this.pending.delete(this.pending.keys().next().value!);
   const raw=b64url(randomBytes(32)),expiresAt=now+pendingLifetimeMs;
-  this.pending.set(sha256hex(raw),{userId,first,expiresAt,failures:0,oauthQuery:options.oauthQuery??null});
+  this.pending.set(sha256hex(raw),{userId,first,expiresAt,failures:0,oauthQuery:options.oauthQuery??null,...options.epoch===undefined?{}:{epoch:options.epoch}});
   return json({signedIn:false,secondFactor:methods,expiresAt:new Date(expiresAt).toISOString()},200,[this.cookie(pendingCookie,raw,pendingLifetimeMs/1000)]);
  }
 
@@ -344,14 +368,33 @@ export class LoginSecurity {
   return response;
  }
  async handleLogin(request:Request,path:string,body:Record<string,unknown>,context:RequestContext):Promise<Response>{
-  const route=path.slice(loginPath.length);
+  const route=path.slice(this.loginPath.length);
   if(route==='/options'&&request.method==='GET')return json(await this.loginOptions());
   if(request.method!=='POST')throw new AppError('not_found','Unknown login endpoint',404);
-  const owner=await this.ownerUserId();
-  if(!owner)throw new AppError('setup_required','소유자 계정이 아직 없습니다.',409);
-  const mode=await this.mode(owner),keys=this.keys(context,request);
+  const keys=this.keys(context,request);
   if(route==='/cancel'){const pending=this.takePending(request);if(pending)this.pending.delete(pending.key);return json({cancelled:true},200,[this.clearCookie(pendingCookie)]);}
   this.throttle.check(keys.check);
+  if(this.deps.member&&route==='/password'){
+   const input=Identity.parse(body),identity=(input.identity??input.username??input.email??'').toLowerCase();
+   const [row]=await this.db`SELECT u.id,m.login_epoch FROM auth_user u JOIN collaboration_members m ON m.user_id=u.id WHERE m.enabled AND (u.username=${identity} OR u.email=${identity})`;
+   const userId=String(row?.id??'');
+   if(row)this.throttle.check(this.keys(context,request,userId).check);
+   if(!await this.verifyPassword(userId,input.password)||!row){
+    this.throttle.fail(this.keys(context,request,row?userId:undefined).fail);
+    throw new AppError('invalid_credentials','아이디 또는 비밀번호가 올바르지 않습니다.',401);
+   }
+   const mode=await this.mode(userId),epoch=Number(row.login_epoch);
+   if(mode==='password')return this.finish(userId,'비밀번호',request,context,{epoch,expectedMode:mode});
+   if(mode==='password+2fa')return this.afterFirstFactor(userId,'password',request,context,{epoch});
+   throw new AppError('login_restart','멤버 로그인 방식을 확인하세요.',401);
+  }
+  const pendingMember=this.deps.member?this.takePending(request):undefined;
+  const [member]=pendingMember?await this.db`SELECT user_id,login_epoch FROM collaboration_members WHERE user_id=${pendingMember.entry.userId} AND enabled`:[];
+  const owner=this.deps.member?(member&&Number(member.login_epoch)===pendingMember?.entry.epoch?String(member.user_id):undefined):await this.ownerUserId();
+  if(!owner)throw this.deps.member?new AppError('login_restart','로그인을 처음부터 다시 하세요.',401):new AppError('setup_required','소유자 계정이 아직 없습니다.',409);
+  const memberId=this.deps.member?owner:undefined;
+  if(memberId)this.throttle.check(this.keys(context,request,memberId).check);
+  const mode=await this.mode(owner);
   if(route==='/password'){
    const input=Identity.parse(body),identity=input.identity??input.username??input.email??'';
    if(mode==='password')return json(errorBody('use_password_sign_in','비밀번호 모드에서는 /api/auth/sign-in 으로 로그인합니다.'),409);
@@ -396,13 +439,13 @@ export class LoginSecurity {
     else if(input.passkey){method='패스키';await this.assertPasskey(owner,input.passkey,entry=>entry.purpose==='login'&&entry.pending===pending.key);ok=true;}
    }catch(error){if(!(error instanceof AppError)||error.status!==401)throw error;ok=false;}
    if(!ok){
-    pending.entry.failures++;await this.failed(method||'2차 인증',request,context,'코드 불일치');
+    pending.entry.failures++;await this.failed(method||'2차 인증',request,context,'코드 불일치',memberId);
     if(pending.entry.failures>=limits.pendingFailures){this.pending.delete(pending.key);return json(errorBody('login_restart','2차 인증을 너무 많이 틀렸습니다. 처음부터 다시 로그인하세요.'),401,[this.clearCookie(pendingCookie)]);}
     throw new AppError('invalid_second_factor',method==='패스키'?'패스키를 확인하지 못했습니다.':'코드가 올바르지 않거나 이미 사용되었습니다.',401);
    }
    this.pending.delete(pending.key);
    if(method==='백업 코드')await this.audit('backup-code.used','백업 코드 1개 사용 (남은 '+(await this.backupRemaining(owner)).remaining+'개)');
-   return this.finish(owner,(pending.entry.first==='token'?'토큰':'비밀번호')+'+'+method,request,context,{trustDevice:input.trustDevice,oauthQuery:pending.entry.oauthQuery});
+   return this.finish(owner,(pending.entry.first==='token'?'토큰':'비밀번호')+'+'+method,request,context,{trustDevice:input.trustDevice,oauthQuery:pending.entry.oauthQuery,epoch:pending.entry.epoch,expectedMode:mode});
   }
   throw new AppError('not_found','Unknown login endpoint',404);
  }
@@ -411,7 +454,7 @@ export class LoginSecurity {
  private requireFresh(session:OwnerSessionRef){const until=this.reauth.get(session.sessionId)??0;if(until<=this.now())throw new AppError('reauth_required','먼저 현재 로그인 수단으로 다시 확인하세요 (5분 동안 유효).',403);}
  reauthNeeds(mode:LoginMode){return {password:mode==='password'||mode==='password+2fa',token:modeUsesToken(mode),secondFactor:modeNeedsSecondFactor(mode),passkey:mode==='passkey-only'};}
  private async reauthenticate(session:OwnerSessionRef,body:Record<string,unknown>,request:Request,context:RequestContext){
-  const input=ReauthInput.parse(body),mode=await this.mode(session.userId),needs=this.reauthNeeds(mode),row=await this.row(session.userId),keys=this.keys(context,request);
+  const input=ReauthInput.parse(body),mode=await this.mode(session.userId),needs=this.reauthNeeds(mode),row=await this.row(session.userId),memberId=this.deps.member?session.userId:undefined,keys=this.keys(context,request,memberId);
   this.throttle.check(keys.check);
   const failures:string[]=[];
   if(needs.password&&!(input.password!==undefined&&await this.verifyPassword(session.userId,input.password)))failures.push('비밀번호');
@@ -423,7 +466,7 @@ export class LoginSecurity {
    if(!ok)failures.push('2차 인증');
   }
   if(needs.passkey&&!await passkeyCheck(true))failures.push('패스키');
-  if(failures.length){await this.failed('재확인',request,context,failures.join(', ')+' 불일치');throw new AppError('invalid_credentials','확인 실패: '+failures.join(', ')+'.',401);}
+  if(failures.length){await this.failed('재확인',request,context,failures.join(', ')+' 불일치',memberId);throw new AppError('invalid_credentials','확인 실패: '+failures.join(', ')+'.',401);}
   const until=this.now()+reauthLifetimeMs;this.reauth.set(session.sessionId,until);
   for(const [key,value] of this.reauth)if(value<=this.now())this.reauth.delete(key);
   return {reauthenticatedUntil:new Date(until).toISOString()};
@@ -432,7 +475,7 @@ export class LoginSecurity {
   const reasons:string[]=[];
   const origin=new URL(this.deps.config.origin);
   if(this.deps.config.publicUrl||!['127.0.0.1','localhost','[::1]'].includes(origin.hostname))reasons.push('공개 주소 '+origin.host+'로 이 콘솔에 접속할 수 있습니다.');
-  try{const text=await this.deps.store.get('remote-access.json');const value=text?JSON.parse(text) as {tailscale?:{trustIdentity?:boolean};cloudflare?:{trustIdentity?:boolean}}:{};
+  if(!this.deps.member)try{const text=await this.deps.store.get('remote-access.json');const value=text?JSON.parse(text) as {tailscale?:{trustIdentity?:boolean};cloudflare?:{trustIdentity?:boolean}}:{};
    if(value.tailscale?.trustIdentity)reasons.push('Tailscale 신원 자동 로그인이 켜져 있습니다'+(mode==='password'?'.':' (2차 인증 모드에서는 쓰지 않고 로그인 화면을 거칩니다).'));
    if(value.cloudflare?.trustIdentity)reasons.push('Cloudflare Access 신원 자동 로그인이 켜져 있습니다'+(mode==='password'?'.':' (2차 인증 모드에서는 쓰지 않고 로그인 화면을 거칩니다).'));
   }catch{/* unreadable remote settings: no extra reason */}
@@ -445,13 +488,14 @@ export class LoginSecurity {
   const secondFactor=Boolean(row.totpConfirmedAt)||confirmedPasskey;
   const uvPasskey=support.available&&passkeys.some(item=>item.confirmedAt&&item.userVerified);
   const need2fa='먼저 OTP 앱이나 패스키를 등록하고 한 번 확인하세요.';
-  return [
+  const modes:ModeAvailability[]=[
    {mode:'password',allowed:true,reason:null},
    {mode:'password+2fa',allowed:secondFactor,reason:secondFactor?null:need2fa},
    {mode:'passkey-only',allowed:uvPasskey,reason:uvPasskey?null:support.available?'사용자 확인(PIN·생체 인식)으로 한 번 확인된 패스키가 필요합니다.':support.reason},
    {mode:'token',allowed:true,reason:null},
    {mode:'token+2fa',allowed:secondFactor,reason:secondFactor?null:need2fa},
   ];
+  return this.deps.member?modes.slice(0,2):modes;
  }
  async status(session:OwnerSessionRef,request:Request):Promise<LoginSecurityStatus>{
   const userId=session.userId,row=await this.row(userId),passkeys=await this.passkeys(userId),now=this.now();
@@ -471,7 +515,7 @@ export class LoginSecurity {
    reauthenticatedUntil:until>now?new Date(until).toISOString():null,
    reauthNeeds:this.reauthNeeds(row.mode),
    remote:await this.remoteState(row.mode),
-   audit:await this.auditEntries(),
+   audit:this.deps.member?[]:await this.auditEntries(),
   };
  }
  private async issueToken(userId:string):Promise<string>{
@@ -488,7 +532,7 @@ export class LoginSecurity {
  private async revokeOthers(userId:string,keep:string):Promise<number>{const rows=await this.db`DELETE FROM auth_session WHERE user_id=${userId} AND id<>${keep} RETURNING id`;for(const row of rows)this.reauth.delete(String(row.id));return rows.length;}
  private async accountName(userId:string){const [user]=await this.db`SELECT username,email FROM auth_user WHERE id=${userId}`;return String(user?.username??user?.email??'owner');}
  async handleOwner(request:Request,path:string,body:Record<string,unknown>,session:OwnerSessionRef,context:RequestContext):Promise<Response>{
-  const route=path.slice('/api/owner/security'.length),method=request.method,userId=session.userId;
+  const route=path.slice((this.deps.member?memberSecurityPath:'/api/owner/security').length),method=request.method,userId=session.userId;
   if(route===''&&method==='GET')return json(await this.status(session,request));
   if(route==='/reauth'&&method==='POST')return json(await this.reauthenticate(session,body,request,context));
   if(route==='/passkeys/challenge'&&method==='POST'){
@@ -586,8 +630,8 @@ export class LoginSecurity {
   if(route==='/mode'&&method==='POST'){
    this.requireFresh(session);
    const input=ModeChangeInput.parse(body),row=await this.row(userId);
-   const available=(await this.availability(userId,row)).find(item=>item.mode===input.mode)!;
-   if(!available.allowed)throw new AppError('mode_unavailable',available.reason??'이 방식은 아직 켤 수 없습니다.',409);
+   const available=(await this.availability(userId,row)).find(item=>item.mode===input.mode);
+   if(!available?.allowed)throw new AppError('mode_unavailable',available?.reason??'이 방식은 아직 켤 수 없습니다.',409);
    if(input.mode===row.mode)return json({mode:row.mode,changed:false,revokedSessions:0});
    const remote=await this.remoteState('password');
    if(input.mode==='password'&&remote.active&&input.acknowledgeRemoteRisk!==true)throw new AppError('confirmation_required','원격 접속이 열려 있습니다: '+remote.reasons.join(' ')+' 비밀번호만으로 로그인하게 하려면 위험을 확인하고 다시 보내세요.',409);

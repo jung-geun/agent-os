@@ -47,3 +47,20 @@
  .account-first .account-actions,.window-open .account-actions{display:grid;grid-template-columns:minmax(0,1fr)}
 }
 @media(pointer:coarse){.account-first-option{min-height:36px;align-items:center}.account-first-option input{margin-top:0}.chat-usages-first :is(select,a){min-height:36px}.providers :is(.account-first,.window-open) .account-actions button,.window-open-hours button{min-height:36px}}
+
+/* The statusbar quota popover uses the same form in a narrower, scrollable card. */
+.statusbar-first {display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}
+.statusbar-first-line {display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;min-width:0}
+.statusbar-first-line small,.statusbar-first-wait {min-width:0;color:var(--muted)}
+.statusbar-first-line small[data-state="active"] {color:var(--accent-text)}
+.statusbar-first-line small[data-state="waiting"],.statusbar-first-wait {color:var(--warning)}
+.statusbar-first [role="alert"] {color:var(--error)}
+.statusbar-first button {min-height:var(--control-h-sm);padding:2px 8px;border:1px solid var(--border);border-radius:var(--control-r);background:var(--surface);color:var(--text);font:inherit;cursor:pointer}
+.statusbar-first button:hover {background:var(--surface-2)}
+.statusbar-first button[aria-pressed="true"] {border-color:var(--accent-text);background:var(--accent-soft);color:var(--accent-text)}
+.statusbar-first button:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
+.statusbar-first button:is(:disabled,[aria-disabled="true"]) {opacity:.65;cursor:default}
+.statusbar-first .account-first-form {gap:8px;padding:8px;min-width:0}
+.statusbar-first .account-first-replace {margin:0}
+.statusbar-first .account-actions {display:flex;flex-wrap:wrap;gap:4px 8px}
+@media(pointer:coarse){.statusbar-first button {min-height:36px}}

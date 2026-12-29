@@ -70,6 +70,8 @@ export type SupervisorSetting=z.infer<typeof SupervisorSetting>;
 export const UpdateSettings=z.object({channel:UpdateChannel.default('stable'),auto:UpdateAuto.default('check'),zeroDowntime:ZeroDowntimeSetting.optional(),maxDrainMinutes:z.number().int().min(1).max(1440).optional(),
  /** Releases kept under <home>/releases for going back (default 2; the current and last successfully run one are always kept). */
  keepReleases:z.number().int().min(2).max(10).optional(),
+ /** Independently of Control’s scheduled updates, apply newer versions when the owner opens the TUI. */
+ onTui:z.boolean().optional(),
  /** Minutes after an update in which Control watches run failures and offers going back (default 10; 0 = off). */
  watchMinutes:z.number().int().min(0).max(120).optional(),
  /**

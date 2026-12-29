@@ -187,7 +187,8 @@ export class ComposerStatusReader {
  /** A subscription whose quota reading is old: `/usages` beside the conversation makes the agent read it again (it limits itself). */
  private kickQuota(connections:readonly OverviewConnection[],sessionId:string|null,now:number){
   if(now-this.quotaKickedAt<this.limits.quotaKickMs)return;
-  const stale=connections.some(connection=>connection.status==='configured'&&connection.providerId!==antigravityGemini.providerId&&!payPerUse(connection)&&now-(connection.account?.usage?Date.parse(connection.account.usage.checkedAt):0)>this.limits.quotaStaleMs);
+  const old=(connection:OverviewConnection)=>connection.providerId!==antigravityGemini.providerId&&now-(connection.account?.usage?Date.parse(connection.account.usage.checkedAt):0)>this.limits.quotaStaleMs;
+  const stale=connections.some(connection=>connection.status==='configured'&&!payPerUse(connection)&&old(connection));
   if(!stale)return;
   this.quotaKickedAt=now;
   void Promise.resolve().then(()=>this.source.agent.sideCommand({message:'/usages',...sessionId?{sessionId}:{}})).catch(()=>undefined);

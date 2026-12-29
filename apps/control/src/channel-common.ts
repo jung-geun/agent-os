@@ -421,6 +421,8 @@ export interface ChatTransport {
  reacted(target:ChatTarget,messageId:string):Promise<boolean>;
  typing?(target:ChatTarget):Promise<void>;
  readonly typingEveryMs?:number;
+ /** Set for a question that belongs in the web console only: the chat gets this generic notice and nothing else, on every path. */
+ askNotice?(question:NativeQuestion):string|undefined;
  /** Posts the question with its buttons; returns its message id. */
  postAsk(ask:PendingChatAsk):Promise<string>;
  publishAsk(ask:PendingChatAsk,signal:AbortSignal):Promise<void>;
@@ -540,9 +542,9 @@ export class ChatCore {
   if(text.length>32000){mark('interrupted');await reply('메시지가 너무 깁니다. 32,000자 이하로 줄여서 보내 주세요.');return;}
   // A guest only talks: no /stop, /retry, /pairing or side commands; their text goes to the agent as it is.
   if(!guest&&!input.key&&!pictures.length&&!skipped.length){
-   if(/^\/stop$/i.test(text)){await reply(await this.stop(target));mark('succeeded');return;}
+   if(/^\/stop$/i.test(text)){const answer=await this.stop(target);input.submitted?.();await reply(answer);mark('succeeded');return;}
    const retry=this.options.retry?parseRetryCommand(text):null;
-   if(retry){await reply(await this.options.retry!(target,retry.id,{id:input.userId,name:input.userName}));mark('succeeded');return;}
+   if(retry){const answer=await this.options.retry!(target,retry.id,{id:input.userId,name:input.userName});input.submitted?.();await reply(answer);mark('succeeded');return;}
    const pairingCommand=this.options.pairing?parsePairingCommand(text):null;
    if(pairingCommand){
     const {service,isManager}=this.options.pairing!;
@@ -551,20 +553,25 @@ export class ChatCore {
     if(!isManager(input.userId)){void service.record({action:'refused',platform:null,userId:null,name:null,by:t.platform+':'+input.userId});mark('interrupted');await reply('/pairing은 관리자만 쓸 수 있습니다.');return;}
     if(!target.dm){mark('interrupted');await reply('/pairing은 봇과의 DM에서만 쓸 수 있습니다.');return;}
     const answer=await runPairingCommand(service,pairingCommand,by);
-    mark('succeeded');await reply(answer);return;
+    input.submitted?.();mark('succeeded');await reply(answer);return;
    }
    const command=this.agent.side?parseNativeCommand(text):null;
    if(command&&isSideCommand(command)){
-    try{
-     const answer=await this.agent.side!({channel:'discord',externalRef:target.ref,message:text,userId:input.userId,sender:input.userName,platform:t.platform});
-     signal.throwIfAborted();
-     if(answer){await reply((answer.channelBound===undefined?sideHeader:'')+(answer.text.trim()||'(빈 답변)'));mark('succeeded');return;}
-    }catch(error){
+    let answer:Awaited<ReturnType<NonNullable<NativeChannelGateway['side']>>>;
+    try{answer=await this.agent.side!({channel:'discord',externalRef:target.ref,message:text,userId:input.userId,sender:input.userName,platform:t.platform});}
+    catch(error){
      signal.throwIfAborted();
      mark('interrupted');
      await reply('⚠️ '+t.redact(error instanceof Error?error.message:String(error)).slice(0,500));
      return;
     }
+    if(answer){
+     // Execution has finished even if the reply is refused or the connection has closed.
+     input.submitted?.();
+     signal.throwIfAborted();
+     await reply((answer.channelBound===undefined?sideHeader:'')+(answer.text.trim()||'(빈 답변)'));mark('succeeded');return;
+    }
+    signal.throwIfAborted();
    }
   }
   if(!text&&!pictures.length){mark('interrupted');await reply('받을 수 있는 내용이 없습니다.'+(skipped.length?'\n'+skipped.map(line=>'⚠️ '+line).join('\n'):''));return;}
@@ -679,6 +686,8 @@ export class ChatCore {
   const signal=deliverySignal??t.signal(),route:DeliveryRoute={platform:t.platform,runId,ref};
   return delivery.attempt(route,signal,{
    plan:async result=>{
+    const webNotice=result.state==='succeeded'&&result.ask?t.askNotice?.(result.ask):undefined;
+    if(webNotice)return [{text:webNotice,...replyTo?{replyTo}:{},silent:!replyTo&&!notifyFinal}];
     const query=result.ask&&result.ask.audience!=='everyone'?'질문이 있습니다. 웹 대화에서 확인하세요.':result.question??result.ask?.question;
     const ask=result.state==='succeeded'&&result.ask?.audience!=='private'&&!ref.includes('#guest:')?result.ask:null;
     const text=result.state==='succeeded'?[result.finalText?.trim(),ask?null:query].filter(Boolean).join('\n\n')||(ask?'':'에이전트가 답변을 남기지 않았습니다.'):failure(result.state,result.errorMessage,value=>t.redact(value));
@@ -731,8 +740,9 @@ export class ChatCore {
   const replyTo=messageId?(this.#latest.get(runId)??messageId):undefined;
   // Telegram cannot attach a reply target to an existing interim post. Slack uses threads, so it can still reuse that post.
   const needsNewPost=t.platform==='telegram'&&(!!replyTo||notifyFinal);
-  const finalText=result.finalText?.trim()??'',repeated=!needsNewPost&&result.state==='succeeded'&&!!finalText&&finalText===shown,said=repeated?'':finalText;
-  const answer=result.state==='succeeded'?(asked?said||(t.platform==='telegram'?'':'-# 아래 질문에 답해 주세요.'):[said,result.question].filter(Boolean).join('\n\n')||(repeated?'':'에이전트가 답변을 남기지 않았습니다.')):failure(result.state,result.errorMessage,value=>t.redact(value));
+  const webNotice=asked?t.askNotice?.(asked):undefined;
+  const finalText=webNotice?'':result.finalText?.trim()??'',repeated=!needsNewPost&&result.state==='succeeded'&&!!finalText&&finalText===shown,said=repeated?'':finalText;
+  const answer=result.state==='succeeded'?(asked?webNotice?'':said||(t.platform==='telegram'?'':'-# 아래 질문에 답해 주세요.'):[said,result.question].filter(Boolean).join('\n\n')||(repeated?'':'에이전트가 답변을 남기지 않았습니다.')):failure(result.state,result.errorMessage,value=>t.redact(value));
   const text=(notice?notice+'\n\n':'')+answer;
   // A failed run of an owner message is kept, and its answer carries the retry button; a run that worked clears an earlier failure.
   const owner=this.#retryable.get(runId);
@@ -942,15 +952,16 @@ export class ChatCore {
   if(asked.automation&&askId){
    if([...this.#asks.values()].some(item=>item.askId===askId&&item.target.ref===target.ref))return;
    this.#approvalTrials??=this.agent.onAutomationTrial?.(item=>{
-    for(const ask of this.#asks.values())if(ask.askId===item.askId)void this.reply(ask.target,item.note,ask.messageId??undefined).catch(()=>undefined);
+    for(const ask of this.#asks.values())if(ask.askId===item.askId&&!this.transport.askNotice?.(ask.question))void this.reply(ask.target,item.note,ask.messageId??undefined).catch(()=>undefined);
    });
   }
   if(askId)this.#unclosed??=this.agent.onAskClosed?.(item=>this.closeAsk(item.askId,item.note));
   if(askId)this.#unanswered??=this.agent.onAskAnswered?.(item=>this.answerAsk(item.askId,item.answer,item.by,item.via));
   // A poll or survey is collected from several people only in Discord; here it takes one answer: a choice, or text for a survey.
-  const question=singleAnswerQuestion(asked);
+  const t=this.transport,webNotice=t.askNotice?.(asked);
+  const question=webNotice?asked:singleAnswerQuestion(asked);
   // A question asked while the run goes on stays beside the others: typed messages keep going to the run, not to it.
-  const t=this.transport,earlier=live?undefined:this.#askByRef.get(target.ref);
+  const earlier=live||webNotice?undefined:this.#askByRef.get(target.ref);
   if(earlier)this.#expire(earlier,'새 질문이 아래에 있습니다.');
   const requesterId=asked.kind==='poll'||asked.kind==='survey'||asked.audience==='everyone'?undefined:this.#requesters.get(runId)??await this.agent.requesterOf?.(runId).then(who=>{const requester=who.requester;return requester?.kind===t.platform?requester.userId:undefined;}).catch(()=>undefined);
   const ask:PendingChatAsk={requesterId,token:newAskToken(),target,runId,question,messageId:null,selected:[],...live?{live:true}:{},...askId?{askId}:{}};
@@ -959,12 +970,13 @@ export class ChatCore {
    this.#rememberAsk(ask);
   }catch{
    if(t.signal().aborted)return;
-   t.report('선택지 버튼을 올리지 못해 질문을 글로 보냅니다.');
-   await this.reply(target,fallback,undefined,undefined,false,!requesterId,requesterId).catch(()=>undefined);
+   t.report(webNotice?'질문 알림을 다시 보냅니다.':'선택지 버튼을 올리지 못해 질문을 글로 보냅니다.');
+   await this.reply(target,webNotice??fallback,undefined,undefined,false,!requesterId,requesterId).catch(()=>undefined);
   }
  }
  #rememberAsk(ask:PendingChatAsk){
-  this.#asks.set(ask.token,ask);if(!ask.live)this.#askByRef.set(ask.target.ref,ask.token);
+  this.#asks.set(ask.token,ask);
+  if(!ask.live&&!this.transport.askNotice?.(ask.question))this.#askByRef.set(ask.target.ref,ask.token);
   if(this.#asks.size>200){const oldest=this.#asks.keys().next().value!;const item=this.#asks.get(oldest)!;this.#asks.delete(oldest);if(this.#askByRef.get(item.target.ref)===oldest)this.#askByRef.delete(item.target.ref);}
  }
  ask(token:string){return this.#asks.get(token);}

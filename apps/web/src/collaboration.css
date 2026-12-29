@@ -1,0 +1,17 @@
+.collab-page{min-block-size:100dvh;overflow:auto;background:var(--bg);color:var(--text);padding:var(--space-4,16px);container:collaboration/inline-size}
+.collab-panel{max-inline-size:820px;margin-inline:auto;padding:var(--space-4,16px);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius,12px)}
+.collab-panel h1,.collab-panel h2,.collab-settings h2{margin-block:0 .5em;overflow-wrap:anywhere}
+.collab-panel ul,.collab-member-list{list-style:none;padding:0;margin:0}
+.collab-panel li+li,.collab-member-list li+li{margin-block-start:8px}
+.collab-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-block:16px}
+.collab-columns section,.collab-settings,.collab-row>*{min-inline-size:0;overflow-wrap:anywhere}
+.collab-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;justify-content:space-between}
+.collab-form{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin-block:12px;max-inline-size:480px}
+.collab-form label:not(.collab-check){display:grid;gap:4px}
+.collab-form input:not([type="checkbox"]),.collab-form select{min-inline-size:0;inline-size:100%;font-size:16px}
+.collab-panel button,.collab-settings button{white-space:normal;overflow-wrap:anywhere;min-block-size:var(--control-h)}
+.collab-error{color:var(--error)}
+.collab-message{margin-block:8px;padding:12px;border:1px solid var(--border);border-radius:var(--control-r);background:var(--surface-2)}
+.collab-message p{white-space:pre-wrap;overflow-wrap:anywhere;margin-block:.4em 0}
+@container collaboration (max-width:479px){.collab-columns{grid-template-columns:minmax(0,1fr)}}
+@container app-window (max-width:359px){.collab-settings .collab-row{align-items:stretch;flex-direction:column}}

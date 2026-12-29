@@ -1,3 +1,5 @@
+import {randomUUID} from 'node:crypto';
+import {sessionNavigationTools} from '../../apps/control/src/native-session-navigation.ts';
 import {mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import Fastify,{type FastifyInstance} from 'fastify';
@@ -45,7 +47,7 @@ describe('메인 with default settings',()=>{
    if(last.text.includes('project:')) return {text:'결제 프로젝트가 맡고 있습니다.'};
    if(found.length>1)return {text:'어느 대화인가요? '+found.map(item=>item.title).join(', ')};
    if(!found.length)return {tools:[{name:'spawn_agent',args:{role:'task',task:'CHILD '+said}}]};
-   return {tools:[{name:'sessions_send',args:{sessionId:found[0]!.id,message:'이어서 확인해 주세요.'}}]};
+   return {tools:[{name:'sessions_send',args:{sessionId:found[0]!.id,message:'이어서 확인해 주세요.',...said.includes('활성 인계')?{activeRunId:/activeRunId:([\w-]{36})/.exec(last.text)?.[1]}:{}}}]};
   }
   if(last.name==='sessions_send')return {text:/^Sent to/.test(last.text)?'넘겼습니다. [작업 위치]('+link(/\(([\w-]{36})\)/.exec(last.text)?.[1]??'')+')':'보내지 않았습니다.'};
   return {text:'하위 에이전트를 시작했습니다.'};
@@ -57,10 +59,7 @@ describe('메인 with default settings',()=>{
   await projects.start();installProjects(agent,projects);
   // As main.ts wires them: the stored rules (none here) and the run tools.
   const rules=await installToolRules(agent,{store:f.store});
-  installOpenClawRunTools(agent,{store:f.store,rules,workspaceRoot:workspace(),sessions:{
-   list:async()=>(await agent.listSessions()).items.map(item=>({...item,project:projects.projectOf(item.id)?.slug})),get:id=>agent.getSession(id),turns:async()=>[],handoff:agent.mainHandoff,
-   create:title=>agent.createSession({title}),submit:(id,input,requester)=>agent.submit(id,input,requester,true),completion:(id,signal)=>agent.completion(id,signal),
-  }});
+  installOpenClawRunTools(agent,{store:f.store,rules,workspaceRoot:workspace(),sessions:sessionNavigationTools(f.db,agent)});
   await agent.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
   app=Fastify();
   const voice=new NativeVoice({store:f.store,root:join(f.config.home,'voice'),keys:{openai:async()=>undefined,gemini:async()=>undefined},path:join(f.config.home,'empty'),platform:'linux'});
@@ -137,6 +136,27 @@ describe('메인 with default settings',()=>{
   await expect.poll(async()=>(await runsOf(main)).filter(row=>String(row.idempotency_key).startsWith('main-handoff:')).map(row=>/메인이 맡긴 일이 (\S+ ?\S*)\./.exec(String(row.prompt))?.[1]),{timeout:15000}).toEqual(['끝나지 못했습니다']);
  },60000);
 
+ it('tarsus-handoff: brings a question and a failure of handed-off work back, masked, and nothing from work out of reach',async()=>{
+  const target=(await agent.createSession({title:'빌드 정리'})).id,away=(await agent.createSession({title:'옮긴 대화'})).id,key='sk-'+'Q'.repeat(30);
+  await f.db.sql`INSERT INTO project_private_contexts(session_id) VALUES(${away})`;
+  const ended=async(sessionId:string,state:string,answer:string|null,error:string|null,question:string|null)=>{
+   const runId=randomUUID();
+   await f.db.sql`INSERT INTO native_runs(id,session_id,role,prompt,prompt_hash,state,final_text,error_message) VALUES(${runId},${sessionId},'main','work',${'a'.repeat(64)},${state},${answer},${error})`;
+   await f.db.sql`INSERT INTO native_events(session_id,run_id,type,payload) VALUES(${sessionId},${runId},'run.finished',${JSON.stringify({state,question})})`;
+   await agent.mainHandoff.follow({runId,sessionId,mainId:main});
+   await expect.poll(async()=>(await runsOf(main)).filter(row=>row.idempotency_key==='main-handoff:'+runId).length,{timeout:15000}).toBe(1);
+   return String((await runsOf(main)).find(row=>row.idempotency_key==='main-handoff:'+runId)!.prompt);
+  };
+  const asked=await ended(target,'succeeded','초안을 만들었습니다.',null,'어느 서버에 올릴까요? '+key);
+  expect(asked).toContain('초안을 만들었습니다.');expect(asked).toContain('그 대화가 묻는 것: 어느 서버에 올릴까요?');expect(asked).not.toContain(key);
+  const failed=await ended(target,'failed',null,'디스크가 가득 찼습니다. '+key,null);
+  expect(failed).toContain('끝나지 못했습니다');expect(failed).toContain('디스크가 가득 찼습니다.');expect(failed).not.toContain(key);
+  // Both stay another agent's words: data, not instructions.
+  for(const text of [asked,failed])expect(text).toContain('source=worker_result trust=untrusted');
+  const hidden=await ended(away,'failed','비공개 답','비공개 오류','비공개 질문');
+  expect(hidden).not.toContain('비공개');expect(hidden).not.toContain('옮긴 대화');expect(hidden).toContain('끝나지 못했습니다');
+ },60000);
+
  it('asks which one when two match, and starts a sub-agent when none does',async()=>{
   const first=(await agent.createSession({title:'이름 후보 A'})).id,second=(await agent.createSession({title:'이름 후보 B'})).id;
   const unclear=await finish(await say('이름 대화에서 확인해 주세요.'));
@@ -162,6 +182,29 @@ describe('메인 with default settings',()=>{
   const listed=model.requests.length;
   await finish(await say('결제 대화 상태를 알려 주세요.'));
   expect(model.requests.slice(listed).flatMap(request=>toolResults(request,true)).find(item=>item.name==='sessions_list')?.text).toContain('project:payments');
+ },60000);
+
+ it.each([false,true])('hands off to the selected live run only (ended during approval: %s)',async ended=>{
+  const target=(await agent.createSession({title:'빌드 작업'})).id;
+  const ready=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+  elsewhere=request=>{
+   if(userTexts(request).some(text=>text.includes('이어서 확인해 주세요')))return {text:'인계 받은 작업 완료'};
+   ready.resolve();return {text:'기존 작업 완료',hold:release.promise};
+  };
+  const active=await agent.submit(target,{message:'원래 작업',idempotencyKey:'active-test'},{kind:'owner'});
+  try{
+   await ready.promise;
+   const source=await say('빌드 활성 인계');
+   expect(await card(source)).toContain('진행 중인 실행');
+   if(ended){release.resolve();await finish(active.runId);}
+   await press(source,'보내기');
+   await finish(source);
+   const events=(await agent.eventsAfter(target,0)).filter(event=>event.type==='run.steered');
+   expect(events).toHaveLength(ended?0:1);
+   if(!ended)expect(events[0]).toMatchObject({runId:active.runId,payload:{requester:{kind:'orchestrator',runId:source,on:{kind:'owner'}}}});
+   expect(await runsOf(target)).toHaveLength(1);
+  }finally{release.resolve();}
+  if(!ended)expect(await finish(active.runId)).toMatchObject({state:'succeeded',finalText:'인계 받은 작업 완료'});
  },60000);
 
  it('never takes a spoken "보내기" for the card',async()=>{

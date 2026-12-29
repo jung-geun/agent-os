@@ -1,7 +1,8 @@
 import type {ReactNode} from 'react';
 import {paceText,quotaPace} from '@agent-os/contracts/quota-pace';
 import './quota-pace.css';
-import {quotaReading,windowView} from '@agent-os/contracts/stored-quota';
+import {antigravitySharedQuotaLabel} from '@agent-os/contracts/antigravity-gemini';
+import {ownWindows,quotaReading,windowView} from '@agent-os/contracts/stored-quota';
 import {type NativeUsageAccount,type NativeUsageState,type NativeUsages} from '@agent-os/contracts/native-agent';
 
 const marks:Record<NativeUsageState,{mark:string;label:string}>={ok:{mark:'✓',label:'여유'},warn:{mark:'!',label:'80% 이상 사용'},exhausted:{mark:'✗',label:'소진 또는 거부'},unknown:{mark:'?',label:'아직 확인 전'}};
@@ -26,7 +27,7 @@ export function UsagesView({usages,nowMs=Date.now(),controls}:{usages:NativeUsag
  return <div className="chat-usages">
   {usages.providers.map(provider=><section key={provider.key} className="chat-usages-provider" aria-label={provider.name}>
    <header><strong>{provider.name}</strong><Mark state={provider.state}/></header>
-   {controls?.(provider.accounts.map(account=>account.connectionId))}
+   {provider.accounts.length>0&&controls?.(provider.accounts.map(account=>account.connectionId))}
    <ul>{provider.accounts.map(account=><li key={account.connectionId}>
     <div className="chat-usages-account">
      <span className="chat-usages-name" title={account.label}>{account.label}</span>
@@ -40,11 +41,11 @@ export function UsagesView({usages,nowMs=Date.now(),controls}:{usages:NativeUsag
     </div>
     {account.issue&&<small className="chat-usages-empty">{account.issue}</small>}
     {account.why&&provider.accounts.length>1&&<small className="chat-usages-empty">{account.tier==='api'?'API 키 · ':''}{account.why}{account.share!==undefined?' · 분배 '+account.share+'%':''}</small>}
-    {account.windows.map(window=>{
+    {ownWindows(account).map(window=>{
      const {left,value,reset}=windowView(account,window,nowMs),pace=left===null||window.resetsAt!==null&&window.resetsAt*1000<=nowMs||account.stored&&window.windowSeconds===null?null:quotaPace(window,nowMs);
-     if(left===null)return <div key={window.key} className="chat-usages-window" data-stored="true"><span className="chat-usages-label">{window.label}</span><span className="chat-usages-bar" aria-hidden="true"/><b>{value}</b><small>{reset}</small></div>;
+     if(left===null)return <div key={window.key} className="chat-usages-window" data-unknown="true"><span className="chat-usages-label">{window.label}</span><span className="chat-usages-bar" aria-hidden="true"/><b>{value}</b><small>{reset}</small></div>;
      const tone=pace?.state==='fast'&&remainingTone(left)==='ok'?'warn':remainingTone(left);
-     return <div key={window.key} className="chat-usages-window" data-stored={account.stored?true:undefined}>
+     return <div key={window.key} className="chat-usages-window">
       <span className="chat-usages-label">{window.label}</span>
       <span className="chat-usages-bar" data-tone={tone} role="meter" aria-label={account.label+' '+window.label+' 남은 한도'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={left} aria-valuetext={left+'% 남음'+(pace?' · '+paceText(pace):'')} title={pace?paceText(pace):undefined}><i style={{width:left+'%'}}/>{pace&&<b className="quota-marker" style={{left:pace.markerPercent+'%'}} aria-hidden="true"/>}</span>
       <b data-tone={tone}>{left}% 남음</b>
@@ -53,7 +54,21 @@ export function UsagesView({usages,nowMs=Date.now(),controls}:{usages:NativeUsag
      </div>;
     })}
     {readingNote(account,nowMs)&&<small className="chat-usages-empty">{readingNote(account,nowMs)}</small>}
-   </li>)}</ul>
+   </li>)}
+   {provider.sharedQuota&&(()=>{
+    const shared={stored:{problem:null},checkedAt:provider.sharedQuota.checkedAt};
+    return <li><strong title={quotaReading(shared,nowMs).text}>{antigravitySharedQuotaLabel}</strong>
+     {provider.sharedQuota.windows.map(window=>{
+      const {left,value,reset}=windowView(shared,window,nowMs);
+      return <div key={window.key} className="chat-usages-window" data-unknown={left===null||undefined}>
+       <span className="chat-usages-label">{window.label}</span>
+       {left===null?<span className="chat-usages-bar" aria-hidden="true"/>:<span className="chat-usages-bar" data-tone={remainingTone(left)} role="meter" aria-label={antigravitySharedQuotaLabel+' '+window.label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={left} aria-valuetext={left+'% 남음'}><i style={{width:left+'%'}}/></span>}
+       <b>{value}{left!==null?' 남음':''}</b><small>{reset}</small>
+      </div>;
+     })}
+    </li>;
+   })()}
+   </ul>
   </section>)}
   <small className="chat-usages-foot">✓ 여유 · ! 80% 이상 사용 · ✗ 소진 · ? 확인 전{oldest?' · 가장 오래된 기록 '+clock(oldest):''}</small>
  </div>;

@@ -8,6 +8,7 @@ import {chromium,type Browser,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {applySharedOperations,defaultSharedDesktopDocument,type SharedDesktopDocument,type SharedDesktopOperation} from '@agent-os/contracts/shared-desktop';
 import {answer,uuid} from './ui-window-audit-fixtures.ts';
+import {TOAST_MS} from '../../apps/web/src/notification-center.ts';
 import {colorSchemeStorageKey} from '../../apps/web/src/color-scheme.ts';
 
 /*
@@ -26,14 +27,14 @@ const discordSession=uuid(801);
 const origin={kind:'guild',channelId:'1234567890',channelName:'agent-os',guildId:'31313131',guildName:"Example's 서버",userId:'77777',userName:'알렉스'};
 
 let revision=0,sharedDoc:SharedDesktopDocument=defaultSharedDesktopDocument();
-const streams=new Set<ServerResponse>();
+const streams=new Set<ServerResponse>(),ownerStreams=new Set<ServerResponse>();
 function snapshot(){return {revision,document:sharedDoc};}
 function broadcast(){for(const stream of streams)stream.write('event: snapshot\ndata: '+JSON.stringify(snapshot())+'\n\n');}
 function apply(operations:SharedDesktopOperation[]){sharedDoc=applySharedOperations(sharedDoc,operations,revision===0);revision++;broadcast();}
 /** The chat and the control panel are open, the chat in front. */
-function reset(){
+function reset(settingsPath?:string){
  revision=0;sharedDoc=defaultSharedDesktopDocument();
- apply([{op:'open',app:'control-panel',rectangle:{x:80,y:40,width:900,height:640}},{op:'open',app:'task-console',rectangle:{x:120,y:60,width:1000,height:700}}]);
+ apply([{op:'open',app:'control-panel',...settingsPath?{path:settingsPath}:{},rectangle:{x:80,y:40,width:900,height:640}},{op:'open',app:'task-console',rectangle:{x:120,y:60,width:1000,height:700}}]);
 }
 const json=(response:ServerResponse,status:number,body:unknown)=>{response.statusCode=status;response.setHeader('content-type','application/json');response.end(JSON.stringify(body));};
 const read=(request:IncomingMessage)=>new Promise<string>(resolve=>{let body='';request.on('data',chunk=>{body+=chunk;});request.on('end',()=>resolve(body));});
@@ -44,6 +45,8 @@ function stream(request:IncomingMessage,response:ServerResponse,first?:string){
 }
 /** The newest main conversation is a Discord server channel. */
 function fixture(pathname:string,query:URLSearchParams){
+ if(pathname==='/api/standalone-control')return {reportedAt:'2026-01-01T00:00:00.000Z',eventCursor:'1200',items:[]};
+ if(pathname==='/api/native-agent/import/candidates')return {items:Array.from({length:35},(_,i)=>({path:`/sessions/example-${i}.jsonl`,source:'codex',bytes:2048,modifiedAt:'2026-01-01',imported:false}))};
  if(pathname==='/api/native-agent/sessions'){
   const items=structuredClone((answer('GET',pathname,query)!.body as {items:{id:string;channel:string;origin?:unknown}[]}).items);
   const discord=items.find(item=>item.id===discordSession)!;discord.origin=origin;
@@ -64,7 +67,8 @@ const backend:Plugin={name:'agentos-fake-backend',configureServer(server){
    if(url.pathname==='/health/ready')return json(response,200,{ready:true});
    if(url.pathname==='/api/shell/session')return json(response,200,{principal:{id:'owner-1'},csrfToken:'csrf'});
    if(url.pathname==='/api/shared-desktop/events'){const live=stream(request,response,'event: snapshot\ndata: '+JSON.stringify(snapshot())+'\n\n');streams.add(live);request.on('close',()=>streams.delete(live));return;}
-   if(url.pathname==='/api/events'||url.pathname==='/api/shell/events'||(request.headers.accept??'').includes('text/event-stream')){const live=stream(request,response);request.on('close',()=>live.end());return;}
+   if(url.pathname==='/api/events'){const live=stream(request,response);ownerStreams.add(live);live.on('close',()=>ownerStreams.delete(live));return;}
+   if(url.pathname==='/api/shell/events'||(request.headers.accept??'').includes('text/event-stream')){const live=stream(request,response);request.on('close',()=>live.end());return;}
    if(url.pathname==='/api/shared-desktop')return json(response,200,snapshot());
    if(url.pathname==='/api/shared-desktop/operations'&&method==='POST'){
     const body=JSON.parse(await read(request)) as {operations:SharedDesktopOperation[]};
@@ -92,12 +96,12 @@ describe.skipIf(chrome===null)('mobile shell (≤1024px) and desktop (1280px)',(
   await server.listen();base=server.resolvedUrls!.local[0]!.replace(/\/$/,'');
   if(shots)await mkdir(shots,{recursive:true});
  },120_000);
- afterAll(async()=>{for(const live of streams)live.end();await browser?.close();await server?.close();});
+ afterAll(async()=>{for(const live of [...streams,...ownerStreams])live.end();await browser?.close();await server?.close();});
 
  /** theme: 'dark' saves 다크 before the page loads; 'system-dark' leaves 시스템 따라가기 with the browser in dark. */
- async function open(width:number,theme?:'dark'|'system-dark'):Promise<{page:Page;errors:string[]}>{
-  reset();
-  const page=await browser.newPage({viewport:{width,height:sizes[width]??900},deviceScaleFactor:2,locale:'ko-KR',timezoneId:'Asia/Seoul',hasTouch:width<=1024,colorScheme:theme==='system-dark'?'dark':'light'});
+ async function open(width:number,theme?:'dark'|'system-dark',height=sizes[width]??900,settingsPath?:string):Promise<{page:Page;errors:string[]}>{
+  reset(settingsPath);
+  const page=await browser.newPage({viewport:{width,height},deviceScaleFactor:2,locale:'ko-KR',timezoneId:'Asia/Seoul',hasTouch:width<=1024,colorScheme:theme==='system-dark'?'dark':'light'});
   const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message.split('\n')[0]!));
   if(theme==='dark')await page.addInitScript(key=>localStorage.setItem(key,'dark'),colorSchemeStorageKey);
   // The scheme the first frame is drawn with (index.html's inline script runs while the head is parsed, before any frame).
@@ -235,6 +239,85 @@ describe.skipIf(chrome===null)('mobile shell (≤1024px) and desktop (1280px)',(
   await page.close();
  },120_000);
 
+ async function dialogBounds(page:Page){
+  return page.getByRole('dialog').evaluate(node=>{
+   const r=node.getBoundingClientRect(),top=document.elementFromPoint(4,4),bottom=document.elementFromPoint(4,innerHeight-4);
+   return {top:r.top,bottom:innerHeight-r.bottom,barsCovered:!!top?.closest('.ui-modal-layer,.session-dialog-backdrop')&&!!bottom?.closest('.ui-modal-layer,.session-dialog-backdrop')};
+  });
+ }
+
+ it('tarsus-modal-short-mobile: bounds, shell coverage, and focus on a resized viewport',async()=>{
+  const {page}=await open(390,undefined,844,'/agent-settings/cli-accounts');
+  try{
+   await page.emulateMedia({reducedMotion:'reduce'});
+   await page.locator('.mobile-tab[data-app="control-panel"]').click();
+   const opener=page.getByRole('button',{name:'계정 추가',exact:true});
+   await opener.click();
+   const dialog=page.getByRole('dialog',{name:'CLI 계정 추가'}),initial=dialog.getByRole('textbox',{name:'별칭'});
+   await expect.poll(()=>initial.evaluate(node=>node===document.activeElement)).toBe(true);
+   await page.setViewportSize({width:390,height:300});
+   const bounds=await dialogBounds(page);
+   expect(bounds.top).toBeGreaterThanOrEqual(15.5);expect(bounds.bottom).toBeGreaterThanOrEqual(15.5);expect(bounds.barsCovered).toBe(true);
+   expect(await dialog.evaluate(node=>getComputedStyle(node).animationName)).toBe('none');
+   // A software keyboard may shrink the visual viewport without changing innerHeight.
+   await page.evaluate(()=>{
+    const viewport=window.visualViewport!;
+    Object.defineProperty(viewport,'height',{configurable:true,value:innerHeight-70});
+    viewport.dispatchEvent(new Event('resize'));
+   });
+   expect((await dialogBounds(page)).bottom).toBeGreaterThanOrEqual(85.5);
+   const close=dialog.getByRole('button',{name:'닫기',exact:true}),cancel=dialog.getByRole('button',{name:'취소'});
+   await close.focus();await page.keyboard.press('Shift+Tab');
+   await expect.poll(()=>cancel.evaluate(node=>node===document.activeElement)).toBe(true);
+   await page.keyboard.press('Tab');
+   await expect.poll(()=>close.evaluate(node=>node===document.activeElement)).toBe(true);
+   await page.keyboard.press('Escape');await dialog.waitFor({state:'detached'});
+   expect(await opener.evaluate(node=>node===document.activeElement)).toBe(true);
+  }finally{await page.close();}
+ },120_000);
+
+ it('tarsus-session-dialog: a long import list scrolls between fixed header and actions',async()=>{
+  const {page}=await open(390,undefined,360);
+  try{
+   await page.locator('.chat-list-toggle').click();
+   await page.getByRole('button',{name:'세션 가져오기',exact:true}).click();
+   const dialog=page.getByRole('dialog',{name:'세션 가져오기'});
+   await dialog.getByText('sessions/example-34.jsonl').waitFor();
+   const bounds=await dialogBounds(page);
+   expect(bounds.top).toBeGreaterThanOrEqual(15.5);expect(bounds.bottom).toBeGreaterThanOrEqual(15.5);expect(bounds.barsCovered).toBe(true);
+   const body=dialog.locator('.session-dialog-body'),title=dialog.locator('header'),cancel=dialog.getByRole('button',{name:'취소'});
+   const before=[await title.boundingBox(),await cancel.boundingBox()];
+   expect(before[1]!.y+before[1]!.height).toBeLessThanOrEqual(344);
+   expect(await body.evaluate(node=>{node.scrollTop=node.scrollHeight;return node.scrollTop;})).toBeGreaterThan(0);
+   expect([await title.boundingBox(),await cancel.boundingBox()]).toEqual(before);
+   await cancel.click();await dialog.waitFor({state:'detached'});
+  }finally{await page.close();}
+ },120_000);
+
+ it('tarsus-toast-boundary: the short mobile stack stays above the bar and pauses on focus',async()=>{
+  const {page}=await open(390,undefined,300);
+  try{
+   await page.emulateMedia({reducedMotion:'reduce'});await page.clock.install();
+   await expect.poll(()=>ownerStreams.size).toBe(1);
+   for(let i=1;i<=4;i++)for(const response of ownerStreams){
+    response.write(`id: ${1200+i}\ndata: ${JSON.stringify({type:'remote.connection_proposed',payload:{id:uuid(i),actor:{kind:'owner',id:'owner-1'},name:'넓은내용'.repeat(20),endpoint:'끝'.repeat(80)}})}\n\n`);
+   }
+   const stack=page.locator('.notification-toasts'),cards=stack.locator('.notification-toast');
+   await expect.poll(()=>cards.count()).toBe(3);
+   const box=(await stack.boundingBox())!,bar=(await page.locator('.mobile-tabbar-area').boundingBox())!;
+   expect(bar.y-box.y-box.height).toBeCloseTo(16,0);
+   expect(box.y).toBeGreaterThanOrEqual(16);
+   expect(await stack.evaluate(node=>node.scrollHeight-node.clientHeight)).toBeGreaterThan(0);
+   const copy=cards.last().locator('.notification-toast-copy');
+   expect(await copy.evaluate(node=>node.scrollHeight-node.clientHeight)).toBeGreaterThan(0);
+   const close=cards.last().getByRole('button',{name:/알림 닫기/});
+   await close.focus();await page.clock.runFor(TOAST_MS+1000);
+   expect(await cards.count()).toBe(3);
+   await close.press('Enter');await expect.poll(()=>cards.count()).toBe(2);
+   await page.clock.runFor(TOAST_MS+1000);await expect.poll(()=>cards.count()).toBe(0);
+  }finally{await page.close();}
+ },120_000);
+
  /** Shell surfaces in dark: text below 4.5:1 on its (alpha-blended) background, and opaque light boxes (luminance > .5, > 1500px²). */
  function darkScan(selectors:string[]){
   const parse=(value:string)=>{const parts=value.match(/[\d.]+/g)?.map(Number)??[0,0,0,0];const scale=value.startsWith('color(')?255:1;return {r:parts[0]!*scale,g:parts[1]!*scale,b:parts[2]!*scale,a:parts[3]??1};};
@@ -319,4 +402,29 @@ describe.skipIf(chrome===null)('mobile shell (≤1024px) and desktop (1280px)',(
   await shot(page,'1280-control-panel');
   await page.close();
  },120_000);
+ for(const width of [390,1280])it(`tarsus-panel-placement stays within the usable viewport (${width}px)`,async()=>{
+  const {page,errors}=await open(width);
+  try{
+   await page.emulateMedia({reducedMotion:'reduce'});
+   if(width===390)await page.setViewportSize({width:390,height:420});
+   const check=async(selector:string)=>{
+    const panel=page.locator(selector);await panel.waitFor({state:'visible'});
+    await expect.poll(()=>panel.getAttribute('data-placed')).toBe('');
+    const bounds=await panel.evaluate(el=>{
+     const r=el.getBoundingClientRect(),bar=document.querySelector('.desktop-topbar')!.getBoundingClientRect();
+     const foot=document.querySelector('.mobile-tabbar-area,.dos-dock-area,.desktop-taskbar')?.getBoundingClientRect();
+     return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,bar:bar.bottom,foot:foot?.top??innerHeight,width:innerWidth,height:innerHeight};
+    });
+    expect(bounds.left).toBeGreaterThanOrEqual(7);expect(bounds.right).toBeLessThanOrEqual(bounds.width-7);
+    expect(bounds.top).toBeGreaterThanOrEqual(bounds.bar+7);expect(bounds.bottom).toBeLessThanOrEqual(bounds.foot-7);
+   };
+   await page.locator('.desktop-account-trigger').focus();await page.keyboard.press('Enter');await check('.desktop-account-popover:popover-open');await page.keyboard.press('Escape');
+   await page.locator('.menubar-item:visible').first().focus();await page.keyboard.press('Enter');await check('.menubar-popover:popover-open');await page.keyboard.press('Escape');
+   if(width===1280){await page.locator('.notification-bell').click();await check('.notification-center[popover]:popover-open');await page.keyboard.press('Escape');}
+   const attachment=page.getByRole('button',{name:'첨부·음성 메뉴'}).first();
+   await attachment.press('Enter');await check('.chat-plus-menu:popover-open');await page.keyboard.press('Escape');
+   expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },120_000);
+
 });

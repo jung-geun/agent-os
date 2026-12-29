@@ -1,9 +1,12 @@
+import {antigravityOtherKey} from './antigravity-gemini.ts';
 import {usageRemaining,usageResetIn,type NativeUsageAccount,type NativeUsageWindow,type NativeUsages} from './native-agent.ts';
 
 /*
- * Quota figures that come from a stored reading (NativeUsageAccount.stored): the Antigravity CLI is asked only by the owner's own
- * "새로고침"/"사용량 확인" on the AI 프로바이더 screen, never by a view, so what was read may be old. Every view and the menu bar's
- * summary go through these functions, so an old, failed or already reset reading never counts as what is left now.
+ * Quota figures that come from a stored reading (NativeUsageAccount.stored): what the Antigravity CLI said last. Control reads it again in
+ * the background without waiting for a quota view (the Control leader's quota polling), and the owner can also request a reading.
+ * No view
+ * waits for it, and it fails while the CLI is signed out, so what is shown may be old. Every view and the menu bar's summary go
+ * through these functions, so an old, failed or already reset reading never counts as what is left now.
  */
 
 /** "12분", "1시간 5분", "40초": how long something has been running, or how old it is. */
@@ -29,7 +32,7 @@ export function quotaReading(account:Account,now:number):QuotaReading{
  if(account.stored.problem!==null)return {state:'failed',text:'한도를 읽지 못했습니다'+(ago?' ('+ago+')':'')+': '+account.stored.problem};
  if(account.checkedAt===null)return {state:'unread',text:'아직 한도를 읽지 않았습니다.'};
  // A clock that runs a little apart is no reason to distrust a reading; a time far ahead is.
- if(!Number.isFinite(age)||age>storedQuotaMaxAgeMs||age<-5*60_000)return {state:'stale',text:'오래된 기록'+(ago&&age>0?' ('+ago+')':'')+' · AI 프로바이더에서 새로고침하세요'};
+ if(!Number.isFinite(age)||age>storedQuotaMaxAgeMs||age<-5*60_000)return {state:'stale',text:'오래된 기록'+(ago&&age>0?' ('+ago+')':'')+' · 자동으로 다시 읽습니다'};
  return {state:'fresh',text:ago+(ago==='방금'?' 읽음':'에 읽음')};
 }
 /** Whole percent left of a window now; null when that is not known (an old or failed stored reading, or one from before the reset). */
@@ -45,21 +48,27 @@ export function windowView(account:Account,window:NativeUsageWindow,now:number):
  const left=windowLeft(account,window,now),passed=window.resetsAt!==null&&window.resetsAt*1000<=now;
  if(!account.stored)return {left,value:left+'%',reset:passed?'초기화됨':window.resetsAt===null?'':resetText(window.resetsAt,now)};
  return {left,value:left!==null?left+'%':passed?'알 수 없음':'이전 '+usageRemaining(window,now)+'%',
-  reset:window.resetsAt===null?'초기화 시각 알 수 없음':passed?'초기화 시각 지남 · 새로고침 필요':resetText(window.resetsAt,now)};
+  reset:window.resetsAt===null?'초기화 시각 알 수 없음':passed?'초기화됨 · 곧 다시 읽습니다':resetText(window.resetsAt,now)};
 }
-/** The windows of the account's own models: AgentOS runs only Gemini through the Antigravity CLI, which also reports a Claude·GPT group. */
+const otherGroup=(window:NativeUsageWindow)=>window.key.startsWith(antigravityOtherKey);
+/** The windows the account's own runs use: AgentOS runs only Gemini through the Antigravity CLI, which also reports a Claude·GPT group. */
 export function ownWindows(account:Pick<NativeUsageAccount,'stored'|'windows'>):NativeUsageWindow[]{
- const gemini=account.stored?account.windows.filter(window=>window.label.startsWith('Gemini')):[];
- return gemini.length?gemini:account.windows;
+ return account.stored?account.windows.filter(window=>!otherGroup(window)):account.windows;
+}
+/** One line on the quota groups AgentOS never uses, for the views with room for it; '' when there are none or what is left is not known. */
+export function otherQuotaText(account:Pick<NativeUsageAccount,'stored'|'checkedAt'|'windows'>,now:number):string{
+ const known=account.stored?account.windows.filter(otherGroup).flatMap(window=>{const left=windowLeft(account,window,now);return left===null?[]:[window.label+' '+left+'% 남음'];}):[];
+ return known.length?'AgentOS가 쓰지 않는 별도 한도: '+known.join(' · '):'';
 }
 /**
  * The overview for a client from before `stored`, which refuses unknown fields and reads every window as current: the field is left out
- * with the windows whose value is not known, so such a client says "아직 한도를 읽지 않았습니다" instead of an old number.
+ * with the windows whose value is not known, so such a client says "아직 한도를 읽지 않았습니다" instead of an old number, and with the
+ * groups AgentOS never uses, which it could not tell from the account's own.
  */
 export function withoutStored(usages:NativeUsages,now:number):NativeUsages{
- return {...usages,providers:usages.providers.map(provider=>({...provider,accounts:provider.accounts.map(account=>{
+ return {...usages,providers:usages.providers.filter(provider=>!provider.sharedQuota||provider.accounts.length>0).map(({sharedQuota:_shared,...provider})=>({...provider,accounts:provider.accounts.map(account=>{
   if(!account.stored)return account;
-  const {stored:_stored,...rest}=account,windows=account.windows.filter(window=>windowLeft(account,window,now)!==null);
+  const {stored:_stored,...rest}=account,windows=ownWindows(account).filter(window=>windowLeft(account,window,now)!==null);
   return {...rest,windows,state:windows.length?account.state:'unknown' as const};
  })}))};
 }

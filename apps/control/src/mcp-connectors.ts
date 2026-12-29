@@ -10,7 +10,8 @@ import {AppError} from '@agent-os/contracts';
 import {McpWorkspaceConnectBody,adsenseApiUrl,googleAdsPackage,McpConnectorCheckBody,McpConnectorConnectBody,McpConnectorId,McpGoogleClientBody,gogServiceIds,mcpConnectorById,mcpConnectorRequirementLabels,mcpConnectorScopes,mcpConnectors,
  type McpConnectorAccount,type McpConnectorCheck,type McpConnectorConnected,type McpConnectorDefinition,type McpConnectorFinish,type McpConnectorList,type McpConnectorRequirement,
  type McpConnectorRequirementResult,type McpConnectorState,type McpConnectorValues,type McpConnectorVariant,type McpConnectorView} from '@agent-os/contracts/mcp-connectors';
-import {mcpToolPolicy,type McpServerInput,type McpServerStored,type McpToolPolicy} from '@agent-os/contracts/mcp-servers';
+import {colabBearer,colabQuotaProject} from './mcp-builtin/colab.ts';
+import {colabMcpUrl,mcpToolPolicy,type McpServerInput,type McpServerStored,type McpToolPolicy} from '@agent-os/contracts/mcp-servers';
 import type {AuthService} from './auth.ts';
 import {connectionFailure} from './mcp-failure.ts';
 import {builtinMcpCommand,builtinMcpServers} from './mcp-builtin/index.ts';
@@ -360,6 +361,14 @@ export class McpConnectors{
    const path=[...new Set([dirname(npx),...extraPath,'/usr/local/bin','/opt/homebrew/bin','/usr/bin','/bin','/usr/sbin','/sbin'])].join(':');
    return {...common,transport:'stdio',command:npx,args:['-y',pkg],env:[...Object.entries(env).map(([key,value])=>({name:key,value})),{name:'PATH',value:path}]};
   };
+  if(definition.id==='colab'){
+   const bearer=text(values,'accessToken'),project=text(values,'quotaProject');
+   if(!colabBearer.safeParse(bearer).success||!colabQuotaProject.safeParse(project).success)
+    throw new AppError('invalid_input','Colab 사용자 OAuth 액세스 토큰과 Google Cloud 할당량 프로젝트 ID를 확인하세요.',422);
+   return {...common,transport:'http',url:colabMcpUrl,timeoutMs:120_000,headers:[
+    {name:'authorization',value:'Bearer '+bearer},{name:'x-goog-user-project',value:project},
+   ]};
+  }
   if(variant.kind==='remote'&&variant.url){
    const url=new URL(variant.url);
    if(definition.id==='supabase'){

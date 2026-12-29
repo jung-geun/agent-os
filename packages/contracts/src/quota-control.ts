@@ -79,10 +79,17 @@ export const openCaution='켜 두면 5시간 창이 초기화될 때마다 Agent
  +'한도가 늘지는 않고 창이 시작하는 시각만 앞당겨지며, 보낸 만큼 주간 한도를 조금 씁니다. '
  +'Anthropic 소비자 약관은 API 키를 쓰거나 따로 허용한 경우가 아니면 자동화된 접속을 금지하고, OpenAI 약관은 사용 제한을 우회하는 것을 금지합니다. '
  +'이런 요청이 여기에 해당하는지 공급자가 밝힌 문서는 찾지 못했으니, 계정이 제한될 가능성을 알고 켜세요.';
-export const firstNote='진행 중인 작업은 지금 계정으로 끝까지 하고, 다음 메시지·새 하위 에이전트부터 옮깁니다. 대화 내용은 그대로 이어집니다. 그 계정의 한도가 작업 도중에 끝나면 다른 계정이 이어받으며, 그때까지의 모델 추론은 넘어가지 않습니다.';
+export const firstNote='5시간 한도에 걸려도 설정한 종료 시각까지 먼저 쓰기는 켜져 있습니다. 다른 구독을 쓰다가 초기화되면 다음 메시지·새 하위 에이전트부터 돌아옵니다. 진행 중인 작업은 지금 계정으로 끝까지 하고, 다음 메시지·새 하위 에이전트부터 옮깁니다. 대화 내용은 그대로 이어집니다. 그 계정의 한도가 작업 도중에 끝나면 다른 계정이 이어받으며, 그때까지의 모델 추론은 넘어가지 않습니다.';
 
 /** "12. 24. 오후 3:10": a time as every surface shows it. */
 export const quotaTime=(value:string|number,timeZone='Asia/Seoul')=>new Date(value).toLocaleString('ko-KR',{timeZone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+export const fiveHourFirstWait='5시간 한도 초기화 대기';
+export const firstWaitText=(first:Pick<FirstView,'reason'|'recoverAt'>)=>{
+ const reason=first.reason??'지금 쓸 수 없음';
+ if(!first.recoverAt)return reason;
+ const time=new Date(first.recoverAt).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+ return reason+' · '+(reason===fiveHourFirstWait?time+'에 다시 사용':quotaTime(first.recoverAt)+' 이후 다시 사용');
+};
 export const firstUntilText=(first:Pick<FirstView,'until'|'duration'>)=>first.until?quotaTime(first.until)+'까지':'끌 때까지';
 /** One line: "먼저 쓰는 중 · …까지" or why another account stands in. */
 export function firstStateText(first:Pick<FirstView,'state'|'reason'|'recoverAt'|'until'|'duration'>&Partial<Pick<FirstView,'standIn'>>):string{

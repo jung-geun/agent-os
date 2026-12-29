@@ -5,7 +5,7 @@ import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {requireOwner} from '@agent-os/contracts/security';
-import {McpAlwaysLoad,McpImportRequest,McpServerInput,McpServerStored,mcpLimits,mcpToolAllowed,mcpToolPolicy,type McpImportList,type McpOAuthStart,type McpToolPolicy,type McpServerList,type McpServerView,type McpTestResult} from '@agent-os/contracts/mcp-servers';
+import {McpAlwaysLoad,McpImportRequest,McpServerInput,McpServerStored,colabMcpUrl,isColabMcpHost,mcpLimits,mcpToolAllowed,mcpToolPolicy,type McpImportList,type McpOAuthStart,type McpToolPolicy,type McpServerList,type McpServerView,type McpTestResult} from '@agent-os/contracts/mcp-servers';
 import {currentAgentAuthority} from './agent-principal.ts';
 import type {AuthService} from './auth.ts';
 import {McpApprovals,McpApprovalDecisionBody,type McpApprovalOptions,type McpApprovalWho} from './mcp-approvals.ts';
@@ -68,12 +68,12 @@ export class McpServerService{
  readonly oauth:McpOAuth;
  /** Project .mcp.json files and the owner's decisions about them. */
  readonly projects:McpProjects;
- constructor(private readonly store:Store,private readonly options:{audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;onError?:(error:unknown)=>void;idleStopMs?:number;sweepMs?:number;approvals?:McpApprovals;
+ constructor(private readonly store:Store,private readonly options:{audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;onError?:(error:unknown)=>void;idleStopMs?:number;sweepMs?:number;approvals?:McpApprovals;colabFetch?:typeof fetch;
   /** Where other tools' configuration is read for imports (default the user's home; CODEX_HOME for Codex when set). */home?:string;codexHome?:string}={}){
   this.approvals=options.approvals;
   this.oauth=new McpOAuth(store,{...options.onError?{onError:options.onError}:{},onChange:id=>{void this.runtime.reconnect(id);}});
   this.projects=new McpProjects(store,{...options.audit?{audit:options.audit}:{},...options.onError?{onError:options.onError}:{}});
-  this.runtime=new McpRuntime({saveTools:(id,cache)=>{const previous=this.cache[id],names=(v:CachedTools)=>JSON.stringify(v.tools.map(t=>t.name).sort());this.cache[id]={...cache,review:!!previous&&(previous.review||names(previous)!==names(cache))};this.persist(cacheKey,()=>this.cache);},loadTools:id=>this.cache[id],authProvider:config=>this.oauth.provider(config),adsenseToken:(config,rejected)=>this.oauth.adsenseToken(config,rejected),...options.idleStopMs?{idleStopMs:options.idleStopMs}:{},...options.sweepMs?{sweepMs:options.sweepMs}:{}});
+  this.runtime=new McpRuntime({saveTools:(id,cache)=>{const previous=this.cache[id],names=(v:CachedTools)=>JSON.stringify(v.tools.map(t=>t.name).sort());this.cache[id]={...cache,review:!!previous&&(previous.review||names(previous)!==names(cache))};this.persist(cacheKey,()=>this.cache);},loadTools:id=>this.cache[id],...options.colabFetch?{colabFetch:options.colabFetch}:{},authProvider:config=>this.oauth.provider(config),adsenseToken:(config,rejected)=>this.oauth.adsenseToken(config,rejected),...options.idleStopMs?{idleStopMs:options.idleStopMs}:{},...options.sweepMs?{sweepMs:options.sweepMs}:{}});
  }
  async start(){
   const read=async<T>(key:string,schema:z.ZodType<T>,fallback:T)=>{
@@ -82,6 +82,8 @@ export class McpServerService{
   };
   this.servers=(await read(configKey,Stored,{servers:[]})).servers;
   this.cache=await read(cacheKey,CacheFile,{}) as Record<string,CachedTools>;
+  // Never reuse a raw list cached by a pre-facade installation.
+  for(const server of this.servers)if(server.transport!=='stdio'&&isColabMcpHost(server.url)&&this.cache[server.id]?.server?.name!=='agentos-colab')delete this.cache[server.id];
   this.always=new Set((await read(alwaysKey,AlwaysFile,{servers:[]})).servers.filter(id=>this.servers.some(server=>server.id===id)));
   await this.approvals?.start();
   await this.oauth.start();await this.projects.start();
@@ -128,6 +130,10 @@ export class McpServerService{
 
  private build(input:unknown,previous?:McpServerStored):McpServerStored{
   const parsed=McpServerInput.parse(input),now=new Date().toISOString();
+  const colab=parsed.transport!=='stdio'&&isColabMcpHost(parsed.url);
+  if((colab||previous&&previous.transport!=='stdio'&&isColabMcpHost(previous.url))&&
+     (parsed.transport!=='http'||parsed.url!==colabMcpUrl||parsed.oauth))
+   throw new AppError('invalid_input','Colab must use the pinned official HTTPS endpoint and user OAuth bearer headers.',422);
   if(this.servers.some(item=>item.name===parsed.name&&item.id!==previous?.id))throw new AppError('conflict','같은 이름의 MCP 서버가 이미 있습니다: '+parsed.name,409);
   const base={id:previous?.id??randomUUID(),name:parsed.name,...parsed.label?{label:parsed.label}:{},enabled:parsed.enabled,tools:parsed.tools,requireApproval:parsed.requireApproval,toolPolicies:parsed.toolPolicies,mainOnly:parsed.mainOnly,timeoutMs:parsed.timeoutMs,createdAt:previous?.createdAt??now,updatedAt:now};
   if(parsed.transport==='stdio')return McpServerStored.parse({...base,transport:'stdio',command:parsed.command,args:parsed.args,...parsed.cwd?{cwd:parsed.cwd}:{},env:mergeSecrets(parsed.env,previous?.transport==='stdio'?previous.env:{},'env')});

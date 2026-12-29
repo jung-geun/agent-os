@@ -92,7 +92,7 @@ export function chatTarget(open:readonly AsyncAsk[]):AsyncAsk|undefined{return c
 export function chatSender(ask:Pick<AsyncAsk,'requester'>,by:NativeRequester|null):'answer'|'refused'|'none'{
  if(!by)return 'none';
  if(by.kind==='owner')return 'answer';
- if(by.kind!=='discord'&&by.kind!=='telegram'&&by.kind!=='slack')return 'none';
+ if(by.kind!=='discord'&&by.kind!=='telegram'&&by.kind!=='slack'&&by.kind!=='googlechat')return 'none';
  if(by.guest)return 'refused';
  const owner=ask.requester?.kind==='orchestrator'?ask.requester.on:ask.requester;
  if(owner&&owner.kind===by.kind&&owner.userId===by.userId)return 'answer';

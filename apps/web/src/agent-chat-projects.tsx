@@ -1,10 +1,10 @@
 import {groupProjects} from './project-groups.ts';
 import {useEffect,useId,useRef,useState,type FormEvent,type ReactNode} from 'react';
-import {WorkspaceResolution,type ProjectSidebar} from '@agent-os/contracts/workspace-projects';
+import type {ProjectSidebar} from '@agent-os/contracts/workspace-projects';
 import type {NativeSessionSummary} from '@agent-os/contracts/native-agent';
 import {api} from './api.ts';
 import {FoldChevron} from './agent-chat-sidebar-icons.tsx';
-import {FolderPicker} from './folder-picker.tsx';
+import {projectLimits} from '@agent-os/contracts/projects';
 import {FolderUpload,PickFolderButton} from './folder-upload.tsx';
 import type {PickedFolder} from './project-import.ts';
 import {messageOf} from './agent-chat-settings.tsx';
@@ -18,9 +18,9 @@ function readFolded():Set<string>{
  try{const value:unknown=JSON.parse(localStorage.getItem(foldKey)??'[]');return new Set(Array.isArray(value)?value.filter((id):id is string=>typeof id==='string'):[]);}catch{return new Set();}
 }
 
-export function ProjectSection({projects,members,active,renderRow,onNew,onStart,starting,startError}:{startError:{projectId:string;message:string}|null;projects:ChatProject[];
+export function ProjectSection({projects,members,active,renderRow,onNew,onRemote,onStart,starting,startError}:{startError:{projectId:string;message:string}|null;projects:ChatProject[];
  members:ReadonlyMap<string,NativeSessionSummary[]>;active:ReadonlySet<string>;renderRow:(item:NativeSessionSummary,orchestrator?:boolean)=>ReactNode;
- onNew:()=>void;onStart:(project:ChatProject)=>void;starting:string|null}){
+ onNew:()=>void;onRemote:()=>void;onStart:(project:ChatProject)=>void;starting:string|null}){
  const heading=useId(),[folded,setFolded]=useState(readFolded),[limits,setLimits]=useState<Record<string,number>>({}),[uploadTo,setUploadTo]=useState<ChatProject|null>(null);
  const fold=(id:string,open:boolean)=>setFolded(before=>{
   if(open===!before.has(id))return before;
@@ -29,7 +29,7 @@ export function ProjectSection({projects,members,active,renderRow,onNew,onStart,
   return next;
  });
  return <li className="chat-projects"><section aria-labelledby={heading}>
-  <header><h3 id={heading}>프로젝트</h3><button type="button" className="chat-project-new" onClick={onNew}>＋ 새 프로젝트</button></header>
+  <header><h3 id={heading}>프로젝트</h3><div className="chat-project-header-actions"><button type="button" className="chat-project-new" aria-label="GitHub·GitLab에서 열기" onClick={onRemote}>Git 열기</button><button type="button" className="chat-project-new" onClick={onNew}>＋ 새 프로젝트</button></div></header>
   <ul className="chat-project-list">
    {groupProjects(projects).map(group=><li className="chat-project-category" key={group.key}>
     {group.label&&<h4 title={group.label}>{group.label}</h4>}
@@ -70,43 +70,29 @@ function ProjectDialog({title,onClose,busy,children}:{title:string;onClose:()=>v
  </dialog>;
 }
 
-/** A folder already on the AgentOS computer (typed or chosen), or one sent from this computer, becomes a project. */
-export function NewProjectDialog({onClose,onCreated,onOpen}:{onClose:()=>void;onCreated:(notice:string)=>void;onOpen:OpenProject}){
- const [remote,setRemote]=useState(false);
- const [name,setName]=useState(''),[cwd,setCwd]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
- const [choosing,setChoosing]=useState(false),[picked,setPicked]=useState<PickedFolder|null>(null);
- const nameAfter=(folder:string)=>setName(before=>before.trim()?before:folder.slice(0,80));
- async function create(folder:string){
-  setError('');setNotice('');setBusy(true);
+/** Creates a project in AgentOS's workspace without asking for a folder. */
+export function NewProjectDialog({item,onClose,onCreated}:{item?:NativeSessionSummary|undefined;onClose:()=>void;onCreated:()=>void}){
+ const [name,setName]=useState(()=>item?.title.slice(0,projectLimits.nameMax)??''),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const submit=async(event:FormEvent)=>{
+  event.preventDefault();if(busy||!name.trim())return;
+  setError('');setBusy(true);
   try{
-   const result=WorkspaceResolution.parse(await api('/api/projects/sidebar/resolve',{name:name.trim(),cwd:folder}));
-   if(result.state==='bound')onCreated(result.created?'':'이미 연결된 프로젝트를 사용합니다.');
-   else if(result.state==='ambiguous')setError('이 폴더를 쓰는 프로젝트가 여러 개 있습니다.');
-   else if(result.state==='neutral')setError(result.reason==='disabled'?'프로젝트 기능이 꺼져 있습니다.':'이 폴더는 프로젝트에 사용할 수 없습니다.');
-   else setError('이 폴더를 프로젝트에 연결하지 못했습니다.');
+   await api(item?'/api/projects/session/'+encodeURIComponent(item.id):'/api/projects',{name:name.trim()});
+   onCreated();
   }catch(reason){setError(messageOf(reason));}finally{setBusy(false);}
- }
- if(choosing)return <ProjectDialog key="choose" title="폴더 고르기" onClose={()=>setChoosing(false)} busy={false}>
-  <FolderPicker start={cwd.trim()} onBack={()=>setChoosing(false)} onPick={path=>{setCwd(path);nameAfter(path.split('/').at(-1)??'');setChoosing(false);setError('');}}/>
- </ProjectDialog>;
- if(remote)return <ProjectDialog title="GitHub·GitLab에서 열기" onClose={onClose} busy={false}><RemoteGitOpen onBack={()=>setRemote(false)} onClose={onClose} onOpen={onOpen}/></ProjectDialog>;
- return <ProjectDialog title="새 프로젝트" onClose={onClose} busy={busy}>
-  {!picked&&<button type="button" className="remote-git-entry" disabled={busy} onClick={()=>setRemote(true)}>GitHub·GitLab에서 열기</button>}
-  <form onSubmit={event=>{event.preventDefault();if(!picked&&!busy)void create(cwd.trim());}}>
-   <label>이름<input required maxLength={80} readOnly={busy} value={name} onChange={event=>setName(event.target.value)}/></label>
-   {picked?<FolderUpload picked={picked} name={name.trim()} action="올리고 만들기" onBusy={setBusy} onBack={text=>{setPicked(null);setNotice(text??'');}}
-     onDone={result=>{setPicked(null);setCwd(result.path);void create(result.path);}}/>
-    :<>
-     <label>작업 폴더<input required maxLength={4096} placeholder="예: ~/code/my-project" value={cwd} onChange={event=>setCwd(event.target.value)}/></label>
-     <div className="folder-ways"><button type="button" disabled={busy} onClick={()=>setChoosing(true)}>폴더 고르기</button>
-      <PickFolderButton disabled={busy} onPicked={folder=>{setPicked(folder);nameAfter(folder.name);setError('');setNotice('');}} onEmpty={()=>setError('고른 폴더에 파일이 없습니다.')}/></div>
-     <p className="session-dialog-note">AgentOS 컴퓨터의 폴더를 고르거나 입력하세요. 지금 쓰는 컴퓨터의 폴더는 올리면 됩니다.</p>
-     {notice&&<p role="status">{notice}</p>}
-     {error&&<p className="session-menu-error" role="alert">{error}</p>}
-     <div className="session-dialog-actions"><button type="submit" disabled={busy||!name.trim()||!cwd.trim()}>{busy?'확인 중…':'만들기'}</button></div>
-    </>}
+ };
+ return <ProjectDialog title={item?'이 대화로 프로젝트 만들기':'새 프로젝트'} onClose={onClose} busy={busy}>
+  <form onSubmit={event=>void submit(event)}>
+   <label>이름<input required maxLength={projectLimits.nameMax} readOnly={busy} value={name} onChange={event=>setName(event.target.value)}/></label>
+   <p className="session-dialog-note">AgentOS가 작업 폴더를 자동으로 만듭니다.{item&&' 이 대화는 새 프로젝트에 표시되며, 기존 기록과 실행 경로는 그대로 유지됩니다.'}</p>
+   {error&&<p className="session-menu-error" role="alert">{error}</p>}
+   <div className="session-dialog-actions"><button type="submit" disabled={busy||!name.trim()}>{busy?'만드는 중…':'만들기'}</button></div>
   </form>
  </ProjectDialog>;
+}
+
+export function RemoteProjectDialog({onClose,onOpen}:{onClose:()=>void;onOpen:OpenProject}){
+ return <ProjectDialog title="GitHub·GitLab에서 열기" onClose={onClose} busy={false}><RemoteGitOpen onBack={onClose} onClose={onClose} onOpen={onOpen}/></ProjectDialog>;
 }
 
 /** Sends a folder of this computer into a project's work folder, as a folder of the same name. */

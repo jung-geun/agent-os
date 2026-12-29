@@ -29,7 +29,8 @@ export function replyAttribution(request:Omit<ModelReply,'requestedModel'|'token
 
 /** Strip account addresses from attribution (including folded/legacy connection metadata) before public delivery. */
 export function withoutAccountEmail(text:string):string{
- return text.replace(/[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu,'[계정 주소 숨김]');
+ // Scan each local-part candidate once; retrying its suffixes is quadratic on long ordinary words.
+ return text.replace(/[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+(@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+)?/gu,(candidate,domain)=>domain?'[계정 주소 숨김]':candidate);
 }
 export function redactReplyAccounts(payload:Record<string,unknown>):Record<string,unknown>{
  const scrub=(value:unknown):unknown=>typeof value==='string'?withoutAccountEmail(value):Array.isArray(value)?value.map(scrub):value&&typeof value==='object'?Object.fromEntries(Object.entries(value).map(([key,item])=>[key,scrub(item)])):value;

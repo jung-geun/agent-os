@@ -33,7 +33,7 @@ agentos doctor                                       # 확인
   설치도 openclaw 등의 빌드 스크립트를 막습니다). 첫 실행 작업은 `agentos setup`이 합니다.
 - `agentos setup` 옵션: `--vault PATH`(기본 `<홈>/vault`), `--port N`(Control, 기본 4310), `--gateway-port N`, `--mem0-port N`(한 기계에 AgentOS를
   둘 돌릴 때), `--install-service`(로그인 시 자동 시작), `--registry URL`(사설 레지스트리), `--link-cli`(npx로 설치해 `agentos`가 PATH에 없을 때
-  `~/.local/bin/agentos` 링크), `--provider openai|anthropic --key-file FILE`.
+  `~/.local/bin/agentos` 실행기), `--provider openai|anthropic --key-file FILE`.
 - 설치 후 웹 콘솔(`http://127.0.0.1:4310`)에서 소유자를 등록하고 모델을 고릅니다.
 
 ### 설치되는 곳
@@ -47,6 +47,7 @@ agentos doctor                                       # 확인
   vault/, library/, …     데이터 — 업데이트가 건드리지 않음
   releases/<버전>/        버전별 코드 (npm 전역 prefix 구조: lib/node_modules/@agentos-ai/agentos)
   current -> releases/<버전>/lib/node_modules/@agentos-ai/agentos
+  rescue/                실행 파일이 망가져도 쓰는 복구 코드와 로그
   update/                state.json(현재·이전·마지막 결과), check.json(Control의 확인 결과), cache/(받은 tarball), update.lock
 ```
 
@@ -124,7 +125,7 @@ agentos update status             # 현재·이전 버전, 채널, 자동 업데
 
 `agentos update --channel beta`(바꾸고 저장) 또는 설정 `update.channel`(웹 콘솔·에이전트 `agentos_settings`, 관리자). 한 번만 다른 버전: `--version X`.
 
-### 자동 업데이트 (새로 설치하면 꺼짐)
+### 주기적 자동 업데이트 (새로 설치하면 꺼짐)
 
 설정 `update.auto` (설정 › 업데이트의 "자동 업데이트" 또는 `agentos settings set update.auto …`):
 
@@ -151,6 +152,12 @@ agentos update status             # 현재·이전 버전, 채널, 자동 업데
 명령을 별도 프로세스로 실행하고, `--when-idle`을 붙입니다: 무중단 경로를 쓸 수 없는 설치에서 에이전트 작업이 진행 중이면 서비스를
 멈추지 않고 미룹니다(이유는 화면의 "마지막 결과"에). 무중단 경로가 되면 진행 중 작업은 이전 버전에서 끝까지 마무리합니다.
 채팅의 에이전트 도구(`agentos_update`)는 확인·내려받기만 하고 적용·되돌리기는 하지 않습니다.
+
+### TUI를 열 때 자동 업데이트 (기본 켜짐)
+
+`agentos` 또는 `agentos tui`로 TUI를 열면 더 새 버전을 짧게 확인하고, 있으면 일반 업데이트와 같은 방법으로 적용합니다.
+확인 연결에 실패하거나 작업을 끊어야 하면 한 줄을 알리고 기존 TUI를 엽니다. 끄려면 `agentos settings set update.onTui false` 또는
+웹 **설정 › 업데이트**의 스위치를 씁니다. 이 설정은 위의 `update.auto`와 독립입니다. 자세한 내용은 [TUI](tui.md#tui를-열-때-자동-업데이트)를 보세요.
 
 ### 되돌리기 (다운그레이드)
 
@@ -203,6 +210,27 @@ rm -rf "<홈>/releases" "<홈>/current" "<홈>/update"   # 코드만 지움. 데
 | `agentos up`이 3분 뒤 "readiness timed out", `supervisor.log`가 비어 있음 | 0.1.0-test.2 이전 빌드의 버그(서비스 진입 파일이 `current` 링크 아래에서 아무 말 없이 끝남). 지금 빌드는 진입 파일을 `--preserve-symlinks-main`으로 실행합니다 → `agentos update` |
 
 `agentos doctor`의 "설치" 묶음: 패키지 무결성(manifest), 활성 릴리스(current), 네이티브 도우미, 마지막 업데이트.
+
+### 시작하지 못할 때 복구
+
+설치 실행기(`~/.local/bin/agentos`, 또는 install.sh의 `--bin-dir`)는 `<홈>/rescue/rescue.mjs`를 사용할 수 있습니다.
+이 파일은 `current`와 릴리스 폴더 밖에 있으므로 실제 CLI가 망가져도 `agentos rescue`를 실행할 수 있습니다.
+`agentos`, `agentos tui`, `agentos up`, `agentos restart`는 실행 파일이 훼손되었거나 실제 서비스 시작 실패가 확인되면
+자동으로 같은 복구를 시도합니다. 사용법 오류, 일반 명령 실패, 업데이트 진행 중, 아직 준비 중인 서비스 및 `agentos down` 뒤 TUI는 복구를 시작하지 않습니다.
+
+복구는 정상 업데이트와 같은 출처와 잠금을 사용합니다. GitHub 번들은 `SHA256SUMS`, npm 패키지는 레지스트리 무결성 값으로 확인합니다.
+파일을 받기 전에 필요한 여유 공간을 표시하며, 공간을 확보하려고 데이터나 보관한 릴리스를 지우지 않습니다.
+더 새 버전을 우선 시도하고, 없으면 손상된 같은 버전만 다시 받습니다. 링크만 없어졌고 같은 버전 파일이 정상이면 링크를 다시 만들 수 있습니다.
+새 버전이 시작되지 않으면 서비스를 안전하게 멈춘 뒤 기존 링크와 시작 전 DB를 복원합니다. 자동으로 예전 버전을 고르거나 DB 호환성 검사를 건너뛰지 않습니다.
+보관 버전이 있다면 정상 CLI에서 `agentos update rollback --version <버전>`을 사용하세요. 실패한 버전은 간격을 두고 최대 두 번 시도합니다.
+
+- 상태: `agentos update status`. 복구 로그: `<홈>/rescue/rescue.log`. 서비스 원인: `<홈>/private/supervisor.log`, `<홈>/private/control.log`.
+- 실행기는 홈의 고정 Node를 우선 쓰고, 없으면 PATH의 호환 Node를 씁니다. 둘 다 없으면 Node **24.22.1 이상 24.x**를 PATH에 넣거나 설치 스크립트로 고정 Node를 다시 준비하세요. npm 복구에는 npm이, 번들에는 `tar`가 필요합니다.
+- 새 설치는 복구 코드를 함께 준비합니다. 기존 설치는 새 버전이 정상으로 확인된 후 설치 프로그램의 표시가 있는 실행기만 바꿉니다. 일반 파일, 다른 소유자의 파일이나 심볼릭 링크를 덮지 않습니다. 표시가 없는 실행기나 이전 npm 전역 실행기를 쓰는 경우 `AGENT_OS_HOME="<홈>" node "<홈>/rescue/rescue.mjs" rescue`를 직접 실행할 수 있습니다.
+- 복구 코드 자체가 없거나 깨졌거나, 올바른 릴리스 파일을 받을 수 없거나, 디스크에 쓸 수 없거나, DB 손상을 새 코드가 해결하지 못하면 스스로 복구할 수 없습니다. 실행 중인 서비스를 안전하게 멈출 수 없는 경우에도 강제 정지하지 않습니다.
+- 복구 도중 시스템이나 실행기가 멈추면 `<홈>/rescue/interrupted.json`과 사본을 남깁니다. 다음 시작은 같은 잠금으로 이 기록을 처리합니다. 이 홈의 새 서비스가 이미 정상이면 새 버전을 확정하고, 아니면 쓰기 프로세스를 안전하게 멈춘 뒤 이전 릴리스와 `current` 링크를 복구하고 다시 시도합니다. 새 버전의 시작을 기록했고 스냅샷이 완성됐을 때만 DB를 복원하며, 교체한 DB는 `<홈>/rescue/attempt-*/failed-database/`에 남깁니다. 중단된 시도도 버전당 두 번 제한에 포함됩니다.
+- `agentos update`가 중단된 복구를 알리면 `agentos rescue`를 실행하세요. 서비스가 계속 쓰고 있다면 작업이 끝난 뒤 `agentos down`으로 안전하게 정지하고 다시 실행하세요. `agentos down` 상태는 유지되며, 서비스를 다시 켜려면 `agentos up`을 실행하세요. 기록을 읽을 수 없으면 표시된 `interrupted.json`과 `attempt-*` 사본을 확인하세요. DB나 저널을 지우거나 덮어쓰지 마세요.
+- 채팅 에이전트에는 적용·복구 권한을 추가하지 않았습니다. 소유자가 터미널이나 설치 실행기에서 시작합니다.
 
 ## 6. 소스 설치 (개발용)과 옮기기
 

@@ -390,13 +390,16 @@ describe.skipIf(chrome===null)('MCP 연결 화면 (찾아보기 · 연결됨 · 
   expect(errors).toEqual([]);
  },60000);
 
- it('becomes a full-screen sheet on a phone without sideways scrolling',async()=>{
+ it('tarsus-mcp-mobile-modal: fits inside the phone viewport without sideways scrolling',async()=>{
   const {page}=await open(390);
   expect(await overflow(page)).toBeLessThanOrEqual(0);
   await cards(page).filter({hasText:'Google Workspace'}).click();
   const dialog=page.getByRole('dialog',{name:'Google Workspace'});
   await dialog.waitFor();
-  expect(await dialog.boundingBox()).toEqual({x:0,y:0,width:390,height:844});
+  await expect.poll(async()=>{
+   const r=(await dialog.boundingBox())!;
+   return Math.min(r.x,r.y,390-r.x-r.width,844-r.y-r.height);
+  }).toBeGreaterThanOrEqual(15.5);
   // The types list and the server's pane both stay reachable; nothing sticks out sideways.
   const wide=await dialog.evaluate(node=>[...node.querySelectorAll('*')].filter(element=>element.getBoundingClientRect().right>391).map(element=>element.className||element.tagName).slice(0,5));
   expect(wide).toEqual([]);

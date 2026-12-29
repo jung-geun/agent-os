@@ -1,4 +1,5 @@
 /* The 공유 dialog of an artifact (studio-share.tsx; docs/artifacts.md). Tokens only (docs/ui-tokens.md). */
+.studio-share>[role="tablist"]{flex:none;margin-top:10px}
 .studio-share-body{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;margin:0 -24px -22px;padding:4px 24px 22px}
 .studio-share-part{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);font-size:14px;line-height:1.5}
 .studio-share-part p{line-height:1.55}
