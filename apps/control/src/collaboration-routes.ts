@@ -1,11 +1,14 @@
+import {remoteTuiPrefix} from '@agent-os/contracts/remote-tui';
 import type {FastifyInstance,FastifyReply,FastifyRequest,HTTPMethods} from 'fastify';
 import {requestHeaders} from './settings.ts';
 import type {AuthService} from './auth.ts';
 import {collaborationClosed,hasMemberCookie,memberBrowsers,memberRunMessage,withoutMemberCookie,type CollaborationAccounts} from './collaboration-accounts.ts';
 
 // This symbol is local to Control; plugin route declarations cannot opt in accidentally (including future routes under /api/member).
-const memberOptIn=Symbol('collaborationMember');
-declare module 'fastify' {interface FastifyContextConfig {collaborationMember?:typeof memberOptIn}}
+const memberOptIn=Symbol('collaborationMember'),remoteTuiOptIn=Symbol('collaborationRemoteTui');
+const remoteTuiBearer=new RegExp('^\\s*Bearer\\s+'+remoteTuiPrefix,'i');
+declare module 'fastify' {interface FastifyContextConfig {collaborationMember?:typeof memberOptIn;remoteTui?:typeof remoteTuiOptIn}}
+export const remoteTuiAccess={config:{remoteTui:remoteTuiOptIn},exposeHeadRoute:false} as const;
 export const memberAccess={config:{collaborationMember:memberOptIn}} as const;
 /**
  * The owner's sign-in surface, open to anyone who is signed out: the page itself and what it calls before there is a session. A left-over
@@ -19,8 +22,13 @@ export const ownerSignInSurface=(method:string,url:string)=>signInSurface.some(i
 export function installMemberBoundary(app:FastifyInstance,webRoot:string|undefined,opened:()=>Promise<boolean>,ownerSignedIn:(headers:Headers)=>Promise<boolean>=async()=>false){
  const staticRoot=webRoot?.replace(/\/$/,'')+'/';
  app.addHook('onRequest',async(request,reply)=>{
-  const route=request.routeOptions.url,config=request.routeOptions.config as {collaborationMember?:unknown;file?:unknown;rootPath?:unknown}|undefined;
+  const route=request.routeOptions.url,config=request.routeOptions.config as {collaborationMember?:unknown;remoteTui?:unknown;file?:unknown;rootPath?:unknown}|undefined;
   const upgrade=request.headers.upgrade!==undefined;
+  if(remoteTuiBearer.test(request.headers.authorization??'')){
+   if(!upgrade&&request.method==='GET'&&config?.remoteTui===remoteTuiOptIn)return;
+   if(upgrade)reply.header('connection','close');
+   return reply.code(403).header('cache-control','no-store').send({error:{code:'remote_tui_route_forbidden',message:'기기 토큰은 원격 TUI 읽기 전용 API에서만 쓸 수 있습니다.',retryable:false}});
+  }
   if(!upgrade&&config?.collaborationMember===memberOptIn){
    if(await opened())return;
    const error=collaborationClosed();
