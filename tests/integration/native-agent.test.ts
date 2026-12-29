@@ -73,6 +73,7 @@ describe('native Pi agent service',()=>{
    expect(model.requests[0]!.options).not.toHaveProperty('reasoning');
    expect(model.requests[0]!.options).not.toHaveProperty('serviceTier');
    await answer(service,session.id,'/model fixture-fast');
+   await answer(service,session.id,'/effort high');
    await finish(service,(await send(service,session.id,'openai 모델로')).runId);
    expect(model.requests[1]!.options).toMatchObject({reasoning:'high',serviceTier:'priority'});
    expect(await answer(service,session.id,'/usage')).toMatch(/추론 강도: high · 빠른 모드: 켜짐/);
