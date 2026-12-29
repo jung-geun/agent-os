@@ -194,7 +194,7 @@ async function npmTarget(install,env,channel,version){
  const npm=env.AGENTOS_NPM??'npm';
  const registry=new URL(env.AGENTOS_NPM_REGISTRY||env.npm_config_registry||remembered||'https://registry.npmjs.org/');
  if(!['http:','https:'].includes(registry.protocol))throw new Refusal('npm 레지스트리 설정을 확인하세요.');
- const url=registry.href.replace(/\/+$/,'')+'/'+install.name.replace('/','%2f');
+ const url=registry.href.replace(/\/+$/,'')+'/'+install.name.replaceAll('/','%2f');
  const data=await (await fetchOk(url,{headers:{accept:'application/json'}},4_000)).json();
  const found=version??data['dist-tags']?.[channel==='beta'?'beta':'latest'],dist=data.versions?.[found]?.dist;
  if(!validVersion(found)||!dist?.tarball||!(dist.integrity||dist.shasum))throw new Refusal('검증할 수 있는 npm 릴리스가 없습니다.');

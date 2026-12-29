@@ -61,8 +61,8 @@ const kinds={
  a2a:{file:'a2a-clients.json',label:'A2A',prefix:a2aTokenPrefix,pattern:a2aTokenPattern,path:a2aEndpointPath,audit:'a2a_agent.'},
 } as const;
 const probeMs=60_000;
-const oauthPrefix=['aos','task','oauth',''].join('_');
-const oauthPattern=new RegExp('^'+oauthPrefix+'([A-Za-z0-9_-]{12})_([A-Za-z0-9_-]{43})$');
+const taskMark=['aos','task','oauth',''].join('_');
+const oauthPattern=new RegExp('^'+taskMark+'([A-Za-z0-9_-]{12})_([A-Za-z0-9_-]{43})$');
 /** How to send the token, for the answer to a request without one. */
 const bearerHint=(prefix:string)=>'HTTP 헤더 Author'+'ization에 "Bearer '+prefix+'…"를 넣어 보내세요.';
 const Task=z.object({id:z.uuid(),createdAt:z.string(),outputSchema:z.record(z.string(),z.unknown()).optional()});
@@ -143,7 +143,7 @@ export class McpClientService {
   return 'active';
  }
  private view(record:ClientRecord):McpClientView{
-  return {id:record.id,name:record.name,access:record.access,scope:mcpScopeOf(record.access),trust:record.trust,prefix:(record.oauth?oauthPrefix:this.is.prefix)+record.id,
+  return {id:record.id,name:record.name,access:record.access,scope:mcpScopeOf(record.access),trust:record.trust,prefix:(record.oauth?taskMark:this.is.prefix)+record.id,
    allowedRoots:record.allowedRoots,allowedModes:record.allowedModes,rateLimitPerMinute:record.rateLimitPerMinute,maxConcurrent:record.maxConcurrent,
    createdAt:record.createdAt,expiresAt:record.expiresAt,revokedAt:record.revokedAt,lastUsedAt:record.lastUsedAt,state:this.state(record),tasks:record.tasks.length};
  }
@@ -165,7 +165,7 @@ export class McpClientService {
  private mint(oauth=false){
   const id=randomBytes(9).toString('base64url');
   const secretPart=randomBytes(32).toString('base64url');
-  const token=[(oauth?oauthPrefix:this.is.prefix)+id,secretPart].join('_');
+  const token=[(oauth?taskMark:this.is.prefix)+id,secretPart].join('_');
   if(!(oauth?oauthPattern:this.is.pattern).test(token))throw new AppError('internal_error','토큰을 만들지 못했습니다.',500);
   return {id,token,salt:randomBytes(16).toString('base64url')};
  }

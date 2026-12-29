@@ -5583,7 +5583,11 @@ export class NativeAgentService implements NativeChannelGateway {
   const read=await Promise.all(items.filter(item=>isNativeImage(item.mimeType)).map(item=>this.attachments.read(item.id).then(({data})=>({type:'image' as const,data:data.toString('base64'),mimeType:item.mimeType}),()=>null)));
   return read.filter(item=>item!==null);
  }
- private sessionFile(sessionId:string){return join(this.options.home,'native-agent','sessions',sessionId+'.json');}
+ private sessionFile(sessionId:string){
+  // The id names a file: nothing but a plain id may reach the path.
+  if(!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId))throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
+  return join(this.options.home,'native-agent','sessions',sessionId+'.json');
+ }
  /** The parts of the transcript a conversation's next run starts from, measured once per version of its file (none when it cannot be read). */
  private async savedParts(sessionId:string):Promise<ConversationParts>{
   const info=await stat(this.sessionFile(sessionId),{bigint:true}).catch(()=>null),key=info?transcriptVersion(info):'';
