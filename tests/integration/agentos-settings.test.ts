@@ -47,7 +47,7 @@ describe('agentos_settings: the agent reads and, for a manager, changes AgentOS 
   expect(service.turnLimit().turns).toBe(150);
   // The tool is offered and carries its own rules (no separate prompt guide).
   expect(toolNamesOf(model.requests[0]!)).toContain('agentos_settings');
-  expect(JSON.stringify((model.requests[0]!.context as {tools:unknown[]}).tools)).toContain('only when a manager');
+  expect(JSON.stringify((model.requests[0]!.context as {tools:unknown[]}).tools)).toContain('untainted owner or chat manager');
   expect(audits).toHaveLength(1);
   expect(audits[0]).toMatchObject({type:'agentos_settings.set',payload:{key:'turns.turns',actor:'웹 콘솔 소유자',old:100,new:150,status:'applied',requester:{kind:'owner'}}});
   expect((await settings.history())[0]).toMatchObject({key:'turns.turns',old:100,new:150});
@@ -173,28 +173,31 @@ describe('agentos_settings: the agent reads and, for a manager, changes AgentOS 
   await settings.ownerSet({key:'discord.managerUserIds',value:[MANAGER,MEMBER],reason:'test'});
   // A Discord manager cannot demote another manager by taking them off the allowed list either.
   expect(discord!.status().managerUserIds).toEqual([MANAGER,MEMBER]);
-  expect((await fromDiscord(service,MANAGER,'SET discord.allowedUserIds ["'+MANAGER+'"]')).finalText).toContain('관리자는 허용된 사용자여야 합니다');
+  await expect(settings.ownerSet({key:'discord.allowedUserIds',value:[MANAGER],reason:'test'})).rejects.toThrow('관리자는 허용된 사용자여야 합니다');
   expect(discord!.status().allowedUserIds).toEqual([MANAGER,MEMBER]);
   expect(discord!.isManager(MEMBER)).toBe(true);
  },60000);
 
- it('lock-out changes need confirm and wait until the asking run has answered',async()=>{
+ const cardFor=async(service:NativeAgentService,sessionId:string)=>{
+  const card=()=>service.questions.open(sessionId).find(ask=>ask.question.call?.tool==='agentos_settings');
+  await vi.waitFor(()=>expect(card()).toBeDefined(),{timeout:10000});
+  return card()!;
+ };
+ it('requires a real owner card, even when the model passes confirm:true',async()=>{
   const service=await make(scriptedModel(settingsScript));
-  const session=await service.createSession({});
-  const unconfirmed=await ask(service,session.id,'SET agent.enabled false','c1');
-  expect(unconfirmed.finalText).toContain('확인이 필요합니다');
-  expect(unconfirmed.finalText).toContain('ask_user');
-  expect((await service.status()).config.enabled).toBe(true);
-  const confirmed=await ask(service,session.id,'SET agent.enabled false confirm','c2');
-  expect(confirmed.finalText).toContain('예약했습니다: agent.enabled true → false');
+  const accepted=await service.submitExternal({channel:'discord',externalRef:'dm-setting',title:'DM',message:'SET agent.restrictToWorkspace true confirm',idempotencyKey:'manager-request',origin:{kind:'dm',channelId:'dm-setting',userId:MANAGER}});
+  const session=(await service.listSessions()).items.find(item=>item.channel==='discord')!;
+  const card=await cardFor(service,session.id);
+  expect(card.question.call?.input).toContain('"이전 값": false');
+  expect(card.question.call?.input).toContain('"새 값": true');
+  const message='질문: '+card.question.question+'\n답변: 승인';
+  expect((await service.status()).config.restrictToWorkspace).toBe(false);
+  await expect(service.submit(session.id,{message,idempotencyKey:'manager-tries'},{kind:'discord',manager:true,userId:MANAGER})).rejects.toMatchObject({status:403});
+  await service.submit(session.id,{message,idempotencyKey:'owner-approves'});
+  expect((await service.completion(accepted.runId)).finalText).toContain('예약했습니다');
   await service.whenIdle();
-  expect((await service.status()).config.enabled).toBe(false);
-  expect(audits.map(item=>item.payload.status)).toEqual(['scheduled','applied']);
-  // A Discord manager switching Discord off from Discord needs confirm too, and it waits for the reply.
-  await service.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
-  expect((await fromDiscord(service,MANAGER,'SET discord.botProfile false')).finalText).toContain('예약했습니다');
-  await service.whenIdle();
-  expect(discord!.status().botProfile).toBe(false);
+  expect((await service.status()).config.restrictToWorkspace).toBe(true);
+  expect(audits.map(item=>item.payload.status)).toEqual(['pending','scheduled','applied']);
  },60000);
 
  it('a scheduled change that fails when applied tells the requester\'s channel and shows in the next get/list',async()=>{
@@ -203,10 +206,14 @@ describe('agentos_settings: the agent reads and, for a manager, changes AgentOS 
   installAgentOSSettings(service,{agent:service,discord:discord!,store:f.store,audit:async(type,payload)=>{audits.push({type,payload});},
    automations:{list:()=>({items:[]}),update:async()=>undefined,notifyOwner:async(text,target)=>{sent.push({text,target});}}});
   vi.spyOn(service,'updateConfig').mockRejectedValue(new Error('봇이 채널 123을 볼 수 없습니다'));
-  const answer=await fromDiscord(service,MANAGER,'SET agent.enabled false confirm','987654321');
+  const accepted=await service.submitExternal({channel:'discord',externalRef:'987654321',title:'DM',message:'SET agent.enabled false confirm',idempotencyKey:'fail',origin:{kind:'dm',channelId:'987654321',userId:MANAGER}});
+  const session=(await service.listSessions()).items.find(item=>item.channel==='discord')!;
+  const card=await cardFor(service,session.id);
+  await service.submit(session.id,{message:'질문: '+card.question.question+'\n답변: 승인',idempotencyKey:'approve'});
+  const answer=await service.completion(accepted.runId);
   expect(answer.finalText).toContain('예약했습니다');
   await service.whenIdle();
-  expect(audits.map(item=>item.payload.status)).toEqual(['scheduled','failed']);
+  expect(audits.map(item=>item.payload.status)).toEqual(['pending','scheduled','failed']);
   expect(sent).toHaveLength(1);
   expect(sent[0]!.text).toContain('설정 변경 실패: agent.enabled — 봇이 채널 123을 볼 수 없습니다');
   expect(sent[0]!.target).toEqual({channelId:'987654321'});
