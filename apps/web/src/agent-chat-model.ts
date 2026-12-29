@@ -229,7 +229,8 @@ export function runTodos(timeline:readonly TimelineStep[]):NativeTodo[]|null{
   // progress_card (OpenClaw parity): its plan is shown as the same list; a card with only a note shows that note as one item.
   if(step.name==='progress_card'){const card=progressCardTodos(step.input);if(card)return card;continue;}
   const parsed=NativeTodoList.safeParse(step.input);
-  if(parsed.success)return parsed.data.todos;
+  // An empty list only dropped what was open: nothing to show.
+  if(parsed.success)return parsed.data.todos.length?parsed.data.todos:null;
  }
  return null;
 }
