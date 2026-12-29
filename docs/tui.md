@@ -260,3 +260,7 @@ Control이 응답하지 않거나, 연결된 모델이 없거나 기본 모델�
 ### 대시보드 사용량
 
 `agentos tui status`에서 `u`를 누르면 [대시보드 사용량](agent-dashboard.md)으로 전환됩니다. `←`/`→`로 24시간·7일·30일, `Tab`으로 모델·프로바이더·도구를 선택합니다. 터미널 명령은 `agentos usage [24h|7d|30d] [--json]`입니다.
+
+## 원격 TUI (읽기 전용)
+
+`agentos tui --remote https://control.example.invalid`로 멤버에게 공유된 프로젝트와 대화만 읽습니다. 로컬 TUI의 대화 입력, 도구 실행, 설정 화면은 열리지 않습니다. 기기 토큰 발급·폐기와 TLS 조건은 [협업 문서](collaboration.md#원격-tui-연결과-철회)를 참고하세요.

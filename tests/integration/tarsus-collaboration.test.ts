@@ -46,6 +46,8 @@ const id=randomUUID(),runId=randomUUID(),password='tarsus test '+randomBytes(16)
 const hiddenSecret='tarsus-pattern-'+randomUUID();
 const allowed=new Set([
  'GET /member','GET /assets/tarsus-index.js','GET /api/member/session','GET /api/member/security','GET /api/member/history',
+ 'GET /api/member/tui-devices','POST /api/member/tui-devices','DELETE /api/member/tui-devices/:id',
+ 'GET /api/member/projects','GET /api/member/projects/:projectId/shared/:sessionId',
  'GET /api/member/shared/:id','GET /api/member/shared/:id/live','POST /api/member/shared/:id/copy','GET /api/member/copies/:id','POST /api/member/copies/:id/messages',
  'POST /api/member/accept','POST /api/member/login/password','POST /api/member/login/passkey/options','POST /api/member/login/second-factor','POST /api/member/login/cancel','POST /api/member/logout',
  'POST /api/member/security/reauth','POST /api/member/security/mode','POST /api/member/security/passkeys/challenge','POST /api/member/security/passkeys',
@@ -215,6 +217,106 @@ describe('tarsus collaboration on Control',()=>{
   expect((await call('GET',shared,other)).statusCode).toBe(404);
   expect((await call('POST',shared+'/copy',member,{})).statusCode).toBe(403);
  });
+
+ it('tarsus-project: requires membership and explicit sharing, isolates project IDs and revokes on move',async()=>{
+  const project=randomUUID(),foreign=randomUUID(),orchestrator=randomUUID(),foreignSession=randomUUID(),workspace=randomUUID(),unshared=randomUUID();
+  await f.db.tx(async sql=>{
+   for(const [session,title] of [[orchestrator,'private orchestrator'],[foreignSession,'foreign dialogue'],[workspace,'workspace dialogue'],[unshared,'private workspace']]){
+    await sql`INSERT INTO native_sessions(id,title,channel) VALUES(${session!},${title!},'console')`;
+   }
+   for(const [projectId,session,slug] of [[project,orchestrator,'project-local'],[foreign,foreignSession,'project-foreign']]){
+    await sql`INSERT INTO projects(id,slug,name,work_dir,vault_project,session_id) VALUES(${projectId!},${slug!},${'tarsus '+slug},'workspace','private-vault',${session!})`;
+    await sql`UPDATE native_sessions SET project_id=${projectId!} WHERE id=${session!}`;
+   }
+   for(const session of [workspace,unshared])await sql`INSERT INTO project_sessions(session_id,project_id) VALUES(${session},${project})`;
+  });
+  const base='/api/collaboration/projects/'+project,grants=base+'/members/'+memberId,shares=base+'/shares/';
+  const history=(session:string,projectId=project)=>'/api/member/projects/'+projectId+'/shared/'+session;
+  const lists='/api/member/projects';
+  expect((await call('GET',lists)).statusCode).toBe(401);
+  expect((await call('GET',lists,member)).json()).toEqual({projects:[]});
+  expect((await call('PUT',grants,member,{role:'viewer'})).statusCode).toBe(403);
+  expect((await call('PUT',grants,owner,{role:'editor'})).statusCode).toBe(422);
+  expect((await call('PUT',grants,owner,{role:'viewer'})).statusCode).toBe(200);
+  expect((await call('GET',history(orchestrator),member)).statusCode).toBe(404);
+  expect((await call('PUT',shares+foreignSession,owner,{shared:true})).statusCode).toBe(404);
+  for(const session of [orchestrator,workspace])expect((await call('PUT',shares+session,owner,{shared:true})).statusCode).toBe(200);
+  const listing=await call('GET',lists,member);
+  expect(listing.headers['cache-control']).toBe('no-store');
+  expect(listing.json().projects).toEqual([{id:project,name:'tarsus project-local',conversations:expect.arrayContaining([{id:orchestrator,title:'private orchestrator'},{id:workspace,title:'workspace dialogue'}])}]);
+  expect(listing.body).not.toMatch(/private workspace|private-vault|foreign/);
+  expect((await call('GET',lists,other)).json()).toEqual({projects:[]});
+  expect((await call('GET',history(workspace),other)).statusCode).toBe(404);
+  expect((await call('GET',history(workspace,foreign),member)).statusCode).toBe(404);
+  expect((await call('GET',history(unshared),member)).statusCode).toBe(404);
+  expect((await call('GET',history(workspace),member)).json()).toEqual({title:'workspace dialogue',messages:[]});
+  const remote='/api/remote-tui/projects',mint=await call('POST','/api/member/tui-devices',member,{label:'read device'});
+  expect(mint.statusCode).toBe(201);
+  const device={authorization:'Bearer '+mint.json().token};
+  expect((await call('GET',remote,device)).json()).toEqual(listing.json());
+  expect((await call('GET',remote+'/'+project+'/shared/'+workspace,device)).json()).toEqual({title:'workspace dialogue',messages:[]});
+  expect((await call('GET',remote+'/'+foreign+'/shared/'+workspace,device)).statusCode).toBe(404);
+  expect((await call('GET',remote+'/'+project+'/shared/'+unshared,device)).statusCode).toBe(404);
+  expect((await call('POST','/api/member/shared/'+workspace+'/copy',member,{})).statusCode).toBe(404);
+  expect((await call('DELETE',grants,owner)).statusCode).toBe(200);
+  expect((await call('GET',remote+'/'+project+'/shared/'+workspace,device)).statusCode).toBe(404);
+  await call('DELETE','/api/member/tui-devices/'+mint.json().id,member);
+  expect((await call('GET',history(workspace),member)).statusCode).toBe(404);
+  expect((await call('PUT',grants,owner,{role:'viewer'})).statusCode).toBe(200);
+  expect((await call('PUT',shares+orchestrator,owner,{shared:false})).statusCode).toBe(200);
+  expect((await call('GET',history(orchestrator),member)).statusCode).toBe(404);
+  await f.db.sql`UPDATE project_sessions SET project_id=${foreign} WHERE session_id=${workspace}`;
+  await f.db.sql`UPDATE project_sessions SET project_id=${project} WHERE session_id=${workspace}`;
+  expect((await call('GET',history(workspace),member)).statusCode).toBe(404);
+ });
+
+ it('tarsus-tui: binds each revocable token to member, transport, read routes and account epoch',async()=>{
+  const path='/api/member/tui-devices',remote='/api/remote-tui/projects';
+  const issue=async(label:string)=>{
+   const response=await call('POST',path,member,{label});expect(response.statusCode,response.body).toBe(201);
+   expect(response.headers['cache-control']).toBe('no-store');
+   return response.json() as {id:string;token:string};
+  };
+  const bearer=(token:string)=>({authorization:'Bearer '+token});
+  expect((await call('POST',path,{cookie:member.cookie!},{label:'csrf'})).statusCode).toBe(403);
+  expect((await call('POST',path,{...member,origin:'https://other.example.invalid'},{label:'origin'})).statusCode).toBe(403);
+  expect((await call('GET',remote)).statusCode).toBe(401);
+  expect((await call('GET',remote,member)).statusCode).toBe(403);
+  const first=await issue('first device'),second=await issue('second device'),last=await issue('expiring device');
+  expect(first.token).not.toBe(second.token);
+  expect((await call('GET',path,member)).body).not.toContain(first.token);
+  expect((await call('GET',path,other)).json()).toEqual({devices:[]});
+  const [stored]=await f.db.sql`SELECT digest FROM collaboration_tui_devices WHERE id=${first.id}`;
+  expect(stored?.digest).toMatch(/^[a-f0-9]{64}$/);expect(stored?.digest).not.toBe(first.token);
+  expect((await call('GET',remote,bearer(first.token))).statusCode).toBe(200);
+  expect((await call('GET',remote,{...bearer(first.token),host:'control.example.invalid'})).statusCode).toBe(403);
+  expect((await call('GET',remote,{...bearer(first.token),'x-forwarded-for':'192.0.2.17','x-forwarded-proto':'http'})).statusCode).toBe(403);
+  expect((await call('GET',remote,{...bearer(first.token),host:'control.example.invalid','x-forwarded-for':'192.0.2.17','x-forwarded-proto':'https'})).statusCode).toBe(200);
+  expect((await control.app.inject({method:'GET',url:remote,remoteAddress:'192.0.2.18',headers:{...bearer(first.token),host:'localhost','x-forwarded-for':'127.0.0.1','x-forwarded-proto':'https'}})).statusCode).toBe(403);
+  const routes=[...new Map(seen.routes.map(route=>[route.method+' '+route.url,route])).values()];
+  const failures:string[]=[];
+  for(const {method,url} of routes){
+   if(method==='GET'&&url.startsWith(remote))continue;
+   const response=await call(method as HTTPMethods,filled(url),bearer(first.token));
+   if(response.statusCode!==403||method!=='HEAD'&&response.json().error?.code!=='remote_tui_route_forbidden')failures.push(method+' '+url+' '+response.statusCode);
+  }
+  expect(failures).toEqual([]);
+  expect((await call('POST','/api/native-agent/sessions/'+id+'/messages',{...owner,...bearer(first.token)},{})).statusCode).toBe(403);
+  expect((await call('DELETE',path+'/'+first.id,other)).statusCode).toBe(200);
+  expect((await call('GET',remote,bearer(first.token))).statusCode).toBe(200);
+  expect((await call('DELETE',path+'/'+first.id,member)).statusCode).toBe(200);
+  expect((await call('GET',remote,bearer(first.token))).statusCode).toBe(401);
+  expect((await call('GET',remote,bearer(second.token))).statusCode).toBe(200);
+  await f.db.sql`UPDATE collaboration_tui_devices SET expires_at='2000-01-01T00:00:00.000Z' WHERE id=${last.id}`;
+  expect((await call('GET',remote,bearer(last.token))).statusCode).toBe(401);
+  try{
+   expect((await call('PATCH','/api/collaboration/members/'+memberId,owner,{enabled:false})).statusCode).toBe(200);
+   expect((await call('GET',remote,bearer(second.token))).statusCode).toBe(401);
+  }finally{
+   await call('PATCH','/api/collaboration/members/'+memberId,owner,{enabled:true});member=await login('tarsus_member');
+  }
+  expect((await call('GET',remote,bearer(second.token))).statusCode).toBe(401);
+ },60_000);
 
  it('tarsus-member: leaves out what AgentOS or another agent put in as a prompt, and keeps the answers',async()=>{
   expect((await share('watch')).statusCode).toBe(200);
