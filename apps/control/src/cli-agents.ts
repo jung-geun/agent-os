@@ -164,7 +164,7 @@ function parseJsonl(stdout:string,onProgress?:(progress:CliProgress)=>void):Pars
   conversationId=str(payload.session_id)||str(payload.sessionId)||str(payload.conversation_id)||conversationId;
   if(/error|fail/.test(kind)){error=short(str(payload.message)||str(payload.error)||contentText(payload.content)||kind,600);failed=true;continue;}
   if(/delta/.test(kind)){const text=str(payload.delta)||str(payload.text)||str(payload.text_delta);if(text){deltas+=text;onProgress?.({kind:'text',text});}continue;}
-  if(/tool/.test(kind)&&/(end|result|done|complete)/.test(kind)){onProgress?.({kind:'tool',tool:{name:str(payload.name)||str(payload.tool)||str(payload.tool_name)||'tool',output:short(str(payload.output)||contentText(payload.content),2000),isError:payload.is_error===true||payload.isError===true}});continue;}
+  if(/tool/.test(kind)&&/(end|result|done|complete)/.test(kind)){onProgress?.({kind:'tool',tool:{name:str(payload.name)||str(payload.tool)||str(payload.tool_name)||'tool',input:record(payload.input??payload.parameters??payload.arguments),output:short(str(payload.output)||contentText(payload.content),2000),isError:payload.is_error===true||payload.isError===true}});continue;}
   if(/result|final|complete|done|finish/.test(kind)){
    const text=str(payload.result)||str(payload.response)||str(payload.output)||str(payload.text)||str(payload.final_text)||contentText(payload.content)||contentText(record(payload.message).content);
    if(text){final=text;finalReport=cliReply(payload);}
@@ -504,7 +504,7 @@ type ChildEvent='run.started'|'message.delta'|'message.final'|'tool.start'|'tool
  * (when its output format reports them), message.final with its answer. A cancelled run rethrows the abort reason, so the caller
  * records it as cancelled or interrupted like any other run.
  */
-export async function runCliChild(runner:CliAgentRunner|undefined,input:{engine:CliAgentId;cwd:string;model?:string|undefined;prompt:string;scope:'host'|'workspace';signal:AbortSignal;emit:(type:ChildEvent,payload:Record<string,unknown>)=>Promise<unknown>}){
+export async function runCliChild(runner:CliAgentRunner|undefined,input:{engine:CliAgentId;cwd:string;model?:string|undefined;prompt:string;scope:'host'|'workspace';signal:AbortSignal;onTool?:(tool:NonNullable<CliProgress['tool']>)=>Promise<void>;emit:(type:ChildEvent,payload:Record<string,unknown>)=>Promise<unknown>}){
  if(!runner)throw new AppError('provider_not_configured','CLI 에이전트를 이 설치에서 쓸 수 없습니다.',409);
  const label=runner.label(input.engine)+(input.model?' · '+input.model:'');
  await input.emit('run.started',{model:label,engine:input.engine,cwd:input.cwd});
@@ -515,7 +515,12 @@ export async function runCliChild(runner:CliAgentRunner|undefined,input:{engine:
   if(progress.kind==='tool'&&progress.tool){
    const toolCallId='cli-'+(++steps),name=input.engine+'.'+progress.tool.name.slice(0,60);
    queue('tool.start',{toolCallId,name,input:progress.tool.input??{}});
-   queue('tool.result',{toolCallId,name,isError:progress.tool.isError===true,durationMs:null,summary:short(progress.tool.output??'',2000)});
+   const tool=progress.tool;
+   pending=pending.then(async()=>{
+    let isError=tool.isError===true,summary=short(tool.output??'',2000);
+    if(!isError)try{await input.onTool?.(tool);}catch(error){isError=true;summary=error instanceof Error?error.message:'TODO patch refused';}
+    await input.emit('tool.result',{toolCallId,name,isError,durationMs:null,summary});
+   }).catch(()=>undefined);
   }
  }});
  await pending;

@@ -42,20 +42,12 @@ export function activeFullAccess(value:unknown,now=Date.now()):{until:string|nul
 }
 /** Said where 전체 권한 is on but a run is not the owner's or a manager's alone (a guest's or member's words went into it). */
 export const fullLimitedNote=' (전체 권한은 게스트·멤버·자동화의 메시지가 섞인 실행에는 적용되지 않아 자동 모드로 판단했습니다.)';
-/**
- * What 전체 권한 still asks about: secrets leaving a run that read untrusted content – a network call after a secret path was read
- * (run-taint.ts exfiltration rule) or hidden secret values (⟪secret:…⟫) sent out by a command. That pair is exactly what a prompt
- * injection needs to steal credentials, a leak cannot be undone, and the owner's own work rarely does it after reading outside
- * content; a card nobody answers only refuses that one call after its wait. Everything else goes without a card.
- */
-export function fullKeepsCard(input:{tainted:boolean;secretLeaving:boolean}):boolean{return input.tainted&&input.secretLeaving;}
-
 const modeValues=Object.entries(permissionModeInfo).map(([mode,info])=>mode+' ('+info.label+')').join(' | ');
 /** The `agent.permissionMode` row of the agentos_settings catalogue: the console owner's alone. */
 export function permissionModeSettingRows(store:Store){
  return [{
   key:'agent.permissionMode',group:'에이전트',
-  description:'새 대화와 모드를 고르지 않은 대화의 도구 실행 권한 모드. auto: 지금처럼 실행(안전 확인은 safety.taintConfirm), manual: 파일 편집과 대부분의 명령 전에 요청자 확인, acceptEdits: 작업 폴더 안 편집은 바로·명령과 작업 폴더 밖 쓰기는 확인, plan: 읽기 도구만으로 탐색하고 계획만 제시, full(전체 권한): 소유자·관리자의 실행은 확인 카드 없이 모든 명령·파일·인터넷 작업을 실행(외부 내용을 읽은 뒤 비밀이 나가는 호출과 거부 규칙만 남음). ⚠ 기본값을 full로 하면 모든 새 대화가 기한 없이 전체 권한이 됩니다 — 밤새 돌릴 때는 대화마다 /mode full(기본 '+fullAccessDefaultHours+'시간 뒤 자동으로 auto)을 권장. 대화마다 입력창의 칩이나 /mode로 바꿉니다. 하위 에이전트는 부모 대화의 모드를 따르고, 역할 정책보다 권한을 늘리지 않습니다. 다음 도구 호출부터 적용.',
+  description:'새 대화와 모드를 고르지 않은 대화의 도구 실행 권한 모드. auto: 지금처럼 실행(안전 확인은 safety.taintConfirm), manual: 파일 편집과 대부분의 명령 전에 요청자 확인, acceptEdits: 작업 폴더 안 편집은 바로·명령과 작업 폴더 밖 쓰기는 확인, plan: 읽기 도구만으로 탐색하고 계획만 제시, full(전체 권한): 소유자·관리자의 일상 작업은 바로 실행하고, 위험 작업은 분류기로 검사하며 확인이 필요한 호출은 차단. ⚠ 기본값을 full로 하면 모든 새 대화가 기한 없이 전체 권한이 됩니다 — 밤새 돌릴 때는 대화마다 /mode full(기본 '+fullAccessDefaultHours+'시간 뒤 자동으로 auto)을 권장. 대화마다 입력창의 칩이나 /mode로 바꿉니다. 하위 에이전트는 부모 대화의 모드를 따르고, 역할 정책보다 권한을 늘리지 않습니다. 다음 도구 호출부터 적용.',
   values:modeValues+', 기본 auto',who:'owner' as const,
   read:async()=>readDefaultPermissionMode(store),
   parse:(input:unknown)=>{
@@ -63,7 +55,7 @@ export function permissionModeSettingRows(store:Store){
    if(!parsed.success)throw new AppError('invalid_input','auto, manual, acceptEdits, plan, full 중 하나여야 합니다.',422);
    return parsed.data;
   },
-  risk:(value:unknown,_actor:unknown,current:unknown)=>value==='full'&&current!=='full'?'기본값을 전체 권한으로 하면 모드를 고르지 않은 모든 대화가 기한 없이 확인 카드 없이 모든 명령·파일·인터넷 작업을 실행합니다.':null,
+  risk:(value:unknown,_actor:unknown,current:unknown)=>value==='full'&&current!=='full'?'기본값을 전체 권한으로 하면 모드를 고르지 않은 모든 대화가 기한 없이 안전 검사를 적용한 무인 실행 모드를 사용합니다.':null,
   write:async(value:unknown)=>{await writeDefaultPermissionMode(store,value as PermissionMode);},
  }];
 }
@@ -122,11 +114,11 @@ export function modeRefusedReason(answer:'refused'|'timeout',call:Pick<ModeCall,
 export function modeCommandText(mode:PermissionMode,own:boolean,until?:string|null):string{
  const list=(Object.keys(permissionModeInfo) as PermissionMode[]).map(item=>'- `'+(item==='acceptEdits'?'edits':item)+'` '+permissionModeInfo[item].label+' — '+permissionModeInfo[item].description+(item===mode?' ← 사용 중':'')).join('\n');
  const left=mode==='full'&&until!==undefined?' ('+(until===null?'무기한':fullAccessUntilText(until)+', 남은 시간 '+(fullAccessLeft(until)||'0분'))+')':'';
- return '이 대화의 권한 모드: **'+permissionModeLabel(mode)+'**'+(own?'':' (기본값)')+left+'\n'+list+'\n\n`/mode auto|manual|edits|plan`으로 바꿉니다. `/mode full [기간]`은 확인 없이 모든 걸 실행하는 전체 권한(관리자만, 기간: '+fullAccessDurations.map(item=>item.value).join('·')+' 또는 6h·90m, 기본 '+fullAccessDefaultHours+'시간 뒤 auto로 돌아감)입니다. 하위 에이전트도 이 모드를 따릅니다. 위험한 작업을 묻는 안전 확인 자체는 설정 safety.taintConfirm에서 정합니다.';
+ return '이 대화의 권한 모드: **'+permissionModeLabel(mode)+'**'+(own?'':' (기본값)')+left+'\n'+list+'\n\n`/mode auto|manual|edits|plan`으로 바꿉니다. `/mode full [기간]`은 위험한 호출을 검사하고 확인이 필요한 호출을 차단하는 전체 권한(관리자만, 기간: '+fullAccessDurations.map(item=>item.value).join('·')+' 또는 6h·90m, 기본 '+fullAccessDefaultHours+'시간 뒤 auto로 돌아감)입니다. 하위 에이전트도 이 모드를 따릅니다. 위험한 작업을 묻는 안전 확인 자체는 설정 safety.taintConfirm에서 정합니다.';
 }
-/** The answer of `/mode full …` (and the line of a switch in the web): until when, and the cards it approved. */
-export function fullOnText(until:string|null,approved:number):string{
- return '이 대화의 권한 모드를 **⚠ 전체 권한**(으)로 바꿨습니다 — '+(until===null?'기한 없음':fullAccessUntilText(until)+' (약 '+(fullAccessLeft(until)||'0분')+')')+'. 소유자·관리자의 작업은 확인 카드 없이 모든 명령·파일·인터넷 작업을 실행합니다(외부 내용을 읽은 뒤 비밀이 나가는 호출만 묻습니다). '+(approved?'열린 확인 카드 '+approved+'개를 승인했습니다. ':'')+(until===null?'':'끝나면 자동 모드로 돌아갑니다. ')+'끄려면 `/mode auto`.';
+/** The answer of `/mode full …` (and the line of a switch in the web): until when, and which checks stay active. */
+export function fullOnText(until:string|null):string{
+ return '이 대화의 권한 모드를 **⚠ 전체 권한**(으)로 바꿨습니다 — '+(until===null?'기한 없음':fullAccessUntilText(until)+' (약 '+(fullAccessLeft(until)||'0분')+')')+'. 일상 작업은 바로 실행하고, 위험 작업은 안전 검사를 받습니다. 확인이 필요한 도구 호출은 기다리지 않고 차단합니다. '+(until===null?'':'끝나면 자동 모드로 돌아갑니다. ')+'끄려면 `/mode auto`.';
 }
 /** The line a conversation gets when its 전체 권한 ran out. */
 export function fullExpiredText(until:string):string{

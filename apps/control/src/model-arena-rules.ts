@@ -1,5 +1,5 @@
 import {antigravityGemini} from '@agent-os/contracts/antigravity-gemini';
-import {arenaEfforts,arenaKey,arenaKinds,type ArenaCandidate,type ArenaKind,type ArenaModel,type ArenaSettingsView,type ArenaTable} from '@agent-os/contracts/model-arena';
+import {arenaEfforts,arenaKey,arenaKinds,type ArenaCandidate,type ArenaKind,type ArenaLocalStat,type ArenaModel,type ArenaSettingsView,type ArenaTable} from '@agent-os/contracts/model-arena';
 import {tierOf} from './native-model-router.ts';
 import type {ArenaConfig,ArenaRow,ArenaSnapshot} from './model-arena-data.ts';
 
@@ -35,7 +35,7 @@ export function mapArenaNames(names:Iterable<string>,connections:readonly ArenaC
   // No suffix means no documented effort. Keep it unspecified for a non-reasoning catalogue entry; never infer its auto effort.
   const effort=arenaEfforts.find(value=>value===label)??null;
   if(label&&!effort){unmapped.push({name,reason:'effort'});continue;}
-  const compatible=models.filter(model=>effort==='max'||(effort?model.efforts?.includes(effort):model.efforts?.length===1&&model.efforts[0]==='off'));
+  const compatible=models.filter(model=>effort?model.efforts?.includes(effort):model.efforts?.length===1&&model.efforts[0]==='off');
   if(!compatible.length){unmapped.push({name,reason:'effort'});continue;}
   const connected=compatible.filter(model=>model.connected);
   matches.set(name,{model:{id:models[0]!.id,effort},toolCapable:connected.some(model=>model.toolCapable),offered:connected.length>0});
@@ -77,4 +77,25 @@ export function arenaTaskKind(role:string,prompt:string):ArenaKind{
  if(/\b(?:architect(?:ure)?|system design|migration|concurrency|refactor|hard (?:code|coding))\b|아키텍처|설계|마이그레이션|동시성/i.test(text))return 'design';
  if(role==='coding'||/\b(?:code|coding|bug|tests?|implement|typescript|python)\b|코드|코딩|버그|테스트|구현/i.test(text))return 'code';
  return 'light';
+}
+
+/** Percentile is relative to eligible candidates, not an Arena success probability. */
+export function fuseArenaTable(table:ArenaTable,stats:readonly ArenaLocalStat[]):ArenaTable{
+ const local=new Map(stats.map(s=>[JSON.stringify([s.kind,s.id,s.effort]),s]));
+ const rules=Object.fromEntries(arenaKinds.map(kind=>{
+  const rule=table.rules[kind];
+  const all=[...rule.order,...rule.approvalOnly,...rule.maxOnly];
+  const decorate=(candidate:ArenaCandidate):ArenaCandidate=>{
+   const score=candidate.metrics[0]!.score;
+   const less=all.filter(c=>c.metrics[0]!.score<score).length;
+   const equal=all.filter(c=>c.metrics[0]!.score===score).length;
+   const arenaPercentile=all.length>1?(less+(equal-1)/2)/(all.length-1):0.5;
+   const stat=local.get(JSON.stringify([kind,candidate.id,candidate.effort]));
+   const n=stat?.runs??0,localWeight=n/(n+40),localSuccessRate=stat?.successRate??null;
+   return {...candidate,fusion:{arenaPercentile,localRuns:n,localSuccessRate,localWeight,score:(1-localWeight)*arenaPercentile+localWeight*(localSuccessRate??0)}};
+  };
+  const sorted=(items:ArenaCandidate[])=>items.map(decorate).sort((a,b)=>b.fusion!.score-a.fusion!.score||arenaKey(a).localeCompare(arenaKey(b)));
+  return [kind,{...rule,order:sorted(rule.order),approvalOnly:sorted(rule.approvalOnly),maxOnly:sorted(rule.maxOnly),pin:null}];
+ }));
+ return {...table,rules:rules as ArenaTable['rules']};
 }

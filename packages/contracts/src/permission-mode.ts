@@ -4,9 +4,8 @@ import type {PluginRisk} from './plugin.ts';
 /*
  * Tool permission modes of a conversation (like Claude Code's): chosen by the owner per conversation, inherited by sub-agents.
  * A mode only ever adds confirmation cards or hides tools on top of the role policy (run-policy.ts): it never grants anything.
- * `full` (전체 권한, like Codex's "Full access"): for leaving the agent at work overnight, every call of an owner's or manager's run goes
- * without a card – the mode cards, the provenance (taint) cards and the cards an allow rule would spare. It still never grants what the
- * role may not do, and the server keeps the few things listed in native-agent.ts guardCall (deny rules, secrets leaving a tainted run).
+ * `full` (전체 권한): unattended work with background safety review. The server keeps role and deny rules, checks protected
+ * targets and blocks actions requiring explicit approval instead of waiting for a tool card.
  * A conversation's `full` ends by itself (fullAccessDefaultHours unless chosen) and the conversation goes back to auto.
  * Pure data and one pure decision; the server enforces it in native-agent.ts (tool list + beforeToolCall).
  */
@@ -22,7 +21,7 @@ export const permissionModeInfo:Readonly<Record<PermissionMode,{label:string;des
  manual:{label:'수동',description:'편집과 대부분의 명령 전에 확인',shortcut:'2'},
  acceptEdits:{label:'편집 수락',description:'묻지 않고 작업 폴더 파일을 편집',shortcut:'3'},
  plan:{label:'계획',description:'편집하기 전에 탐색하고 계획을 제시',shortcut:'4'},
- full:{label:'전체 권한',description:'확인 없이 모든 명령·파일·인터넷 — 밤새 돌릴 때',shortcut:'5'},
+ full:{label:'전체 권한',description:'일상 작업은 바로, 위험 작업은 검사·차단 — 무인 실행',shortcut:'5'},
 };
 export const permissionModeLabel=(mode:PermissionMode)=>permissionModeInfo[mode].label;
 
@@ -115,7 +114,7 @@ export function permissionModePromptLine(mode:PermissionMode):string{
   case 'plan':return '권한 모드: 계획. 읽기 도구로 탐색한 뒤 실행 계획만 제시하고, 파일을 바꾸거나 명령을 실행하지 마세요. 사용자가 다른 모드로 바꾸면 실행합니다.';
   case 'manual':return '권한 모드: 수동. 파일 편집과 대부분의 명령은 실행 전에 요청자 확인 카드가 뜹니다.';
   case 'acceptEdits':return '권한 모드: 편집 수락. 작업 폴더 안 파일 편집은 바로 되고, 명령 실행·작업 폴더 밖 쓰기·외부 송신·설정은 확인 카드가 뜹니다.';
-  case 'full':return '권한 모드: 전체 권한. 도구 호출은 확인 카드 없이 바로 실행됩니다(요청자는 자리에 없을 수 있습니다). 되돌리기 어려운 작업은 결과를 확인하며 진행하세요.';
+  case 'full':return '권한 모드: 전체 권한. 일상 작업은 확인 카드 없이 진행합니다. 위험 작업은 안전 검사를 받고, 확인이 필요한 호출은 실행하지 않습니다. 차단된 작업을 우회하거나 위임하지 말고 안전한 작업을 계속하세요.';
   default:return '';
  }
 }
@@ -146,7 +145,7 @@ export type ModeDecision='allow'|'confirm'|'hide';
  */
 export function modeDecision(mode:PermissionMode,input:ModeToolInput):ModeDecision{
  const {tool,risk}=input;
- // full allows here; whether it applies to a run (its role) and what it still keeps is the server's (native-agent.ts guardCall).
+ // Full adds no mode card here: native-agent.ts applies its separate unattended safety gate.
  if(mode==='auto'||mode==='full')return 'allow';
  if(mode==='plan')return risk==='read'?'allow':'hide';
  // manual and acceptEdits: reading and the run's own data never ask.

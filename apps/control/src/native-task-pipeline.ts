@@ -5,7 +5,7 @@ import {maskNavigationText} from './content-destinations.ts';
 import {foreignNavigationEvent,ownerNavigationEligible} from './owner-navigation-scope.ts';
 import type {NativeAgentService} from './native-agent.ts';
 
-const open=`('planned','in_progress','waiting_on_owner','waiting_on_work','blocked','interrupted')`;
+const open=`('planned','in_progress','waiting_on_owner','waiting_on_work','blocked','interrupted','deferred')`;
 const clip=(value:unknown,max:number)=>maskNavigationText(String(value??'')).replace(/\s+/g,' ').trim().slice(0,max);
 const text=(value:unknown,max:number)=>clip(value,max)||null;
 
@@ -68,7 +68,7 @@ async function select(db:Database,input:unknown,agent:boolean,id:string|null=nul
   SELECT a.origin,r.id,row_number() OVER (PARTITION BY a.origin ORDER BY r.created_at DESC,r.ordinal DESC) AS newest
   FROM request_chain a JOIN runs r ON r.id=a.id
  ), changes AS (
-  SELECT l.session_id,l.run_id,l.rowid AS ordinal,j.key AS item_index,
+  SELECT l.session_id,l.run_id,l.rowid AS ordinal,j.key AS item_index,json_extract(j.value,'$.id') AS ledger_id,
    coalesce(json_extract(j.value,'$.key'),lower(trim(json_extract(j.value,'$.content')))) AS key,
    coalesce(json_extract(j.value,'$.title'),json_extract(j.value,'$.content')) AS title,
    coalesce(json_extract(j.value,'$.at'),l.updated_at) AS activity,
@@ -86,23 +86,23 @@ async function select(db:Database,input:unknown,agent:boolean,id:string|null=nul
  ), tasks AS (
   SELECT 'todo:'||t.origin_id||':'||t.origin_index AS id,'todo' AS kind,t.title,t.session_id,t.origin_id,
    r.id AS run_id,coalesce(r.branch,old.branch) AS branch,
-   CASE WHEN t.status IN ('done','dropped') THEN t.status WHEN r.status='interrupted' THEN 'interrupted'
+   CASE WHEN t.status IN ('done','dropped','removed','deferred') THEN t.status WHEN r.status='interrupted' THEN 'interrupted'
     WHEN r.status='blocked' AND t.status<>'planned' THEN 'blocked'
     WHEN t.status='waiting_on_owner' AND r.status<>'waiting_on_owner' THEN 'blocked'
     WHEN t.status='waiting_on_work' AND NOT ${workPending('r')} THEN 'blocked'
     WHEN t.status='in_progress' AND r.status='done' THEN 'blocked'
     ELSE t.status END AS status,
-   CASE WHEN t.status IN ('done','dropped') THEN t.activity ELSE max(t.activity,r.activity) END AS activity,
-   coalesce(t.reason,CASE WHEN t.status NOT IN ('done','dropped') THEN ${agent?'NULL':'r.error_message'} END) AS reason,t.next_step,
-   (r.state NOT IN ('queued','running') AND t.status NOT IN ('done','dropped')
-    AND r.status<>'waiting_on_owner' AND (t.status<>'waiting_on_work' OR NOT ${workPending('r')})) AS resumable
+   CASE WHEN t.status IN ('done','dropped','removed','deferred') THEN t.activity ELSE max(t.activity,r.activity) END AS activity,
+   coalesce(t.reason,CASE WHEN t.status NOT IN ('done','dropped','removed','deferred') THEN ${agent?'NULL':'r.error_message'} END) AS reason,t.next_step,
+   ((t.status='deferred' AND r.role='main') OR (r.state NOT IN ('queued','running') AND t.status NOT IN ('done','dropped','removed','deferred')
+    AND r.status<>'waiting_on_owner' AND (t.status<>'waiting_on_work' OR NOT ${workPending('r')}))) AS resumable,t.ledger_id
   FROM ranked t JOIN latest r ON r.session_id=t.session_id AND r.newest=1 JOIN runs old ON old.id=t.run_id WHERE t.newest=1
   UNION ALL
-  SELECT 'child:'||r.session_id,'child',s.title,r.session_id,r.first_id,r.id,r.branch,r.status,r.activity,${agent?'NULL':'r.error_message'},NULL,r.status IN ('interrupted','blocked')
+  SELECT 'child:'||r.session_id,'child',s.title,r.session_id,r.first_id,r.id,r.branch,r.status,r.activity,${agent?'NULL':'r.error_message'},NULL,r.status IN ('interrupted','blocked'),NULL
   FROM latest r JOIN native_sessions s ON s.id=r.session_id WHERE r.newest=1 AND r.role<>'main'
   UNION ALL
   SELECT 'request:'||o.id,'request',substr(o.prompt,1,180),r.session_id,o.id,r.id,coalesce(r.branch,o.branch),r.status,r.activity,${agent?'NULL':'r.error_message'},NULL,
-   r.newest=1 AND r.status IN ('interrupted','blocked')
+   r.newest=1 AND r.status IN ('interrupted','blocked'),NULL
   FROM request_latest a JOIN latest r ON r.id=a.id JOIN runs o ON o.id=a.origin WHERE a.newest=1
  ), display AS (
   SELECT t.*,s.root,s.conversation,s.project,s.project_id,coalesce(t.branch,s.branch) AS linked_branch,
@@ -115,13 +115,13 @@ async function select(db:Database,input:unknown,agent:boolean,id:string|null=nul
  ORDER BY activity DESC,id LIMIT $4 OFFSET $5`,[id,status,JSON.stringify(q.toLowerCase().split(/\s+/).filter(Boolean)),limit+1,offset]);
  return {items:rows.slice(0,limit).map(row=>PipelineTask.parse({
   id:row.id,kind:row.kind,title:clip(row.title,180)||'작업',origin:clip(row.origin,220),conversation:clip(row.conversation,180),project:text(row.project,120),projectId:row.project_id,
-  status:row.status,updatedAt:row.activity,reason:text(row.reason,200)??(row.status==='interrupted'?'실행이 중단되거나 취소되었습니다.':row.status==='blocked'?'실행이 끝났지만 확인할 작업이 남았습니다.':null),
+  status:row.status,updatedAt:row.activity,reason:text(row.reason,300)??(row.status==='interrupted'?'실행이 중단되거나 취소되었습니다.':row.status==='blocked'?'실행이 끝났지만 확인할 작업이 남았습니다.':null),
   nextStep:text(row.next_step,200)??(row.resumable?'같은 대화에서 남은 작업을 확인하고 이어서 진행하세요.':null),
-  sessionId:row.session_id,rootSessionId:row.root,runId:row.run_id,originRunId:row.origin_id,branch:text(row.linked_branch,200),canContinue:!!row.resumable,
+  sessionId:row.session_id,rootSessionId:row.root,runId:row.run_id,originRunId:row.origin_id,branch:text(row.linked_branch,200),canContinue:!!row.resumable,...row.ledger_id?{ledgerId:row.ledger_id}:{},
  })),nextOffset:rows.length>limit?offset+limit:null};
 }
 export const listPipeline=(db:Database,input:unknown,agent=false)=>select(db,input,agent);
-export async function continuePipeline(agent:NativeAgentService,input:unknown){
+export async function continuePipeline(agent:Pick<NativeAgentService,'db'|'resumePipelineTask'>,input:unknown){
  const {id,runId,idempotencyKey}=PipelineContinue.parse(input);
  const [item]=(await select(agent.db,{status:'all',limit:1},false,id)).items;
  if(!item)throw new AppError('not_found','작업을 찾을 수 없습니다.',404);

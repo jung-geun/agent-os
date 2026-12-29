@@ -326,7 +326,7 @@ describe('the classifier in the agent',()=>{
   expect(await run('plan',id=>a.setSessionPermissionMode(id,{mode:'plan'}),[call])).toEqual({ran:0,judged:0,cards:0});
   expect(await run('manual',id=>a.setSessionPermissionMode(id,{mode:'manual'}),[call])).toEqual({ran:0,judged:0,cards:1});
   expect(await run('edits',id=>a.setSessionPermissionMode(id,{mode:'acceptEdits'}),[call])).toEqual({ran:0,judged:0,cards:1});
-  expect(await run('full',id=>a.setSessionPermissionMode(id,{mode:'full'}),[call])).toEqual({ran:1,judged:0,cards:0});
+  expect(await run('full',id=>a.setSessionPermissionMode(id,{mode:'full'}),[call])).toEqual({ran:0,judged:0,cards:0});
   expect(await run('tainted',none,[{name:'web_fetch',args:{url}},call])).toEqual({ran:0,judged:0,cards:1});
   expect(await run('secret path',none,[outsideCall('cp /srv/app/.env /tmp/x')])).toEqual({ran:0,judged:0,cards:1});
   await writeFile(join(workspace,'.env'),'X=1');

@@ -1,4 +1,4 @@
-import {listPipeline} from './native-task-pipeline.ts';
+import {continuePipeline,listPipeline} from './native-task-pipeline.ts';
 import {registerMeetCliRoutes} from './meet-cli-routes.ts';
 import type {MeetCalendar} from './meet-calendar.ts';
 import {CloudLedger} from './cloud-resources.ts';
@@ -81,7 +81,7 @@ export interface CliRouteDeps {
  fast?:FastViews;
  /** Generation mode: also accept the token another generation wrote to the file since this one started. */
  sharedToken?:boolean;
- agent:Pick<NativeAgentService,'sessionAdmin'|'sharedExport'|'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'|'toolRules'|'queue'|'cancelQueued'|'clearQueue'|'branchTree'|'forkSession'|'rewindSession'|'switchBranch'>&Partial<Pick<NativeAgentService,'cliTierRouting'|'cliUsageStats'|'ownerTyped'|'autoMode'|'options'>>;
+ agent:Pick<NativeAgentService,'sessionAdmin'|'sharedExport'|'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'|'toolRules'|'queue'|'cancelQueued'|'clearQueue'|'branchTree'|'forkSession'|'rewindSession'|'switchBranch'>&Partial<Pick<NativeAgentService,'cliTierRouting'|'cliUsageStats'|'ownerTyped'|'autoMode'|'options'|'resumePipelineTask'>>;
  settings:Pick<AgentOSSettings,'entries'|'ownerSet'|'history'>;
  discord?:Pick<DiscordChannelService,'status'>|undefined;
  upgrade?:Pick<UpgradeService,'list'>|undefined;
@@ -194,6 +194,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
  });
 
  app.get('/api/cli/task-pipeline',async request=>{local(request);return listPipeline(deps.agent.db,request.query??{});});
+ app.post('/api/cli/task-pipeline/continue',async(request,reply)=>{local(request);const resume=deps.agent.resumePipelineTask;if(!resume)throw new AppError('not_found','작업 재개를 사용할 수 없습니다.',404);return reply.code(202).send(await continuePipeline({db:deps.agent.db,resumePipelineTask:resume.bind(deps.agent)},request.body));});
  app.get('/api/cli/sessions',async request=>{local(request);const query=SessionListQuery.parse(request.query??{}),{items}=await deps.agent.listSessions(query.archived,{background:query.background==='1'});return {items:items.filter(item=>item.parentSessionId===null)};});
  app.post('/api/cli/sessions',async(request,reply)=>{local(request);return reply.code(201).send(await deps.agent.createSession(request.body??{}));});
  app.get('/api/cli/sessions/:id',async request=>{local(request);return deps.agent.detail(Id.parse(request.params).id);});

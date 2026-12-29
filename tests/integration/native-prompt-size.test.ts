@@ -187,13 +187,15 @@ describe('native agent prompt size',()=>{
   * 2026-12-19 (tool_search: no skill list, no optional-tool catalog, no MCP definitions): lowered by what that saved — main 17,333 →
   * ~16,350, channel-manager 18,212 → ~17,300, project 19,049 → ~18,030; task (no skills before) stays.
   * 2026-12-28 (todo_write `dropped` and `waitingOn`, main runs only: +373): project 19,000 → 19,500, which it had used up.
+  * 2026-12-30 (persistent TODOs, #40: todo_write takes one change at a time by ID, +647 per run; sub-agents get the same tool):
+  * task 14,000 → 14,800, project 19,500 → 19,700, and the ratio to Pi below 3.23 → 3.35.
   */
- const budgets:Record<(typeof roles)[number],number>={main:18_000,coding:11_800,task:14_000,'channel-manager':19_100,'channel-member':19_400,'channel-guest':1_000,automation:18_300,project:19_500};
+ const budgets:Record<(typeof roles)[number],number>={main:18_000,coding:11_800,task:14_800,'channel-manager':19_100,'channel-member':19_400,'channel-guest':1_000,automation:18_300,project:19_700};
  it('stays within the budget of every role, at most three times Pi\'s own harness for a main run',()=>{
   for(const role of roles)expect(measure(captured.get(role)!).total,role).toBeLessThanOrEqual(budgets[role]);
   // 2026-12-19: 3.2 → 3.22 for the read_document line of enable_tools (documents: PDF, HWP, DOCX… in one optional tool).
   // 2026-12-29: 3.2 → 3.23, now that the paths of the machine and the sandbox it finds are out of the count: as strict as before in a usual checkout.
-  expect(measure(captured.get('main')!).total).toBeLessThanOrEqual(3.23*(pi.system.length+toolChars(pi.tools)));
+  expect(measure(captured.get('main')!).total).toBeLessThanOrEqual(3.35*(pi.system.length+toolChars(pi.tools)));
   // Memory recall: a few short lines, never the notes themselves.
   const recall=/\n\nMaybe relevant from Agent Vault[^\n]*((?:\n- [^\n]*)*)/.exec(systemPromptOf(captured.get('main')!));
   expect(recall).not.toBeNull();

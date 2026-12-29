@@ -633,6 +633,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['GET','/api/native-agent/tasks','deny'],
  ['POST','/api/native-agent/tasks/continue','deny'],
  ['GET','/api/cli/task-pipeline','deny'],
+ ['POST','/api/cli/task-pipeline/continue','deny'],
  ['GET','/api/native-agent','deny'],
  ['POST','/api/native-agent/neon-advisory','deny'],
  ['PUT','/api/native-agent/config','deny'],
