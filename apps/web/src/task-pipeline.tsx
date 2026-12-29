@@ -36,8 +36,8 @@ function TaskRow({item,refresh}:{item:PipelineTask;refresh:()=>void}){
   <div className="task-pipeline-meta">{item.conversation} · <time dateTime={item.updatedAt}>{new Date(item.updatedAt).toLocaleString()}</time>{item.branch&&<> · <code>{item.branch}</code></>}</div>
   {item.origin&&<p>요청: {item.origin}</p>}{item.reason&&<p>사유: {item.reason}</p>}{item.nextStep&&<p>다음: {item.nextStep}</p>}
   <div className="task-pipeline-actions"><a href={link} onClick={event=>{if(desktop&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();desktop.openApp('task-console',link);}}}>원래 대화 열기</a>
-   {item.canContinue&&<button type="button" disabled={sending} onClick={()=>void resume()}>{sending?'요청 중…':'이어서 진행'}</button>}
-   <details><summary>실행 정보</summary><small>세션: {item.sessionId}<br/>실행: {item.runId}<br/>최초 실행: {item.originRunId}</small></details>
+   {item.canContinue&&<button type="button" disabled={sending} onClick={()=>void resume()}>{sending?'요청 중…':item.status==='deferred'?'재개':'이어서 진행'}</button>}
+   <details><summary>실행 정보</summary><small>세션: {item.sessionId}<br/>실행: {item.runId}<br/>최초 실행: {item.originRunId}{item.ledgerId&&<><br/>TODO ID: <code>{item.ledgerId}</code></>}</small></details>
   </div>{error&&<p role="alert">{error}</p>}
  </li>;
 }

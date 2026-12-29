@@ -39,11 +39,12 @@ export function FullAccessConfirm({isDefault,duration,saving=false,error='',onDu
  const titleId=useId();
  return <form method="dialog" className="perm-full-form" aria-labelledby={titleId} onSubmit={event=>{event.preventDefault();onConfirm();}}>
   <h2 id={titleId}><span aria-hidden="true">⚠ </span>전체 권한 켜기</h2>
-  <p>{isDefault?'새 대화 전부가':'이 대화와 하위 에이전트가'} <strong>확인 없이 모든 명령·파일·인터넷 작업</strong>을 실행합니다. 작업자가 자리를 비우고 밤새 돌릴 때 쓰세요.</p>
+  <p>{isDefault?'새 대화 전부가':'이 대화와 하위 에이전트가'} <strong>일상 작업을 확인 카드 없이</strong> 실행합니다. 보호 경로와 위험한 도구 호출은 안전 검사를 받습니다.</p>
   <ul className="perm-full-notes">
-   {!isDefault&&<li>지금 열려 있는 확인 카드는 바로 승인됩니다.</li>}
+   {!isDefault&&<li>열려 있는 도구 확인 카드는 자동 승인하지 않습니다.</li>}
    <li>게스트·멤버의 메시지가 섞인 작업에는 적용되지 않습니다(자동 모드로 판단).</li>
-   <li>그래도 묻는 것: 외부 내용을 읽은 뒤 비밀이 밖으로 나가는 호출, 직접 만든 거부 규칙.</li>
+   <li>보호 경로 쓰기, 비밀 전송, 강제 푸시, 운영 배포 등은 명시적 승인 없이는 실행하지 않습니다.</li>
+   <li>분류기가 위험한 호출을 승인할 수 없거나 별도 확인이 필요하면 기다리지 않고 차단합니다.</li>
   </ul>
   {isDefault
    ?<p className="perm-full-warn" role="note">기본값으로 켜면 기한이 없습니다. 밤새 돌릴 대화에서만 켜는 것을 권장합니다.</p>
