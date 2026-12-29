@@ -4560,6 +4560,16 @@ export class NativeAgentService implements NativeChannelGateway {
   * its steps), else, with `wake`, as a run of its own; otherwise recorded in the conversation (shown like a sub-agent's late result)
   * and read by its next run. `key` makes a repeated notice a no-op.
   */
+ async wakeForRemoteGit(sessionId:string,key:string,message:string){
+  // Only the local project conversation bound during creation, not a remote-provided destination.
+  const [session]=await this.db.sql`SELECT 1 AS allowed FROM native_sessions
+   WHERE id=${sessionId} AND channel='console' AND external_ref IS NULL AND archived_at IS NULL AND parent_session_id IS NULL`;
+  if(!session||(this.isProject(sessionId)&&(!this.projects?.wakeable?.(sessionId)||await this.projects.runLimited?.(sessionId))))return;
+  const wakeKey=sessionId+'\n'+key;
+  this.wakeKeys.set(wakeKey,makeWake('hook','Git 원격 감시'));
+  try{await this.submit(sessionId,{message,idempotencyKey:key,queueMode:'followUp'},{kind:'automation',id:'remote-watch',untrusted:true},true);}
+  finally{this.wakeKeys.delete(wakeKey);}
+ }
  async notifyConversation(sessionId:string,text:string,options:{key:string;wake:boolean;requester:NativeRequester|null;/** Why, as the conversation shows it. */why?:NativeWake}):Promise<'steered'|'queued'|'noted'>{
   const id=sessionId+'\n'+options.key,why=options.why??makeWake('notice');
   this.wakeKeys.set(id,why.name?{...why,name:redactSecretPatterns(why.name).text}:why);
@@ -6381,6 +6391,7 @@ export class NativeAgentService implements NativeChannelGateway {
   // Provenance (run-taint.ts): what the run read from outside; a child starts tainted when its parent was.
   run.taint??=newTaintTracker();run.nonce??=sessionNonce(run.sessionId);
   const taint=run.taint,nonce=run.nonce;
+  if(run.requester?.kind==='automation'&&run.requester.untrusted)taint.record('external_event','automation-event');
   if(run.requester?.kind==='orchestrator'&&prompt.startsWith('(다른 대화의 에이전트가 보낸 메시지)'))taint.record('session_handoff','handoff');
   if(prompt.includes('source=worker_result trust=untrusted'))taint.record('worker_result','worker-result');
   // A question about an artifact quotes it (docs/artifacts.md): judged from the text the model reads, never from a field of the request.

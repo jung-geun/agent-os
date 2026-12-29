@@ -7,6 +7,7 @@ import type {McpServerService} from './mcp-servers.ts';
 import {mcpOAuthCallbackPath} from '@agent-os/contracts/mcp-connectors';
 import {NativeDashboardUsage} from './native-dashboard-usage.ts';
 import {registerCliModelRoutes} from './cli-model-routes.ts';
+import type {RemoteWatch} from './remote-watch.ts';
 import type {GitSourceService} from './git-sources.ts';
 import {registerGitSourceCliRoutes} from './git-sources-routes.ts';
 import {registerQuotaControlCliRoutes} from './quota-control-routes.ts';
@@ -105,6 +106,7 @@ export interface CliRouteDeps {
  /** The agent TUI's question and confirmation cards (cli-question-routes.ts): the question queue of the native agent. */
  questions?:CliQuestionDeps['questions']|undefined;
  /** `agentos git` (git-sources.ts): the owner's registered Git hosts (read when a request comes, so a late service is found). */
+ remoteWatch?:RemoteWatch;
  gitSources?:(()=>GitSourceService|undefined)|undefined;
  /** `agentos security` (security-check.ts). */
  security?:(()=>SecurityServices|undefined)|undefined;
@@ -155,6 +157,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
  if(deps.kubernetes)registerKubernetesEndpoints(app,'/api/cli/kubernetes',deps.kubernetes,local);
  if(deps.fast)registerCliFastRoutes(app,local,deps.fast);
  registerGitSourceCliRoutes(app,local,()=>deps.gitSources?.());
+ if(deps.remoteWatch)app.get('/api/cli/git-sources/watch',async(request,reply)=>{local(request);reply.header('cache-control','no-store');return deps.remoteWatch!.list();});
  registerSecurityCliRoutes(app,local,()=>deps.security?.());
  registerQuotaControlCliRoutes(app,local,()=>deps.quotaControl);
  if(deps.questions)registerCliQuestionRoutes(app,{local,questions:deps.questions});

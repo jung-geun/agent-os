@@ -50,6 +50,7 @@ export interface RemoteGitWorkspaceOptions {
  projects:RemoteGitProjects;
  audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;
  cloneTimeoutMs?:number;
+ requestCreated?:(host:string,repository:string,provider:RemoteGitProvider,number:number,sessionId:string)=>Promise<void>;
 }
 /** The projects as this service needs them, from the database and the two project services. */
 export function remoteGitProjects(db:Database,projects:{settings():{enabled:boolean}},workspaces:{resolveWeb(input:unknown):Promise<WorkspaceResolution>}):RemoteGitProjects{
@@ -386,7 +387,7 @@ export class RemoteGitWorkspaces{
   if(repo.archived)throw fail('repository_archived','호스트에서 보관된 저장소라 '+words[source.provider]+'을 만들 수 없습니다.',409);
   const there=await source.client.branch(repository,branch);
   if(repo.defaultBranch===branch||there?.protected)throw this.guarded(branch);
-  return {top,source,repository,repo,head,there};
+  return {top,source,repository,repo,head,there,sessionId:row.sessionId};
  }
  /** Subjects of the commits `base` does not have, newest first; null when this computer never saw `base`. */
  private async ahead(top:string,base:string,head:string):Promise<string[]|null>{
@@ -432,7 +433,12 @@ export class RemoteGitWorkspaces{
   try{
    const open=await source.client.findRequest(ref);
    if(open)return {...open,created:false};
-   try{return {...await source.client.createRequest({...ref,title,body}),created:true};}
+   try{
+    const made=await source.client.createRequest({...ref,title,body});
+    // Only creation here proves the origin; an already-open or raced request does not.
+    await this.options.requestCreated?.(source.view.host,repository,source.provider,made.number,now.sessionId).catch(()=>this.audit('git.remote.origin_save_failed',{projectId:id,number:made.number}));
+    return {...made,created:true};
+   }
    catch(error){
     // Another window made it between the look and the call.
     const raced=error instanceof AppError&&error.code==='provider_error'?await source.client.findRequest(ref).catch(()=>null):null;
