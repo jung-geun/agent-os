@@ -76,3 +76,15 @@ export function switchedMessage(result:NativeResumeSwitch,user?:string):Message{
   ]},
  ]};
 }
+
+/**
+ * "이어서 진행" under the answer of a run that ended failed, interrupted or cancelled: `/continue` for the channel's conversation, by
+ * whoever pressed it. It names no run: the conversation's newest stopped work continues, and Control refuses when there is none.
+ */
+export const continueButtonId='continue:run';
+export const continueButton={type:2,style:1,label:'이어서 진행',custom_id:continueButtonId};
+/** The buttons under such an answer: retry the message (a model error) and continue where it stopped. */
+export const stoppedRow=(retry:Record<string,unknown>[]|undefined,resume:boolean)=>{
+ const buttons=[...resume?[continueButton]:[],...retry??[]];
+ return buttons.length?{components:[{type:1,components:buttons}]}:{};
+};

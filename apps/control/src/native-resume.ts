@@ -34,8 +34,11 @@ export interface ResumeHost {
  limits:{maxActiveAgents:number;maxChildrenPerRun:number};
  /** Command runs (answered without the model) being answered now: they are 'running' rows but no agent work. */
  commandRun(runId:string):boolean;
- /** Why no work can start for this conversation now (agent off, no model, maintenance, an upgrade restart), or null. */
- refusal(mainSessionId:string):Promise<string|null>;
+ /**
+  * Why no work can start for this conversation now (agent off, no model, maintenance, an upgrade restart), or null. `reopen`: somebody
+  * asked for this continuation, so admission that an ended maintenance left closed is opened first when they may do that.
+  */
+ refusal(mainSessionId:string,reopen?:{requester:NativeRequester|null}):Promise<string|null>;
  /** Queues the continuation of `fromRunId`; who it works for follows that run when a manager asked (see native-requester.ts). */
  enqueue(sessionId:string,prompt:string,key:string,sender:string|undefined,requester:NativeRequester|null,fromRunId:string):Promise<NativeAccepted>;
  /** Hands a message to the conversation's working run (recorded as `run.steered`); false when no run can take it. */
@@ -110,7 +113,7 @@ export class NativeResume {
   * Continues `sessionId` (a conversation or a sub-agent's sub-session). `attach` is the main run that resumes one of its own
   * sub-agents (resume_agent); `sender` names a chat-channel requester. 409 while the session works, or when its newest run finished.
   */
- async resume(sessionId:string,input:{note?:string|undefined;requester:NativeRequester|null;idempotencyKey?:string|undefined;sender?:string|undefined;expectedRunId?:string|undefined;attach?:ResumeRun|undefined;/** A sub-agent that finished normally continues too, with `note` as its new instruction (its chat thread, discord-forum.ts). */followUp?:boolean|undefined;/** A forced restart (NativeAgentService.resumeAfterRestart): the queued continuation of the stopped parent run becomes its parent, so that run's wait_agent and list_agents reach it. */adopt?:string|undefined;detachedUntil?:number;board?:{parentRunId:string;claim:(sql:Database['sql'])=>Promise<boolean>}}):Promise<NativeResumeAccepted>{
+ async resume(sessionId:string,input:{note?:string|undefined;requester:NativeRequester|null;idempotencyKey?:string|undefined;sender?:string|undefined;expectedRunId?:string|undefined;attach?:ResumeRun|undefined;/** A sub-agent that finished normally continues too, with `note` as its new instruction (its chat thread, discord-forum.ts). */followUp?:boolean|undefined;/** A forced restart (NativeAgentService.resumeAfterRestart): the queued continuation of the stopped parent run becomes its parent, so that run's wait_agent and list_agents reach it. */adopt?:string|undefined;detachedUntil?:number;/** Asked by a person (button, `/resume`, `/continue`), never by AgentOS itself: see ResumeHost.refusal. */reopen?:boolean;board?:{parentRunId:string;claim:(sql:Database['sql'])=>Promise<boolean>}}):Promise<NativeResumeAccepted>{
   const id=z.uuid().parse(sessionId);
   const before=this.serial.get(id)??Promise.resolve();
   const mine=before.catch(()=>undefined).then(()=>this.resumeNow(id,input));
@@ -159,7 +162,7 @@ export class NativeResume {
   if(!latest)throw new AppError('nothing_to_resume','이 대화에는 이어서 진행할 실행이 없습니다.',409);
   const status=endedAs(latest,await this.question(String(latest.id)));
   if(!status)throw new AppError('nothing_to_resume','마지막 실행이 정상적으로 끝나 이어서 할 작업이 없습니다. 이어서 할 일은 새 메시지로 보내세요.',409);
-  const refusal=await this.host.refusal(sessionId);
+  const refusal=await this.host.refusal(sessionId,input.reopen?{requester:input.requester}:undefined);
   if(refusal)throw new AppError('native_agent_blocked',refusal,409);
   const accepted=await this.host.enqueue(sessionId,resumePrompt(status,input.note),asked??'resume:'+String(latest.id),input.sender,input.requester,String(latest.id));
   if(session.channel!=='console'&&typeof session.external_ref==='string'&&!accepted.steered)this.host.announce({runId:accepted.runId,sessionId,fromRunId:String(latest.id),channel:String(session.channel),externalRef:session.external_ref,at:Date.now(),notice:'↩️ 멈췄던 작업을 이어서 진행합니다.'});
@@ -188,7 +191,7 @@ export class NativeResume {
   if(input.expectedRunId&&latest.id!==input.expectedRunId)throw staleRun();
   const status=ended??(followUp?'완료':null);
   if(!status)throw new AppError('nothing_to_resume','이 하위 에이전트는 이미 작업을 끝냈습니다. 더 할 일은 상위 세션에서 지시하세요.',409);
-  const refusal=await this.host.refusal(mainSessionId);
+  const refusal=await this.host.refusal(mainSessionId,input.reopen?{requester:input.requester}:undefined);
   if(refusal)throw new AppError('native_agent_blocked',refusal,409);
   const active=this.host.active;
   if(active.size>=this.host.limits.maxActiveAgents)throw new AppError('capacity_exceeded','동시에 실행 중인 에이전트가 너무 많습니다. 끝나는 것을 기다린 뒤 다시 시도하세요.',409);
@@ -299,9 +302,9 @@ export class NativeResume {
   if(session&&session.channel!=='console'&&typeof session.external_ref==='string')this.host.announce({runId:id,sessionId:mainSessionId,fromRunId:child.id,channel:String(session.channel),externalRef:session.external_ref,at:Date.now(),notice:'↩️ 이어서 실행한 하위 에이전트가 끝났습니다.'});
  }
 
- /** `/resume [메모]` answered as text: what started, or why nothing did. */
+ /** `/resume [메모]` and `/continue [메모]` answered as text: what started, or why nothing did. */
  async answer(sessionId:string,input:{note?:string;requester:NativeRequester|null;sender?:string|undefined}):Promise<string>{
-  try{return (await this.resume(sessionId,input)).text;}
+  try{return (await this.resume(sessionId,{...input,reopen:true})).text;}
   catch(error){
    if(error instanceof AppError&&error.status<500)return '이어서 진행하지 못했습니다: '+error.message;
    throw error;

@@ -969,7 +969,13 @@ export class NativeAgentService implements NativeChannelGateway {
   return {
    db:this.db,generationId:this.options.generation?.id??null,active:this.active,limits:this.resumeLimits,
    commandRun:id=>this.commandRuns.has(id),
-   refusal:async sessionId=>this.draining?'AgentOS가 재시작하는 중입니다. 재시작 뒤 멈춘 작업은 자동으로 이어서 진행됩니다.':this.blocker(sessionId),
+   refusal:async(sessionId,reopen)=>{
+    if(this.draining)return 'AgentOS가 재시작하는 중입니다. 재시작 뒤 멈춘 작업은 자동으로 이어서 진행됩니다.';
+    // Only the owner or a manager opens admission, and only when no maintenance owns it any more (OperatorService.retryRecovery checks).
+    if(!this.accepting&&reopen?.requester&&['owner','manager'].includes(this.requesterRole(reopen.requester)))
+     await this.recoverOperatorAdmission?.().catch(error=>{if(!(error instanceof AppError&&error.status===409))this.options.onError?.(error);});
+    return this.blocker(sessionId);
+   },
    // Like a checkpoint answer: a manager's resume works for whom the continued run worked (native-requester.ts); anyone else's for them.
    enqueue:async(sessionId,prompt,key,sender,requester,fromRunId)=>this.enqueue(sessionId,prompt,key,[],sender,undefined,true,wasManager(requester)?await this.continuedRequester(sessionId,fromRunId)??requester:requester),
    steer:async(sessionId,message,key,sender,requester)=>(await this.steer(sessionId,message,key,createHash('sha256').update(message).digest('hex'),[],sender,undefined,requester))!==null,
@@ -995,7 +1001,7 @@ export class NativeAgentService implements NativeChannelGateway {
  async resumeSession(sessionId:string,input:unknown,requester:NativeRequester|null={kind:'owner'}){
   if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);
   const value=NativeResumeRequest.parse(input??{});
-  return this.resumer.resume(sessionId,{...value,requester});
+  return this.resumer.resume(sessionId,{...value,requester,reopen:true});
  }
  /** Model failover (native-failover.ts): retries, the fallback chain and the circuit breaker; made on first use. */
  private failoverCache:NativeFailover|undefined;
@@ -2528,13 +2534,13 @@ export class NativeAgentService implements NativeChannelGateway {
   const {model}=find(shownBinding),current=describe(shownBinding)+(own?' — 이 대화만 (기본 '+describe(fallback)+')':tiered?' — '+(tiered.project?'프로젝트 오케스트레이터':'메인 대화')+' 등급 '+tiered.tier+' (기본 '+describe(fallback)+')':' — 기본 모델을 따름');
   switch(name){
    case 'new':case 'sessions':return (await this.channelCommand({name,args},await this.channelTarget(run.sessionId))).text;
-   case 'continue':return this.resumer.answer(run.sessionId,{note:args||undefined,requester:requester??null});
    case 'resume':{
     // `/resume <session id>` binds a channel to an earlier session; `/resume [메모]` continues this conversation (native-resume.ts).
     const ref=await this.channelTarget(run.sessionId);
     if(ref&&looksLikeSessionId(args))return (await this.channelCommand({name,args},ref)).text;
     return this.resumer.answer(run.sessionId,{note:args||undefined,requester:requester??null});
    }
+   case 'continue':return this.resumer.answer(run.sessionId,{note:args||undefined,requester:requester??null});
    case 'btw':return '`/btw <질문>`처럼 질문을 함께 적으세요. 하던 작업과 대화 기록을 건드리지 않고 답합니다.';
    case 'init':return '`/init`은 에이전트에게 AGENTS.md 작성을 맡기는 요청이라 대화로 보냅니다.';
    case 'style':return styleCommand(this.options.store,this.instructionLoader,run.sessionId,args);
