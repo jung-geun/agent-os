@@ -52,7 +52,8 @@ export interface DiscordHistoryHost {
 /** The "🔁 다시 시도" button under a failure answer: `retry:<message id>`. */
 export const retryButtonId=(messageId:string)=>'retry:'+messageId;
 export const readRetryButton=(customId:string)=>/^retry:(\d{5,25})$/.exec(customId)?.[1]??null;
-export const retryRow=(messageId:string)=>[{type:1,components:[{type:2,style:2,label:retryLabel,custom_id:retryButtonId(messageId)}]}];
+export const retryButton=(messageId:string)=>({type:2,style:2,label:retryLabel,custom_id:retryButtonId(messageId)});
+export const retryRow=(messageId:string)=>[{type:1,components:[retryButton(messageId)]}];
 
 /** A refused history request, with Discord's HTTP status. */
 export class DiscordHistoryError extends Error {constructor(readonly status:number,message:string){super(message);}}

@@ -259,7 +259,7 @@ export function renderChat(model:ChatModel,options:RenderOptions):string[]{
   }
   for(const child of children(run.id))if(!renderedChildren.has(child.id)){renderedChildren.add(child.id);renderRun(child,inner+'  ');}
   if(run.streaming.trim()){lines.push('');push(run.streaming,undefined,inner);}
-  if(main&&(run.state==='failed'||run.state==='interrupted'||run.state==='cancelled'))push('⚠️ '+runStateText(run.state)+(run.errorMessage?': '+run.errorMessage:'')+' — /resume 으로 이어서 진행할 수 있습니다','warn',inner);
+  if(main&&(run.state==='failed'||run.state==='interrupted'||run.state==='cancelled'))push('⚠️ '+runStateText(run.state)+(run.errorMessage?': '+run.errorMessage:'')+' — /continue 로 이어서 진행할 수 있습니다','warn',inner);
  };
  const renderedChildren=new Set<string>();
  for(const run of model.runs)if(run.parentRunId===null||!model.runs.some(other=>other.id===run.parentRunId))renderRun(run,'');

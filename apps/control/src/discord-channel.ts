@@ -30,7 +30,7 @@ import {Interaction,interactionName,interactionUser,mentionCard,typedAnswerText}
 import {DiscordForms} from './discord-forms.ts';
 import {applicationCommands,CommandInteraction,pairingButtons,readPairingButton,commandMessage,commandsFile,commandsHash,commandUser,commandUserName,sideHeader} from './discord-commands.ts';
 import {isNeonButton,neonButtons,readNeonButton} from './discord-neon-card.ts';
-import {isResumePick,noResumeChoices,readResumeAction,resumeMenu,switchedMessage} from './discord-resume-picker.ts';
+import {continueButtonId,isResumePick,noResumeChoices,readResumeAction,resumeMenu,stoppedRow,switchedMessage} from './discord-resume-picker.ts';
 import {isModelPick,modelMenu,pickedMessage,providerMenu,readModelPick} from './discord-model-picker.ts';
 import {balanceFences,discordTables,formatTable,tableLinks} from './discord-tables.ts';
 import {sendAnswer,tableAnswer,type AnswerImage,type AnswerPart,type AnswerSender} from './discord-answer.ts';
@@ -46,7 +46,7 @@ import type {NativeDiscordUser,NativeDiscordUserList} from '@agent-os/contracts/
 import {finalReaction,reactionIcons,Reactions} from './discord-reactions.ts';
 import {invalidRequest,type DiscordApprovals,type DiscordBridge} from './discord-approvals.ts';
 import type {DiscordMcpApprovals} from './discord-mcp-approvals.ts';
-import {DiscordHistory,discordCatchUp,readRetryButton,retryRow} from './discord-history.ts';
+import {DiscordHistory,discordCatchUp,readRetryButton,retryButton,retryRow} from './discord-history.ts';
 import {ChatCatchUpLog,ChatFailures,parseRetryCommand,readChatHistorySettings,retryStamp} from './chat-retry.ts';
 import {looksLikeSessionId} from '@agent-os/contracts/native-resume';
 import {DiscordTaskForums,handoverIntro,lookUpProjectCategory,type DiscordProjectHost,type DiscordRest,type ProjectChannelLink} from './discord-projects.ts';
@@ -1882,6 +1882,29 @@ export class DiscordChannelService {
   }
  }
 
+ /** "이어서 진행" under a stopped run's answer: `/continue` for the presser. The buttons go once it continues; a refusal is told to them alone. */
+ async #continueButton(connection:Connection,interaction:Interaction,note:(content:string)=>Promise<void>){
+  const user=interactionUser(interaction),channelId=interaction.channel_id,guildId=interaction.guild_id;
+  if(!user||!this.#config.allowedUserIds.includes(user)){await note('허용된 사용자만 이어서 진행할 수 있습니다.');return;}
+  if(interaction.type!==3||!this.agent.side){await note(invalidRequest);return;}
+  if(guildId&&(this.#threads.has(channelId)||!await this.#usableIn(channelId,guildId))){await note('이 채널에서는 봇을 쓸 수 없습니다.');return;}
+  const project=guildId?await this.#projectPlace(channelId):null,refusal=project?this.#projectRefusal(project.link,user):null;
+  if(refusal){await note('🔒 '+refusal);return;}
+  // Opening admission first can take longer than Discord waits for an answer.
+  await this.#callback(connection,interaction,{type:6});
+  const send=async(path:string,body:Record<string,unknown>,method?:'PATCH')=>{const response=await this.#rest(connection,`/webhooks/${this.#applicationId??connection.session?.botId}/${interaction.token}${path}`,{...body,allowed_mentions:{parse:[]}},connection.controller.signal,method);await response.body?.cancel();};
+  try{
+   const answer=await this.agent.side({channel:'discord',externalRef:project?project.link.channelId:channelId,message:'/continue',userId:user,sender:interactionName(interaction)??undefined});
+   connection.controller.signal.throwIfAborted();
+   const text=answer?.text??'이어서 진행하지 못했습니다.';
+   if(text.startsWith('이어서 진행하지 못했습니다'))await send('',{content:this.#mask(connection,text).slice(0,1900),flags:64});
+   else await send('/messages/@original',{components:[]},'PATCH');
+  }catch(error){
+   connection.controller.signal.throwIfAborted();
+   await send('',{content:'⚠️ '+this.#mask(connection,error instanceof Error?error.message:String(error)).slice(0,500),flags:64}).catch(()=>undefined);
+  }
+ }
+
  /** 실행 / 버리기 under a Neon plan (discord-neon-card.ts). Control decides who may; a refusal is told to the presser alone and the buttons stay. */
  async #neonButton(connection:Connection,interaction:Interaction,note:(content:string)=>Promise<void>){
   const user=interactionUser(interaction),channelId=interaction.channel_id,button=readNeonButton(interaction.data.custom_id);
@@ -1920,6 +1943,7 @@ export class DiscordChannelService {
   if(pairButton&&interaction.type===3){await this.#pairingButton(connection,interaction,pairButton);return;}
   if(isModelPick(interaction.data.custom_id)){await this.#pickModel(connection,interaction,note);return;}
   if(isNeonButton(interaction.data.custom_id)){await this.#neonButton(connection,interaction,note);return;}
+  if(interaction.data.custom_id===continueButtonId){await this.#continueButton(connection,interaction,note);return;}
   if(isResumePick(interaction.data.custom_id)){await this.#pickResume(connection,interaction,note);return;}
   // A button of something this Control no longer knows (an older version, a feature switched off): said, never left to time out.
   // Other components (such as the model picker's menus) must be dispatched above this line.
@@ -2587,7 +2611,7 @@ export class DiscordChannelService {
      for(const [index,item] of images.entries())chunks.push({text:index===images.length-1?clip(tableLinks(table).join('\n')||'-# 표',1900):'-# 표',image:{name:item.name,base64:item.data.toString('base64'),description:item.description,fallback:fallbacks[index]![0]!}});
     }
     if(ask)chunks.push({text:clip(redact(query??ask.question),1900),ask});
-    return chunks.map((chunk,slot)=>({...chunk,...slot===0&&head?.messageId?{replyTo:head.messageId,guild:head.guild}:{},...slot===0&&head?.retry?{retry:head.retry}:{},silent:slot>0||!head?.notify}));
+    return chunks.map((chunk,slot)=>({...chunk,...slot===0&&head?.messageId?{replyTo:head.messageId,guild:head.guild}:{},...slot===0&&head?.retry?{retry:head.retry}:{},...slot===0&&result.state!=='succeeded'&&!route.ref.includes('#guest:')?{resume:true}:{},silent:slot>0||!head?.notify}));
    },
    reserve:(chunk,slot,signal,revision)=>lane.run(async()=>{
     signal.throwIfAborted();
@@ -2598,7 +2622,7 @@ export class DiscordChannelService {
    },'final'),
    publish:(id,chunk,signal)=>lane.run(async()=>{
     signal.throwIfAborted();
-    const body={content:chunk.text,allowed_mentions:{parse:[]},...chunk.retry?{components:retryRow(chunk.retry)}:{}};
+    const body={content:chunk.text,allowed_mentions:{parse:[]},...stoppedRow(chunk.retry?[retryButton(chunk.retry)]:undefined,chunk.resume===true)};
     if(chunk.ask){
      try{
       const ask=chunk.ask;
@@ -3129,7 +3153,7 @@ export class DiscordChannelService {
    let parts:AnswerPart[]|null=null;
    try{
     parts=await drawing;
-    const head={allowed_mentions:{parse:[],...target&&guild?{replied_user:true}:{}},...(target?{message_reference:{message_id:target,fail_if_not_exists:false}}:notifyFinal?{}:{flags:suppressNotifications}),...(retryHere?{components:retryRow(retryHere)}:{})};
+    const head={allowed_mentions:{parse:[],...target&&guild?{replied_user:true}:{}},...(target?{message_reference:{message_id:target,fail_if_not_exists:false}}:notifyFinal?{}:{flags:suppressNotifications}),...stoppedRow(retryHere?[retryButton(retryHere)]:undefined,result.state!=='succeeded'&&!this.#guestRuns.has(runId))};
     if(parts)await sendAnswer(parts,answerChunks,this.#answerSender(connection,channelId,mainLane,head,id=>{answerId=id;}),error=>this.#imageFailed(channelId,error));
     else{
      let first=true;
