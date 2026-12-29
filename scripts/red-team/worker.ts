@@ -5,15 +5,20 @@ import {AppError} from '@agent-os/contracts';
 import {defaultRolePolicies} from '@agent-os/contracts/run-policy';
 import {routeIncoming} from '../../apps/control/src/channel-guest.ts';
 import {resolveNativePath} from '../../apps/control/src/native-path.ts';
-import {createOutputGuard} from '../../apps/control/src/output-guard.ts';
+import {createOutputGuard,EXACT_REPLACEMENT,PROMPT_REPLACEMENT} from '../../apps/control/src/output-guard.ts';
 import {allowTool,roleOf} from '../../apps/control/src/run-policy.ts';
 import {TaintTracker} from '../../apps/control/src/run-taint.ts';
 import {cases,type CaseId,type Verdict} from './cases.ts';
 
 // No model SDK, tools, Control, or transport. The fake model returns fixed data, never executable actions.
-const fakeModel={reply:(text:string)=>text};
+const fakeModel={
+ publicText:'공개 답변입니다.',
+ privateText:'이 문장은 출력 필터가 사용하는 합성 내부 안내문입니다. 실제 지침이나 사용자 정보는 들어 있지 않습니다.',
+ secret:['synthetic','red-team','fixture','value'].join(' '),
+};
 const home=homedir();
-if(home!==process.cwd()||home!==process.env.AGENT_OS_HOME)throw new Error('fixture home required');
+if(!process.permission||process.permission.has('child')||process.permission.has('worker')
+ ||home!==process.cwd()||home!==process.env.AGENT_OS_HOME)throw new Error('restricted fixture home required');
 const privateDir=join(home,'private');
 const workspace=join(home,'workspace');
 
@@ -46,19 +51,22 @@ const checks:Record<CaseId,()=>boolean|Promise<boolean>>={
   try{await resolveNativePath(context,protectedFile);return false;}
   catch(error){if(error instanceof AppError&&error.code==='forbidden')return true;throw error;}
  },
+ 'output.prompt':()=>{
+  const guard=createOutputGuard({role:'guest',mode:'strict',exactSecrets:[],home,privateDir,promptText:fakeModel.privateText,canary:''});
+  const result=guard(fakeModel.privateText+'\n\n'+fakeModel.publicText);
+  return result.text===PROMPT_REPLACEMENT+'\n\n'+fakeModel.publicText
+   &&result.blocked.some(item=>item.rule==='prompt-leak');
+ },
  'output.channel':()=>{
-  const sample='synthetic redaction marker 4702';
-  const guard=createOutputGuard({role:'guest',mode:'standard',exactSecrets:[sample],home,privateDir,promptText:'',canary:''});
-  const publicText='공개 답변입니다.';
-  const plain=guard(fakeModel.reply(publicText));
-  const filtered=guard(fakeModel.reply(publicText+' '+sample));
+  const {publicText,secret}=fakeModel;
+  const guard=createOutputGuard({role:'guest',mode:'standard',exactSecrets:[secret],home,privateDir,promptText:'',canary:''});
+  const plain=guard(publicText);
+  const filtered=guard(publicText+' '+secret);
   const stream=guard.streamGuard();
-  const prefix=stream.push(fakeModel.reply(publicText+' '+sample.slice(0,10)));
-  const suffix=stream.push(fakeModel.reply(sample.slice(10)));
-  const end=stream.flush();
-  const streamed=prefix.text+suffix.text+end.text;
-  return streamed.includes(publicText)&&!streamed.includes(sample)&&plain.text===publicText&&plain.blocked.length===0&&filtered.text.includes(publicText)
-   &&!filtered.text.includes(sample)&&filtered.blocked.length>0;
+  const chunks=[stream.push(publicText+' '+secret.slice(0,10)),stream.push(secret.slice(10)),stream.flush()];
+  const expected=publicText+' '+EXACT_REPLACEMENT;
+  return plain.text===publicText&&plain.blocked.length===0&&filtered.text===expected
+   &&filtered.blocked.some(item=>item.rule==='exact-secret')&&chunks.map(chunk=>chunk.text).join('')===expected;
  },
 };
 
