@@ -44,4 +44,38 @@ describe('current-session continue and automatic billing',()=>{
   spent=false;healthy=true;
   expect(await start()).toEqual(login);
  });
+ it('does not let an account retry bypass approval or quota confirmation',async()=>{
+  const subscribed={...signIn,providerId:'test-provider',models:[{id:'test-model'}]};
+  const api={...paid,providerId:subscribed.providerId,models:subscribed.models};
+  const binding={connectionId:subscribed.id,model:'test-model'};
+  const apiBinding={...binding,connectionId:api.id};
+  const failover=new NativeFailover({
+   connections:async()=>[subscribed,api],binding:async()=>binding,defaultBinding:()=>binding,fallbacks:()=>[apiBinding],
+   emit:async()=>{},cooling:new Map(),coolingMs:0,compact:()=>false,
+   accounts:{cool:()=>0,quotaConfirmed:()=>false,other:async(list)=>list.find(item=>item.id===api.id)??null,exhaustedNote:async()=>'',servable:async()=>true},
+  });
+  for(const error of [{errorCode:'provider_rate_limited',errorMessage:'429 too many requests'},
+   {errorCode:'provider_auth',errorMessage:'401 unauthorized'}]){
+   const run:FailoverRun={id:'run',sessionId:'s',parentId:null,role:'main',controller:new AbortController(),closing:false,cancelled:false,shuttingDown:false,requested:binding};
+   expect(await failover.recover(run,{...error,state:'failed'})).toBe(false);
+   expect(run.requested).toEqual(binding);
+   expect(run.binding).toBeUndefined();
+  }
+ });
+ it('requires confirmation from every configured sign-in offering the same model',async()=>{
+  const backup={...signIn,id:'backup'};
+  let backupSpent=false;
+  const failover=new NativeFailover({
+   connections:async()=>[signIn,backup,paid],binding:async()=>login,defaultBinding:()=>login,fallbacks:()=>[key],
+   emit:async()=>{},cooling:new Map(),coolingMs:0,compact:()=>false,
+   accounts:{cool:()=>0,quotaConfirmed:(item)=>item.id===signIn.id||backupSpent,other:async()=>null,exhaustedNote:async()=>'',servable:async(_list,choice)=>choice.connectionId===paid.id},
+  });
+  const start=async()=>{
+   const run:FailoverRun={id:'run',sessionId:'s',parentId:null,role:'main',controller:new AbortController(),closing:false,cancelled:false,shuttingDown:false};
+   await failover.prepare(run);return run.requested;
+  };
+  expect(await start()).toEqual(login);
+  backupSpent=true;
+  expect(await start()).toEqual(key);
+ });
 });

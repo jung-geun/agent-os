@@ -4729,7 +4729,9 @@ export class NativeAgentService implements NativeChannelGateway {
   if(requested.pinned&&reauthenticationRequired(selected))throw new AppError(reauthenticationCode,selected!.health!.reason,409);
   if(await this.refreshRoutingQuota(list,requested))list=await read();
   // Choose among the accounts; a run keeps the account it already works on while that one can serve (prompt cache).
-  const picked=await this.balancer.pick(list,requested,run?{runId:run.id,sticky:run.binding?.connectionId,alive:id=>this.active.has(id),...run.role==='main'||run.resumed?{session:run.sessionId,shortCache:run.role!=='main'}:{}}:{});
+  const originConnection=list.find(item=>item.id===requested.connectionId);
+  const candidates=originConnection&&!payPerUse(originConnection)?list.filter(item=>!payPerUse(item)):list;
+  const picked=await this.balancer.pick(candidates,requested,run?{runId:run.id,sticky:run.binding?.connectionId,alive:id=>this.active.has(id),...run.role==='main'||run.resumed?{session:run.sessionId,shortCache:run.role!=='main'}:{}}:{});
   // A burst is waited out in line (request-pacer.ts), so it does not take a pinned account away.
   if(requested.pinned&&(!picked||picked.allBlocked&&!this.balancer.burstOnly(picked.connection.id,requested.model)||picked.connection.status!=='configured'||needsPayment(picked.connection)||
    !picked.connection.models.some(model=>model.id===requested.model)||providerKey(picked.connection)!==requested.pinnedProvider||

@@ -532,7 +532,7 @@ export class NativeFailover {
   const origin=list.find(item=>item.id===run.requested?.connectionId);
   if(astraAccessReason(origin,run.requested.model))return;
   const key=modelKey(list,run.requested),billing=origin&&(this.host.accounts?.billingBlocked?.(origin)??needsPayment(origin));
-  if(this.host.accounts&&(this.exhausted(list,run.requested)||billing)&&!await this.host.accounts.servable(list,run.requested)){
+  if(this.host.accounts&&(this.exhausted(list,run.requested)||billing)&&!await this.host.accounts.servable(origin&&!payPerUse(origin)?list.filter(item=>!payPerUse(item)):list,run.requested)){
    const state=this.state(run), to=await this.paidAlternate(list,run,run.requested,state)??await this.fableStandIn(list,run.requested)??await this.next(list,run,state,run.requested,undefined,true);
    if(to){await this.switchTo(run,state,list,run.requested,to,'quota',billing?'API 크레딧 부족':'구독 사용량 한도 소진 확인');return;}
   }
@@ -636,7 +636,9 @@ export class NativeFailover {
     // A limit is no fault of the model: the breaker is left alone. What the limit is about rests already (limitOf).
     const spent=(run.binding??from).connectionId,accounts=this.host.accounts;
     if(spent&&!limit){if(accounts)accounts.cool(spent,outcome.errorMessage,this.host.coolingMs,from.model,outcome.errorCode);else this.host.cooling.set(spent,Date.now()+this.host.coolingMs);}
-    const other=state.accountSwitches>=maxAccountSwitches?null:accounts?await accounts.other(burst&&!payPerUse(origin??{id:'',status:'',models:[]})?list.filter(item=>!payPerUse(item)):list,from,spent):rankAccounts(list,from,{cooling:this.host.cooling}).find(item=>item.id!==spent&&!((this.host.cooling.get(item.id)??0)>Date.now()))??null;
+    // Account retries cannot change billing. Only the confirmed-quota path below can enter paid routing.
+    const eligible=list.filter(item=>!payPerUse(item)||!!origin&&payPerUse(origin));
+    const other=state.accountSwitches>=maxAccountSwitches?null:accounts?await accounts.other(eligible,from,spent):rankAccounts(eligible,from,{cooling:this.host.cooling}).find(item=>item.id!==spent&&!((this.host.cooling.get(item.id)??0)>Date.now()))??null;
     // A reset pass (mode auto-on-exhausted) comes after another subscription and before a pay-per-use key, another model or
     // giving up: the service refuses while `other` is a subscription. Reset: this account continues the run's transcript.
     // Only a used-up allowance can be reset: a pass is not spent on a burst or an unexplained refusal.
@@ -702,7 +704,7 @@ export class NativeFailover {
   const failed=list.find(item=>item.id===spent),refusal=failed&&modelRefused(failed,from.model,now);
   let other:RouterConnection|null=null;
   if(state.accountSwitches<maxAccountSwitches){
-   const protect=(refusal||outcome.errorCode===reauthenticationCode)&&failed&&!payPerUse(failed);
+   const protect=!failed||!payPerUse(failed);
    const eligible=list.filter(item=>item.id===from.connectionId||(!modelRefused(item,from.model,now)&&(!protect||!payPerUse(item))));
    other=accounts?await accounts.other(eligible,from,spent):rankAccounts(eligible,from,{cooling:this.host.cooling}).find(item=>item.id!==spent&&!resting(item))??null;
    if(other&&quarantined(other,from.model,now))other=null;
