@@ -1,3 +1,4 @@
+import {listPipeline} from '../../apps/control/src/native-task-pipeline.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import type {NativeRequester} from '@agent-os/contracts/native-agent';
@@ -25,10 +26,11 @@ describe('tarsus session navigation (backend)',()=>{
  const tools=()=>{
   const navigation=sessionNavigation(f.db),submit=vi.fn(),steer=vi.fn();
   const list=vi.fn(navigation.list),get=vi.fn(navigation.get),turns=vi.fn((_id:string,limit:number,item:NonNullable<Awaited<ReturnType<typeof navigation.get>>>)=>navigation.turns(item,limit));
-  const deps={store:f.store,rules:toolRulesFor(f.store),workspaceRoot:f.config.home,sessions:{list,get,turns,submit,steer,create:vi.fn(),completion:vi.fn()}};
+  const tasks=vi.fn((input:unknown)=>listPipeline(f.db,input,true));
+  const deps={store:f.store,rules:toolRulesFor(f.store),workspaceRoot:f.config.home,sessions:{tasks,list,get,turns,submit,steer,create:vi.fn(),completion:vi.fn()}};
   const context:NativeRunContext={runId:randomUUID(),sessionId:randomUUID(),role:'main',authority:()=>({requester:{kind:'owner'},taintedBy:undefined}),afterRun:()=>{}};
   const call=(name:string,args:object,patch:Partial<NativeRunContext>={})=>openClawRunTools(deps,{...context,...patch}).find(tool=>tool.name===name)!.execute('test',args);
-  return {call,submit,steer,list,get,turns};
+  return {call,submit,steer,list,get,turns,tasks};
  };
  it('discovers nested children with parent ids, returns bounded redacted visible text, and disallows child writes',async()=>{
   const scope=await session('Owner project'),root=await run(scope,{typed:true}),child=await session('child',scope);
@@ -65,6 +67,19 @@ describe('tarsus session navigation (backend)',()=>{
   await expect(call('sessions_list',{}, {runRole:()=> 'manager'})).rejects.toThrow(/소유자 본인/);
   await expect(call('sessions_send',{sessionId:own,message:'no'},{transferBlocked:()=>true})).rejects.toThrow(/tainted or relayed/);
   expect(submit).not.toHaveBeenCalled();expect(steer).not.toHaveBeenCalled();
+ });
+ it('tarsus-navigation: task reads check live owner permission and taint before and after querying',async()=>{
+  const id=await session('Pipeline root');await run(id,{typed:true,prompt:'A searchable owner request'});
+  const {call,tasks}=tools();
+  for(const role of ['member','guest','manager'] as const)await expect(call('tasks_list',{status:'all'},{runRole:()=>role})).rejects.toThrow(/소유자 본인/);
+  await expect(call('tasks_list',{}, {navigationBlocked:()=>true})).rejects.toThrow(/tainted or relayed/);
+  expect(tasks).not.toHaveBeenCalled();
+  const output=JSON.stringify(await call('tasks_list',{status:'all',q:'searchable'}));
+  expect(output).toContain(id);expect(output).not.toContain('private provider error');
+  let relayed=false;
+  tasks.mockImplementationOnce(async()=>{relayed=true;return {items:[],nextOffset:null};});
+  await expect(call('tasks_list',{}, {wasSessionTransfer:async()=>relayed})).rejects.toThrow(/tainted or relayed/);
+  await expect(call('tasks_list',{limit:100})).rejects.toThrow();
  });
  it('tarsus-navigation: rejects tainted and transferred reads before and after fetching',async()=>{
   const own=await session('private-to-other-runs');await run(own);

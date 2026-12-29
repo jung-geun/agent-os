@@ -177,8 +177,9 @@ describe('native agent prompt size',()=>{
   * Characters of system prompt + tool definitions per role (2026-12-15: main 66,537 before slimming → ~16,600). Raise only on purpose.
   * 2026-12-19 (tool_search: no skill list, no optional-tool catalog, no MCP definitions): lowered by what that saved — main 17,333 →
   * ~16,350, channel-manager 18,212 → ~17,300, project 19,049 → ~18,030; task (no skills before) stays.
+  * 2026-12-28 (todo_write `dropped` and `waitingOn`, main runs only: +373): project 19,000 → 19,500, which it had used up.
   */
- const budgets:Record<(typeof roles)[number],number>={main:18_000,coding:11_800,task:14_000,'channel-manager':19_100,'channel-member':19_400,'channel-guest':1_000,automation:18_300,project:19_000};
+ const budgets:Record<(typeof roles)[number],number>={main:18_000,coding:11_800,task:14_000,'channel-manager':19_100,'channel-member':19_400,'channel-guest':1_000,automation:18_300,project:19_500};
  it('stays within the budget of every role, at most three times Pi\'s own harness for a main run',()=>{
   for(const role of roles)expect(measure(captured.get(role)!).total,role).toBeLessThanOrEqual(budgets[role]);
   // 2026-12-19: 3.2 → 3.22 for the read_document line of enable_tools (documents: PDF, HWP, DOCX… in one optional tool).
