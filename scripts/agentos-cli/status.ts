@@ -1,4 +1,4 @@
-import {lstat} from 'node:fs/promises';
+import {activeMaintenanceMarker} from '../../apps/control/src/operator.ts';
 import {join} from 'node:path';
 import type {CliOverview} from '@agent-os/contracts/local-cli';
 import {inspectGateway} from '@agent-os/runtime';
@@ -40,7 +40,7 @@ export async function collectStatus(home:string,root:string,client?:ControlClien
  }
  const gateway=await loadConfig(home).then(config=>inspectGateway(gatewayConfiguration(config)),()=>null).catch(()=>null);
  services.push({name:'gateway',running:gateway?.state==='running',pid:gateway?.state==='running'?gateway.pid??null:null,note:gateway?null:'확인 못 함'});
- const paused=await lstat(join(privateDir,'operator-paused')).then(()=>true,()=>false);
+ const paused=Boolean(await activeMaintenanceMarker(new PrivateStore(privateDir)));
  const health=await control.health();
  let overview:CliOverview|null=null,overviewProblem:string|null=null;
  if(!health.ok)overviewProblem='Control이 응답하지 않습니다';

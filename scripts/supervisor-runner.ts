@@ -1,3 +1,4 @@
+import {activeMaintenanceMarker} from '../apps/control/src/operator.ts';
 import {pidAlive} from './agentos-cli/process-paths.ts';
 import {spawn,type ChildProcess} from 'node:child_process';
 import {lstat,unlink} from 'node:fs/promises';
@@ -24,7 +25,7 @@ export async function runSupervisorRouter(config:AppConfig,initialRoot:string){
  const stop=()=>{stopping=true;child?.kill('SIGTERM');};
  const release=await acquireSupervisorLease(config,()=>{compromised=true;if(child?.connected)child.disconnect();stop();});
  process.on('SIGTERM',stop);process.on('SIGINT',stop);
- const paused=()=>store.get('operator-paused');
+ const paused=()=>activeMaintenanceMarker(store);
  const leasePath=join(config.privateDir,'supervisor.lock');
  const initialLease=await lstat(leasePath).catch(()=>null);
  const ownsLease=async()=>{

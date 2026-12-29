@@ -92,6 +92,25 @@ describe('/resume in a Discord channel',()=>{
   await until(()=>says('이어서 끝낸 답')>=1,'continued answer');
  },30000);
 
+ it('offers 이어서 진행 under a stopped answer; pressing it continues once and takes the buttons away',async()=>{
+  await start();
+  await fail();
+  const offered=()=>[...discord.messages].filter(([,message])=>JSON.stringify(message.body).includes('continue:run'));
+  await until(()=>offered().length>0,'button');
+  const [answer]=offered()[0]!;
+  expect(discord.messages.get(answer)!.content).toContain('Provider returned an error');
+  const stranger=discord.interact(3,answer,{custom_id:'continue:run',component_type:2},'999999999999999999');
+  await until(()=>discord.callbacks.some(item=>item.id===stranger),'refusal of a stranger');
+  expect(JSON.stringify(discord.callbacks.find(item=>item.id===stranger)!.body)).toContain('허용된 사용자만');
+  discord.interact(3,answer,{custom_id:'continue:run',component_type:2});
+  await until(()=>says('이어서 끝낸 답')>=1,'continued answer');
+  await until(()=>discord.webhooks.some(item=>item.method==='PATCH'&&JSON.stringify(item.body).includes('"components":[]')),'buttons removed');
+  await ended();
+  // The old button on finished work: only the presser is told.
+  discord.interact(3,answer,{custom_id:'continue:run',component_type:2});
+  await until(()=>discord.webhooks.some(item=>JSON.stringify(item.body).includes('이어서 진행하지 못했습니다')),'late press');
+ },30000);
+
  it('the owner continuing a Discord user\'s run from the web keeps working for that user (no settings authority gained)',async()=>{
   await start();
   await fail();

@@ -47,7 +47,7 @@ import { SettingsService, registerSettingsRoutes } from './settings.ts';
 import { KnowledgeService } from '@agent-os/knowledge';
 import { mainMemoryAction, registerKnowledgeRoutes } from './knowledge-routes.ts';
 import { MemoryService, registerMemoryRoutes } from './memory.ts';
-import { OperatorService, registerOperatorRoutes } from './operator.ts';
+import { activeMaintenanceMarker, OperatorService, registerOperatorRoutes } from './operator.ts';
 import { configureCompatibleProvider } from './compatible-provider.ts';
 import { registerMcpRoutes } from './mcp.ts';
 import { requestHeaders } from './settings.ts';
@@ -363,13 +363,13 @@ const remoteAccess=await new RemoteAccessService({db,auth:ownerAuth,store:hostPr
  const ollama=new OllamaConnectionService(models,{privateRoot:join(config.privateDir,'model-providers'),store:hostPrivate});registerOllamaRoutes(app,{ollama,auth});
  // Remote agents may receive one of these API-key connections (remote-agents-models.ts); the key is read only when an approved plan runs.
  remoteAgents?.useModels(models);
-const operator=new OperatorService(db);operator.effectorsOwned=()=>effectors.ready;operator.sharedAdmission=()=>effectors.alone;await registerOperatorRoutes(app,{operator,store:settings.store});
+const operator=new OperatorService(db);operator.maintenanceMarker=()=>activeMaintenanceMarker(settings.store);operator.onRecoveryError=error=>app.log.warn({errorName:error instanceof Error?error.name:'UnknownError'},'Could not reopen admission after maintenance');operator.effectorsOwned=()=>effectors.ready;operator.sharedAdmission=()=>effectors.alone;await registerOperatorRoutes(app,{operator,store:settings.store});
  app.addHook('preClose',async()=>{
   // A browser can leave a half-finished socket that Node never classifies as idle, which would hold server.close() forever.
   // Streams and owned work settle first; connections still open after this bounded grace are closed so shutdown always completes.
   setTimeout(()=>app.server.closeAllConnections(),15_000).unref();
   await settleShutdown(async()=>{await routines?.close();});
-  await settleShutdown(async()=>{await ontology?.close();});await settleShutdown(()=>externalAgents.close());await settleShutdown(async()=>{await remoteAgents?.close();});await settleShutdown(()=>sshHosts.close());await settleShutdown(()=>operator.quiesce());
+  await settleShutdown(async()=>{await ontology?.close();});await settleShutdown(()=>externalAgents.close());await settleShutdown(async()=>{await remoteAgents?.close();});await settleShutdown(()=>sshHosts.close());await settleShutdown(()=>operator.quiesce({shutdown:true}));
   await settleShutdown(()=>assertRetiredMediaSettled(db,config));
  });
  const knowledge=new KnowledgeService(db,{vault:config.vault,embeddingApiKey:async()=>{const [provider]=await db.sql`SELECT state FROM provider_bindings WHERE name='openai'`;return provider?.state==='disabled'?undefined:settings.store.get('openai-api-key');},ontologySourceCurrent:async source=>{try{const current=source.kind==='external'?await externalEvidence.describe(source.native_id):source.kind==='control'?await controlEvidence.describe(source.native_id):null;return current!==null&&current.enabled&&current.incarnation===source.incarnation;}catch{return false;}}});
@@ -455,7 +455,7 @@ nativeAgent.delivery=new ChannelDelivery(db,()=>app.log.warn('Chat final deliver
 // Plugins start once every service they get exists, before the agent takes runs (memory provider, plugin tools), so a run continued
 // after an upgrade restart already has agentos_upgrade. Their tools and prompt guides (agentos_upgrade in dev mode, agentos_update everywhere).
 await plugins.start();installPluginAgent(nativeAgent,plugins);
-await nativeAgent.start();registerNativeAgentRoutes(app,{agent:nativeAgent,auth:ownerAuth});void sweepVoiceFolders();const nativeVoice=new NativeVoice({store:settings.store,root:join(config.home,'native-agent','voice'),keys:connectionKeys(join(config.privateDir,'model-providers'),()=>settings.store.get('openai-api-key')),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Voice backend reported a problem')});nativeAgent.voice=nativeVoice;registerNativeVoiceRoutes(app,{voice:nativeVoice,db,auth:ownerAuth});const voiceLive=new VoiceLive({voice:nativeVoice,store:settings.store,privateRoot:join(config.privateDir,'model-providers')});registerVoiceLiveRoutes(app,{live:voiceLive,agent:nativeAgent,auth:ownerAuth});setAnswerKeys(connectionAnswerKeys(join(config.privateDir,'model-providers')));registerWebSearchRoutes(app,{auth:ownerAuth,store:hostPrivate});configureSecretRefs({protectedRoots:[config.privateDir]});registerSecretRefRoutes(app,{auth:ownerAuth});operator.add(nativeAgent);
+await nativeAgent.start();registerNativeAgentRoutes(app,{agent:nativeAgent,auth:ownerAuth});void sweepVoiceFolders();const nativeVoice=new NativeVoice({store:settings.store,root:join(config.home,'native-agent','voice'),keys:connectionKeys(join(config.privateDir,'model-providers'),()=>settings.store.get('openai-api-key')),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Voice backend reported a problem')});nativeAgent.voice=nativeVoice;registerNativeVoiceRoutes(app,{voice:nativeVoice,db,auth:ownerAuth});const voiceLive=new VoiceLive({voice:nativeVoice,store:settings.store,privateRoot:join(config.privateDir,'model-providers')});registerVoiceLiveRoutes(app,{live:voiceLive,agent:nativeAgent,auth:ownerAuth});setAnswerKeys(connectionAnswerKeys(join(config.privateDir,'model-providers')));registerWebSearchRoutes(app,{auth:ownerAuth,store:hostPrivate});configureSecretRefs({protectedRoots:[config.privateDir]});registerSecretRefRoutes(app,{auth:ownerAuth});operator.add({pause:()=>nativeAgent.pauseForOperator(),resume:()=>nativeAgent.resume()});nativeAgent.operatorMaintenance=()=>operator.maintenance();nativeAgent.recoverOperatorAdmission=()=>operator.retryRecovery();operator.onAdmissionOpened=()=>{void nativeAgent.resume();};
 // Voice calls (docs/voice-calls.md): off until the owner switches them on; the paid Realtime engine only with a connection the owner chose.
 const voiceCalls=new VoiceCalls({store:settings.store,voice:nativeVoice,connections:openAiApiConnections(join(config.privateDir,'model-providers')),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Voice calls reported a problem')});registerVoiceCallRoutes(app,{calls:voiceCalls,auth});
 const channelPairing=new ChannelPairing(hostPrivate,{onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Channel pairing reported a problem')});
@@ -471,7 +471,7 @@ const slack=new SlackChannelService(hostPrivate,nativeAgent,{pairing:channelPair
 // Google Chat (google-chat-channel.ts): Google calls the public events route; separate from Google Meet.
 const googleChat=new GoogleChatChannelService(hostPrivate,db,nativeAgent,{startStopped:!!generation,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Google Chat channel reported a problem')});await registerGoogleChatRoutes(app,{googleChat,auth:ownerAuth});if(!generation)await googleChat.start();
 // Upgrades tidy up the agent's work before the restart (drain) and continue it afterwards, once the upgrade has finished (or rolled back).
-upgrade.restartHooks={drain:async(info,progress)=>(await nativeAgent.drainForRestart(info,{progress})).text,cancel:()=>nativeAgent.cancelDrain()};
+upgrade.restartHooks={drain:async(info,progress)=>(await nativeAgent.drainForRestart(info,{progress})).text,cancel:id=>nativeAgent.cancelDrain(id)};
 // Forced restarts (agentos-restart.ts): `agentos restart` prepares through /api/operator/restart; the web button and `/restart confirm`
 // start that command detached. The work a restart stopped is continued below like an upgrade's, sub-agents included.
 const restart=new RestartService({agent:nativeAgent,db,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},spawnRunner:detachedRestartRunner(liveRoot,config.home,config.privateDir),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Restart reported a problem')});
@@ -857,7 +857,7 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>googleChat.close());aw
  if(effectors.ready)try{await compute.start();await compute.reconcile();}catch(error){if(!gatewaySupport().supported)app.log.info({reason:gatewaySupport().reason},'Sandbox compute admission is not available on this host');else app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Compute admission remains closed until fresh capacity and owned reservations are confirmed');}
  // Fence and settle every actual owned effector even when durable owner maintenance holds admission.
  try{await operator.quiesce();}catch(error){app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Owned effector or legacy runtime physical settlement remains fenced');}
- if(!await settings.store.get('operator-paused'))try{await operator.resume();}catch(error){app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Owned effectors or legacy runtime settlement holds admission');}
+ if(!await activeMaintenanceMarker(settings.store))try{await operator.resume();}catch(error){app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Owned effectors or legacy runtime settlement holds admission');}
  if(generation){
   // Leader services: the chat channels (one gateway / poller / socket per bot). onLead also takes over the cron schedule and follows
   // chat runs another generation still works on, so their answers are posted by this generation's channels.

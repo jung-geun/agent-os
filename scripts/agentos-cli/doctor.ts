@@ -1,3 +1,4 @@
+import {activeMaintenanceMarker} from '../../apps/control/src/operator.ts';
 import {supervisorUpdateStatus} from './supervisor-status.ts';
 import {constants,realpathSync} from 'node:fs';
 import {access,lstat,readFile,readdir,statfs} from 'node:fs/promises';
@@ -222,7 +223,7 @@ export async function runDoctor(options:DoctorOptions):Promise<DoctorReport>{
  const own=[...states.values()].filter(state=>state.record).map(state=>state.own);
  const ownInstall=own.length?own.every(Boolean):null;
  const foreignRoot=[...states.values()].find(state=>state.record&&!state.own)?.record?.entry;
- const paused=await lstat(join(privateDir,'operator-paused')).then(()=>true,()=>false);
+ const paused=Boolean(await activeMaintenanceMarker(new PrivateStore(privateDir)));
  const health=await (options.client??new ControlClient(port,null)).health();
  const controlAlive=states.get('control')!.alive;
  const startFix=(why:string):DoctorFix=>({kind:'start-services',label:'서비스 시작',explain:'agent-os up과 같습니다: 감독 프로세스(supervisor)를 띄우고 gateway·host-bridge·Control을 시작한 뒤 Control이 준비될 때까지 기다립니다 (최대 3분). '+why,safe:!paused&&ownInstall!==false});
