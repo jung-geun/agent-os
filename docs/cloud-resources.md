@@ -1,6 +1,6 @@
 # 클라우드 리소스 원장
 
-**설정 → 클라우드 리소스 원장** (원격 VM 설정에서도 연결)에서 공급자·프로젝트·상태·환경으로 조회한다. 로컬 소유자는 `agentos resources` 또는 `agentos resources --json`, 소유자 대화에서는 `/resources`를 쓸 수 있다. 게스트나 위임된 API 주체에는 원장을 공개하지 않는다.
+**설정 → 클라우드 리소스 원장** (원격 VM 설정에서도 연결)에서 공급자·프로젝트·상태·환경으로 조회한다. OpenStack의 실제 네트워크 연결은 원장이 아니라 [OpenStack 네트워크 연결](openstack-topology.md) 화면에서 본다. 로컬 소유자는 `agentos resources` 또는 `agentos resources --json`, 소유자 대화에서는 `/resources`를 쓸 수 있다. 게스트나 위임된 API 주체에는 원장을 공개하지 않는다.
 
 ## 생성·변경 순서
 
