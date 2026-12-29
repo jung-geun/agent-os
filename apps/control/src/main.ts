@@ -554,7 +554,7 @@ nativeAgent.quotaControl=quotaControl;app.addHook('preClose',async()=>{quotaCont
 const diskScanDiagnostics=new DiskScanDiagnostics(message=>app.log.warn(message));
 const diskScanRuntime={implementation:()=>readDiskScanImpl(hostPrivate),onFallback:diskScanDiagnostics.fallback,onNativeSuccess:diskScanDiagnostics.success};
 const diskScanStatus=()=>diskScanDiagnostics.status(hostPrivate);
-const agentosSettings=installAgentOSSettings(nativeAgent,{diskScanDiagnostics,agent:nativeAgent,discord,telegram,slack,googlechat:googleChat,automations,get releases(){return releases??undefined;},browser:realChrome,remote:remoteAccess,remoteVms,everywhere,quotaControl,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'AgentOS settings change failed')});
+const agentosSettings=installAgentOSSettings(nativeAgent,{sharedDesktop,diskScanDiagnostics,agent:nativeAgent,discord,telegram,slack,googlechat:googleChat,automations,get releases(){return releases??undefined;},browser:realChrome,remote:remoteAccess,remoteVms,everywhere,quotaControl,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'AgentOS settings change failed')});
 // Chat history (chat-history.ts): the agent reads earlier messages of its Discord/Telegram/Slack chat and their attachments; after installAgentOSSettings, which replaces runTools/extraGuide.
 installChatHistory(nativeAgent,{sources:historySources,automationContext:(runId,sessionId,id)=>automations.contextFor(runId,sessionId,id),attachments:nativeAgent.attachments,getSession:id=>nativeAgent.getSession(id)});
 // Skill workshop (skill-workshop.ts): drafts reusable skills from long successful runs; the owner approves them in the Library.
@@ -827,7 +827,7 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>googleChat.close());aw
   const cookies=response.headers.getSetCookie();if(cookies.length)reply.header('set-cookie',cookies);
   return reply.send(Buffer.from(await response.arrayBuffer()));
  };
- const memberShares=new CollaborationShares(db,nativeAgent.shares);
+ const memberShares=new CollaborationShares(db,nativeAgent.shares,hostPrivate);
  app.addHook('preClose',async()=>{memberShares.disconnect();});
  registerCollaborationAccountRoutes(app,{auth:ownerAuth,handler:authRoute,onDisable:id=>memberShares.disconnect(id)});
  registerCollaborationShareRoutes(app,{auth:ownerAuth,shares:memberShares});

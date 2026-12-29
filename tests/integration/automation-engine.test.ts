@@ -322,7 +322,8 @@ describe('built-in automations',()=>{
   const store=memoryStore();
   const first=new AutomationService({store,liveRoot:dir,timers:false});services.push(first);await first.start();
   const items=first.list().items;
-  expect(items.map(item=>item.builtin).sort()).toEqual(['backup','dev-sync','disk-check','memory-high']);
+  expect(items.map(item=>item.builtin).sort()).toEqual(['backup','dev-sync','disk-check','memory-high','red-team']);
+  expect(items.find(item=>item.builtin==='red-team')).toMatchObject({enabled:false,trigger:{type:'cron',expr:'0 9 * * 1',missed:'skip'},action:{type:'command',command:'node_modules/.bin/tsx scripts/agentos.ts red-team',cwd:dir},notify:{when:'failure',target:'dm'}});
   expect(items.find(item=>item.builtin==='backup')).toMatchObject({enabled:false,createdBy:'builtin',trigger:{type:'cron',expr:'0 3 * * *'},action:{type:'command',command:'node_modules/.bin/tsx scripts/backup-schedule.ts'}});
   const sync=items.find(item=>item.builtin==='dev-sync')!,disk=items.find(item=>item.builtin==='disk-check')!,memory=items.find(item=>item.builtin==='memory-high')!;
   expect(sync).toMatchObject({enabled:true,createdBy:'builtin',trigger:{type:'event',event:'upgrade.succeeded'},notify:{when:'failure'},action:{type:'command',command:'bash scripts/sync-dev-branch.sh "$AGENTOS_LIVE_ROOT"',cwd:dir,timeoutSec:600,env:{AGENTOS_LIVE_ROOT:dir}}});
@@ -330,7 +331,7 @@ describe('built-in automations',()=>{
   expect(memory).toMatchObject({enabled:false,trigger:{type:'event',event:'monitor.memory',forSec:300,filter:[{field:'percent',op:'gt',value:90}]}});
   await first.remove(sync.id);await first.close();
   const second=new AutomationService({store,liveRoot:dir,timers:false});services.push(second);await second.start();
-  expect(second.list().items.map(item=>item.builtin).sort()).toEqual(['backup','disk-check','memory-high']);
+  expect(second.list().items.map(item=>item.builtin).sort()).toEqual(['backup','disk-check','memory-high','red-team']);
  });
  it('dev-sync runs the sync script in the live root with the event headline as commit message',async()=>{
   await mkdir(join(dir,'scripts'));

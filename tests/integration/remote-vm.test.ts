@@ -188,7 +188,7 @@ test('OpenStack: Keystone password and application credential, catalog endpoints
   assert.equal((await x.service.testAccount(x.f.owner,account.id)).ok,true);
   const app=await x.service.addAccount(x.f.owner,{provider:'openstack',label:'os-app',authUrl:os.authUrl,method:'application_credential',applicationCredentialId:creds.appId,applicationCredentialSecret:creds.appSecret});
   assert.equal((await x.service.testAccount(x.f.owner,app.id)).ok,true);
-  assert.deepEqual((os.authBodies[1] as {auth:{identity:{methods:string[]}}}).auth.identity.methods,['application_credential']);
+  assert.deepEqual((os.authBodies.at(-1) as {auth:{identity:{methods:string[]}}}).auth.identity.methods,['application_credential']);
   const badPassword=await x.service.addAccount(x.f.owner,{provider:'openstack',label:'os-bad',authUrl:os.authUrl,method:'password',username:creds.username,password:'nope',projectName:creds.project});
   const bad=await x.service.testAccount(x.f.owner,badPassword.id);assert.equal(bad.ok,false);assert.match(bad.detail,/인증 실패/);
   const listed=await x.service.listVms(x.f.owner,account.id);
@@ -279,7 +279,7 @@ test('routes: owner session + CSRF only; agents, delegated principals and missin
    assert.equal((await app.inject({method:'POST',url,headers:owner,payload:{action:'bogus',cidr:'0.0.0.0/0',mode:'add'}})).statusCode,422,path+' validates the body');
   }
   const credential=await principals.mint({actor:{kind:'main',id:'external:'+randomUUID()},purpose:'tools'});
-  for(const [method,url] of [['GET','/api/cloud-resources'],['GET','/api/cloud-resources/export'],['POST','/api/cloud-resources/import'],['DELETE','/api/cloud-resources/'+randomUUID()],['GET','/api/remote-vm/accounts'],['POST','/api/remote-vm/accounts'],['GET','/api/remote-vm/accounts/'+accountId+'/vms'],['POST','/api/remote-vm/accounts/'+accountId+'/vms'],['DELETE','/api/remote-vm/accounts/'+accountId+'/vms/i-0123456789abcdef0'],['POST','/api/remote-vm/accounts/'+accountId+'/vms/i-0123456789abcdef0/connect'],['POST','/api/remote-vm/accounts/'+accountId+'/vms/i-0123456789abcdef0/floating-ip'],['POST','/api/remote-vm/accounts/'+accountId+'/vms/i-0123456789abcdef0/ssh-access'],['PATCH','/api/remote-vm/accounts/'+accountId]] as const){
+  for(const [method,url] of [['GET','/api/cloud-resources'],['GET','/api/cloud-resources/export'],['POST','/api/cloud-resources/import'],['DELETE','/api/cloud-resources/'+randomUUID()],['GET','/api/remote-vm/accounts'],['POST','/api/remote-vm/accounts'],['GET','/api/remote-vm/accounts/'+accountId+'/vms'],['POST','/api/remote-vm/accounts/'+accountId+'/vms'],['DELETE','/api/remote-vm/accounts/'+accountId+'/vms/i-0123456789abcdef0'],['POST','/api/remote-vm/accounts/'+accountId+'/vms/i-0123456789abcdef0/connect'],['POST','/api/remote-vm/accounts/'+accountId+'/vms/i-0123456789abcdef0/floating-ip'],['POST','/api/remote-vm/accounts/'+accountId+'/vms/i-0123456789abcdef0/ssh-access'],['POST','/api/remote-vm/accounts/'+accountId+'/credential'],['PATCH','/api/remote-vm/accounts/'+accountId]] as const){
    const response=await app.inject({method,url,headers:{authorization:'Bearer '+credential.token,host:new URL(x.f.config.origin).host},...method==='GET'?{}:{payload:method==='PATCH'?{agentManage:{enabled:true}}:{confirm:true}}});
    assert.equal(response.statusCode,403,method+' '+url);
   }

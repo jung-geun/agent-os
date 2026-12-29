@@ -8,7 +8,7 @@ import {migrateGeneration,migrationsDir,pendingMigrations} from '../../apps/cont
 // Regression (0.1.17 → 0.1.18 in production): a zero-downtime switch started the new release without running its migrations, and its
 // first query of a new table ("no such table: project_usage_archive") ended the generation, so the switch rolled back.
 // Breaking on purpose (triggers on existing tables): a release that brings one of these is installed with a restart.
-const restartOnly=new Set(['0088_collaboration_projects.sql']);
+const restartOnly=new Set(['0089_collaboration_projects.sql']);
 const homes:string[]=[];
 afterEach(async()=>{for(const home of homes.splice(0))await rm(home,{recursive:true,force:true});});
 
@@ -47,7 +47,7 @@ describe('a Control generation migrates its own database on start (zero-downtime
    // Again (the next generation, a restart): nothing to do, no copy.
    expect(await migrateGeneration(db,{databasePath,privateDir,version:'9.9.9',dir})).toEqual({applied:[],snapshot:null});
    // The full release is refused while a restart-only migration is pending.
-   await expect(migrateGeneration(db,{databasePath,privateDir,version:'9.9.9'})).rejects.toThrow(/0088_collaboration_projects/);
+   await expect(migrateGeneration(db,{databasePath,privateDir,version:'9.9.9'})).rejects.toThrow(/0089_collaboration_projects/);
   }finally{await db.close();}
  });
 

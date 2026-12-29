@@ -1,4 +1,5 @@
 import {discoveryDates} from './remote-vm-common.ts';
+import {keystoneV3,mfaError,passwordAuthBody} from './remote-vm-openstack-login.ts';
 import {randomBytes} from 'node:crypto';
 import {AppError} from '@agent-os/contracts';
 import type {RemoteVmImageChoice,RemoteVmNetworkChoice,RemoteVmSizeChoice,RemoteVmState} from '@agent-os/contracts/remote-vm';
@@ -18,7 +19,7 @@ import {checkedBaseUrl,cleanCloudText,cloudRequest,guessLoginUser,ipOrNull,joinU
 
 export interface OpenStackConfig {
  authUrl:string;region?:string;method:'password'|'application_credential';
- username?:string;userDomainName?:string;password?:string;projectName?:string;projectId?:string;projectDomainName?:string;
+ username?:string;userDomainName?:string;userDomainId?:string;password?:string;projectName?:string;projectId?:string;projectDomainName?:string;projectDomainId?:string;
  applicationCredentialId?:string;applicationCredentialSecret?:string;
 }
 export interface OpenStackDriverOptions {fetch?:Fetcher;allowInsecureLoopback?:boolean;now?:()=>number}
@@ -27,8 +28,7 @@ const stateMap:Record<string,RemoteVmState>={ACTIVE:'running',BUILD:'pending',RE
 const UUID=/^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
 const osId=(id:string,what='서버')=>{if(!UUID.test(id))throw new AppError('invalid_input','OpenStack '+what+' ID(UUID) 형식이 아닙니다',422);return id;};
 
-/** Keystone auth URL with /v3 (owners often paste the bare :5000 address). */
-export function keystoneV3(url:string){const base=url.replace(/\/+$/,'');return /\/v3$/.test(base)?base:base+'/v3';}
+export {keystoneV3};
 
 // Fixed read-only catalog paths. No ledger field may supply a URL, service or HTTP method.
 const assets={
@@ -54,16 +54,14 @@ export class OpenStackDriver implements CloudDriver{
    if(!c.applicationCredentialId||!c.applicationCredentialSecret)throw new AppError('invalid_input','애플리케이션 자격 증명 ID와 비밀값이 필요합니다',422);
    return {auth:{identity:{methods:['application_credential'],application_credential:{id:c.applicationCredentialId,secret:c.applicationCredentialSecret}}}};
   }
-  if(!c.username||!c.password)throw new AppError('invalid_input','OpenStack 사용자 이름과 비밀번호가 필요합니다',422);
-  if(!c.projectId&&!c.projectName)throw new AppError('invalid_input','OpenStack 프로젝트 이름 또는 ID가 필요합니다',422);
-  return {auth:{identity:{methods:['password'],password:{user:{name:c.username,domain:{name:c.userDomainName??'Default'},password:c.password}}},
-   scope:{project:c.projectId?{id:c.projectId}:{name:c.projectName,domain:{name:c.projectDomainName??'Default'}}}}};
+  return passwordAuthBody({...c,passcode:undefined});
  }
  private async auth(){
   if(this.session&&this.session.expires-60_000>this.now())return this.session;
   const url=joinUrl(keystoneV3(this.config.authUrl),'auth/tokens');
   const response=await cloudRequest(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(this.authBody())},{fetch:this.options.fetch});
   const body=responseJson(response,url,'OpenStack 인증(Keystone)',this.secrets) as {token?:{expires_at?:string;catalog?:CatalogEntry[];user?:{name?:string;domain?:{name?:string}};project?:{id?:string}};error?:{message?:string}};
+  const mfa=mfaError(response,body,false);if(mfa)throw mfa;
   const token=response.headers.get('x-subject-token');
   if(response.status>=400||!token)throw new AppError('remote_vm_auth_failed','OpenStack 인증 실패 ('+response.status+')'+(body.error?.message?': '+cleanCloudText(body.error.message,this.secrets):''),401);
   const expires=Date.parse(body.token?.expires_at??'');
@@ -111,6 +109,8 @@ export class OpenStackDriver implements CloudDriver{
    launchedAt:typeof raw['OS-SRV-USG:launched_at']==='string'?raw['OS-SRV-USG:launched_at'] as string:typeof raw.created==='string'?raw.created:null,tags:(raw.metadata??{}) as Record<string,string>};
  }
  async resourceScope(){const auth=await this.auth();return {source:keystoneV3(this.config.authUrl),project:auth.projectId??this.config.projectName,user:auth.user??this.config.username,domain:auth.domain??this.config.userDomainName,region:this.config.region};}
+ /** Login only (a new application credential is checked with it before it replaces anything). */
+ async authenticate(){await this.auth();}
  async test(){await this.auth();await this.api('compute','GET','servers?limit=1');return 'Keystone 인증과 Nova 조회 확인'+(this.config.region?' (리전 '+this.config.region+')':'');}
  async list(){return (await this.inventory()).vms;}
  async inventory(advance=false){

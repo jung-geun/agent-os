@@ -120,13 +120,14 @@ import {securityRunLimit} from './security-session.ts';
 import {collectDiff,parseReviewArgs,repoTop,reviewPrompt,writeReviewInput} from './review-diff.ts';
 import {changesText,sessionChanges} from './session-changes.ts';
 import {trustOf,wrapToolResult,type TaintTracker} from './run-taint.ts';
+import {followedPath,heldBy,withRealPaths} from './native-path.ts';
 import {quotesStudioContent} from '@agent-os/contracts/studio';
 import {studioDeliveryCardTool} from '@agent-os/contracts/studio-share';
 import {guestSessionKey,routeIncoming} from './channel-guest.ts';
 import {normalizeInput,suspectInjection} from './output-guard.ts';
 import {LlmRedaction,SecretVault,redactedStream,redactionPromptLine,secretSendRefused,secretSendText,sendsSecrets,type Redactor} from './llm-redaction.ts';
 import {safety,trustedFetch} from './safety-runtime.ts';
-import {boundaryLine,routedRole,callDetail,closedAnswerNote,confirmAnswer,confirmQuestion,endedNote,type ConfirmOffer,guardText,newCanary,navigationBlockedBy,newTaintTracker,hideSecrets,pathInWorkspace,RunOutputGuard,sessionNonce,taintRiskOf,taintSourceOf,unwrapToolText} from './native-safety.ts';
+import {boundaryLine,routedRole,callDetail,closedAnswerNote,confirmAnswer,confirmQuestion,endedNote,type ConfirmOffer,guardText,newCanary,navigationBlockedBy,newTaintTracker,hideSecrets,pathInWorkspace,readsSecretFile,RunOutputGuard,secretReadRefused,sessionNonce,taintRiskOf,taintSourceOf,unwrapToolText} from './native-safety.ts';
 import {resolveExecIsolation} from './native-exec-sandbox.ts';
 import {parseFullDuration,parseModeCommand,permissionModeLabel,permissionModePromptLine,PermissionModeUpdate,type PermissionMode} from '@agent-os/contracts/permission-mode';
 import {readInterimSettings} from './interim-messages.ts';
@@ -1373,7 +1374,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private async approveCardsForFull(sessionId:string,by:string):Promise<number>{
   let approved=0;
   for(const ask of this.questions.open(sessionId)){
-   if(ask.state!=='waiting'||!isConfirmCard(ask.question)||ask.question.call?.tool==='frontier_model'||ask.question.call?.tool===studioDeliveryCardTool)continue;
+   if(ask.state!=='waiting'||!isConfirmCard(ask.question)||ask.question.call?.tool==='frontier_model'||ask.question.call?.tool===studioDeliveryCardTool||ask.question.call?.tool==='agentos_settings')continue;
    const asker=this.active.get(ask.askerRunId??ask.runId);
    if(!asker)continue;
    const role=this.runRole(asker);
@@ -5254,7 +5255,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const frontier=ask.question.call?.tool==='frontier_model';
   if(!mayAnswer(ask,requester)||frontier&&!isModelApprover(this.requesterRole(requester))){
    await this.emit(home,'run.question',{askId:ask.id,state:'refused',...requester?{by:requester}:{}}).catch(error=>this.options.onError?.(error));
-   throw new AppError('forbidden','이 확인 카드에는 이 작업을 요청한 사람(또는 소유자)만 답할 수 있습니다.',403);
+   throw new AppError('forbidden',ask.ownerOnly?'이 설정 승인에는 소유자만 답할 수 있습니다.':'이 확인 카드에는 이 작업을 요청한 사람(또는 소유자)만 답할 수 있습니다.',403);
   }
   const taken=this.questions.answer(ask,message);ask.answerKey=key;
   const chosen=answerSummary(message),by=ask.answeredBy=answererName(message,requester,sender);
@@ -5371,6 +5372,13 @@ export class NativeAgentService implements NativeChannelGateway {
    afterRun:job=>{(run.after??=[]).push(job);},
    runRole:()=>this.runRole(run),
    artifactSaved:event=>this.emit(run,'artifact.saved',event),
+   ...run.role==='main'?{approveSetting:async(card,options)=>{
+    // Do not send secret-bearing diffs on chat cards or approve a value the human cannot inspect.
+    if(hideSecrets(card.diff,safety.knownSecrets()).redacted)return false;
+    const question={question:'[안전 확인 '+randomUUID().slice(0,6)+'] AgentOS 설정 승인: '+card.key,kind:'single' as const,allowOther:false,options:[{label:'승인'},{label:'거절'}],call:{tool:'agentos_settings',input:card.diff}};
+    const answer=await this.askForMcp(run,question,options.toolCallId,options.signal,{ownerOnly:card.ownerOnly});
+    return answer!==null&&answerSummary(answer)==='승인';
+   }}:{},
    // An MCP server's question during a call (elicitation) goes to the main run's question card.
    ...run.role==='main'?{
     ask:(question:unknown,options:{toolCallId:string;signal?:AbortSignal|undefined})=>this.askForMcp(run,NativeAskUserInput.parse(question),options.toolCallId,options.signal),
@@ -6092,8 +6100,8 @@ export class NativeAgentService implements NativeChannelGateway {
   };
  }
  /** Records a question as open and shows it in the conversation and its chat channel; null when as many as allowed wait already. */
- private async showAsk(run:ActiveRun,question:Question,toolCallId:string):Promise<{ask:AsyncAsk;created:boolean}>{
-  const added=this.questions.add({runId:run.id,sessionId:run.sessionId,toolCallId,question,requester:run.requester??null});
+ private async showAsk(run:ActiveRun,question:Question,toolCallId:string,flags?:{ownerOnly:boolean}):Promise<{ask:AsyncAsk;created:boolean}>{
+  const added=this.questions.add({runId:run.id,sessionId:run.sessionId,toolCallId,question,requester:run.requester??null,...flags?{formOnly:true,ownerOnly:flags.ownerOnly}:{}});
   if(!added)throw new AppError('capacity_exceeded','Already '+asyncLimits.openQuestions+' questions of this conversation wait for an answer. Wait for one with ask_wait, or go on without asking more.',409);
   if(added.created){
    await this.emit(run,'run.question',{askId:added.ask.id,state:'asked',toolCallId,ask:question});
@@ -6137,9 +6145,9 @@ export class NativeAgentService implements NativeChannelGateway {
   * A question an MCP server asks in the middle of a tool call (elicitation, mcp-tools.ts): shown with the conversation's card like
   * ask_user and waited for in the call; the answer text, or null (no answer in time, the run stopped) after closing the card.
   */
- private async askForMcp(run:ActiveRun,question:Question,toolCallId:string,signal?:AbortSignal):Promise<string|null>{
+ private async askForMcp(run:ActiveRun,question:Question,toolCallId:string,signal?:AbortSignal,flags?:{ownerOnly:boolean}):Promise<string|null>{
   if(run.closing)return null; // A detached call may not open a new approval.
-  const {ask}=await this.showAsk(run,question,toolCallId);
+  const {ask}=await this.showAsk(run,question,toolCallId,flags);
   // Its answer goes to the server: only the card answers it, never a chat message (native-chat-answer.ts).
   ask.formOnly=true;
   const waited=run.userWait??={open:0,since:0,totalMs:0};
@@ -6148,7 +6156,7 @@ export class NativeAgentService implements NativeChannelGateway {
   try{answered=await this.questions.wait([ask],this.options.askWaitMs??10*60_000,AbortSignal.any([run.controller.signal,...signal?[signal]:[]]));}
   finally{if(--waited.open===0)waited.totalMs+=Date.now()-waited.since;}
   if(answered.length)return ask.answer??'';
-  await this.closeAsk(run,ask,question.call?.tool===studioDeliveryCardTool?'시간 안에 승인하지 않아 링크를 보내지 않았습니다.':'MCP 서버의 질문에 답이 오지 않아 닫았습니다.');
+  await this.closeAsk(run,ask,question.call?.tool===studioDeliveryCardTool?'시간 안에 승인하지 않아 링크를 보내지 않았습니다.':flags?'설정 승인 카드에 답이 오지 않아 닫았습니다.':'MCP 서버의 질문에 답이 오지 않아 닫았습니다.');
   return null;
  }
  /** A background job as its `run.job` record says it. */
@@ -6472,7 +6480,9 @@ export class NativeAgentService implements NativeChannelGateway {
    const input=(args&&typeof args==='object'?args:{}) as Record<string,unknown>;
    const check:ToolContext={guestChatOnly:state.guestChatOnly};
    if(role==='member'&&(name==='exec'||name==='terminal'))check.execIsolated=await this.execIsolated(context);
-   if(role==='member'&&(name==='write_file'||name==='edit_file'))check.pathInWorkspace=pathInWorkspace(context.root,input.path);
+   // A link in the work folder may lead out of it: the checks below judge the place that would really be written.
+   const followed=!sandbox&&(name==='write_file'||name==='edit_file')?await followedPath(context.root,input.path):null,placed=followed?.leaves?{...input,path:followed.real}:args;
+   if(role==='member'&&(name==='write_file'||name==='edit_file'))check.pathInWorkspace=pathInWorkspace(context.root,(placed as Record<string,unknown>).path);
    if(name==='agentos_settings'&&typeof input.action==='string')check.settingsAction=input.action as ToolContext['settingsAction'];
    const decision=allowTool(policy,role,name,check);
    // agentos_settings keeps the refusal its guide tells the model about (agentos-settings.ts managerOnly).
@@ -6481,6 +6491,8 @@ export class NativeAgentService implements NativeChannelGateway {
    const agentCheck=agentProfile?agentLimitAllows(agentProfile.limit,name,args):null;
    if(agentCheck&&!agentCheck.allow){await this.safetyBlocked(run,role,name,'agent-limit');return {block:true,reason:agentCheck.reason};}
    if(!decision.allow){await this.safetyBlocked(run,role,name,'policy');return {block:true,reason:name==='agentos_settings'?managerOnly+' '+decision.reason.replace('AgentOS 설정은 ','설정은 '):decision.reason};}
+   // The owner's keys are nobody else's to read: what a member's or guest's agent reads can end up in the chat.
+   if((role==='member'||role==='guest')&&readsSecretFile(name,await withRealPaths(context.root,args))){await this.safetyBlocked(run,role,name,'policy');return {block:true,reason:secretReadRefused};}
    // A call aimed at a development computer (dev-hosts.ts): the owner's or a manager's run alone; outside its work root it asks (needsCard below).
    const remote=context.devHosts?.judge(name,input);
    if((remote||sandbox)&&role!=='owner'&&role!=='manager'){await this.safetyBlocked(run,role,name,'policy');return {block:true,reason:'개발 컴퓨터('+(sandbox??remote?.host)+')는 소유자·관리자의 실행에서만 쓸 수 있습니다. 이 컴퓨터에서 하거나 요청자에게 알리세요.'};}
@@ -6489,6 +6501,7 @@ export class NativeAgentService implements NativeChannelGateway {
    if(sshOff){await this.safetyBlocked(run,role,name,'policy');return {block:true,reason:sshOff};}
    // A held run ("말하는 도중 시작") reads only until the model has read the owner's final words, whatever the mode.
    if(this.heldRuns.has(run.id)&&modeCall('plan',name,args,{root:context.root}).decision!=='allow'){await this.safetyBlocked(run,role,name,'held');return {block:true,reason:heldBlockedReason(name)};}
+   if(name==='agentos_settings'&&(taint.tainted||taint.readSecret)){await this.safetyBlocked(run,role,name,'taint');return {block:true,reason:managerOnly+' 신뢰할 수 없는 자료를 읽은 작업에서는 설정을 다룰 수 없습니다.'};}
    // Permission mode after the role policy, so it never allows what the role may not do; read each call, so a switch applies at once.
    // 전체 권한 (full) applies to a run of the owner's or a manager's alone: one a guest's, member's or automation's words went into is
    // judged as auto, and a refusal says why (fullLimitedNote). It spares every card but the ones fullKeepsCard keeps (below); the role
@@ -6496,9 +6509,9 @@ export class NativeAgentService implements NativeChannelGateway {
    const remoteFull=remoteTools.has(name)&&context.devHosts?.sandbox?.full===true;
    const sessionMode=remoteFull?'full':(await this.permissionMode(run.sessionId)).mode,fullRole=role==='owner'||role==='manager';
    const full=sessionMode==='full'&&fullRole,limited=sessionMode==='full'&&!fullRole?fullLimitedNote:'';
-   const moded=modeCall(sessionMode==='full'&&!fullRole?'auto':sessionMode,name,args,{root:context.root});
+   const moded=modeCall(sessionMode==='full'&&!fullRole?'auto':sessionMode,name,placed,{root:context.root});
    if(moded.decision==='hide'){await this.safetyBlocked(run,role,name,'mode-'+moded.mode);return {block:true,reason:modeBlockedReason(moded)};}
-   const risk=taintRiskOf(name,args,{root:context.root,readSecret:taint.readSecret});
+   const risk=taintRiskOf(name,placed,{root:context.root,readSecret:taint.readSecret});
    const verdict=taint.checkRisky(name,risk.risk,{...risk.outsideWorkspace!==undefined?{outsideWorkspace:risk.outsideWorkspace}:{},...risk.summary?{summary:risk.summary}:{}},role,state.taintConfirm);
    if(verdict!=='allow'&&'deny' in verdict){if(sessionMode==='auto')await hookRun.permissionDenied(toolCall,args,verdict.deny,false).catch(error=>this.options.onError?.(error));await this.safetyBlocked(run,role,name,'taint');return {block:true,reason:verdict.deny+limited};}
    // Tool permission rules (tool-permissions.ts): deny rules > allow rules > the card. A deny rule stops the call for every role; allow
@@ -6511,7 +6524,14 @@ export class NativeAgentService implements NativeChannelGateway {
    const ruleCall={tool:name,args:input,root:context.root},ruleIds=this.ruleScope(run);
    const exfil=taint.readSecret,locked=outboundA2a||projectCmd||!!remote?.outside||risk.risk==='admin'||neverAllowedByRule(name)||risk.risk==='network'&&taint.readSecret;
    const pauseShell=trusted&&needsCard&&!locked&&shellTools.has(name)&&await this.autoMode.pausesShellRules(moded.mode);
-   const judged=await this.toolRules.judge(ruleCall,ruleIds,{trusted:trusted&&needsCard&&!locked,readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil,pauseShell}).catch(error=>{this.options.onError?.(error);return {effect:'none'} as const;});
+   const judge=(call:typeof ruleCall)=>this.toolRules.judge(call,ruleIds,{trusted:trusted&&needsCard&&!locked,readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil,pauseShell}).catch(error=>{this.options.onError?.(error);return {effect:'none'} as const;});
+   let judged=await judge(ruleCall);
+   // Folder rules hold for the real place as well: a deny rule there wins, and an allow rule counts only when its folder really holds it.
+   if(judged.effect!=='deny'&&followed&&followed.real!==followed.named){
+    const real=await judge({...ruleCall,args:{...input,path:followed.real}});
+    if(real.effect==='deny')judged=real;
+    else if(judged.effect==='allow'&&real.effect!=='allow'&&!await heldBy(judged.rules.map(rule=>rule.pattern),followed.real))judged={effect:'none'};
+   }
    if(judged.effect==='deny'){
     await this.safetyBlocked(run,role,name,'rule');
     return {block:true,reason:'The owner\'s tool permission rules refuse this call ('+judged.rules.map(rule=>toolRuleText(rule)).join(', ')+'). Do not run it another way; tell the requester what you wanted to do if it matters.'};
@@ -6802,7 +6822,7 @@ export class NativeAgentService implements NativeChannelGateway {
     const compacted=await compactToolResult(toolCall.name,result,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024,save:toolOutputSaver(context)});
     // Provenance and the data boundary (docs/guest-safety.md §4.1-4.2): the result is data the content cannot break out of.
     // A page web_fetch read from the owner's trusted sites only (https, every redirect hop) does not taint the run; it stays wrapped as data.
-    if(!(toolCall.name==='web_fetch'&&trustedFetch((result as {details?:unknown}).details,safety.state().trustedSites)))taint.record(taintSourceOf(toolCall.name,args),toolCall.id,args);
+    if(!(toolCall.name==='web_fetch'&&trustedFetch((result as {details?:unknown}).details,safety.state().trustedSites)))taint.record(taintSourceOf(toolCall.name,args),toolCall.id,sandbox?args:await withRealPaths(context.root,args));
     const content=(compacted?.content??result.content??[]).map(block=>block.type==='text'?{...block,text:wrapToolResult(block.text,{source:toolCall.name,trust:trustOf(toolCall.name),id:toolCall.id,nonce})}:block);
     // PostToolUse hooks (lifecycle-hooks.ts): their feedback and additionalContext follow the result, outside its data boundary (the
     // owner's hooks say it, not the tool); `continue: false` ends the run after this batch (finishTurn).
