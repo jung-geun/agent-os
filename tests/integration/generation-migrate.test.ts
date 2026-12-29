@@ -7,6 +7,8 @@ import {migrateGeneration,migrationsDir,pendingMigrations} from '../../apps/cont
 
 // Regression (0.1.17 → 0.1.18 in production): a zero-downtime switch started the new release without running its migrations, and its
 // first query of a new table ("no such table: project_usage_archive") ended the generation, so the switch rolled back.
+// Breaking on purpose (triggers on existing tables): a release that brings one of these is installed with a restart.
+const restartOnly=new Set(['0088_collaboration_projects.sql']);
 const homes:string[]=[];
 afterEach(async()=>{for(const home of homes.splice(0))await rm(home,{recursive:true,force:true});});
 
@@ -25,22 +27,27 @@ async function olderDatabase(before?:string){
 
 describe('a Control generation migrates its own database on start (zero-downtime update)',()=>{
  it('applies the additive migrations the old release did not have, after a copy of the database, so the new tables exist',async()=>{
-  const {privateDir,databasePath,db,missingNames}=await olderDatabase('0043');
+  const {home,privateDir,databasePath,db,missingNames}=await olderDatabase('0043');
   try{
+   const dir=join(home,'additive-migrations');await mkdir(dir);
+   for(const name of (await readdir(migrationsDir)).filter(name=>name.endsWith('.sql')&&!restartOnly.has(name)))await copyFile(join(migrationsDir,name),join(dir,name));
+   const additive=missingNames.filter(name=>!restartOnly.has(name));
    expect(missingNames[0]).toBe('0043_project_checks_usage.sql');
-   expect(await pendingMigrations(db)).toEqual(missingNames);
+   expect(await pendingMigrations(db,dir)).toEqual(additive);
    await expect(db.sql`SELECT count(*) AS n FROM project_usage_archive`).rejects.toThrow(/no such table/);
-   const result=await migrateGeneration(db,{databasePath,privateDir,version:'9.9.9',now:Date.parse('2026-12-17T07:00:00Z')});
-   expect(result.applied).toEqual(missingNames);
+   const result=await migrateGeneration(db,{databasePath,privateDir,version:'9.9.9',dir,now:Date.parse('2026-12-17T07:00:00Z')});
+   expect(result.applied).toEqual(additive);
    expect(result.snapshot).toContain('generation-9.9.9');
    // The copy is the database before the migration: the new table is not in it.
    const copy=new Database(join(result.snapshot!,'agent-os.db'));
    try{await expect(copy.sql`SELECT count(*) AS n FROM project_usage_archive`).rejects.toThrow(/no such table/);}finally{await copy.close();}
    const [row]=await db.sql<{n:number}[]>`SELECT count(*) AS n FROM project_usage_archive`;
    expect(Number(row!.n)).toBe(0);
-   expect(await pendingMigrations(db)).toEqual([]);
+   expect(await pendingMigrations(db,dir)).toEqual([]);
    // Again (the next generation, a restart): nothing to do, no copy.
-   expect(await migrateGeneration(db,{databasePath,privateDir,version:'9.9.9'})).toEqual({applied:[],snapshot:null});
+   expect(await migrateGeneration(db,{databasePath,privateDir,version:'9.9.9',dir})).toEqual({applied:[],snapshot:null});
+   // The full release is refused while a restart-only migration is pending.
+   await expect(migrateGeneration(db,{databasePath,privateDir,version:'9.9.9'})).rejects.toThrow(/0088_collaboration_projects/);
   }finally{await db.close();}
  });
 
