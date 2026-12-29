@@ -44,6 +44,7 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
   try{return await neon(request.body,{signal:controller.signal,assertCurrent});}
   finally{reply.raw.off('close',disconnected);}
  });
+ app.post('/api/owner/admission/retry',async request=>{await owner(request,true);await agent.recoverOperatorAdmission?.();return {maintenance:agent.maintenance()};});
  app.get('/api/native-agent/tasks',async request=>{await owner(request);return listPipeline(agent.db,request.query??{});});
  app.post('/api/native-agent/tasks/continue',async(request,reply)=>{await owner(request,true);return reply.code(202).send(await continuePipeline(agent,request.body));});
  app.get('/api/native-agent',async request=>{await owner(request);const {sessionId}=z.object({sessionId:z.uuid().optional()}).parse(request.query??{});return agent.status(sessionId);});

@@ -14,7 +14,7 @@ export const deliveryDraft='답변을 준비하고 있습니다…';
 /** The platform definitively says this message ID no longer exists (not a network or permission error). */
 export class DeliveryMessageMissing extends Error {}
 export interface DeliveryRoute {platform:Platform;ref:string;runId:string}
-export interface DeliveryChunk {text:string;replyTo?:string;guild?:boolean;retry?:string;silent?:boolean;ask?:NativeQuestion;image?:{name:string;base64:string;description:string;fallback:string}}
+export interface DeliveryChunk {text:string;replyTo?:string;guild?:boolean;retry?:string;/** Offers "이어서 진행" (discord-resume-picker.ts). */resume?:boolean;silent?:boolean;ask?:NativeQuestion;image?:{name:string;base64:string;description:string;fallback:string}}
 export interface DeliveryIO {
  plan(saved:NativeCompletion):Promise<DeliveryChunk[]>;
  reserve(chunk:DeliveryChunk,slot:number,signal:AbortSignal,revision:number):Promise<string>;

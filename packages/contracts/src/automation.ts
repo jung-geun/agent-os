@@ -14,14 +14,17 @@ export const automationEvents=[
  'run.started','run.finished','session.created','discord.message',
  'upgrade.proposed','upgrade.approved','upgrade.succeeded','upgrade.failed','upgrade.rolled_back','release.available','agentos.updated',
  'control.started','memory.recorded','skill.installed',
+ 'git.remote.opened','git.remote.approved','git.remote.merged','git.remote.closed','git.remote.conflict','git.remote.ci',
  'monitor.cpu','monitor.memory','monitor.disk_free',
 ] as const;
 export const AutomationEventName=z.enum(automationEvents);
 export type AutomationEventName=z.infer<typeof AutomationEventName>;
+const remoteFields=['provider','host','repository','number','state','head'] as const;
 export const automationEventLabels:Record<AutomationEventName,string>={
  'run.started':'에이전트 실행 시작','run.finished':'에이전트 실행 종료','session.created':'새 대화 생성','discord.message':'Discord 메시지 수신',
  'upgrade.proposed':'업그레이드 제안','upgrade.approved':'업그레이드 승인','upgrade.succeeded':'업그레이드·릴리스 적용 성공','upgrade.failed':'업그레이드 실패','upgrade.rolled_back':'업그레이드 롤백','release.available':'새 릴리스 발견','agentos.updated':'AgentOS 버전 변경(업데이트·되돌림)',
  'control.started':'AgentOS 시작','memory.recorded':'메모리 기록','skill.installed':'스킬 설치',
+ 'git.remote.opened':'PR/MR 열림','git.remote.approved':'PR/MR 승인','git.remote.merged':'PR/MR 병합','git.remote.closed':'PR/MR 닫힘','git.remote.conflict':'PR/MR 병합 충돌','git.remote.ci':'PR/MR CI 상태 변화',
  'monitor.cpu':'CPU 사용률(%)','monitor.memory':'메모리 사용률(%)','monitor.disk_free':'디스크 여유 공간(%)',
 };
 /**
@@ -46,6 +49,7 @@ export const automationEventFields:Record<AutomationEventName,readonly string[]>
  'control.started':['at','version'],
  'memory.recorded':['kind','title','ref','runId','sessionId'],
  'skill.installed':['name','source','path','resourceId'],
+ 'git.remote.opened':remoteFields,'git.remote.approved':remoteFields,'git.remote.merged':remoteFields,'git.remote.closed':remoteFields,'git.remote.conflict':remoteFields,'git.remote.ci':[...remoteFields,'checkId','checkKind','result'],
  'monitor.cpu':['percent'],'monitor.memory':['percent','usedGb','totalGb'],'monitor.disk_free':['percent','freeGb','totalGb','path'],
 };
 export const isMonitorEvent=(event:string)=>event.startsWith('monitor.');

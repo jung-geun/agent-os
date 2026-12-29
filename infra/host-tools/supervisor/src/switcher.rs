@@ -257,12 +257,19 @@ impl<D: Deps> Switcher<D> {
         let deps = &self.deps;
         let started = self.state().draining.iter().find(|item| item.process.id == old.id).and_then(|item| parse_iso(&item.started_at)).unwrap_or_else(|| deps.now());
         let (mut idle_since, mut owned) = (None, 0);
+        let reactivated = || self.state().active.is_some_and(|active| active.id == old.id);
         loop {
+            if reactivated() {
+                return Ok(Drained { outcome: "reactivated", owned, resumed: None });
+            }
             if !deps.alive(old) {
                 self.forget(old)?;
                 return Ok(Drained { outcome: "exited", owned, resumed: None });
             }
             let status = deps.call(old.port, "status", None, 5_000).ok();
+            if reactivated() || status.as_ref().and_then(|status| status.get("state")).and_then(Json::as_str) == Some("active") {
+                return Ok(Drained { outcome: "reactivated", owned, resumed: None });
+            }
             if let Some(status) = &status {
                 owned = count(status, "ownedRuns") + count(status, "queuedRuns");
             }
@@ -284,8 +291,14 @@ impl<D: Deps> Switcher<D> {
                 if let Err(error) = deps.call(old.port, "suspend", Some(&body), 180_000) {
                     deps.log(&format!("suspend failed: {error}"));
                 }
+                if reactivated() {
+                    return Ok(Drained { outcome: "reactivated", owned, resumed: None });
+                }
                 let adopt = Json::object(vec![("result", Json::String("succeeded".into()))]);
                 let resumed = self.state().active.and_then(|active| deps.call(active.port, "adopt", Some(&adopt), 60_000).ok()).map_or(0, |answer| count(&answer, "resumed"));
+                if reactivated() {
+                    return Ok(Drained { outcome: "reactivated", owned, resumed: Some(resumed) });
+                }
                 deps.stop(old, false)?;
                 self.forget(old)?;
                 return Ok(Drained { outcome: "suspended", owned, resumed: Some(resumed) });

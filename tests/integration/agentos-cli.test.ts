@@ -248,7 +248,7 @@ describe('agentos: chat view',()=>{
   const failed=emptyChat(sessionId),other=randomUUID();
   notePrompt(failed,other,'해줘',false);
   applyEvent(failed,event(other,'run.finished',{state:'interrupted',errorMessage:'재시작'}));
-  expect(renderChat(failed,{width:80,showThinking:false}).join('\n')).toContain('/resume');
+  expect(renderChat(failed,{width:80,showThinking:false}).join('\n')).toContain('/continue');
  });
  it('picks the newest console conversation by default',()=>{
   const base={title:'',externalRef:null,parentSessionId:null,connectionId:null,model:null,createdAt:'',role:'main' as const,lastState:null,preview:''};

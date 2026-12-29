@@ -206,7 +206,7 @@ function AgentChat(){
  // Whether the agent can take a message depends on the model this conversation uses, so the status is read for it.
  const windowActive=useWebWindow()?.active!==false;
  const sideWidth=useSideWidth(),side=useSidePanel(sessionId),showSide=useRef(side.show);showSide.current=side.show;
- const status=useQuery({queryKey:['native-agent','status',sessionId],queryFn:async()=>NativeStatus.parse(await api('/api/native-agent'+(sessionId?'?sessionId='+encodeURIComponent(sessionId):''))),retry:false,refetchOnWindowFocus:false,placeholderData:keepPreviousData});
+ const status=useQuery({queryKey:['native-agent','status',sessionId],queryFn:async()=>NativeStatus.parse(await api('/api/native-agent'+(sessionId?'?sessionId='+encodeURIComponent(sessionId):''))),retry:false,refetchOnWindowFocus:true,refetchInterval:query=>query.state.data?.maintenance?3000:15_000,placeholderData:keepPreviousData});
  const onEvent=useCallback((event:ConsoleEvent)=>{
   // The agent opening the browser shows it beside a wide conversation when the panel is closed (never over a narrow one).
   if(event.type==='tool.start'&&event.payload.name==='browser')showSide.current('browser',true);
@@ -301,7 +301,14 @@ function AgentChat(){
   try{await api('/api/native-agent/runs/'+encodeURIComponent(runId)+'/cancel',{});}
   catch(reason){setActionError(messageOf(reason));}
  }
- const blocker=status.data?.blocker??null;
+ const blocker=status.data?.blocker??null,maintenance=status.data?.maintenance;
+ const [recovering,setRecovering]=useState(false);
+ const retryAdmission=async()=>{
+  setRecovering(true);setActionError('');
+  try{if(maintenance?.retryable)await api('/api/owner/admission/retry',{});}
+  catch(error){setActionError(messageOf(error));}
+  finally{await status.refetch();setRecovering(false);}
+ };
  const sent=(id:string)=>{if(sessionId===null){setAdopted(id);harness.adopt(id);}setPicked(id);void refreshConversation(cache,id,'send');};
  // The composer and the question card each keep their own request key, so a retry on one never changes the other's.
  const sender=useSender(sessionId,sent),answerSender=useSender(sessionId,sent);
@@ -353,7 +360,10 @@ function AgentChat(){
    <ErrorNotice error={status.error??(loadError?new Error(loadError):null)}/>
    {actionError&&<p role="alert" className="chat-banner">{actionError}</p>}
    {notice&&<p role="status" className="chat-banner">{notice}</p>}
-   {blocker&&<p role="alert" className="chat-banner">에이전트를 지금 쓸 수 없습니다: {blocker} <SettingsLink className="chat-link-button">설정 › 에이전트 열기 ↗</SettingsLink></p>}
+   {maintenance?<p role="status" className="chat-banner">{maintenance.reason}{' '}
+    {maintenance.expiresAt!==null?<>작업이 중단되면 {new Date(maintenance.expiresAt).toLocaleTimeString()}에 자동으로 접수를 다시 확인합니다. </>:maintenance.retryable?<>계속 멈춰 있으면 터미널에서 디스크 여유 공간을 확인하고 <code>agentos up</code>을 실행하세요. </>:null}
+    <button type="button" className="chat-link-button" disabled={recovering} onClick={()=>void retryAdmission()}>{maintenance.retryable?'접수 다시 열기':'상태 다시 확인'}</button>
+   </p>:blocker&&<p role="alert" className="chat-banner">에이전트를 지금 쓸 수 없습니다: {blocker} <SettingsLink className="chat-link-button">설정 › 에이전트 열기 ↗</SettingsLink></p>}
    {dockTodos&&todoView&&<TodoDock key={todoView.run.id} todos={dockTodos} live={isLiveState(todoView.run.state)} stopped={runStopped(todoView.run.state)}/>}
    {!!history?.forwarded?.length&&<details className="chat-notice"><summary>전달된 콘텐츠 ({history.forwarded.length})</summary>
     {history.forwarded.map((entry,index)=><article key={entry.at+':'+index}><time dateTime={entry.at}>{new Date(entry.at).toLocaleString()}</time><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{entry.content}</pre></article>)}
