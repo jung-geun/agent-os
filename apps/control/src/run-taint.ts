@@ -12,7 +12,7 @@ export type TaintMode='always'|'outside-workspace'|'off';
 export type TaintRole='owner'|'manager'|'member'|'guest'|'system';
 export type TaintDecision='allow'|{confirm:string}|{deny:string};
 
-const untrustedExact=new Set(['web_fetch','web_search','browser','read_file','read_pdf','read_document','exec','chat_history','sessions_history','sessions_send','remote_agent','session_search','list_dir','memory_search','vault_read','artifact_read','artifact_list','artifact_quote','neon_plan']);
+const untrustedExact=new Set(['web_fetch','web_search','browser','read_file','read_pdf','read_document','exec','chat_history','sessions_history','tasks_list','sessions_send','remote_agent','session_search','list_dir','memory_search','vault_read','artifact_read','artifact_list','artifact_quote','neon_plan']);
 const trustedExact=new Set(['todo_write','agentos_settings','jobs','ask_user','remote_vm','memory_remember','write_file','edit_file','spawn_agent','wait_agent','cancel_agent','task_graph','worktree','artifact_create','artifact_update']);
 /** Tools whose results come from outside the core are untrusted; MCP/plugin tools (`mcp__*`, `plugin_*`, `plugin:*`) and unknown names too. */
 export function trustOf(toolName:string):Trust{

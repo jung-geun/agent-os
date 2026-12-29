@@ -1,3 +1,4 @@
+import {TaskPipelineScreen} from './tui-task-pipeline.ts';
 import {join} from 'node:path';
 import {ControlClient} from './client.ts';
 import {colourEnabled,painter} from './text.ts';
@@ -75,6 +76,7 @@ export function buildApp(options:TuiOptions&{invalidate:()=>void;colour:boolean;
  screens.set('setup',new SetupScreen(ctx,options.setup??setupDeps(options.home,options.root,ctx.client)));
  screens.set('settings',new SettingsScreen(ctx));
  screens.set('tasks',new TasksScreen(ctx,{session:()=>chat.mainSession,openAgent:task=>app.go('chat',{session:task.childSessionId??task.sessionId}),now:options.agent?.now}));
+ screens.set('task-pipeline',new TaskPipelineScreen(ctx));
  screens.set('models',new ModelsScreen(ctx));
  screens.set('status',new StatusScreen(ctx));
  app=new App(screens,options.screen,paint,options.invalidate);

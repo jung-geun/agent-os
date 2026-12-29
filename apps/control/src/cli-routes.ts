@@ -1,3 +1,4 @@
+import {listPipeline} from './native-task-pipeline.ts';
 import {registerMeetCliRoutes} from './meet-cli-routes.ts';
 import type {MeetCalendar} from './meet-calendar.ts';
 import {CloudLedger} from './cloud-resources.ts';
@@ -189,6 +190,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
   };
  });
 
+ app.get('/api/cli/task-pipeline',async request=>{local(request);return listPipeline(deps.agent.db,request.query??{});});
  app.get('/api/cli/sessions',async request=>{local(request);const query=SessionListQuery.parse(request.query??{}),{items}=await deps.agent.listSessions(query.archived,{background:query.background==='1'});return {items:items.filter(item=>item.parentSessionId===null)};});
  app.post('/api/cli/sessions',async(request,reply)=>{local(request);return reply.code(201).send(await deps.agent.createSession(request.body??{}));});
  app.get('/api/cli/sessions/:id',async request=>{local(request);return deps.agent.detail(Id.parse(request.params).id);});

@@ -181,7 +181,7 @@ export function latestTodos(model:ChatModel):{todos:NativeTodo[];stopped:boolean
   for(const item of [...run.items].reverse()){
    if(item.kind!=='tool'||item.name!=='todo_write'||item.source==='antigravity-cli'||item.state!=='done')continue;
    const parsed=NativeTodoList.safeParse(item.input);
-   if(parsed.success)return {todos:parsed.data.todos,stopped:['failed','cancelled','interrupted'].includes(run.state)};
+   if(parsed.success)return !parsed.data.todos.length?null:{todos:parsed.data.todos,stopped:['failed','cancelled','interrupted'].includes(run.state)};
   }
  }
  return null;

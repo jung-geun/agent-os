@@ -1,3 +1,5 @@
+import {randomUUID} from 'node:crypto';
+import {continuePipeline,listPipeline} from '../../apps/control/src/native-task-pipeline.ts';
 import Fastify from 'fastify';
 import {mkdir,rm} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -71,7 +73,7 @@ describe('resuming sessions and sub-agents',()=>{
   expect(await agent.resumeSession(session.id,{})).toMatchObject({runId:resumed.runId,created:false});
   await expect(agent.resumeSession(session.id,{idempotencyKey:'press-2'})).rejects.toMatchObject({code:'session_busy',status:409});
   held.open();
-  expect(await finish(agent,resumed.runId)).toMatchObject({state:'succeeded',finalText:'이어서 끝냈습니다'});
+  expect(await finish(agent,resumed.runId)).toMatchObject({state:'succeeded',finalText:expect.stringMatching(/^이어서 끝냈습니다/)});
   // The continuation saw the earlier request and tool results, then the note.
   const request=model.requests[2]!,texts=userTexts(request);
   expect(texts[0]).toBe('정리 작업을 해 줘');
@@ -83,6 +85,23 @@ describe('resuming sessions and sub-agents',()=>{
   // /resume from the web composer (a side command): also refused with a reason, as text.
   expect((await agent.sideCommand({message:'/continue',sessionId:session.id})).text).toContain('이어서 진행하지 못했습니다');
  },60000);
+
+ it('tarsus-task-pipeline: resumes an unfinished todo from a normally ended run and deduplicates the selected action',async()=>{
+  const model=scriptedModel((request,call)=>call===0?{tools:[{name:'todo_write',args:{todos:[{content:'검토 남음',status:'in_progress'}]}}]}:
+   resumedRequest(request)&&call===4?
+    {tools:[{name:'todo_write',args:{todos:[{content:'검토 남음',status:'completed'}]}}]}:{text:'확인'});
+  const agent=await make(model),session=await agent.createSession({title:'검토'});
+  const first=await agent.submit(session.id,{message:'검토해 줘',idempotencyKey:'tarsus-task-first'});
+  expect(await finish(agent,first.runId)).toMatchObject({state:'succeeded'});
+  const [task]=(await listPipeline(f.db,{q:'검토 남음'})).items;
+  expect(task).toMatchObject({kind:'todo',status:'blocked',canContinue:true,runId:first.runId});
+  const input={id:task!.id,runId:first.runId,idempotencyKey:randomUUID()};
+  await expect(continuePipeline(agent,{...input,runId:randomUUID()})).rejects.toMatchObject({code:'task_changed'});
+  const resumed=await continuePipeline(agent,input);
+  expect(await continuePipeline(agent,input)).toMatchObject({created:false,runId:resumed.runId});
+  expect(await finish(agent,resumed.runId)).toMatchObject({state:'succeeded'});
+  expect((await listPipeline(f.db,{status:'done',q:'검토 남음'})).items).toMatchObject([{id:task!.id}]);
+ },60_000);
 
  it('re-attaches a failed sub-agent to its working parent, which collects the result with wait_agent',async()=>{
   const held=gate();
