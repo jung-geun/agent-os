@@ -89,6 +89,8 @@ const preview=(text:string,max:number)=>{const line=text.replace(/\s+/g,' ').tri
 export interface McpClientDeps {
  kind?:ExternalAgentKind;
  oauthResource?:string;
+ /** Read on every request (external-agent-access.ts `mcpOAuth`); absent means on. */
+ oauthEnabled?:()=>boolean;
  /** The connection's switch and scope (external-agent-access.ts). */
  access:Pick<ExternalAgentAccess,'enabled'|'setEnabled'>;
  store:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
@@ -110,7 +112,10 @@ export class McpClientService {
  readonly kind:ExternalAgentKind;
  private readonly is:(typeof kinds)[ExternalAgentKind];
  constructor(private deps:McpClientDeps){this.kind=deps.kind??'mcp';this.is=kinds[this.kind];}
- get oauthResource(){return this.kind==='mcp'?this.deps.oauthResource:undefined;}
+ /** The resource OAuth would serve on this install, whether or not it is on. */
+ get configuredOAuthResource(){return this.kind==='mcp'?this.deps.oauthResource:undefined;}
+ /** The resource OAuth serves now: undefined while off, so no OAuth token or grant works. */
+ get oauthResource(){return this.deps.oauthEnabled?.()===false?undefined:this.configuredOAuthResource;}
  get label(){return this.is.label;}
  private now(){return this.deps.now?.()??Date.now();}
  private iso(time=this.now()){return new Date(time).toISOString();}
@@ -779,7 +784,7 @@ function refusal(status:number,code:string,message:string,headers:Record<string,
 
 export function registerMcpAgentRoutes(app:FastifyInstance,deps:McpAgentRouteDeps):{close():Promise<void>}{
  const {clients,tasks,access}=deps;
- const oauth=clients.oauthResource&&deps.oauthOwner?registerTaskOAuth(app,{resource:clients.oauthResource,clients,owner:deps.oauthOwner,checkAccess:(request,navigation)=>mcpAccess(request,access,navigation)}):undefined;
+ const oauth=clients.configuredOAuthResource&&deps.oauthOwner?registerTaskOAuth(app,{resource:clients.configuredOAuthResource,clients,owner:deps.oauthOwner,enabled:()=>clients.oauthResource!==undefined,epoch:()=>access.oauthEpoch(),checkAccess:(request,navigation)=>mcpAccess(request,access,navigation)}):undefined;
  const admitted=new AsyncLocalStorage<McpClient>();
  const verified=new WeakMap<Request,McpClient>();
  const handler=createMcpHandler(async context=>{
@@ -919,7 +924,8 @@ export interface ExternalAgentOwner {
  test(input:unknown):Promise<ExternalAgentTestResult>;
 }
 export const externalAgentOwner=(clients:McpClientService,access:ExternalAgentAccess,tester:ExternalAgentTester):ExternalAgentOwner=>({
- status:async()=>({...await clients.status(),connection:await access.connection(clients.kind)}),
+ status:async()=>({...await clients.status(),connection:await access.connection(clients.kind),
+  ...clients.configuredOAuthResource?{oauth:{enabled:access.oauthEnabled(),forced:access.oauthForced(),url:clients.configuredOAuthResource}}:{}}),
  setEnabled:input=>clients.setEnabled(input),setScope:input=>access.setScope(clients.kind,input),
  create:input=>clients.create(input),change:(id,input)=>clients.change(id,input),revoke:id=>clients.revoke(id),
  test:input=>tester.run(clients,input),

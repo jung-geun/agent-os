@@ -31,7 +31,7 @@ interface Registration {redirects:string[];name:string;scopes:string[]}
 interface Flow {clientId:string;redirect:string;state:string|null;challenge:string;requested:string[];ownerId:string}
 interface Code {flow:Flow;scope:'agent'|'agent:read';roots:string[]}
 export interface TaskOAuthOwner {ownerPrincipal(headers:Headers):Promise<Principal>}
-interface Deps {resource:string;clients:McpClientService;owner:TaskOAuthOwner;checkAccess(request:FastifyRequest,navigation:boolean):Promise<unknown>}
+interface Deps {resource:string;enabled():boolean;epoch():number;clients:McpClientService;owner:TaskOAuthOwner;checkAccess(request:FastifyRequest,navigation:boolean):Promise<unknown>}
 
 /** Bounded, expiring protocol state; access grants use the existing private task-client store. */
 class Expiring<T> {
@@ -105,7 +105,7 @@ function callback(reply:FastifyReply,issuer:string,flow:Pick<Flow,'redirect'|'st
 }
 const html=(reply:FastifyReply,body:string)=>reply.type('text/html; charset=utf-8').send('<!doctype html><html lang="en"><meta charset="utf-8"><title>AgentOS task access</title><h1>AgentOS task access</h1>'+body+'</html>');
 
-export function registerTaskOAuth(app:FastifyInstance,{resource,clients,owner,checkAccess}:Deps){
+export function registerTaskOAuth(app:FastifyInstance,{resource,enabled,epoch,clients,owner,checkAccess}:Deps){
  const resourceUrl=new URL(resource),{origin,protocol,hostname}=resourceUrl;
  if(protocol!=='https:'&&!(protocol==='http:'&&loopback.includes(hostname)))throw new Error('Task OAuth requires HTTPS or loopback HTTP');
  const issuer=origin+issuerPath;
@@ -113,7 +113,8 @@ export function registerTaskOAuth(app:FastifyInstance,{resource,clients,owner,ch
  const metadata=OAuthMetadataSchema.parse({issuer,authorization_endpoint:origin+authorizePath,token_endpoint:issuer+'/token',registration_endpoint:issuer+'/register',revocation_endpoint:issuer+'/revoke',
   response_types_supported:['code'],response_modes_supported:['query'],grant_types_supported:['authorization_code'],code_challenge_methods_supported:['S256'],scopes_supported:scopes,
   token_endpoint_auth_methods_supported:['none'],revocation_endpoint_auth_methods_supported:['none'],client_id_metadata_document_supported:false,authorization_response_iss_parameter_supported:true});
- const registrations=new Registrations(),flows=new Expiring<Flow>(256,10*60_000),codes=new Expiring<Code>(256,90_000);
+ const registrations=new Registrations();
+ let flows=new Expiring<Flow>(256,10*60_000),codes=new Expiring<Code>(256,90_000),seen=epoch();
  const windows=new Expiring<{count:number}>(2048,60_000),rates=new Expiring<{count:number}>(8,60_000);
  const allow=(request:FastifyRequest)=>{
   const path=request.url.split('?')[0]!,key=path+'\0'+request.ip;
@@ -124,7 +125,14 @@ export function registerTaskOAuth(app:FastifyInstance,{resource,clients,owner,ch
  };
  const browserHeaders={'content-security-policy':"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",'x-content-type-options':'nosniff','x-frame-options':'DENY'};
  const add=(method:'GET'|'POST',url:string,run:(request:FastifyRequest,reply:FastifyReply)=>Promise<unknown>|unknown,navigation=false)=>{
-  app.route({method,url,exposeHeadRoute:false,bodyLimit:16384,handler:async(request,reply)=>{
+  app.route({method,url,exposeHeadRoute:false,bodyLimit:16384,
+  // The routes exist from the start and the switch is read here: while off they answer like any unknown path, before the body is read.
+  onRequest:(_request,reply,done)=>{
+   if(!enabled()){reply.callNotFound();return;}
+   // Switched off and on again: what was waiting for approval or for its token is gone, as after a restart.
+   if(seen!==epoch()){seen=epoch();flows=new Expiring<Flow>(256,10*60_000);codes=new Expiring<Code>(256,90_000);}
+   done();
+  },handler:async(request,reply)=>{
    reply.headers({'cache-control':'no-store','pragma':'no-cache','referrer-policy':'no-referrer',...url===authorizePath?browserHeaders:{}});
    if(currentAgentAuthority())return deny(reply,'access_denied',403);
    if(!matchesTaskOAuthOrigin(request,resourceUrl))return deny(reply,'invalid_request',404);
@@ -229,5 +237,5 @@ ${requested.includes('agent')?'<p><label>Allowed working directories (absolute p
   await clients.revokeOAuth(id,p.get('token')!);
   return reply.code(200).send();
  });
- return {matches:(request:FastifyRequest)=>matchesTaskOAuthOrigin(request,resourceUrl),resourceMetadata};
+ return {matches:(request:FastifyRequest)=>enabled()&&matchesTaskOAuthOrigin(request,resourceUrl),resourceMetadata};
 }
