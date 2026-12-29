@@ -376,6 +376,8 @@
 "tests/integration/remote-vm-agent.test.ts": 2.8,
 "tests/integration/remote-vm-floating.test.ts": 4.7,
 "tests/integration/remote-vm-sigv4.test.ts": 0.7,
+"tests/integration/remote-vm-totp-browser.test.ts": 3,
+"tests/integration/remote-vm-totp.test.ts": 4.6,
 "tests/integration/remote-vm.test.ts": 3.8,
 "tests/integration/report-route.test.ts": 6.1,
 "tests/integration/request-limits.test.ts": 5.6,
