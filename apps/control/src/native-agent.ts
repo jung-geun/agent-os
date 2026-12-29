@@ -29,7 +29,7 @@ import {needsPayment,payPerUse} from './native-model-router.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import {access,copyFile,lstat,mkdir,open,readFile,rename,stat,unlink} from 'node:fs/promises';
 import {hostname,homedir,platform} from 'node:os';
-import {dirname,join,relative,resolve} from 'node:path';
+import {basename,dirname,join,relative,resolve,sep} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
 import {Agent,type AgentEvent,type AgentMessage,type AgentTool,type AgentToolCall,type AgentToolResult,type ToolCallHooks} from '@earendil-works/pi-agent-core';
@@ -5586,7 +5586,9 @@ export class NativeAgentService implements NativeChannelGateway {
  private sessionFile(sessionId:string){
   // The id names a file: nothing but a plain id may reach the path.
   if(!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId))throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
-  return join(this.options.home,'native-agent','sessions',sessionId+'.json');
+  const root=resolve(this.options.home,'native-agent','sessions'),path=resolve(root,basename(sessionId)+'.json');
+  if(!path.startsWith(root+sep))throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
+  return path;
  }
  /** The parts of the transcript a conversation's next run starts from, measured once per version of its file (none when it cannot be read). */
  private async savedParts(sessionId:string):Promise<ConversationParts>{
