@@ -1,3 +1,4 @@
+import {WorkJournalUpkeep} from '../../work-journal-housekeeping.ts';
 import {join} from 'node:path';
 import type {FastifyRequest} from 'fastify';
 import {AppError} from '@agent-os/contracts';
@@ -53,7 +54,10 @@ export default definePlugin({
    notify:async text=>{ctx.log.info({text},'Agent Vault 업데이트 알림');await deps.notifyOwner?.(text);}});
   if(deps.autoUpdateTimer!==false)updater.startTimer(isLeaderProcess,error=>{ctx.log.warn({reason:error instanceof Error?error.message:'unknown'},'Agent Vault update check failed');});
   ctx.onClose(async()=>{await updater.close();await maintenance.close();});
-  routes(ctx,service,dream,updater,maintenance);
+  const journal=new WorkJournalUpkeep({vault,store:deps.store,onError:error=>{if(deps.onError)deps.onError(error);else ctx.log.warn({},'작업 기록 정리 실패');}});
+  routes(ctx,service,dream,updater,maintenance,journal);
+  journal.start();
+  ctx.onClose(()=>journal.close());
   await dream.start();
   ctx.onClose(async()=>{await dream.close();});
 
@@ -75,7 +79,7 @@ function registerTools(ctx:PluginContext,facade:MemoryFacade,deps:AgentVaultPlug
 
 const ownerOnly=(principal:Principal)=>{if(principal.kind!=='owner'||principal.delegated)throw new AppError('forbidden','Agent Vault 업데이트·관리는 소유자만 할 수 있습니다.',403);return principal;};
 
-function routes(ctx:PluginContext,service:AgentVaultService,dream:AgentVaultDream,updater:AgentVaultUpdater,maintenance:AgentVaultMaintenance){
+function routes(ctx:PluginContext,service:AgentVaultService,dream:AgentVaultDream,updater:AgentVaultUpdater,maintenance:AgentVaultMaintenance,journal:WorkJournalUpkeep){
  const r=ctx.routes;
  const base='/api/agent-vault';
  const read=(request:FastifyRequest)=>ctx.owner(request);
@@ -87,6 +91,7 @@ function routes(ctx:PluginContext,service:AgentVaultService,dream:AgentVaultDrea
  get('/status',(_q,p)=>service.status(p));
  get('/notes',(q,p)=>service.list(p,q.query));
  get('/journal',(q,p)=>service.journal(p,q.query));
+ get('/journal/housekeeping',(_q,p)=>journal.status(p));
  get('/note',(q,p)=>service.read(p,q.query));
  get('/search',(q,p)=>service.search(p,q.query));
  get('/links',(q,p)=>service.links(p,q.query));
