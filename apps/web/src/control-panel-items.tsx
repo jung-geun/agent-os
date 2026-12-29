@@ -123,7 +123,7 @@ export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'environment',title:'실행 환경',icon:'terminal',group:'AgentOS',section:'실행 환경',summary:'호스트 플랫폼 · 데이터 루트 · 서비스 origin',path:'/agent-settings/environment',component:EnvironmentSettings,useStatus:useEnvironment},
  {id:'macos-vm',title:'컴퓨터 관리',icon:'macos-vm',group:'AgentOS',section:'실행 환경',summary:'컴퓨터 관리 앱에서 에이전트 VM 이미지·상태·할당 열기',path:'/macos-vm'},
  {id:'cloud-resources',title:'클라우드 리소스 원장',icon:'macos-vm',group:'AgentOS',section:'실행 환경',summary:'리소스의 원본·사용자·프로젝트·비용과 제거 일정',path:'/agent-settings/cloud-resources',component:ResourceLedger},
- {id:'remote-vm',title:'원격 VM',icon:'macos-vm',group:'AgentOS',section:'실행 환경',summary:'AWS·GCP·OpenStack 계정 연결 · VM 목록·만들기 · SSH 서버로 연결',path:'/agent-settings/remote-vm',component:RemoteVmSettings},
+ {id:'remote-vm',title:'원격 VM',icon:'macos-vm',group:'AgentOS',section:'실행 환경',summary:'AWS·GCP·OpenStack 계정 연결 · VM 목록·만들기 · SSH 서버로 연결 · OpenStack 네트워크 연결(포트·케이블)',path:'/agent-settings/remote-vm',component:RemoteVmSettings},
  {id:'metrics',title:'관측성',icon:'gauge',group:'AgentOS',section:'진단',summary:'Prometheus /metrics · 스크래핑 토큰 · OTLP 내보내기',path:'/agent-settings/metrics',component:MetricsSettings},
 ];
 /** Retired items: their routes stay reachable so saved windows, bookmarks and notification links redirect instead of breaking. Server APIs and data are untouched. */

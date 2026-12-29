@@ -29,6 +29,7 @@ import {mcpAuditWindows,mcpConnectorList,mcpRegistryList,mcpServerList} from './
 import {statusbarFixture,type StatusbarVariant} from './statusbar-fixtures.ts';
 import {tierSettingsCustom,tierSettingsDefault} from './model-tier-fixtures.ts';
 import {settingsCatalogue} from './settings-catalogue-fixtures.ts';
+import {topologyAnswer} from './openstack-topology-audit.ts';
 const now=Date.parse('2026-12-09T09:30:00.000Z');
 export const iso=(minutesAgo=0)=>new Date(now-minutesAgo*60_000).toISOString();
 export const hex=(seed:string,length=64)=>{let out='';for(let index=0;out.length<length;index++)out+=((seed.charCodeAt(index%seed.length)*31+index*17)%256).toString(16).padStart(2,'0');return out.slice(0,length);};
@@ -1368,6 +1369,8 @@ export const auditWindows:AuditWindow[]=[
  {id:'model-connections-next',path:'/model-connections',answer:firstTimeGuideAnswer,prepare:connectWizard('next')},
  {id:'control-panel',path:'/agent-settings'},
  ...controlPanelPages.map(name=>({id:'control-panel-'+name,path:'/agent-settings/'+name})),
+ // 원격 VM › 네트워크 연결 of an OpenStack account: switches, cables, long names, down and errored links.
+ {id:'control-panel-remote-vm-topology',path:'/agent-settings/remote-vm',answer:(method,pathname)=>topologyAnswer(method,pathname),prepare:clickTab('네트워크 연결','button')},
  // The form for a new lifecycle hook with the fields of an MCP tool (the most rows) and of a URL.
  {id:'control-panel-hooks-mcp',path:'/agent-settings/hooks',prepare:async page=>{await page.getByLabel('유형',{exact:true}).selectOption('mcp_tool');await page.waitForTimeout(300);}},
  {id:'control-panel-hooks-http',path:'/agent-settings/hooks',prepare:async page=>{await page.getByLabel('유형',{exact:true}).selectOption('http');await page.waitForTimeout(300);}},

@@ -1,5 +1,6 @@
 {
   "name": "@agent-os/runner",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "exports": {
