@@ -65,7 +65,10 @@ export async function collectRecommendations(input:RecommendationInput):Promise<
   if(at<since)continue;
   const [written]=await db.sql`SELECT payload FROM native_events WHERE run_id=${String(run.id)} AND type='tool.start' AND json_extract(payload,'$.name')='todo_write' ORDER BY seq DESC LIMIT 1`;
   const list=NativeTodoList.safeParse((json(written?.payload) as {input?:unknown}|null)?.input);
-  const todos=list.success?list.data.todos:[],left=todos.filter(item=>item.status!=='completed');
+  // The newest successful result carries the saved list; the input alone is a patch of it.
+  const [result]=await db.sql`SELECT payload FROM native_events WHERE run_id=${String(run.id)} AND type='tool.result' AND json_extract(payload,'$.name')='todo_write' AND json_type(payload,'$.todos')='array' ORDER BY seq DESC LIMIT 1`;
+  const saved=NativeTodoList.shape.todos.safeParse((json(result?.payload) as {todos?:unknown[]}|null)?.todos?.slice(0,20));
+  const todos=saved.success?saved.data:list.success?list.data.todos:[],left=todos.filter(item=>item.status!=='completed');
   if(state==='failed'||state==='interrupted'||state==='cancelled'){
    const what=state==='failed'?'작업이 실패했습니다':state==='interrupted'?'작업이 중간에 끊겼습니다':'취소한 작업입니다';
    const why=what+(todos.length?' · 할 일 '+(todos.length-left.length)+'/'+todos.length:'')+(state==='failed'&&run.error_message?' · '+line(run.error_message,80):'');

@@ -226,7 +226,7 @@ describe('lifecycle hooks in the agent',()=>{
   expect(await exists(join(scripts,'never.json'))).toBe(false);
  },90000);
 
- it('PreToolUse: ask shows a card even in 전체 권한; nobody answers, so the call does not run',async()=>{
+ it('PreToolUse: ask blocks immediately in 전체 권한 without a card',async()=>{
   const a=await makeAgent({taintConfirmMs:2_000});
   const marker=join(scripts,'asked');
   await setGlobal(a,{PreToolUse:command(await hookScript('ask','printf \'%s\' \'{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"check this command"}}\''),'exec')});
@@ -234,10 +234,10 @@ describe('lifecycle hooks in the agent',()=>{
   const session=await a.createSession({title:'full'});
   await a.setSessionPermissionMode(session.id,{mode:'full',duration:'8h'});
   const run=await a.submit(session.id,{message:'해줘',idempotencyKey:'ask-1'});
-  await until(async()=>(await eventsOf(session.id,'run.question')).some(event=>event.payload.state==='asked'&&JSON.stringify(event.payload).includes('check this command')),'hook card');
   expect((await a.completion(run.runId,AbortSignal.timeout(40_000))).state).toBe('succeeded');
   expect(await exists(marker)).toBe(false);
-  expect(model.requests.flatMap(request=>toolResults(request)).find(item=>item.name==='exec')?.text).toContain('a PreToolUse hook asked about');
+  expect((await eventsOf(session.id,'run.question')).filter(event=>event.payload.state==='asked')).toEqual([]);
+  expect(model.requests.flatMap(request=>toolResults(request)).find(item=>item.name==='exec')?.text).toContain('check this command');
  },90000);
 
  it('a hook\'s allow does not widen: the owner\'s deny rule still refuses the call',async()=>{
@@ -331,10 +331,10 @@ describe('lifecycle hooks in the agent',()=>{
 
  it('a hook past its timeout is killed and only warned about: the call still runs',async()=>{
   const a=await makeAgent();
-  const marker=join(scripts,'after-timeout');
+  const marker='after-timeout';
   await setGlobal(a,{PreToolUse:[{matcher:'exec',hooks:[{type:'command',command:await hookScript('slow','sleep 20'),timeout:1}]}]});
   script=request=>toolResults(request).length?{text:'done'}:{tools:[{name:'exec',args:{command:'touch '+JSON.stringify(marker)}}]};
-  // 전체 권한, so no card waits for a command writing outside the workspace: only the hook's timeout is under test.
+  // A routine in-workspace command should run despite the hook timeout.
   const started=Date.now();
   const {outcome}=await runOnce(a,'해줘','timeout',true);
   expect(outcome.state).toBe('succeeded');

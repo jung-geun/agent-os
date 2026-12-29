@@ -51,7 +51,7 @@ describe('Discord live replies from the real agent',()=>{
   if(!results.length)return {tools:[todos(['in_progress','pending']),{name:'spawn_agent',args:{role,task:'조사 작업'}}]};
   const runId=/agent ([0-9a-f-]{36})/.exec(results.at(-1)!.text)?.[1]??/Started \w+ agent ([0-9a-f-]{36})/.exec(results.at(-1)!.text)?.[1];
   if(results.length===1)return {tools:[{name:'wait_agent',args:{runId:runId??''}}]};
-  if(results.length===2)return {tools:[todos(['completed','completed'])]};
+  if(results.length===2)return {tools:[todos(['completed']),{name:'todo_write',args:{todos:[{content:'할 일 2',status:'completed'}]}}]};
   return {text:'최종 보고입니다'};
  };
 
