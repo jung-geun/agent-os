@@ -1012,11 +1012,14 @@ export class NativeAgentService implements NativeChannelGateway {
  async resumePipelineTask(item:PipelineTask,runId:string,idempotencyKey:string){
   if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);
   // Return an already accepted request even if its run has since become the live run.
-  const [accepted]=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${item.sessionId} AND idempotency_key IN (${'resume:'+idempotencyKey},${'todo-resume:'+idempotencyKey+':'+(item.ledgerId??'')}) AND rewound_at IS NULL
+  const todoKey=item.ledgerId?'todo-resume:'+idempotencyKey+':'+item.ledgerId:null;
+  const [todoAccepted]=todoKey?await this.db.sql`SELECT id FROM native_runs WHERE session_id=${item.sessionId} AND idempotency_key=${todoKey} AND rewound_at IS NULL`:[];
+  const [accepted]=todoAccepted?[todoAccepted]:await this.db.sql`SELECT id FROM native_runs WHERE session_id=${item.sessionId} AND idempotency_key=${'resume:'+idempotencyKey} AND rewound_at IS NULL
    UNION ALL SELECT e.run_id FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id=${item.sessionId} AND e.type='run.queued' AND r.rewound_at IS NULL AND json_extract(e.payload,'$.resumeKey')=${'key:'+idempotencyKey} LIMIT 1`;
-  if(item.ledgerId&&(item.status==='deferred'||accepted)){
+  // A deferred item goes back to the list as the owner's own resume; anything else continues the conversation as before.
+  if(todoKey&&(todoAccepted||!accepted&&item.status==='deferred')){
    if(!accepted&&(!item.canContinue||item.runId!==runId))throw new AppError('task_changed','작업 상태가 바뀌었습니다. 작업 목록을 새로 고치세요.',409);
-   const queued=await this.enqueue(item.sessionId,'[AgentOS] 소유자가 작업 목록에서 TODO '+item.ledgerId+'의 재개를 요청했습니다.','todo-resume:'+idempotencyKey+':'+item.ledgerId,[],'AgentOS',undefined,true,{kind:'owner'},false,'followUp',false,undefined,undefined,{ids:[item.ledgerId]});
+   const queued=await this.enqueue(item.sessionId,'[AgentOS] 소유자가 작업 목록에서 TODO '+item.ledgerId+'의 재개를 요청했습니다.',todoKey,[],'AgentOS',undefined,true,{kind:'owner'},false,'followUp',false,undefined,undefined,{ids:[item.ledgerId!]});
    return {runId:queued.runId,sessionId:item.sessionId,state:queued.state,created:!accepted,kind:'main' as const,attached:false,text:'미룬 작업을 재개했습니다.'};
   }
   if(!accepted&&(!item.canContinue||item.runId!==runId))throw new AppError('task_changed','작업 상태가 바뀌었습니다. 작업 목록을 새로 고치세요.',409);
@@ -6160,7 +6163,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private todoTool(apply:(command:TodoCommand)=>Promise<LedgerTodo[]>):AgentTool{
   return {
    name:'todo_write',label:'todo_write',executionMode:'sequential',replay:'never',
-   description:'Persistent conversation TODOs. List for IDs; add multiple items (parentId only for agent-created subtasks); update, defer, resume or remove one by ID. Defer rather than remove unfinished work. Legacy todos input is a patch: at most one existing item changes, omitted items stay.',
+   description:'Persistent TODOs: list (IDs), add many (parentId: your subtask), update/defer/resume/remove one by ID. Defer unfinished work, don\'t remove it. todos only patches: one existing item per call.',
    parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(TodoInput,{io:'input'})),
    execute:async(_id,args,signal)=>{
     signal?.throwIfAborted();
@@ -6398,7 +6401,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const maskJob=(value:string,source:string)=>timedStep('background-job.mask',()=>this.maskJobText(redaction,replaceValues(value,this.maskPairs(redaction,source))));
   // Kept with secrets hidden, as the journal has them.
   const maskText=(text:string)=>this.maskJobText(redaction,text);
-  const saveTodos=async(command:TodoCommand)=>{
+  const writeTodos=async(command:TodoCommand)=>{
    // Mask text at rest without allowing metadata supplied by the model to set provenance.
    if('todos' in command)command={todos:command.todos.map(todo=>({...todo,content:maskText(todo.content),
     ...todo.blockedReason?{blockedReason:maskText(todo.blockedReason)}:{},...todo.nextStep?{nextStep:maskText(todo.nextStep)}:{}}))};
@@ -6423,9 +6426,12 @@ export class NativeAgentService implements NativeChannelGateway {
     if(blocked)throw new AppError('invalid_input',blocked,422);
    }
    const next=await this.db.tx(async sql=>mutateLedger(sql,run,command,{...await sourceFor(sql),validate:async latest=>JSON.stringify(latest)===before?null:'The TODO list changed; list again and retry.'}));
-   if(JSON.stringify(todos)!==JSON.stringify(next)){todos=next;wroteTodos=true;gate.written(next);}
+   if(JSON.stringify(todos)!==JSON.stringify(next)){todos=next;wroteTodos=true;gate.written(next);this.todoWritten(run,next.filter(todo=>!todo.phase));}
    return next;
   };
+  // Several calls of one reply run beside each other: each change is made on the list the one before it left.
+  let todoQueue:Promise<unknown>=Promise.resolve();
+  const saveTodos=(command:TodoCommand)=>{const mine=todoQueue.then(()=>writeTodos(command));todoQueue=mine.catch(()=>undefined);return mine;};
   const jobs=new BackgroundJobs({
    runningLimit:()=>this.agentLimits.backgroundJobs,
    ...interactiveRun(run.role,run.requester)?{foreground:await foregroundPolicy(this.options.store)}:{},

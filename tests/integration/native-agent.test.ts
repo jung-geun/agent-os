@@ -545,7 +545,8 @@ describe('native Pi agent service',()=>{
   const model=scriptedModel((request,call)=>{
    if(call===0)return {tools:[{name:'todo_write',args:list(['completed','in_progress','pending'])}]};
    if(call===1)return finalAnswer('일단 여기까지 했습니다');
-   if(call===2)return {tools:[{name:'todo_write',args:list(['completed','completed','completed'])}]};
+   // One existing item changes per call: two items take two calls.
+   if(call===2)return {tools:[{name:'todo_write',args:list(['completed','completed','pending'])},{name:'todo_write',args:list(['completed','completed','completed'])}]};
    return finalAnswer('세 가지 모두 마쳤습니다');
   });
   const service=await make(model),session=await service.createSession({});
@@ -591,7 +592,7 @@ describe('native Pi agent service',()=>{
   expect(model.requests).toHaveLength(5);
   const results=(await events(service,session.id)).filter(event=>event.type==='tool.result').map(event=>event.payload);
   expect(results[0]).toMatchObject({name:'todo_write',isError:true});
-  expect(results[1]).toMatchObject({name:'todo_write',isError:false,summary:expect.stringContaining('In progress: a')});
+  expect(results[1]).toMatchObject({name:'todo_write',isError:false,summary:expect.stringContaining('[in_progress] a')});
  });
 
  it('asks beside other tool calls: they run, and the question waits for its own answer',async()=>{

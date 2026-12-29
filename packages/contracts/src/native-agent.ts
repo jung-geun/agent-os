@@ -417,8 +417,8 @@ export const TodoInput=z.object({
  action:z.enum(['list','add','update','defer','resume','remove']).optional(),
  todos:z.array(NativeTodo).max(20).optional(),
  offset:z.number().int().min(0).optional(),
- items:z.array(z.object({content:NativeTodo.shape.content,parentId:TodoId.optional()}).strict()).min(1).max(20).optional(),
- id:TodoId.optional(),changes:TodoFields.optional(),reason:TodoReason.optional(),category:TodoRemovalCategory.optional(),relatedId:TodoId.optional(),
+ items:z.array(z.object({content:NativeTodo.shape.content,parentId:z.string().optional()}).strict()).min(1).max(20).optional(),
+ id:z.string().optional(),changes:TodoFields.optional(),reason:TodoReason.optional(),category:TodoRemovalCategory.optional(),relatedId:z.string().optional(),
 }).strict();
 
 export const NativeStatus=z.object({

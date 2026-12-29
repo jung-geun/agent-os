@@ -63,6 +63,8 @@ export async function mutateLedger(sql:Database['sql'],run:{id:string;sessionId:
 
 export function applyTodo(before:LedgerTodo[],sessionId:string,command:TodoCommand,options:{canRemove?:boolean;auto?:boolean;requester?:NativeRequester|null;wake?:'auto'|'owner'}={}):LedgerTodo[]{
  const after=patch(before,sessionId,command,options),{requester}=options;
+ const working=(list:LedgerTodo[])=>openTodos(list).filter(todo=>todo.status==='in_progress').length;
+ if(working(after)>1&&working(after)>working(before))invalid('Only one item can be in_progress at a time; set the other one to pending first.');
  if(after===before||requester===undefined)return after;
  const old=new Map(before.map(todo=>[todo.id,JSON.stringify(todo)]));
  return after.map(todo=>old.get(todo.id)===JSON.stringify(todo)||todo.by!==undefined&&requesterRank(todo.by)<=requesterRank(requester)?todo:{...todo,by:requester});
