@@ -2,7 +2,7 @@ import type {WorkJournalState} from '@agent-os/contracts/agent-vault';
 import {redactSecrets} from './light-model.ts';
 
 const clip=(text:string,max:number)=>text.length>max?text.slice(0,max-1).trimEnd()+'…':text;
-const openLine=/^(?:남은 일|열린 항목|다음 단계|미해결|open items?|next steps?|todo)\s*[:：]\s*(.*)/i;
+const openLine=/^(?:남은 일|열린 항목|다음 단계|미해결|open items?|next steps?|todo)(?:\s*[:：]\s*(.*)|\s*$)/i;
 const noOpen=/^(?:[-—–]|없음|없습니다|none|n\/?a)\s*[.!]?$/i;
 const noChange=/^(?:NO_REPLY|\(?답변 없음\)?|(?:변경(?: 사항)?|새 소식|새로운 (?:소식|변경)|새로 알릴 내용)(?:이 | )?(?:없음|없습니다)|nothing new|no (?:new )?(?:changes|updates)|no action needed)\s*[.!]?$/i;
 const explicitlyDropped=/^(?:취소(?:됨|했습니다)|중단하기로 했습니다|진행하지 않기로 했습니다|dropped|cancelled|canceled|abandoned|won't do)(?:[.!:·]|$)/i;
@@ -29,6 +29,10 @@ function prose(text:string):string[]{
 
 const short=(text:string,max:number)=>clip(redactSecrets(text).replace(/\s+/g,' ').trim(),max);
 const first=(lines:string[],max:number)=>short(lines[0]??'',max);
+function resultLines(lines:string[]):string[]{
+ const index=lines.findIndex(line=>openLine.test(line));
+ return index<0?lines:lines.slice(0,index);
+}
 function openItems(lines:string[]):string{
  const index=lines.findIndex(line=>openLine.test(line));
  if(index<0)return '';
@@ -42,7 +46,7 @@ export function makeWorkJournal(input:{id:string;prompt:string;steers:string[];s
  const tasks=(input.openTasks??[]).map(task=>first(prose(task),95)).filter(Boolean);
  const taskLine=tasks.length>1?tasks[0]+' 외 '+(tasks.length-1)+'건':tasks[0];
  const open=input.state==='cancelled'?'':question||short(openItems(result),120)||taskLine||(!succeeded?'이어갈지 확인':'');
- const summary=first(result.filter(line=>!openLine.test(line)),185);
+ const summary=first(resultLines(result),185);
  // Only provenance-marked wakes with nothing new are skipped; a real request may end without an answer.
  if(input.systemOnly&&succeeded&&!summary&&!open)return null;
  const prompt=input.prompt.split(systemNotice)[0]??'';
@@ -74,7 +78,7 @@ export function reviewWorkJournal(row:Record<string,unknown>):WorkJournalReview|
  // Silent wakes were persisted with an empty finalText. Require this or another explicit quiet signal.
  const legacyWake=system&&(!result.trim()||noChange.test(result.trim())||/\bNO_REPLY\b/.test(request));
  const meaningfulRequest=system?'':first(prose(request.split(systemNotice)[0]??''),150);
- const summary=first(lines.filter(line=>!openLine.test(line)),185),open=short(openItems(lines),120);
+ const summary=first(resultLines(lines),185),open=short(openItems(lines),120);
  const state=legacyWake&&!summary&&!open&&!request.includes('\n\n중간에 받은 지시:\n')&&!request.includes('[대기열이 가득 차 이 요청에 이어 붙인 메시지]')?'ignored':explicitlyDropped.test(summary)?'dropped':open?'pending':'done';
  return {state,archived:state==='ignored',content:'요청: '+(meaningfulRequest||'—')+'\n결과: '+(summary||'답변 없음')+'\n남은 일: '+(open||'없음')};
 }

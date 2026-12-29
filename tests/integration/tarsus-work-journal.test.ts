@@ -32,6 +32,7 @@ describe('tarsus-work-journal',()=>{
   expect(makeWorkJournal({...wake,finalText:'Nothing new.'})).toBeNull();
   expect(makeWorkJournal({...wake,finalText:'새 소식 없습니다.'})).toBeNull();
   expect(makeWorkJournal({...wake,finalText:'다음 단계: 담당자 검토'})?.content).toContain('남은 일: 담당자 검토');
+  expect(makeWorkJournal({...wake,finalText:'## 다음 단계\n- 담당자 검토'})?.content).toBe('요청: —\n결과: 답변 없음\n남은 일: 담당자 검토');
   expect(makeWorkJournal({...wake,finalText:'새 결과를 확인했습니다.'})?.content).toBe('요청: —\n결과: 새 결과를 확인했습니다.\n남은 일: 없음');
   expect(makeWorkJournal({...wake,systemOnly:false,steers:['사람이 보낸 요청']})?.content).toContain('요청: 사람이 보낸 요청');
   expect(makeWorkJournal({...input,finalText:null})).not.toBeNull();
