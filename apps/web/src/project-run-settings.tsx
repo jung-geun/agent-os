@@ -1,7 +1,9 @@
+import {findCatalogModel} from '@agent-os/contracts/model-catalog';
+import {Connections} from './agent-chat-settings.tsx';
 import {useState,type FormEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {ProjectHarness,ProjectRunSettings,ProjectRunSettingsView} from '@agent-os/contracts/projects';
-import {NativeEffortSetting} from '@agent-os/contracts/native-agent';
+import {effortsOf,NativeStatus} from '@agent-os/contracts/native-agent';
 import {api} from './api.ts';
 import {errorText} from './format.ts';
 
@@ -19,6 +21,13 @@ export function ProjectRunSettingsPanel({projectId}:{projectId:string}){
 function SettingsForm({initial,path,onSaved}:{initial:ProjectRunSettingsView;path:string;onSaved:(saved:ProjectRunSettingsView)=>void}){
  const d=initial.defaults,[working,setWorking]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState(''),[kind,setKind]=useState(d.environment?.kind??''),
   [folder,setFolder]=useState(d.workDir??''),[repo,setRepo]=useState(d.repository??''),[allowed,setAllowed]=useState(d.allowedHarnesses??[]),[preferred,setPreferred]=useState<''|(typeof ProjectHarness.options)[number]>(d.preferredHarness??'');
+ const [connectionId,setConnectionId]=useState(d.model?.connectionId??''),[modelId,setModelId]=useState(d.model?.model??''),[effort,setEffort]=useState(d.effort??'');
+ const connections=useQuery({queryKey:['native-agent','connections'],queryFn:async()=>Connections.parse(await api('/api/model-connections')),retry:false});
+ const config=useQuery({queryKey:['project-run-default-model'],queryFn:async()=>NativeStatus.parse(await api('/api/native-agent')).config,retry:false});
+ const connection=connections.data?.items.find(item=>item.id===(connectionId.trim()||config.data?.connectionId));
+ const spec=findCatalogModel(connection?.models??[],modelId.trim()||config.data?.model);
+ const levels=spec?['auto',...effortsOf(spec)]:['auto'];
+ const effortValue=levels.includes(effort)?effort:'';
  const remote=kind==='dev-host'||kind==='sandbox';
  async function submit(event:FormEvent<HTMLFormElement>){
   event.preventDefault();const data=new FormData(event.currentTarget),value=(key:string)=>String(data.get(key)??'').trim()||undefined;
@@ -26,7 +35,7 @@ function SettingsForm({initial,path,onSaved}:{initial:ProjectRunSettingsView;pat
   try{
    const model=value('model'),connectionId=value('connection');
    const settings=ProjectRunSettings.parse({name:value('name'),defaults:{workDir:value('workDir'),repository:value('repository'),branch:value('branch'),environment:kind?{kind,...remote?{host:value('host')}:{} }:undefined,
-    allowedHarnesses:!remote&&allowed.length?allowed:undefined,preferredHarness:remote?undefined:preferred||undefined,model:model||connectionId?{connectionId,model}:undefined,effort:value('effort'),instructions:value('instructions'),shareInstructions:data.has('share')||undefined}});
+    allowedHarnesses:!remote&&allowed.length?allowed:undefined,preferredHarness:remote?undefined:preferred||undefined,model:model||connectionId?{connectionId,model}:undefined,effort:effortValue||undefined,instructions:value('instructions'),shareInstructions:data.has('share')||undefined}});
    const saved=ProjectRunSettingsView.parse(await api(path,settings,'PUT'));
    setFolder(saved.defaults.workDir??'');setRepo(saved.defaults.repository??'');
    if(remote){setAllowed([]);setPreferred('');}
@@ -49,9 +58,9 @@ function SettingsForm({initial,path,onSaved}:{initial:ProjectRunSettingsView;pat
    }}/>{h}</label>)}</fieldset>
    <label>선호 하니스<select name="preferred" value={preferred} onChange={event=>setPreferred(event.target.value as typeof preferred)}><option value="">기본값</option>{ProjectHarness.options.filter(h=>!allowed.length||allowed.includes(h)).map(h=><option key={h}>{h}</option>)}</select></label>
   </>}
-  <label>모델 연결 ID<input name="connection" defaultValue={d.model?.connectionId}/></label>
-  <label>모델 ID<input name="model" defaultValue={d.model?.model}/></label>
-  <label>추론 강도<select name="effort" defaultValue={d.effort??''}><option value="">기본값</option>{NativeEffortSetting.options.map(e=><option key={e}>{e}</option>)}</select></label>
+  <label>모델 연결 ID<input name="connection" value={connectionId} onChange={event=>setConnectionId(event.target.value)}/></label>
+  <label>모델 ID<input name="model" value={modelId} onChange={event=>setModelId(event.target.value)}/></label>
+  <label>추론 강도<select name="effort" value={effortValue} onChange={event=>setEffort(event.target.value)}><option value="">기본값</option>{levels.map(e=><option key={e}>{e}</option>)}</select></label>
   <label className="project-setting-check"><input type="checkbox" name="share" defaultChecked={d.shareInstructions}/>메신저 참여자와 이 지침 공유</label>
   <label>프로젝트 지침<textarea name="instructions" rows={4} maxLength={8192} defaultValue={d.instructions}/></label>
   {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}

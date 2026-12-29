@@ -403,7 +403,7 @@ export class NativeFailover {
  private exhausted(list:readonly RouterConnection[],binding:Binding):boolean{
   const own=list.find(item=>item.id===binding.connectionId);
   if(!own||payPerUse(own))return false;
-  const accounts=family(list,own).filter(item=>!payPerUse(item)&&sameAstraRoute(own,item,binding.model)&&findCatalogModel(item.models,binding.model));
+  const accounts=list.filter(item=>usable(item)&&providerKey(own)===providerKey(item)&&!payPerUse(item)&&sameAstraRoute(own,item,binding.model)&&findCatalogModel(item.models,binding.model));
   return accounts.length>0&&accounts.every(item=>this.host.accounts?.quotaConfirmed?.(item,binding.model)??confirmedSpentWindows(item,binding.model,Date.now()).length>0);
  }
  private paidAllowed(list:readonly RouterConnection[],from:Binding,to:Binding):boolean{
@@ -412,18 +412,19 @@ export class NativeFailover {
   if(!payPerUse(target))return true;
   if(from.pinnedBilling==='subscription'||!this.host.fallbacks()?.length)return false;
   const origin=list.find(item=>item.id===from.connectionId);
-  if(!origin||isGatedModel(from.model)&&isOpenAIChatGPT(origin))return false;
+  if(!origin)return false;
+  if(!payPerUse(origin))return providerKey(origin)===providerKey(target)&&modelKey(list,from)===modelKey(list,to)&&this.exhausted(list,from)&&this.host.fallbacks()?.some(entry=>entry.connectionId===to.connectionId&&modelKey(list,entry)===modelKey(list,to))===true;
   // A configured API fallback grants permission, not evidence. An explicitly API-only start keeps its billing route.
-  const covered=family(list,target).filter(item=>!payPerUse(item)&&sameAstraRoute(target,item,to.model)&&findCatalogModel(item.models,to.model));
-  return (payPerUse(origin)||this.exhausted(list,from))&&covered.every(item=>this.host.accounts?.quotaConfirmed?.(item,to.model)??confirmedSpentWindows(item,to.model,Date.now()).length>0);
+  const covered=list.filter(item=>usable(item)&&providerKey(item)===providerKey(target)&&!payPerUse(item)&&findCatalogModel(item.models,to.model));
+  return covered.every(item=>this.host.accounts?.quotaConfirmed?.(item,to.model)??confirmedSpentWindows(item,to.model,Date.now()).length>0);
  }
  private async paidAlternate(list:readonly RouterConnection[],run:FailoverRun,from:Binding,state:RunState):Promise<Binding|null>{
   if(state.origin||!this.host.accounts||!this.exhausted(list,from)||run.role!=='main'&&this.host.childAllowsApi&&!await this.host.childAllowsApi())return null;
   const origin=list.find(item=>item.id===from.connectionId);
   for(const entry of this.host.fallbacks()??[]){
    const target=list.find(item=>item.id===entry.connectionId);
-   if(!origin||!target||!payPerUse(target)||providerKey(origin)!==providerKey(target)||!sameAstraRoute(origin,target,from.model)||modelKey(list,entry)!==modelKey(list,from))continue;
-   if(permitsBinding(await this.host.frontierPolicy?.()??{},list,entry)&&this.paidAllowed(list,from,entry)&&await this.host.accounts.servable(list,entry))return entry;
+   if(!origin||!target||!payPerUse(target)||providerKey(origin)!==providerKey(target)||modelKey(list,entry)!==modelKey(list,from))continue;
+   if((run.role==='main'||permitsBinding(await this.host.frontierPolicy?.()??{},list,entry))&&this.paidAllowed(list,from,entry)&&await this.host.accounts.servable(list,entry))return entry;
   }
   return null;
  }
@@ -514,7 +515,7 @@ export class NativeFailover {
   state.origin??=from;state.tried.add(modelKey(list,from));state.retries=0;
   run.requested=to;
   const fromName=this.names(list,from),toName=this.names(list,to);
-  await this.host.emit(run,'run.failover',{from:{...from,name:fromName},to:{...to,name:toName},model:to.model,kind,reason,text:failoverLine(fromName,toName,kind),...run.tier?{tier:run.tier}:{}});
+  await this.host.emit(run,'run.failover',{from:{...from,name:fromName},to:{...to,name:toName},model:to.model,kind,reason,text:failoverLine(fromName,toName,kind)+(list.some(item=>item.id===to.connectionId&&payPerUse(item))?' · API 사용 (별도 과금)':''),...run.tier?{tier:run.tier}:{}});
  }
  /** Before the first attempt: a run whose model the breaker skips starts on the next model of its chain. */
  async prepare(run:FailoverRun):Promise<void>{
@@ -522,12 +523,17 @@ export class NativeFailover {
   if(!run.requested)return;
   if(run.requested.pinned)return;
   let list=await this.host.connections();
+  const saved=run.requested;
+  const account=list.find(item=>item.id===saved.connectionId);
+  // Older selections may point directly at a key. A new run always starts from a matching sign-in if one is configured.
+  const signIn=account&&payPerUse(account)&&list.find(item=>usable(item)&&!payPerUse(item)&&providerKey(item)===providerKey(account)&&findCatalogModel(item.models,saved.model));
+  if(signIn)run.requested={connectionId:signIn.id,model:saved.model};
   if(await this.host.refreshQuota?.(list,run.requested))list=await this.host.connections();
   const origin=list.find(item=>item.id===run.requested?.connectionId);
   if(astraAccessReason(origin,run.requested.model))return;
   const key=modelKey(list,run.requested),billing=origin&&(this.host.accounts?.billingBlocked?.(origin)??needsPayment(origin));
   if(this.host.accounts&&(this.exhausted(list,run.requested)||billing)&&!await this.host.accounts.servable(list,run.requested)){
-   const state=this.state(run), to=await this.fableStandIn(list,run.requested)??await this.paidAlternate(list,run,run.requested,state)??await this.next(list,run,state,run.requested,undefined,true);
+   const state=this.state(run), to=await this.paidAlternate(list,run,run.requested,state)??await this.fableStandIn(list,run.requested)??await this.next(list,run,state,run.requested,undefined,true);
    if(to){await this.switchTo(run,state,list,run.requested,to,'quota',billing?'API 크레딧 부족':'구독 사용량 한도 소진 확인');return;}
   }
   // A setting that points at a missing, disconnected, unreadable or set-aside connection (or a model it no longer offers) does
@@ -657,7 +663,7 @@ export class NativeFailover {
     if(burst){const held=await this.holdBurst(run,state,outcome,burst,last,true);if(held!==null)return held;}
     if(state.recoveries>=this.options.maxRecoveries)return false;
     // Only a model some account can serve now is tried: a used-up account blocks all of its models, a model's own limit only that one.
-    const to=await this.fableStandIn(list,from)??await this.paidAlternate(list,run,from,state)??await this.next(list,run,state,from,accounts?binding=>accounts.servable(list,binding):undefined,true);
+    const to=(!burst?await this.paidAlternate(list,run,from,state):null)??await this.fableStandIn(list,from)??await this.next(list,run,state,from,accounts?binding=>accounts.servable(list,binding):undefined,true);
     if(!to){
      // A refusal nobody explained, and nowhere else to go: its short rest is waited out before giving up.
      if(limit?.kind==='unknown'&&(state.unknownWaits??0)<2&&limit.waitMs<=60_000){state.unknownWaits=(state.unknownWaits??0)+1;return this.hold(run,limit,'quota',{attempt:state.unknownWaits+1,of:3},last);}

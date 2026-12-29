@@ -30,7 +30,7 @@ export type Tier='light'|'standard'|'heavy'|'frontier';
 export type Slots=Partial<Record<string,Partial<Record<Tier,string[]>>>>;
 type Billing='subscription'|'api';
 export interface TierAccount {connectionId:string;label:string;billing:Billing}
-export interface TierModel {id:string;name?:string;tier:Tier|null;listedTier:Tier|null;price?:{input:number;output:number};context?:number;effort?:string;accounts:TierAccount[];
+export interface TierModel {id:string;name?:string;tier:Tier|null;listedTier:Tier|null;price?:{input:number;output:number};context?:number;effort?:string;efforts?:readonly string[];accounts:TierAccount[];
  /** Accounts that list the model but refused it (an older server sends none). */
  unavailable?:(TierAccount&{code:string;reason:string;until:string})[]}
 interface TierAccessCheck {connectionId:string;label:string;modelId:string;modelLabel:string;state:'unknown'|'refused'}
@@ -100,7 +100,6 @@ const tierWords:Record<Tier,{title:string;what:string}>={
 const difficultyWords:Record<string,string>={trivial:'사소',simple:'단순',moderate:'보통',hard:'어려움',expert:'전문'};
 const importanceWords:Record<string,string>={low:'낮음',normal:'보통',high:'높음',critical:'치명'};
 const startLevels=['low','medium','high'] as const;
-const effortLevels=['auto','off','minimal','low','medium','high','xhigh'] as const;
 const short=(id:string)=>id.replace(/^(?:claude|anthropic)[-.]/i,'');
 const money=(value:number)=>'$'+Number(value.toFixed(2));
 export const contextText=(tokens:number)=>tokens>=1_000_000?Number((tokens/1_000_000).toFixed(2))+'M':Math.round(tokens/1000)+'K';
@@ -345,6 +344,8 @@ function TierRow({tier,shared}:{tier:Tier;shared:Shared}){
 function RoleRows({shared}:{shared:Shared}){
  const {detail,items,save,errors}=shared,{roles,escalation}=detail,main=roles.main;
  const mainItem=items.get(tierSettingKeys.main),effortItem=items.get(tierSettingKeys.effort),subItem=items.get(tierSettingKeys.subagents),backgroundItem=items.get(tierSettingKeys.background);
+ const mainModel=detail.providers.find(provider=>provider.id===main?.provider)?.models.find(model=>model.id===main?.model);
+ const mainEfforts=['auto',...mainModel?.efforts??[]],savedEffort=String(effortItem?.value??'auto');
  const inColumns=!!main&&detail.providers.some(provider=>provider.id===main.provider);
  const setMain=(provider:TierProvider,id:string)=>{
   const model=provider.models.find(entry=>entry.id===id);
@@ -381,8 +382,8 @@ function RoleRows({shared}:{shared:Shared}){
    </div></td>)}
    <td data-label="effort" data-cell="role:effort"><div className="tier-cell">
     {effortItem
-     ?<select aria-label="메인 대화 effort" value={String(effortItem.value)} disabled={!effortItem.canChange} onChange={event=>{const value=event.target.value;void save('role:effort',tierSettingKeys.effort,()=>({value}));}}>
-       {[...new Set([...effortLevels,String(effortItem.value)])].map(level=><option key={level} value={level}>{level==='auto'?'auto (모델 기본)':level}</option>)}
+     ?<select aria-label="메인 대화 effort" value={mainEfforts.includes(savedEffort)?savedEffort:'auto'} disabled={!effortItem.canChange} onChange={event=>{const value=event.target.value;void save('role:effort',tierSettingKeys.effort,()=>({value}));}}>
+       {mainEfforts.map(level=><option key={level} value={level}>{level==='auto'?'auto (모델 기본)':level}</option>)}
       </select>
      :<span className="muted">—</span>}
     <CellError text={errors['role:effort']}/>

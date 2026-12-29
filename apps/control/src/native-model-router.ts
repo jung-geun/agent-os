@@ -1,3 +1,4 @@
+import {isPaidModelConnection} from '@agent-os/contracts/model-catalog';
 import {storedQuotaMaxAgeMs} from '@agent-os/contracts/stored-quota';
 import {isOpenAIChatGPT,sameAstraRoute} from '@agent-os/contracts/openai-model-access';
 import {isOllamaProvider} from '@agent-os/contracts/ollama';
@@ -103,7 +104,7 @@ const byModel=(a:{model:string;name?:string},b:{model:string;name?:string})=>com
 
 const usable=(connection:RouterConnection)=>connection.status==='configured';
 /** Pay per use by its login method (an API key): the account balancer's first rule (native-account-balancer `accountTier`). */
-export const payPerUse=(connection:RouterConnection)=>/api[-_]?key|apikey|(^|[-_])key($|[-_])|token-api/.test((connection.methodId??'').toLowerCase());
+export const payPerUse=(connection:RouterConnection)=>isPaidModelConnection(connection);
 const billingCodes=new Set(['provider_billing','insufficient_quota','billing_error','credit_balance']);
 export const billingFailureCode=(code:string|null|undefined)=>billingCodes.has(code??'');
 /**

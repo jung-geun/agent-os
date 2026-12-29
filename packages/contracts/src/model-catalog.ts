@@ -157,17 +157,22 @@ export function representativeConnection(group:Pick<ProviderGroup<CatalogConnect
  return current&&ids.includes(current)?current:ids[0]??null;
 }
 
-/** One option per model *and transport* in Gemini, one per model in every other family. */
-export function selectorModelOptions<C extends CatalogConnection>(group:ProviderGroup<C>,current?:string|null){
+/** API-key connections are billed separately from sign-ins. */
+export const isPaidModelConnection=(connection:{methodId?:string|undefined})=>/api[-_]?key|apikey|(^|[-_])key($|[-_])|token-api/.test((connection.methodId??'').toLowerCase());
+
+/** Model choices prefer sign-ins; the owner can still name a paid connection in the explicit failover settings. */
+export function selectorModelOptions<C extends CatalogConnection>(group:ProviderGroup<C>,current?:string|null,{explicitBilling=false}:{explicitBilling?:boolean}={}){
  return group.models.flatMap(entry=>{
-  const accounts=group.connections.filter(item=>entry.connectionIds.includes(item.id));
-  const scopeOf=(item:C)=>isGatedModel(entry.id)&&isOpenAIChatGPT(item)?'openai-chatgpt':isGatedModel(entry.id)&&item.providerId==='openai'&&isOpenAIApiKey(item.methodId)?'openai-api':item.providerId??item.id;
+  const all=group.connections.filter(item=>entry.connectionIds.includes(item.id));
+  const signIns=all.filter(item=>!isPaidModelConnection(item));
+  const accounts=!explicitBilling&&signIns.length&&group.key!=='google'?signIns:all;
+  const scopeOf=(item:C)=>explicitBilling&&isPaidModelConnection(item)&&group.key!=='google'&&!isGatedModel(entry.id)?item.id:isGatedModel(entry.id)&&isOpenAIChatGPT(item)?'openai-chatgpt':isGatedModel(entry.id)&&item.providerId==='openai'&&isOpenAIApiKey(item.methodId)?'openai-api':item.providerId??item.id;
   const scopes=[...new Set(accounts.map(scopeOf))];
   return scopes.map(scope=>{
    const transportAccounts=accounts.filter(item=>scopeOf(item)===scope);
    const account=transportAccounts.find(item=>item.id===current)??transportAccounts[0]!;
    const model=account.models.find(item=>item.id===entry.id)! as C['models'][number];
-   const transport=scope==='openai-api'?'OpenAI API (별도 과금)':scope==='openai-chatgpt'?'ChatGPT 구독':geminiTransportName(account.providerId);
+   const transport=scope==='openai-api'?'OpenAI API (별도 과금)':scope==='openai-chatgpt'?(explicitBilling?'ChatGPT 구독':undefined):explicitBilling&&isPaidModelConnection(account)&&group.key!=='google'?'API (별도 과금)':geminiTransportName(account.providerId);
    return {model,connectionId:account.id,scope,value:transport?scope+'/'+model.id:model.id,transport,accounts:transportAccounts};
   });
  });
