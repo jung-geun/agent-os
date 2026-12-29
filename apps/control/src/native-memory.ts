@@ -1,3 +1,4 @@
+import {reviewWorkJournal} from './work-journal.ts';
 import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {access,mkdir} from 'node:fs/promises';
@@ -53,8 +54,10 @@ const asNotes=(rows:unknown,kind:'knowledge'|'log'):MemoryNote[]=>{
  return rows.flatMap(row=>{
   if(typeof row!=='object'||row===null)return [];
   const {title,content,eventDate,createdAt,ref,scope,project}=row as Row;
+  const review=kind==='log'?reviewWorkJournal(row as Row):null;
+  if(review?.archived)return [];
   if(typeof title!=='string'||typeof content!=='string')return [];
-  return [{title,content:stripKindLine(content),kind,date:typeof eventDate==='string'?eventDate:typeof createdAt==='string'?createdAt.slice(0,10):null,
+  return [{title,content:review?.content??stripKindLine(content),kind,date:typeof eventDate==='string'?eventDate:typeof createdAt==='string'?createdAt.slice(0,10):null,
    ...typeof ref==='string'?{ref}:{},...scope==='global'||scope==='project'?{scope}:{},project:str(project)??null}];
  });
 };

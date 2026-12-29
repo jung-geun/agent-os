@@ -103,6 +103,8 @@ describe('agent-vault plugin under the host',()=>{
   expect(status.json()).toMatchObject({state:'ready',bundle:{found:true,path:'/fake/bundle'}});
   expect((await call('GET','/api/agent-vault/uploads/jobs')).statusCode).toBe(200);
   expect((await call('GET','/api/agent-vault/dream')).statusCode).toBe(200);
+  expect((await call('GET','/api/agent-vault/journal/housekeeping')).statusCode).toBe(200);
+  expect((await call('GET','/api/agent-vault/journal/housekeeping','delegated')).statusCode).toBe(403);
   // same errors as before: no session 401, agent credentials 403 (policy deny), a delegated agent projection 403
   expect((await call('GET','/api/agent-vault/status',null)).statusCode).toBe(401);
   expect((await call('GET','/api/agent-vault/status','agent')).statusCode).toBe(403);

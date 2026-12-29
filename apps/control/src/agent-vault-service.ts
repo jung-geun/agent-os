@@ -1,3 +1,4 @@
+import {reviewWorkJournal} from './work-journal.ts';
 import {createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {AppError,type Principal} from '@agent-os/contracts';
@@ -157,7 +158,29 @@ export class AgentVaultService {
  }
  async journal(principal:Principal,raw:unknown):Promise<AgentVaultPage>{
   this.owner(principal);const input=AgentVaultJournalQuery.parse(raw);
-  return this.history(this.backend(),input);
+  const vault=this.backend();
+  if(input.kind!=='log'||input.space!=='project'||(input.project??agentProject)!==agentProject)return input.view==='archived'
+   ?{items:[],offset:input.offset,limit:input.limit,hasMore:false,total:0,truncated:false}:this.history(vault,input);
+  const items:AgentVaultItem[]=[];
+  let offset=input.offset,hasMore=false;
+  // This is an offset in the original immutable journal, not the filtered view. Skip noise without losing matching rows.
+  for(let reads=0;reads<5&&items.length<input.limit;reads++){
+   const body=await vault.tool('history',{...this.ns(input.space,input.project),kind:input.kind,limit:25,offset,
+    ...input.query?{query:input.query}:{},...input.from?{from:input.from}:{},...input.to?{to:input.to}:{},...input.week?{week:input.week}:{}});
+   const rows=Array.isArray(body.records)?body.records as Row[]:[];
+   hasMore=rows.length>0&&body.hasMore===true;
+   for(const [index,row] of rows.entries()){
+    offset++;
+    const review=reviewWorkJournal(row),archived=review?.archived===true||row.status==='archived';
+    if(input.view==='active'&&archived||input.view==='archived'&&!archived)continue;
+    const item=recordItem(row);
+    if(item)items.push(review?{...item,workState:review.state,status:archived?'archived':item.status,excerpt:excerpt(review.content),
+     ...review.archived?{title:'새 소식 없는 자동 실행'}:{}}:item);
+    if(items.length>=input.limit){hasMore||=index+1<rows.length;break;}
+   }
+   if(!hasMore)break;
+  }
+  return {items,offset:input.offset,limit:input.limit,hasMore,total:null,truncated:false,...hasMore?{nextOffset:offset}:{}};
  }
  private async history(vault:VaultBackend,input:{space:'project'|'global';project?:string|undefined;kind:string;query?:string|undefined;from?:string|undefined;to?:string|undefined;week?:string|undefined;offset:number;limit:number}):Promise<AgentVaultPage>{
   const body=await vault.tool('history',{...this.ns(input.space,input.project),kind:input.kind,limit:input.limit,offset:input.offset,
