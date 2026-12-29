@@ -3,7 +3,7 @@ import {existsSync} from 'node:fs';
 import {chmod,mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {afterEach,beforeEach,describe,expect,it} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {AutomationService,type AutomationAgent,type AutomationOptions} from '../../apps/control/src/automation.ts';
 import {publish,type AutomationBusEvent} from '../../apps/control/src/automation-events.ts';
 
@@ -47,6 +47,14 @@ describe('hooks',()=>{
   await service.idle();
   expect(notices.map(item=>item.text)).toEqual(['failed-runs: failed']);
   expect(service.list().items[0]!.last?.status).toBe('ok');
+ });
+ it('isolates and taints a run started from Git provider data',async()=>{
+  const {agent}=fakeAgent();const submit=agent.submit=vi.fn(agent.submit);
+  const {service}=await make({agent});
+  await service.create({name:'git CI',trigger:{type:'event',event:'git.remote.ci'},action:{type:'agent',prompt:'Check {{event.result}}',sessionMode:'dedicated'}});
+  await service.handleEvent(bus('git.remote.ci',{result:'failure'},{untrusted:true}));await service.idle();
+  expect(submit).toHaveBeenCalledWith(expect.any(String),expect.objectContaining({queueMode:'followUp',message:expect.stringContaining('Check failure')}),
+   expect.objectContaining({kind:'automation',untrusted:true}),true);
  });
  it('numeric filters, cooldown and forSec (monitor events) apply',async()=>{
   let now=Date.parse('2025-01-01T00:00:00Z');

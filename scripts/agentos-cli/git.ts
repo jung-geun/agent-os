@@ -2,6 +2,7 @@ import {homedir} from 'node:os';
 import {resolve} from 'node:path';
 import {z} from 'zod';
 import {GitHostKeys,gitHostKeyTrouble,GitSourceList,GitSourceView,gitSourceKindInfo,gitSourceKinds,type GitSourceKind} from '@agent-os/contracts/git-sources';
+import {RemoteWatchList} from '@agent-os/contracts/remote-watch';
 import {GitHostKeyCheck,gitHostKeyAdvice,isGitLoginKind} from '@agent-os/contracts/git-login';
 import type {CliIo} from '../agentos.ts';
 import {ControlClient} from './client.ts';
@@ -14,6 +15,7 @@ import {gitLoginFlow,hostKeyPath,loginLines,terminalUi,type LoginAnswers} from '
  */
 const usage=[
  '사용법: agentos git [list] [--json]',
+ '       agentos git watch [--json]    저장소별 PR/MR·CI 감시 상태',
  '       agentos git login [github | github-enterprise | gitlab | gitlab-self] [--host https://주소]   gh auth login처럼 묻고 진행',
  '                       [--web [--client-id ID] | --token-stdin | --token-ref 참조 | --import]   브라우저 코드 · 토큰 · gh/glab에서 가져오기',
  '                       [--ssh [--new-key | --key ~/.ssh/이름.pub | --skip-key] [--key-title 제목] | --https]',
@@ -72,6 +74,11 @@ export async function gitCommand(argv:readonly string[],{home,io}:{home:string;i
  const base='/api/cli/git-sources',at=(id:string)=>base+'/'+encodeURIComponent(id);
  const show=(item:GitSourceView)=>{io.out(json?JSON.stringify(item,null,2):sourceDetail(item).join('\n'));return 0;};
  const tokenFrom=async(stdin:boolean,ref:string|undefined)=>ref??await readToken(stdin,io);
+ if(action==='watch'&&!rest.length){
+  const status=await client.call('GET',base+'/watch',RemoteWatchList);
+  io.out(json?JSON.stringify(status,null,2):status.items.map(row=>[row.host+'/'+row.repository,row.provider,!row.connected?'연결 끊김':row.enabled?'켜짐':'꺼짐',row.lastCheckedAt??'미확인',row.error??''].filter(Boolean).join('\t')).join('\n')||'감시할 저장소가 없습니다.');
+  return 0;
+ }
  if(action==='list'||action==='ls'){
   const list=await client.call('GET',base,GitSourceList);
   if(json){io.out(JSON.stringify(list,null,2));return 0;}
