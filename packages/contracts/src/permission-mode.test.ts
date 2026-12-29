@@ -30,7 +30,7 @@ const table:Row[]=[
  // OpenClaw parity (apps/control/src/native-tools-openclaw/): apply_patch edits like edit_file (only inside the work folder).
  ['apply_patch','write','A','CC','AC','H'],['view_image','read','A','AA','AA','A'],['code_execution','exec','A','CC','CC','H'],
  ['progress_card','read','A','AA','AA','A'],['theme','write-own','A','AA','AA','H'],['secrets','write-own','A','AA','AA','H'],
- ['sessions_list','read','A','AA','AA','A'],['sessions_history','read','A','AA','AA','A'],['sessions_send','admin','A','CC','CC','H'],
+ ['tasks_list','read','A','AA','AA','A'],['sessions_list','read','A','AA','AA','A'],['sessions_history','read','A','AA','AA','A'],['sessions_send','admin','A','CC','CC','H'],
  ['meet_list','read','A','AA','AA','A'],['meet_create','network','A','CC','CC','H'],
  ['message','network','A','CC','CC','H'],['tts','network','A','CC','CC','H'],['image_generate','network','A','CC','CC','H'],
  ['unclassified_plugin_tool',null,'A','CC','CC','H'],

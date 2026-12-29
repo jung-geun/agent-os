@@ -387,7 +387,7 @@ export const NativeTodoList=z.object({todos:z.array(NativeTodo).max(20),dropped:
  if(value.todos.filter(todo=>todo.status==='in_progress').length>1)context.addIssue({code:'custom',path:['todos'],message:'Only one item can be in_progress at a time'});
 });
 /** What a sub-agent is offered: its list is its run's own, so nothing to drop or to hand to a later run. */
-export const NativeChildTodoList=z.object({todos:z.array(NativeTodo.omit({waitingOn:true})).min(1).max(20)}).strict();
+export const NativeChildTodoList=z.object({todos:z.array(NativeTodo.omit({waitingOn:true,blockedReason:true,nextStep:true})).min(1).max(20)}).strict();
 export type NativeTodo=z.infer<typeof NativeTodo>;
 export type NativeTodoList=z.infer<typeof NativeTodoList>;
 
