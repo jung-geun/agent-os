@@ -113,7 +113,7 @@ export function VaultJournalPanel({status,scope,setScope,selection,select,onLink
   <form className="toolbar vault-filters" onSubmit={submit}>
    <ScopePicker status={status} scope={scope.space==='user'?{...scope,space:'project'}:scope} onChange={next=>{setScope(next);reset();}}/>
    <label>종류<select value={kind} onChange={event=>{setKind(event.target.value as typeof kind);reset();}}><option value="log">작업 기록</option><option value="worktree">워크트리 기록</option><option value="handoff">인계</option></select></label>
-   {automatic&&<label>보기<select value={view} onChange={event=>{setView(event.target.value as typeof view);reset();}}><option value="active">기본</option><option value="archived">보관만</option><option value="all">모두</option></select></label>}
+   {automatic&&<label>보기<select aria-label="저널 보기" value={view} onChange={event=>{setView(event.target.value as typeof view);reset();}}><option value="active">기본</option><option value="archived">보관만</option><option value="all">모두</option></select></label>}
    <label>검색어<input name="query" type="search" defaultValue={filter.query} maxLength={500}/></label>
    <label>주 (YYYY-WW)<input name="week" defaultValue={filter.week} pattern="\d{4}-\d{2}" placeholder="2026-50"/></label>
    <label>시작일<input name="from" type="date" defaultValue={filter.from}/></label>
