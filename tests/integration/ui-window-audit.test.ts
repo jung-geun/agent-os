@@ -210,7 +210,7 @@ function measure():Finding[]{
  const floating=(element:Element)=>{for(let up:Element|null=element;up&&up!==content;up=up.parentElement){const position=getComputedStyle(up).position;if(position==='absolute'||position==='fixed')return true;}return false;};
  // Clip each rendered box, not the union: a wrapped inline link has one box per line and the gaps are not clickable.
  const visible=(element:Element)=>{
-  const clips=[];for(let up=element.parentElement;up&&up!==content.parentElement;up=up.parentElement)if(getComputedStyle(up).overflow!=='visible')clips.push(up.getBoundingClientRect());
+  const clips:DOMRect[]=[];for(let up=element.parentElement;up&&up!==content.parentElement;up=up.parentElement)if(getComputedStyle(up).overflow!=='visible')clips.push(up.getBoundingClientRect());
   return [...element.getClientRects()].flatMap(({left,top,right,bottom})=>{
    for(const box of clips){left=Math.max(left,box.left);top=Math.max(top,box.top);right=Math.min(right,box.right);bottom=Math.min(bottom,box.bottom);}
    return right-left>1&&bottom-top>1?[{left,top,right,bottom}]:[];
