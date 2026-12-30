@@ -448,7 +448,8 @@ describe('sub-agents on other providers',()=>{
   expect(run.started).toEqual([]);
   expect(run.result.finalText).toContain('heavy로 계속하세요');
   const states=run.events.filter(event=>event.type==='safety.taint_confirm').map(event=>event.payload.state);
-  expect(states).toEqual('automated' in options?[]:['asked','answer' in options?'refused':'timeout']);
+  // Full mode is unattended: it opens no card and refuses at once (docs/guest-safety.md 4.2.1a).
+  expect(states).toEqual('automated' in options||'full' in options?[]:['asked','answer' in options?'refused':'timeout']);
  });
 
  it('uses Sol high for the OpenAI orchestrator but keeps a conversation model choice',async()=>{
