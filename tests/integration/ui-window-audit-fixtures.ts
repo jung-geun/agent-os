@@ -969,7 +969,7 @@ const openDashboard=async(page:Page)=>{
 };
 const clickTab=(name:string|RegExp,role:'tab'|'button'='tab')=>async(page:Page)=>{await page.getByRole(role,{name}).first().click({timeout:5000});await page.waitForTimeout(700);};
 /** 작업 관리자 > 모니터, then one resource of its list (the list → detail step on a phone). */
-const monitorItem=(title:string)=>async(page:Page)=>{await clickTab(/^모니터$/)(page);await page.getByRole('tablist',{name:'성능 항목'}).getByRole('tab',{name:new RegExp(title.replace(/[()]/g,'\\$&'))}).first().click({timeout:5000});await page.waitForTimeout(700);};
+const monitorItem=(title:string)=>async(page:Page)=>{await clickTab(/^모니터$/)(page);await page.getByRole('tablist',{name:'성능 항목'}).getByRole('tab',{name:title}).first().click({timeout:5000});await page.waitForTimeout(700);};
 /** The collector switched off: the 작업 관리자 draws Control's live samples and explains how to turn Prometheus on. */
 const collectorOff=(_method:string,pathname:string):Answer|null=>pathname==='/api/system/task-manager/prometheus'?{body:collectorStatus('disabled')}:pathname.startsWith('/api/system/task-manager/prometheus/')?{status:503,body:{error:{code:'service_unavailable',message:'Prometheus가 꺼져 있습니다.'}}}:null;
 /** The status surfaces' answers: the shared ones, and for the "-collector-off" windows the collector off. */
