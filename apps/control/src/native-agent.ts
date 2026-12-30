@@ -2754,15 +2754,7 @@ export class NativeAgentService implements NativeChannelGateway {
     }
     return '`/permissions`로 목록을, `/permissions rm <id>`로 삭제합니다. 추가·편집은 웹 설정 "도구 허용 규칙"에서 합니다. 자동 모드 분류기: `/permissions auto`, `/permissions blocked`.';
    }
-   case 'sandbox':{
-    if(!this.devHosts)return '개발 컴퓨터가 연결되지 않았습니다.';
-    const [row]=await this.sessionRows.channel(run.sessionId);
-    const role=requester===undefined&&row?.channel==='console'?'owner':this.requesterRole(requester);
-    if(role!=='owner'&&role!=='manager')throw new AppError('forbidden','샌드박스 지정은 소유자·관리자만 할 수 있습니다.',403);
-    const show=async()=>{const alias=await this.devHosts!.selected(run.sessionId);return alias?'🖥 '+alias+' · '+this.devHosts!.status(alias):'실행 위치: local';};
-    if(!args)return show();
-    const changed=await this.withSessionHeld(run.sessionId,run.id,async()=>{await this.devHosts!.select(run.sessionId,args);return show();});return changed??'진행 중인 작업을 마친 뒤 실행 위치를 바꾸세요.';
-   }
+   case 'sandbox':return (await this.sandboxCommand(run.sessionId,args,requester,run.id)).text;
    case 'mode':{
     const current=await this.permissionMode(run.sessionId);
     if(!args)return modeCommandText(current.mode,current.own,current.until);
@@ -2842,13 +2834,27 @@ export class NativeAgentService implements NativeChannelGateway {
   if(session.parentSessionId!==null)throw new AppError('subsession_read_only','하위 세션은 상위 대화의 모델을 따릅니다.',409);
   return this.runCommand({id:randomUUID(),sessionId:session.id,parentId:null,role:'main'},{name:'model',args:name.trim()},{kind:'owner'},true);
  }
+ private async sandboxCommand(sessionId:string,args:string,requester?:NativeRequester|null,runId?:string):Promise<Pick<NativeSideAnswer,'text'|'executionLocation'>>{
+  if(!this.devHosts)return {text:'개발 컴퓨터가 연결되지 않았습니다.'};
+  const [row]=await this.sessionRows.channel(sessionId);
+  const role=requester===undefined&&row?.channel==='console'?'owner':this.requesterRole(requester);
+  if(role!=='owner'&&role!=='manager')throw new AppError('forbidden','샌드박스 지정은 소유자·관리자만 할 수 있습니다.',403);
+  const show=async()=>{
+   const alias=await this.devHosts!.selected(sessionId);
+   return {text:alias?'🖥 '+alias+' · '+this.devHosts!.status(alias):'실행 위치: local',executionLocation:alias??'local'};
+  };
+  if(!args)return show();
+  const changed=await this.withSessionHeld(sessionId,runId,async()=>{await this.devHosts!.select(sessionId,args);return show();});
+  return changed??{text:'진행 중인 작업을 마친 뒤 실행 위치를 바꾸세요.'};
+ }
  async sideCommand(input:unknown,requester?:NativeRequester|null,ownerTransport=false):Promise<NativeSideAnswer>{
   const {message,sessionId}=NativeSideRequest.parse(input);
   const command=parseNativeCommand(message);
-  if(!command||!isSideCommand(command))throw new AppError('invalid_input','곁가지로 답할 수 있는 명령이 아닙니다: /help, /usage, /usages, /settings, /btw <질문>, /compact log, 인수 없는 /model, /effort, /fast',422);
+  if(!command||!(isSideCommand(command)||(ownerTransport&&sessionId&&command.name==='sandbox'&&command.args)))throw new AppError('invalid_input','곁가지로 답할 수 있는 명령이 아닙니다: /help, /usage, /usages, /settings, /btw <질문>, /compact log, 인수 없는 /model, /effort, /fast',422);
   if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);
   if(sessionId)await this.getSession(sessionId);
   const session=sessionId??randomUUID();
+  if(command.name==='sandbox')return {command:'sandbox',...await this.sandboxCommand(session,command.args,requester)};
   if(command.name==='usages'){
    const usages=await this.usageOverview(await this.binding(session));
    return {command:'usages',text:usagesText(usages,undefined,await this.accountNotes()),usages};

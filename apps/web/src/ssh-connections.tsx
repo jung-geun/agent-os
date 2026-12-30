@@ -92,7 +92,7 @@ function SavedOff({changed,onClose}:{changed:Changed;onClose:()=>void}){
   <div className="sshc-actions sshc-end"><MacButton onClick={onClose}>닫기</MacButton></div></div>;
 }
 
-function AddDialog({onClose,onChanged}:{onClose:()=>void;onChanged:()=>void}){
+export function AddSshConnectionDialog({onClose,onChanged}:{onClose:()=>void;onChanged:()=>void}){
  const action=useAction(),[source,setSource]=useState<'manual'|'config'>('manual'),[fields,setFields]=useState<Fields>({name:'',host:'',port:'',auth:'default',privateKey:''});
  const [step,setStep]=useState<{scan:Scan;keyInfo:KeyInfo|null}|null>(null),[saved,setSaved]=useState<Changed|null>(null);
  async function check(event:FormEvent){
@@ -207,6 +207,6 @@ export function SshConnections(){
   </>}
   <p className="muted sshc-note">끄면 하던 원격 작업도 멈춥니다. 단, 에이전트가 이 컴퓨터에서 직접 실행하는 ssh·scp·rsync·git은 명령에 꺼진 서버가 보일 때만 거절합니다. 스크립트나 다른 프로그램을 거친 접속까지 막지는 못합니다.</p>
   <details className="sshc-advanced" onToggle={event=>setAdvanced(event.currentTarget.open)}><summary>고급</summary>{advanced&&<div className="sshc-advanced-body"><SshAdvanced/><LocalComputer/></div>}</details>
-  {adding&&<AddDialog onClose={()=>setAdding(false)} onChanged={refresh}/>}
+  {adding&&<AddSshConnectionDialog onClose={()=>setAdding(false)} onChanged={refresh}/>}
  </div>;
 }

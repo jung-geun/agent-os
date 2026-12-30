@@ -50,6 +50,11 @@ describe.skipIf(!chrome)('tarsus-start screen of an empty chat',()=>{
     const project=tarsusProjectAnswer(method,path,query);
     if(project)return project as Reply;
    }
+   if(method==='GET'&&path==='/api/ssh-connections')return {body:{items:[
+    {alias:'test-workstation',name:'시험용 개발 컴퓨터',enabled:true,dev:{usable:true,sandboxFull:true}},
+    {alias:'test-disabled',name:'꺼진 연결',enabled:false,dev:null},
+    {alias:'test-shell-only',name:'셸 전용 연결',enabled:true,dev:{usable:true,sandboxFull:false}},
+   ],problem:null}};
    if(method!=='GET')return problem(409,'conflict','시험');
    if(path==='/api/chat-start/recommendations'&&options.recommend!==(void 0))return {body:options.recommend};
    // A signed-in CLI agent and one that is not installed.
@@ -113,6 +118,53 @@ describe.skipIf(!chrome)('tarsus-start screen of an empty chat',()=>{
    expect(sent.filter(item=>/messages|tasks/.test(item.path))).toEqual([]);expect(errors).toEqual([]);
   }finally{await page.close();}
  },90_000);
+
+ it('tarsus-selects a project by search, retains the draft, and uses the same project in recent choices',async()=>{
+  const {page,box,sent}=await open({projects:true});
+  try{
+   await box.fill('프로젝트 작업');
+   const project=page.locator('.chat-start-context').getByRole('button',{name:/^프로젝트 · /});
+   await project.click();
+   const picker=page.getByRole('dialog',{name:'프로젝트 선택'});
+   await picker.getByRole('button',{name:'Git 저장소'}).click();
+   await page.getByRole('dialog',{name:'GitHub·GitLab에서 열기'}).waitFor();
+   await page.keyboard.press('Escape');
+   await picker.getByRole('searchbox',{name:'프로젝트 검색'}).fill('릴리스');
+   expect(await picker.getByRole('region',{name:'기존 프로젝트'}).getByRole('button').count()).toBe(1);
+   await picker.getByRole('button',{name:tarsusProjects[0]!.name}).click();
+   expect(await box.inputValue()).toBe('프로젝트 작업');expect(sent).toEqual([]);
+   await box.press('Enter');
+   await expect.poll(()=>sent.map(item=>item.path)).toEqual([
+    '/api/projects/'+tarsusProjects[0]!.id+'/sidebar/sessions','/api/native-agent/sessions/'+tarsusNewChat.id+'/messages',
+   ]);
+   await page.locator('.chat-new').dispatchEvent('click');await project.click();
+   await picker.getByRole('region',{name:'최근 프로젝트'}).getByRole('button',{name:tarsusProjects[0]!.name}).waitFor();
+   await picker.getByRole('button',{name:'처음부터 시작하기'}).click();
+   expect(await page.getByRole('combobox',{name:'실행 위치'}).inputValue()).toBe('local');
+  }finally{await page.close();}
+ });
+
+ it('tarsus-adds connections from the start screen and never sends a first message before the selected location succeeds',async()=>{
+  let tries=0;
+  const {page,box,sent,ran,sessions}=await open({reply:item=>item.path==='/api/native-agent/side'?{body:++tries===1?
+   {command:'sandbox',text:'실행 위치를 지정하지 못했습니다.'}:{command:'sandbox',text:'실행 위치를 지정했습니다.',executionLocation:'test-workstation'}}:null});
+  try{
+   const location=page.getByRole('combobox',{name:'실행 위치'});
+   expect(await location.inputValue()).toBe('local');
+   await location.getByRole('option',{name:'시험용 개발 컴퓨터'}).waitFor({state:'attached'});
+   expect(await location.getByRole('option',{name:'꺼진 연결 (꺼짐)'}).getAttribute('disabled')).not.toBeNull();
+   expect(await location.getByRole('option',{name:'셸 전용 연결 (샌드박스 설정 필요)'}).getAttribute('disabled')).not.toBeNull();
+   await location.selectOption(':add');await page.getByRole('dialog',{name:'SSH 연결 추가'}).waitFor();
+   await page.keyboard.press('Escape');expect(await location.inputValue()).toBe('local');
+   await box.fill('원격에서 작업');await location.selectOption('test-workstation');expect(sent).toEqual([]);
+   await box.press('Enter');await page.getByRole('alert').filter({hasText:'실행 위치를 지정하지 못했습니다.'}).waitFor();
+   expect(ran()).toEqual([]);expect(await box.inputValue()).toBe('원격에서 작업');
+   await box.press('Enter');await expect.poll(()=>ran().length).toBe(1);
+   expect(sessions()).toHaveLength(1);
+   expect(sent.filter(item=>item.path==='/api/native-agent/side')).toEqual(Array.from({length:2},()=>({method:'POST',path:'/api/native-agent/side',body:{message:'/sandbox test-workstation',sessionId:made}})));
+   expect(ran()[0]).toMatchObject({path:'/api/native-agent/sessions/'+made+'/messages',body:{message:'원격에서 작업'}});
+  }finally{await page.close();}
+ });
 
  it('tarsus-shows no recommendations when there are none (agent.suggestions off, nothing unfinished, an older Control)',async()=>{
   for(const setup of [{recommend:{items:[]}},{reply:(item:Sent)=>item.path==='/api/chat-start/recommendations'?problem(404,'not_found','없음'):null}]){

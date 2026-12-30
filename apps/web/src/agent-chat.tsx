@@ -25,6 +25,7 @@ import {buildRunTree,contextUsage,foldQuietWakes,isBusy,sessionTitle,type Consol
 import {ComposerControls} from './agent-chat-status.tsx';
 import {HarnessPicker,useHarness,type HarnessState} from './agent-chat-harness.tsx';
 import {Recommendations,StartHead,withRecommendation} from './agent-chat-start.tsx';
+import {StartContext,rememberStartProject} from './agent-chat-start-context.tsx';
 import {cliConfirmCode,type ChatHarnessChoice} from '@agent-os/contracts/chat-start';
 import {BackgroundChip,rowBackground,useSessionBackground,type BackgroundView} from './agent-chat-background.tsx';
 import {useRunUsage} from './agent-chat-run-status.tsx';
@@ -89,7 +90,8 @@ function flatten(views:readonly RunView[]):RunView[]{return views.flatMap(view=>
  * Sends a message to a session, creating the session first for a new conversation. A 4xx answer proves the message was not
  * accepted; anything else may have reached the agent, so sending the same text again reuses its request key.
  */
-function useSender(sessionId:string|null,onSent:(sessionId:string)=>void){
+function useSender(sessionId:string|null,onSent:(sessionId:string)=>void,context?:{project:ChatProject|null;location:string;version:number}){
+ const [started,setStarted]=useState(false),projectKey=useRef<string|null>(null),configured=useRef(false),version=context?.version;
  const [sending,setSending]=useState(false),[error,setError]=useState(''),[uncertain,setUncertain]=useState(false),[notice,setNotice]=useState('');
  const attempt=useRef<{message:string;key:string;sessionId:string|null;ids:readonly string[];to:string}|null>(null);
  // The conversation made for a first message that was then refused (a confirmation, a limit): the next try goes into it, not into another empty one.
@@ -97,16 +99,30 @@ function useSender(sessionId:string|null,onSent:(sessionId:string)=>void){
  /** What the permission mode wants confirmed before a CLI agent starts (chat-start.ts). */
  const [confirm,setConfirm]=useState('');
  // A different session is a different request: a retry key never carries over.
- useEffect(()=>{attempt.current=null;made.current=null;setError('');setUncertain(false);setNotice('');setConfirm('');},[sessionId]);
+ useEffect(()=>{attempt.current=null;made.current=null;projectKey.current=null;configured.current=false;setStarted(false);setError('');setUncertain(false);setNotice('');setConfirm('');},[sessionId,version]);
  /** `mode`: how a message sent while a run works is delivered, when not the owner's default (Alt+Enter, the send menu). */
  const send=async(message:string,ids:readonly string[]=[],mode?:NativeQueueMode,/** The CLI agent this message is a task for, instead of the conversation's own agent. */cli?:ChatHarnessChoice&{approved?:boolean}):Promise<boolean>=>{
+  const remote=context?.location&&context.location!=='local';
+  if(cli&&remote){setError('원격 실행 위치는 AgentOS 에이전트에서만 사용할 수 있습니다. 일할 에이전트를 바꿔 주세요.');return false;}
   const to=cli?cli.harness+' '+(cli.model??''):'';
   const same=attempt.current?.message===message&&attempt.current.to===to&&attempt.current.ids.length===ids.length&&attempt.current.ids.every((id,index)=>id===ids[index]);
   const next=same?attempt.current!:{message,key:crypto.randomUUID(),sessionId:sessionId??made.current,ids,to};
   attempt.current=next;setSending(true);setError('');setUncertain(false);setNotice('');setConfirm('');
   try{
-   if(!next.sessionId)next.sessionId=NativeSession.parse(await api('/api/native-agent/sessions',{title:sessionTitle(message||'첨부')})).id;
+   if(context)setStarted(true);
+   if(!next.sessionId){
+    if(context?.project){
+     projectKey.current??=crypto.randomUUID();
+     const opened=ProjectSessionOpened.parse(await api(`/api/projects/${encodeURIComponent(context.project.id)}/sidebar/sessions`,{key:projectKey.current}));
+     next.sessionId=opened.session.sessionId;
+    }else next.sessionId=NativeSession.parse(await api('/api/native-agent/sessions',{title:sessionTitle(message||'첨부')})).id;
+   }
    if(!sessionId)made.current=next.sessionId;
+   if(context?.location&&!configured.current&&(context.location!=='local'||context.project)){
+    const answer=NativeSideAnswer.parse(await api('/api/native-agent/side',{message:'/sandbox '+context.location,sessionId:next.sessionId}));
+    if(answer.executionLocation!==context.location){attempt.current=null;setError(answer.text);return false;}
+    configured.current=true;
+   }
    if(cli){
     await api('/api/chat-start/sessions/'+encodeURIComponent(next.sessionId)+'/tasks',{message,idempotencyKey:next.key,attachmentIds:next.ids,...cli});
     attempt.current=null;onSent(next.sessionId);
@@ -128,7 +144,7 @@ function useSender(sessionId:string|null,onSent:(sessionId:string)=>void){
    return false;
   }finally{setSending(false);}
  };
- return {send,sending,error,uncertain,notice,confirm,dismissConfirm:()=>setConfirm('')};
+ return {send,sending,started,error,uncertain,notice,confirm,dismissConfirm:()=>setConfirm('')};
 }
 type Sender=ReturnType<typeof useSender>;
 
@@ -191,6 +207,7 @@ function AgentChat(){
  const [notice,setNotice]=useState(''),[picked,setPicked]=useState<string|null|undefined>(undefined),[sourceRun,setSourceRun]=useState<string|null>(null),[listOpen,setListOpen]=useState(false),[draft,setDraft]=useState(''),[actionError,setActionError]=useState(''),[dashboard,setDashboard]=useState(false);
  const sidebar=sessions.data?.sidebar,[startingProject,setStartingProject]=useState<string|null>(null),projectKeys=useRef(new Map<string,string>()),startLock=useRef(false),selectionVersion=useRef(0);
  const [projectStartError,setProjectStartError]=useState<{projectId:string;message:string}|null>(null);
+ const [startProjectChoice,setStartProjectChoice]=useState<ChatProject|null>(null),[locationChoice,setLocationChoice]=useState<string|null>(null),[startVersion,setStartVersion]=useState(0);
  const [openedProject,setOpenedProject]=useState<{sessionId:string;project:ChatProject}|null>(null);
  const mainCall=useMainVoice(),location=useLocation();
  // The standalone chat must keep a call alive while its composer remounts for the main conversation.
@@ -257,7 +274,7 @@ function AgentChat(){
  const questionCount=useQuestionCount(sessionId,!subsession&&known);
  const harness=useHarness(sessionId);
  const focusComposer=()=>requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('textarea[aria-label="에이전트에게 보낼 지시"]')?.focus());
- const open=(id:string|null)=>{if(id===null&&sessionId!==null)harness.reset();selectionVersion.current++;setOpenedProject(null);setDashboard(false);setPicked(id);setSourceRun(null);side.dismiss();setListOpen(false);setNotice('');};
+ const open=(id:string|null)=>{if(id===null&&sessionId!==null)harness.reset();selectionVersion.current++;setStartVersion(before=>before+1);setStartProjectChoice(null);setLocationChoice(null);setOpenedProject(null);setDashboard(false);setPicked(id);setSourceRun(null);side.dismiss();setListOpen(false);setNotice('');};
  // The menu bar's 에이전트 popover asks for one conversation or sub-agent (agent-chat-open.ts).
  const openRequested=useRef(open);openRequested.current=open;
  useEffect(()=>subscribeChatSessionRequests(id=>openRequested.current(id)),[]);
@@ -311,7 +328,9 @@ function AgentChat(){
  };
  const sent=(id:string)=>{if(sessionId===null){setAdopted(id);harness.adopt(id);}setPicked(id);void refreshConversation(cache,id,'send');};
  // The composer and the question card each keep their own request key, so a retry on one never changes the other's.
- const sender=useSender(sessionId,sent),answerSender=useSender(sessionId,sent);
+ const chosenProject=sessionId===null?startProjectChoice:currentProject??null,startLocation=locationChoice??(chosenProject?'':'local');
+ const sender=useSender(sessionId,id=>{if(start&&chosenProject)rememberStartProject(chosenProject.id);sent(id);},start?{project:chosenProject,location:startLocation,version:startVersion}:undefined),answerSender=useSender(sessionId,sent);
+ const customStart=!!(start&&(startProjectChoice||startLocation&&startLocation!=='local'));
  // `/model` alone opens the composer's model picker instead of answering with a list.
  const modelPicker=useRef<(()=>boolean)|null>(null);
  // A question answered from this window stays closed until the run its answer started arrives, so it cannot be answered twice.
@@ -369,12 +388,12 @@ function AgentChat(){
     {history.forwarded.map((entry,index)=><article key={entry.at+':'+index}><time dateTime={entry.at}>{new Date(entry.at).toLocaleString()}</time><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{entry.content}</pre></article>)}
    </details>}
    <div className="chat-stage" data-start={start||undefined}>
-   {start?<StartHead/>:<Timeline key={sessionId??'new'} background={idle?background:null} roots={roots} answer={answer} live={liveAnswers} lastSeq={history?.lastSeq??0} older={older} loaded={history!==null} nowMs={now} onCancel={id=>void cancel(id)} onOpenSession={openChanges} onOpenSources={openSources} onOpenTasks={openTasks} onOpenWork={openWork} titleOf={titleOf} branch={branch}/>}
+   {start?<div className="chat-start-top"><StartHead/><StartContext projects={sessionId===null?sidebar?.projects:undefined} project={chosenProject} location={startLocation} locked={sender.started||sender.sending} onProject={project=>{setStartProjectChoice(project);if(!project&&locationChoice==='')setLocationChoice(null);}} onLocation={setLocationChoice}/></div>:<Timeline key={sessionId??'new'} background={idle?background:null} roots={roots} answer={answer} live={liveAnswers} lastSeq={history?.lastSeq??0} older={older} loaded={history!==null} nowMs={now} onCancel={id=>void cancel(id)} onOpenSession={openChanges} onOpenSources={openSources} onOpenTasks={openTasks} onOpenWork={openWork} titleOf={titleOf} branch={branch}/>}
    {sessionId&&known&&!subsession&&<GoalStrip sessionId={sessionId} events={history?.events??[]}/>}
    {sessionId&&known&&!subsession&&<NeonPlanStrip sessionId={sessionId}/>}
    {!known?null:subsession
     ?<p className="chat-readonly">하위 세션은 상위 세션의 에이전트가 맡긴 작업 기록이라 직접 지시할 수 없습니다. <button type="button" className="chat-link-button" onClick={()=>open(parentSessionId)}>상위 세션에서 지시하기</button></p>
-    :<>{sessionId&&<NextInputSuggestions sessionId={sessionId} busy={busy} draft={draft} onPick={text=>{setDraft(text);(document.querySelector('textarea[aria-label="에이전트에게 보낼 지시"]') as HTMLTextAreaElement|null)?.focus();}}/>}<Composer localCall={localCall} sessionId={sessionId} projectName={currentProject?.name} focusProject={openedProject?.sessionId===sessionId} busy={busy} blocked={blocker!==null} draft={draft} onDraft={setDraft} sender={sender} waiting={waiting!==null} onNew={title=>void startNew(title)} onModelPicker={()=>modelPicker.current?.()??false} onLiveSession={sent} harness={harness} waitingAny={questionCount>0}
+    :<>{sessionId&&<NextInputSuggestions sessionId={sessionId} busy={busy} draft={draft} onPick={text=>{setDraft(text);(document.querySelector('textarea[aria-label="에이전트에게 보낼 지시"]') as HTMLTextAreaElement|null)?.focus();}}/>}<Composer localCall={localCall} customStart={customStart} sessionId={sessionId} projectName={currentProject?.name} focusProject={openedProject?.sessionId===sessionId} busy={busy} blocked={blocker!==null} draft={draft} onDraft={setDraft} sender={sender} waiting={waiting!==null} onNew={title=>void startNew(title)} onModelPicker={()=>modelPicker.current?.()??false} onLiveSession={sent} harness={harness} waitingAny={questionCount>0}
       controls={<ComposerControls ownModel={!harness.cli} harnessSlot={start||harness.shown?<HarnessPicker state={harness}/>:null} status={status.data} session={sessionId?{sessionId,connectionId:(current??loaded)?.connectionId??null,model:(current??loaded)?.model??null}:null} usage={contextUsage(history)} run={runUsage} working={busy} opener={modelPicker} contextOpen={side.view==='context'} onContext={()=>side.toggle('context')} modeSlot={modeSlot} subsSlot={subsSlot}/>}/></>}
    {start&&<Recommendations nowMs={now} onOpen={openSession} onDraft={text=>{const earlier=filled.current;filled.current=text;setDraft(before=>withRecommendation(before,earlier,text));focusComposer();}}/>}
    </div>
@@ -691,7 +710,7 @@ export function SideAnswerCard({card,onClose}:{card:SideCard;onClose:()=>void}){
  </section>;
 }
 
-function Composer({localCall,harness,waitingAny,sessionId,projectName,focusProject,busy,blocked,draft,onDraft,sender,waiting,controls,onNew,onModelPicker,onLiveSession}:{localCall:VoiceCall;/** Who gets a normal message. */harness:HarnessState;/** A question of this conversation waits for an answer: what is typed goes to the agent that asked. */waitingAny:boolean;sessionId:string|null;projectName:string|undefined;focusProject:boolean;busy:boolean;blocked:boolean;draft:string;onDraft:Dispatch<SetStateAction<string>>;sender:Sender;waiting:boolean;controls:ReactNode;/** `/new [title]`: opens a new conversation. */onNew:(title:string)=>void;/** Opens the model picker; false when it cannot (then `/model` is answered as text). */onModelPicker?:()=>boolean;/** The live voice mode started this conversation. */onLiveSession?:(sessionId:string)=>void}){
+function Composer({localCall,customStart,harness,waitingAny,sessionId,projectName,focusProject,busy,blocked,draft,onDraft,sender,waiting,controls,onNew,onModelPicker,onLiveSession}:{localCall:VoiceCall;customStart:boolean;/** Who gets a normal message. */harness:HarnessState;/** A question of this conversation waits for an answer: what is typed goes to the agent that asked. */waitingAny:boolean;sessionId:string|null;projectName:string|undefined;focusProject:boolean;busy:boolean;blocked:boolean;draft:string;onDraft:Dispatch<SetStateAction<string>>;sender:Sender;waiting:boolean;controls:ReactNode;/** `/new [title]`: opens a new conversation. */onNew:(title:string)=>void;/** Opens the model picker; false when it cannot (then `/model` is answered as text). */onModelPicker?:()=>boolean;/** The live voice mode started this conversation. */onLiveSession?:(sessionId:string)=>void}){
  const {sending,error,uncertain,notice,confirm}=sender,field=useRef<HTMLTextAreaElement>(null),picker=useRef<HTMLInputElement>(null),list=useId(),cache=useQueryClient(),pictures=useAttachments(),formRef=useRef<HTMLFormElement>(null),dropZone=useDropZone(formRef,pictures.add),recorder=useRecorder(file=>pictures.add([file]));
  useEffect(()=>{if(focusProject)field.current?.focus();},[sessionId,focusProject]);
  // The voice call of an empty composer (voice-call.tsx): a conversation it starts opens here like a typed first message.
@@ -757,7 +776,7 @@ function Composer({localCall,harness,waitingAny,sessionId,projectName,focusProje
   if(route==='new'){onNew(parseNativeCommand(message)?.args??'');return;}
   // `/neon <목표>`: the plan is made in the background and shown on its card above the composer, not as a side answer.
   const neon=parsed?.name==='neon'?parseNeonCommand(parsed.args):null;
-  if(neon?.kind==='plan'){void askNeon(message,neon.goal);return;}
+  if(neon?.kind==='plan'){if(customStart){setNeonError('먼저 메시지를 보내 선택한 위치에서 대화를 시작하세요.');return;}void askNeon(message,neon.goal);return;}
   if(route==='side'){if(!asking)void askSide(message);return;}
   if((message||withPictures)&&!pending&&!sending&&(command||!blockedNow&&!cliBusy&&!harness.pending))void send(message,queueable?mode:undefined);
  }
@@ -795,7 +814,7 @@ function Composer({localCall,harness,waitingAny,sessionId,projectName,focusProje
   {!sharedCall&&(call.active||call.turns.length>0)&&<VoiceCallDetails call={call}/>}
   <div className="chat-composer-box">
    {/* Commands appear only once "/" is typed; "+" opens the menu of attachments and voice (pictures and files also by pasting, or dropping them anywhere on the chat). */}
-   <ComposerPlusMenu sessionId={sessionId} recorder={recorder} attachDisabled={sending||pictures.items.length>=nativeAttachmentLimits.perMessage} recordDisabled={sending||pictures.items.length>=nativeAttachmentLimits.perMessage} onAttach={()=>picker.current?.click()} onSession={id=>onLiveSession?.(id)}/>
+   <ComposerPlusMenu sessionId={sessionId} liveDisabled={customStart} recorder={recorder} attachDisabled={sending||pictures.items.length>=nativeAttachmentLimits.perMessage} recordDisabled={sending||pictures.items.length>=nativeAttachmentLimits.perMessage} onAttach={()=>picker.current?.click()} onSession={id=>onLiveSession?.(id)}/>
    <input ref={picker} type="file" hidden multiple onChange={event=>{if(event.target.files)pictures.add(Array.from(event.target.files));event.target.value='';}}/>
    <textarea ref={field} rows={1} maxLength={32000} value={draft} disabled={sending} aria-label="에이전트에게 보낼 지시" title={queueable?'Enter '+modeLabel(defaultMode)+' · Alt+Enter '+modeLabel(otherMode)+' · Shift+Enter 줄바꿈':'Enter 보내기 · Shift+Enter 줄바꿈'}
     role="combobox" aria-autocomplete="list" aria-expanded={suggestions.length>0} aria-controls={suggestions.length?list:undefined} aria-activedescendant={suggestions.length?optionId(suggestions[current]!.name):undefined}
@@ -806,7 +825,7 @@ function Composer({localCall,harness,waitingAny,sessionId,projectName,focusProje
     {/* Empty: the voice call (recording, spoken answers and the settings are in the + menu). With text or attachments: the send button, whose label says what a
         press does now: send, add to the run in progress, run a command or retry the same request. */}
     {empty
-     ?<VoiceCallButton call={call} disabled={blocked||recorder.state!=='idle'}/>
+     ?<VoiceCallButton call={call} disabled={customStart||blocked||recorder.state!=='idle'}/>
      :<>{queueable&&<button type="button" className="chat-send-alt" disabled={sending||pending||blocked||!draft.trim()&&!withPictures} title={modeLabel(otherMode)+' (Alt+Enter)'} onClick={()=>submit(undefined,otherMode)}>{otherMode==='followUp'?'끝난 뒤':'지금'}</button>}<button type="submit" className="chat-send" disabled={route==='side'?asking:sending||pending||!command&&(blockedNow||cliBusy||harness.pending)||!draft.trim()&&!withPictures} aria-label={route==='side'?'곁가지로 묻기':sending?'보내는 중':uncertain?'다시 보내기':command?'명령 실행':cli?harness.name+'에 맡기기':busy?(defaultMode==='followUp'?'끝난 뒤 보내기':'진행 중인 작업에 지시 추가'):'보내기'} title={route==='side'?'곁가지로 묻기 · 대화 기록에 남지 않습니다 (Enter)':sending?'보내는 중':uncertain?'다시 보내기':command?'명령 실행':cli?harness.name+'에 맡기기 (Enter)':busy?(defaultMode==='followUp'?'지금 작업이 끝난 뒤 보내기 (Enter)':'진행 중인 작업에 바로 반영 (Enter)'):'보내기 (Enter)'}>
       {sending||route==='side'&&asking?<span className="chat-send-spinner" aria-hidden="true"/>:<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M10 15.5V4.5M5 9.5l5-5 5 5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>}
      </button></>}

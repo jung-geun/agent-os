@@ -258,6 +258,20 @@ describe('native agent routing',()=>{
   await expect(service.sideCommand({message:'그냥 질문',sessionId:session.id})).rejects.toMatchObject({status:422});
  });
 
+ it('tarsus-configures a session location only through the owner transport without recording a run',async()=>{
+  const {service,served}=await make(()=>({text:'ok'}));
+  let selected:string|undefined;
+  service.devHosts={selected:async()=>selected,select:async(_id,alias)=>{selected=alias==='local'?undefined:alias;},check:()=>{},status:()=>'connected',
+   forRun:()=>{throw new Error('No run expected');},sandbox:()=>{throw new Error('No sandbox requested');}};
+  const {id}=await service.createSession({}),input={message:'/sandbox test-workstation',sessionId:id};
+  await expect(service.sideCommand(input)).rejects.toMatchObject({status:422});
+  await expect(service.sideCommand({message:input.message},undefined,true)).rejects.toMatchObject({status:422});
+  expect(await service.sideCommand(input,undefined,true)).toMatchObject({command:'sandbox',executionLocation:'test-workstation'});
+  expect(await service.sideCommand({...input,message:'/sandbox local'},undefined,true)).toMatchObject({executionLocation:'local'});
+  expect((await service.detail(id)).runs).toEqual([]);
+  expect(served).toEqual([]);
+ });
+
  it('keeps where a channel conversation lives and who wrote, and shows the latest',async()=>{
   const {service}=await make(()=>({text:'ok'}));
   const first=await service.submitExternal({channel:'discord',externalRef:'4242424242',title:'t',message:'안녕',idempotencyKey:'d1',sender:'케이',origin:{kind:'guild',channelId:'4242424242',channelName:'agent',guildId:'31313131',guildName:'내 서버',userId:'123456789',userName:'케이'}});
