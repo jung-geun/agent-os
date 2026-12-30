@@ -102,7 +102,7 @@ describe('Discord channel, category and server renames',()=>{
   guildCreate('딴 서버','바뀐-채널',MOVED_TO);
   await until(async()=>JSON.parse((await store.get('native-discord.json'))!).allowedChannels[0].name==='바뀐-채널','label saved on connect');
   expect(service.status().allowedChannels[0]).toMatchObject({name:'바뀐-채널',guildName:'딴 서버'});
-  expect(told.length).toBeGreaterThan(0);
+  await until(()=>told.length>0,'the web is told'); // after the label is saved
   expect(invalidationKeys({type:'messenger.names_changed'})).toEqual(['native-agent']);
  },60000);
 });
