@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -140,7 +141,18 @@ pub(crate) struct Shared {
     ready: AtomicBool,
 }
 
+// poll(2) uses the same pollfd layout and POLLIN value on Linux and macOS.
+#[repr(C)]
+struct PollFd { fd: i32, events: i16, revents: i16 }
+#[cfg(target_os = "linux")]
+type Nfds = std::os::raw::c_ulong;
+#[cfg(target_os = "macos")]
+type Nfds = std::os::raw::c_uint;
+extern "C" { fn poll(fds: *mut PollFd, nfds: Nfds, timeout: i32) -> i32; }
+const POLLIN: i16 = 1;
+
 pub struct Bridge {
+    wake_acceptor: UnixStream,
     shared: Arc<Shared>,
     stopping: Arc<AtomicBool>,
     acceptor: Option<thread::JoinHandle<()>>,
@@ -714,6 +726,7 @@ impl Bridge {
             let executable = std::env::current_exe().map_err(|error| error.to_string())?;
             sha256_hex(&fs::read(executable).map_err(|error| error.to_string())?)
         };
+        let (wake_acceptor, wake_reader) = UnixStream::pair().map_err(|error| error.to_string())?;
         process_identity_check(&options.socket_path)?;
         let listener = UnixListener::bind(&options.socket_path).map_err(|error| error.to_string())?;
         fs::set_permissions(&options.socket_path, fs::Permissions::from_mode(0o600)).map_err(|error| error.to_string())?;
@@ -731,19 +744,35 @@ impl Bridge {
         let stopping = Arc::new(AtomicBool::new(false));
         let (accept_shared, accept_stop) = (Arc::clone(&shared), Arc::clone(&stopping));
         let acceptor = thread::spawn(move || {
+            let mut fds = [PollFd { fd: listener.as_raw_fd(), events: POLLIN, revents: 0 },
+                PollFd { fd: wake_reader.as_raw_fd(), events: POLLIN, revents: 0 }];
             while !accept_stop.load(Ordering::SeqCst) {
+                // A socket event or explicit shutdown wakes this thread; there is no idle timer.
+                let result = unsafe { poll(fds.as_mut_ptr(), fds.len() as _, -1) };
+                if result < 0 {
+                    if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    continue;
+                }
+                if fds[1].revents != 0 || accept_stop.load(Ordering::SeqCst) { break; }
+                if fds[0].revents & POLLIN == 0 {
+                    // Avoid spinning on a persistent listener error.
+                    thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let _ = stream.set_nonblocking(false);
                         let connection_shared = Arc::clone(&accept_shared);
                         thread::spawn(move || serve(&connection_shared, stream));
                     }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(20)),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {},
                     Err(_) => thread::sleep(Duration::from_millis(100)),
                 }
             }
         });
-        let bridge = Bridge { shared: Arc::clone(&shared), stopping, acceptor: Some(acceptor) };
+        let bridge = Bridge { shared: Arc::clone(&shared), stopping, wake_acceptor, acceptor: Some(acceptor) };
         if let Err(error) = shared.recover() {
             bridge.abandon();
             return Err(error);
@@ -754,6 +783,7 @@ impl Bridge {
 
     fn abandon(&self) {
         self.stopping.store(true, Ordering::SeqCst);
+        let _ = self.wake_acceptor.shutdown(std::net::Shutdown::Both);
         let _ = fs::remove_file(&self.shared.options.socket_path);
     }
 
@@ -767,9 +797,35 @@ impl Bridge {
             execution.wait_done();
         }
         self.stopping.store(true, Ordering::SeqCst);
+        let _ = self.wake_acceptor.shutdown(std::net::Shutdown::Both);
         if let Some(acceptor) = self.acceptor.take() {
             let _ = acceptor.join();
         }
         let _ = fs::remove_file(&self.shared.options.socket_path);
+    }
+}
+
+#[cfg(test)]
+mod idle_wait_tests {
+    use super::*;
+    #[test]
+    fn tarsus_acceptor_serves_and_stops_without_a_timer() {
+        let dir = std::env::temp_dir().join(format!("tarsus-bridge-wait-{}-{}", std::process::id(), now_iso().replace(':', "")));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("bridge.sock");
+        let bridge = Bridge::start(Options { socket_path: path.to_string_lossy().into_owned(), journal_dir: dir.join("journal").to_string_lossy().into_owned(), token: "a".repeat(64), authorize_url: "http://127.0.0.1:4310/auth".into() }).unwrap();
+        for _ in 0..3 {
+            let mut stream = UnixStream::connect(&path).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            write!(stream, "GET /health HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\n\r\n", "a".repeat(64)).unwrap();
+            let mut reply = [0; 256];
+            let n = stream.read(&mut reply).unwrap();
+            assert!(String::from_utf8_lossy(&reply[..n]).contains("200"));
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || { bridge.close(); tx.send(()).unwrap(); });
+        rx.recv_timeout(Duration::from_secs(2)).expect("idle acceptor must wake on close");
+        assert!(!path.exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 }
