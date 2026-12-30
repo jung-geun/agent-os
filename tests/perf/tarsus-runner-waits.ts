@@ -10,7 +10,7 @@ if(mode!=='idle'&&mode!=='waiting')throw new Error('Expected idle or waiting');
 const state='/sandbox/work/state';
 await mkdir('/sandbox/work',{recursive:true});
 await mkdir(state); // refuse to use existing state
-const identity={agentId:'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',sandboxId:'tarsus-synthetic',generation:1,token:'synthetic-test-credential-only-00000000'};
+const identity={agentId:'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',sandboxId:'tarsus-synthetic',generation:1,credential:'synthetic-test-credential-only-00000000'};
 if(mode==='waiting'){
  const runId='bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb';
  await atomicJson(runJournalPath(state,runId),{identity,active:{runId,state:'running',quiescent:false},events:[],tools:[],pid:process.pid,pidStart:await pidStart(process.pid),pidNamespace:await readlink('/proc/self/ns/pid'),startedAt:new Date().toISOString(),command:{input:{limits:{timeoutMs:120000}}}});
