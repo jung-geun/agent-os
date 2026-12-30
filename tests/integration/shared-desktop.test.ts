@@ -2,7 +2,6 @@ import {test} from 'vitest';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {request as httpRequest,type IncomingMessage} from 'node:http';
-import {readFile} from 'node:fs/promises';
 import Fastify,{type FastifyInstance} from 'fastify';
 import {hashPassword} from 'better-auth/crypto';
 import {z} from 'zod';
@@ -245,8 +244,9 @@ test('forward presentation migration prefers canonical windows, maps VM state an
   ],order:['workspace','linux-computer','external-agents','files','voice-call','control-panel'],activeApp:'files',showingDesktop:false,pins:['workspace','external-agents','files','voice','linux-computer','macos-vm','agents']};
   const stored={document,recent:[{id:randomUUID(),hash:'a'.repeat(64)}]};
   await f.db.sql`INSERT INTO settings(key,value) VALUES('shared-desktop',${f.db.sql.json(stored)})`;
-  const migration=await readFile(new URL('../../packages/db/migrations/0016_shared_desktop_presentation.sql',import.meta.url),'utf8');
-  await f.db.tx(async sql=>{await sql.unsafe(migration);});
+  // Through the migration runner, as an install applies it: SQLite 3.54 (Node 24.24+) refuses the file as written and gets its flattened form.
+  const reapply=async()=>{await f.db.sql`DELETE FROM aos_migrations WHERE name='0016_shared_desktop_presentation.sql'`;await f.db.migrate();};
+  await reapply();
   const [row]=await f.db.sql`SELECT value,revision FROM settings WHERE key='shared-desktop'`;
   const migrated=SharedDesktopSnapshot.parse({revision:Number(row!.revision),document:row!.value.document});
   assert.deepEqual(migrated.document,normalizeSharedPresentation(document));
@@ -256,7 +256,7 @@ test('forward presentation migration prefers canonical windows, maps VM state an
   assert.equal(migrated.document.activeApp,'control-panel');
   for(const entry of migrated.document.windows)assert.deepEqual(entry.scroll,{path:entry.path,left:12,top:90});
   assert.deepEqual(row!.value.recent,[]);
-  await f.db.tx(async sql=>{await sql.unsafe(migration);});
+  await reapply();
   const [again]=await f.db.sql`SELECT value,revision FROM settings WHERE key='shared-desktop'`;
   assert.deepEqual(again,row,'the forward migration is idempotent');
   // Backup imports and the local seed apply the same one-way conversion.
