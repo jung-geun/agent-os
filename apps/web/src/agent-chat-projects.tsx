@@ -22,7 +22,7 @@ export function ProjectSection({projects,members,active,renderRow,onNew,onRemote
  members:ReadonlyMap<string,NativeSessionSummary[]>;active:ReadonlySet<string>;renderRow:(item:NativeSessionSummary,orchestrator?:boolean)=>ReactNode;
  onNew:()=>void;onRemote:()=>void;onStart:(project:ChatProject)=>void;onOpen:(sessionId:string)=>void;onChanged:()=>void;starting:string|null}){
  const [dragging,setDragging]=useState<string|null>(null),[orderError,setOrderError]=useState(''),[ordering,setOrdering]=useState(false);
- const reorder=async(projectId:string,beforeId:string)=>{if(ordering||projectId===beforeId)return;setOrdering(true);setOrderError('');try{await api('/api/projects/sidebar/order',{projectId,beforeId},'PUT');onChanged();}catch(error){setOrderError(messageOf(error));}finally{setOrdering(false);}};
+ const reorder=async(projectId:string,beforeId:string,after=false)=>{if(ordering||projectId===beforeId)return;setOrdering(true);setOrderError('');try{await api('/api/projects/sidebar/order',{projectId,beforeId,...after?{after}:{}},'PUT');onChanged();}catch(error){setOrderError(messageOf(error));}finally{setOrdering(false);}};
  const heading=useId(),[folded,setFolded]=useState(readFolded),[limits,setLimits]=useState<Record<string,number>>({}),[uploadTo,setUploadTo]=useState<ChatProject|null>(null);
  const fold=(id:string,open:boolean)=>setFolded(before=>{
   if(open===!before.has(id))return before;
@@ -40,11 +40,11 @@ export function ProjectSection({projects,members,active,renderRow,onNew,onRemote
     <ul className="chat-project-list" aria-label={group.label??undefined}>{group.projects.map(project=>{
     const list=(members.get(project.id)??[]).filter(item=>item.id!==project.orchestratorSessionId),open=!folded.has(project.id),limit=limits[project.id]??step,listId=heading+'-'+project.id;
     const index=projects.findIndex(item=>item.id===project.id);
-    return <li className="chat-project" key={project.id} onDragOver={event=>{if(dragging&&dragging!==project.id)event.preventDefault();}} onDrop={event=>{event.preventDefault();if(dragging)void reorder(dragging,project.id);setDragging(null);}}>
+    return <li className="chat-project" key={project.id} onDragOver={event=>{if(dragging&&dragging!==project.id)event.preventDefault();}} onDrop={event=>{event.preventDefault();if(dragging)void reorder(dragging,project.id,projects.findIndex(item=>item.id===dragging)<index);setDragging(null);}}>
      <div className="chat-project-head">
-      <button type="button" className="chat-project-drag" draggable={!ordering} aria-label={`${project.name} 순서 변경`} title="끌어서 순서 변경; 위/아래 화살표로 이동" disabled={ordering}
+      <button type="button" className="chat-project-drag" draggable={!ordering} aria-label={`${project.name} 순서 변경`} title="끌어서 순서 변경; 위/아래 화살표로 이동" aria-disabled={ordering} aria-keyshortcuts="ArrowUp ArrowDown"
        onDragStart={event=>{setDragging(project.id);event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',project.id);}} onDragEnd={()=>setDragging(null)}
-       onKeyDown={event=>{if(event.key==='ArrowUp'&&index>0){event.preventDefault();void reorder(project.id,projects[index-1]!.id);}else if(event.key==='ArrowDown'&&index<projects.length-1){event.preventDefault();void reorder(projects[index+1]!.id,project.id);}}}>⋮⋮</button>
+       onKeyDown={event=>{if(event.key==='ArrowUp'&&index>0){event.preventDefault();void reorder(project.id,projects[index-1]!.id);}else if(event.key==='ArrowDown'&&index<projects.length-1){event.preventDefault();void reorder(project.id,projects[index+1]!.id,true);}}}>⋮⋮</button>
       <button className="chat-project-fold" type="button" aria-expanded={open} aria-controls={listId} onClick={()=>fold(project.id,!open)}
        onKeyDown={event=>{if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();fold(project.id,event.key==='ArrowRight');}}}>
        <FoldChevron/><span className="chat-sr">{project.name} 작업 대화 접기/펼치기</span></button>

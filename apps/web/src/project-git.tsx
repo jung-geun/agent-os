@@ -34,7 +34,7 @@ export function ProjectGit({projectId,name}:{projectId:string;name:string}){
   {open&&git.remote&&<RequestDialog projectId={projectId} git={git} repository={git.remote.repository} word={word} onClose={()=>setOpen(false)}/>}</>}
   {notice&&<span role="status" className="session-dialog-note">{notice}</span>}
   {edit&&<Dialog title={name+' · 저장소 설정'} busy={false} onClose={()=>setEdit(false)}>
-   {connection&&<p>현재 저장소: {connection.host}/{connection.repository}{connection.source?' · Git 소스 '+connection.source:''}</p>}
+   {connection&&<p>현재 저장소: {connection.host}/{connection.repository}{connection.source?' · Git 소스 '+(connection.sourceName??connection.source):''}</p>}
    {query.data.workDir&&<p className="session-dialog-note">현재 작업 폴더: {query.data.workDir}</p>}
    <RemoteGitOpen targetProjectId={projectId} onBack={()=>setEdit(false)} onClose={()=>setEdit(false)} onOpen={(_,message)=>{
     setNotice(message);setEdit(false);void cache.invalidateQueries({queryKey:['projects']});

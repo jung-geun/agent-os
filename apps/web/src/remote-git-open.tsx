@@ -56,7 +56,7 @@ export function RemoteGitOpen({onBack,onClose,onOpen,targetProjectId}:{onBack:()
   :<>
    {error&&<p className="session-menu-error" role="alert">{error}</p>}
    {notice&&<p role="status">{notice}</p>}
-   {!!sources.data.recent?.length&&<div><strong>최근 프로젝트 저장소</strong><ul className="remote-git-list" aria-label="최근 프로젝트 저장소">{sources.data.recent.map(item=><li key={item.project.id}><button type="button" onClick={()=>onOpen(item.project,openedNotice(item.project.name))}>
+   {!targetProjectId&&!!sources.data.recent?.length&&<div><strong>최근 프로젝트 저장소</strong><ul className="remote-git-list" aria-label="최근 프로젝트 저장소">{sources.data.recent.map(item=><li key={item.project.id}><button type="button" onClick={()=>onOpen(item.project,openedNotice(item.project.name))}>
     <span className="remote-git-path">{item.repository}</span><small>{item.project.name}</small>
    </button></li>)}</ul></div>}
    <label>호스트<select data-first={list.length>1||undefined} value={source.id} onChange={event=>{setError('');setNotice('');setTyped('');setPicked(event.target.value);}}>
@@ -127,7 +127,7 @@ function Branch({source,repository,error,onBack,onOpen,onStarted,targetProjectId
  const problem=start.error?messageOf(start.error):found.error?messageOf(found.error):error;
  function submit(event:FormEvent){
   event.preventDefault();
-  if(project)onOpen(project,openedNotice(project.name));else if(branch&&!start.isPending)start.mutate();
+  if(project)onOpen(project,openedNotice(project.name));else if(branch&&!start.isPending&&(!targetProjectId||confirmed))start.mutate();
  }
  return <form onSubmit={submit}>
   <button type="button" className="remote-git-link" disabled={start.isPending} onClick={onBack}>← 저장소 목록</button>

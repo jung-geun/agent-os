@@ -61,7 +61,7 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
      settings={...payload,suggestions};result={body:settings};
     }else if(method==='PUT'&&pathname==='/api/projects/sidebar/order'){
      const projects=list.sidebar.projects,from=projects.findIndex(item=>item.id===payload.projectId),target=payload.beforeId;
-     if(from>=0){const [item]=projects.splice(from,1);projects.splice(projects.findIndex(value=>value.id===target),0,item!);}
+     if(from>=0){const [item]=projects.splice(from,1);projects.splice(projects.findIndex(value=>value.id===target)+(payload.after?1:0),0,item!);}
      result={body:{ok:true}};
     }else if(method==='PUT'&&pathname.startsWith('/api/projects/sidebar/sessions/')){
      const id=pathname.split('/').at(-1)!;
@@ -122,8 +122,11 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
    await second.focus();await second.press('ArrowUp');
    await expect.poll(()=>changes.some(item=>item.path==='/api/projects/sidebar/order')).toBe(true);
    await expect.poll(async()=>page.locator('.chat-project-name').first().textContent()).toBe(group2.name);
-   await first.dragTo(second);
+   await second.dragTo(first);
    await expect.poll(()=>changes.filter(item=>item.path==='/api/projects/sidebar/order').length).toBe(2);
+   await expect.poll(async()=>page.locator('.chat-project-name').first().textContent()).toBe(group1.name);
+   await page.reload();await tarsusShowList(page);
+   await expect.poll(async()=>page.locator('.chat-project-name').first().textContent()).toBe(group1.name);
    expect(errors).toEqual([]);
   }finally{await page.close();}
  },60_000);

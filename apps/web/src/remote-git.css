@@ -40,7 +40,7 @@
 .chat-project-dialog:has(.remote-git,.remote-git-login){width:min(520px,calc(100% - 32px))}
 
 .project-git{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;min-width:0;color:light-dark(#516578,#acb4be);font-size:12px}
-.project-git-branch{position:relative;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.project-git-repository,.project-git-branch{position:relative;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .project-git-changed{white-space:nowrap;font-variant-numeric:tabular-nums}
 .project-git .project-git-send{min-height:26px;padding:0 7px;border:1px solid light-dark(#cfd8e2,#383e44);border-radius:6px;background:transparent;color:light-dark(#33475b,#bac4cf);font:inherit;white-space:nowrap;cursor:pointer}
 .project-git .project-git-send:hover{background:light-dark(#e3ebf5,#29323e)}

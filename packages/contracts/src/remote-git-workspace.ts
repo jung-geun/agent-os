@@ -103,7 +103,7 @@ export type RemoteGitBranchList=z.infer<typeof RemoteGitBranchList>;
 /** A project's git state, read on this computer only. `git` null: the project's folder is not the top of a git repository. */
 export const RemoteGitProject=z.object({
  workDir:z.string().optional(),
- connection:z.object({source:GitSourceId.nullable(),host:z.string(),repository:z.string()}).nullable().optional(),
+ connection:z.object({source:GitSourceId.nullable(),sourceName:z.string().optional(),host:z.string(),repository:z.string()}).nullable().optional(),
  git:z.object({
  branch:z.string().nullable(),
  /** Changed and new files not committed yet; null: could not be read in time. */

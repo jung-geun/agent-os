@@ -62,13 +62,13 @@ export class ProjectSidebarGroups {
   return rows.map(row=>({id:String(row.id),name:String(row.name),orchestratorSessionId:String(row.session_id),...categories.get(String(row.id))}));
  }
  async reorder(input:unknown){
-  const {projectId,beforeId}=ProjectSidebarReorder.parse(input);
+  const {projectId,beforeId,after}=ProjectSidebarReorder.parse(input);
   await this.db.tx(async sql=>{
    const rows=await sql`SELECT id FROM projects WHERE state<>'archived' ORDER BY sidebar_order IS NULL,sidebar_order,name COLLATE NOCASE,id`;
    const ids=rows.map(row=>String(row.id));
    if(!ids.includes(projectId)||!ids.includes(beforeId))throw new AppError('not_found','프로젝트를 찾을 수 없습니다.',404);
    if(projectId===beforeId)return;
-   ids.splice(ids.indexOf(projectId),1);ids.splice(ids.indexOf(beforeId),0,projectId);
+   ids.splice(ids.indexOf(projectId),1);ids.splice(ids.indexOf(beforeId)+(after?1:0),0,projectId);
    for(const [index,id] of ids.entries())await sql`UPDATE projects SET sidebar_order=${index} WHERE id=${id}`;
   });
   return {ok:true};

@@ -35,7 +35,7 @@ import {noRepository,remoteGitClient,remoteGitError as fail,type ProviderPage,ty
  */
 
 type Sources=Pick<GitSourceService,'usable'|'list'|'relaySources'|'session'|'http'>;
-export interface RemoteGitProjectRow {id:string;name:string;workDir:string;state:string;sessionId:string;sourceId?:string|null}
+export interface RemoteGitProjectRow {id:string;name:string;workDir:string;state:string;sessionId:string;sourceId?:string|null;updatedAt?:string}
 export interface RemoteGitProjects {
  list():Promise<RemoteGitProjectRow[]>;
  /** Throws while projects are switched off. */
@@ -59,7 +59,7 @@ export interface RemoteGitWorkspaceOptions {
 /** The projects as this service needs them, from the database and the two project services. */
 export function remoteGitProjects(db:Database,projects:{settings():{enabled:boolean}},workspaces:{resolveWeb(input:unknown):Promise<WorkspaceResolution>;connectGit?(id:string,previousDir:string,previousSource:string|null,input:{cwd:string;source:string;repo:string}):Promise<void>}):RemoteGitProjects{
  return {
-  list:async()=>(await db.sql`SELECT id,name,work_dir,state,session_id,git_source_id FROM projects ORDER BY updated_at DESC,rowid`).map(row=>({id:String(row.id),name:String(row.name),workDir:String(row.work_dir),state:String(row.state),sessionId:String(row.session_id),sourceId:typeof row.git_source_id==='string'?row.git_source_id:null})),
+  list:async()=>(await db.sql`SELECT id,name,work_dir,state,session_id,git_source_id,updated_at FROM projects ORDER BY created_at,rowid`).map(row=>({id:String(row.id),name:String(row.name),workDir:String(row.work_dir),state:String(row.state),sessionId:String(row.session_id),sourceId:typeof row.git_source_id==='string'?row.git_source_id:null,updatedAt:String(row.updated_at)})),
   enabled:()=>{if(!projects.settings().enabled)throw new AppError('projects_disabled','프로젝트 기능이 꺼져 있습니다.',409);},
   open:(name,cwd)=>workspaces.resolveWeb({name,cwd}),
   connect:workspaces.connectGit?(row,input)=>workspaces.connectGit!(row.id,row.workDir,row.sourceId??null,input):undefined,
@@ -123,7 +123,7 @@ export class RemoteGitWorkspaces{
   const {items}=await this.options.sources.list();
   const recent:NonNullable<RemoteGitSources['recent']>=[],seen=new Set<string>();
   if(!targetProjectId){
-   const rows=(await this.options.projects.list()).filter(row=>row.state!=='archived').slice(0,20);
+   const rows=(await this.options.projects.list()).filter(row=>row.state!=='archived').sort((a,b)=>(b.updatedAt??'').localeCompare(a.updatedAt??'')).slice(0,20);
    const origins=await Promise.all(rows.map(row=>this.originOf(row.workDir).catch(()=>null)));
    for(const [index,row] of rows.entries()){
     const origin=origins[index];if(!origin?.path||!RemoteGitRepoPath.safeParse(origin.path).success)continue;
@@ -299,7 +299,7 @@ export class RemoteGitWorkspaces{
    const found=new Map<string,RemoteGitProjectRow>(),rows=(await this.options.projects.list()).filter(row=>row.state!=='archived');
    const hosts=[...new Set((await this.options.sources.list()).items.map(item=>item.host))];
    for(let at=0;at<rows.length;at+=8){
-    // Read together, kept in order: the most recently updated matching project is the one that is opened.
+    // Read together, kept in order: the oldest project of a repository is the one that is opened.
     const origins=await Promise.all(rows.slice(at,at+8).map(async row=>({row,origin:await this.originOf(row.workDir).catch(()=>null)})));
     for(const {row,origin} of origins)if(origin&&origin.path!==null)for(const host of hosts)if(this.matches(host,origin)){const key=keyOf(host,origin.path);if(!found.has(key))found.set(key,row);}
    }
@@ -464,12 +464,12 @@ export class RemoteGitWorkspaces{
   const details={workDir:row.workDir,connection:null as RemoteGitProject['connection']};
   if(!origin)return {...details,git:null};
   const [{branch,changed},heads,remote]=await Promise.all([this.changed(origin.top),this.read(origin.top,['for-each-ref','--sort=-committerdate','--count=200','--format=%(refname:lstrip=2)','refs/heads']),this.remoteOf(origin,row.sourceId)]);
-  if(origin.path!==null)details.connection={source:row.sourceId??remote?.view.id??null,host:remote?.view.host??origin.hostname,repository:origin.path};
+  if(origin.path!==null)details.connection={source:row.sourceId??remote?.view.id??null,sourceName:remote?.view.name,host:remote?.view.host??origin.hostname,repository:origin.path};
   const sendable=remote&&this.listable(remote.view)?remote:null;
   const rules=remote?.view.protectedBranches??[],names=lines(heads.stdout).filter(name=>RemoteGitBranch.safeParse(name).success&&!gitBranchProtected(rules,name));
   return {...details,git:{branch,changed,protected:branch!==null&&gitBranchProtected(rules,branch),
    branches:sendable?[...names.filter(name=>name===branch),...names.filter(name=>name!==branch)].slice(0,100):[],
-   remote:sendable?{source:remote.view.id,host:remote.view.host,provider:this.provider(remote.view)!,repository:remote.repository}:null}};
+   remote:sendable?{source:sendable.view.id,host:sendable.view.host,provider:this.provider(sendable.view)!,repository:sendable.repository}:null}};
  }
  private guarded(branch:string){return fail('target_protected','보호 브랜치는 올리지 않습니다: '+branch+'. 작업 브랜치를 만들어 커밋한 뒤 다시 시도하세요.',409);}
  /** The checkout, the source and the branch's commit, once nothing known here or at the host rules a request out. */
