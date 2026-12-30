@@ -256,6 +256,36 @@ describe('SQLite contention diagnostics',()=>{
   expect(warnings()).toHaveLength(2);
  });
 
+ it.each(['statement','transaction'] as const)('keeps the event loop live and completes a blocked %s once',async(kind)=>{
+  open({busyTimeoutMs:1500,slowTransactionMs:500,slowWaitMs:500});
+  const other=new DatabaseSync(join(dir,'diag.db'));other.exec('BEGIN IMMEDIATE');
+  const callback=vi.fn(async(tx:Sql)=>{await tx`INSERT INTO t VALUES(2)`;});
+  try{
+   other.exec('INSERT INTO t VALUES(1)');
+   const finished=vi.fn();
+   const writing=(kind==='statement'?db.sql`INSERT INTO t VALUES(2)`.then(()=>{}):db.tx(callback)).then(finished);
+   const released=sleep(25).then(()=>{other.exec('COMMIT');});
+   const reading=db.sql`SELECT x FROM t ORDER BY x`.then(rows=>rows);
+   await sleep(5);
+   expect(finished).not.toHaveBeenCalled();
+   await Promise.all([released,writing]);
+   expect(await reading).toEqual([{x:1},{x:2}]);
+   expect(callback).toHaveBeenCalledTimes(kind==='transaction'?1:0);
+   expect(warnings()).toEqual([]);
+  }finally{other.close();}
+ });
+
+ it('drains a standalone write retry before closing the connection',async()=>{
+  open({busyTimeoutMs:1500,slowTransactionMs:500});
+  const other=new DatabaseSync(join(dir,'diag.db'));other.exec('BEGIN IMMEDIATE');
+  try{
+   const writing=db.sql`INSERT INTO t VALUES(1)`.then(()=>{});
+   const released=sleep(25).then(()=>{other.exec('COMMIT');});
+   await Promise.all([writing,db.close(),released]);
+   expect(other.prepare('SELECT x FROM t').get()).toEqual({x:1});
+  }finally{other.close();}
+ });
+
  it('warns, rate-limited, when another process holds the write lock',async()=>{
   open({busyTimeoutMs:1});
   const other=new DatabaseSync(join(dir,'diag.db'));other.exec('BEGIN IMMEDIATE');
