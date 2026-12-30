@@ -19,7 +19,7 @@ const errors:string[]=[];
 const agent={submitExternal:async()=>({runId:'test',state:'queued'}),completion:async()=>({state:'succeeded',finalText:null,errorMessage:null,question:null})} as NativeChannelGateway;
 const service=new DiscordChannelService(store,agent,{apiBase:`http://127.0.0.1:${port}`,now:()=>0,onError:error=>errors.push(String(error))});
 try{
- await service.update({enabled:true,token:'tarsus-test-token',allowedUserIds:['123456789']});
+ await service.update({enabled:true,token:'fake-discord-bot-token-for-tests-only-not-a-real-token',allowedUserIds:['123456789']});
  const deadline=Date.now()+10000;
  while(service.status().state!=='ready'&&Date.now()<deadline)await delay(20);
  if(service.status().state!=='ready')throw new Error(`gateway not ready: ${JSON.stringify(errors)}`);
