@@ -193,6 +193,32 @@ describe.skipIf(!chrome)('tarsus-start screen of an empty chat',()=>{
   }finally{await page.close();}
  },90_000);
 
+ it('tarsus-start-picker searches projects and sends the retained draft to the created project session',async()=>{
+  const {page,box,sent,ran,errors}=await open({projects:true});
+  try{
+   await box.fill('프로젝트 초안');
+   await page.locator('.chat-start-picker summary').click();
+   const picker=page.getByRole('region',{name:'처음부터 시작하기'});
+   await picker.getByLabel('검색').fill(tarsusProjects[0]!.name);
+   await picker.getByRole('button',{name:tarsusProjects[0]!.name,exact:true}).click();
+   await expect.poll(()=>sent.filter(item=>item.path.endsWith('/sidebar/sessions')).length).toBe(1);
+   await expect.poll(()=>box.inputValue()).toBe('프로젝트 초안');
+   await box.press('Enter');
+   await expect.poll(()=>ran().map(item=>item.path)).toEqual(['/api/native-agent/sessions/'+tarsusNewChat.id+'/messages']);
+   expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },90_000);
+
+ it('tarsus-start-picker opens the existing git flow with the keyboard',async()=>{
+  const {page,errors}=await open();
+  try{
+   await page.locator('.chat-start-picker summary').focus();await page.keyboard.press('Enter');
+   await page.getByRole('button',{name:'GitHub·GitLab 저장소에서 시작하기'}).click();
+   await page.getByRole('dialog',{name:'GitHub·GitLab에서 열기'}).waitFor();
+   expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },90_000);
+
  it.each([[320,'light',false],[420,'dark',false],[760,'light',false],[1200,'dark',false],[1600,'light',false],[320,'dark',true],[390,'light',true]] as const)('tarsus-fits %ipx in %s mode (phone=%s) with its menus inside the window',async(width,scheme,mobile)=>{
   const {page,errors,shot}=await open({width,scheme,mobile});
   try{
