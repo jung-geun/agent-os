@@ -18,9 +18,9 @@ function readFolded():Set<string>{
  try{const value:unknown=JSON.parse(localStorage.getItem(foldKey)??'[]');return new Set(Array.isArray(value)?value.filter((id):id is string=>typeof id==='string'):[]);}catch{return new Set();}
 }
 
-export function ProjectSection({projects,members,active,renderRow,onNew,onRemote,onStart,starting,startError}:{startError:{projectId:string;message:string}|null;projects:ChatProject[];
+export function ProjectSection({projects,members,active,renderRow,onNew,onRemote,onStart,onOpen,starting,startError}:{startError:{projectId:string;message:string}|null;projects:ChatProject[];
  members:ReadonlyMap<string,NativeSessionSummary[]>;active:ReadonlySet<string>;renderRow:(item:NativeSessionSummary,orchestrator?:boolean)=>ReactNode;
- onNew:()=>void;onRemote:()=>void;onStart:(project:ChatProject)=>void;starting:string|null}){
+ onNew:()=>void;onRemote:()=>void;onStart:(project:ChatProject)=>void;onOpen:(sessionId:string)=>void;starting:string|null}){
  const heading=useId(),[folded,setFolded]=useState(readFolded),[limits,setLimits]=useState<Record<string,number>>({}),[uploadTo,setUploadTo]=useState<ChatProject|null>(null);
  const fold=(id:string,open:boolean)=>setFolded(before=>{
   if(open===!before.has(id))return before;
@@ -29,20 +29,23 @@ export function ProjectSection({projects,members,active,renderRow,onNew,onRemote
   return next;
  });
  return <li className="chat-projects"><section aria-labelledby={heading}>
-  <header><h3 id={heading}>프로젝트</h3><div className="chat-project-header-actions"><button type="button" className="chat-project-new" aria-label="GitHub·GitLab에서 열기" onClick={onRemote}>Git 열기</button><button type="button" className="chat-project-new" onClick={onNew}>＋ 새 프로젝트</button></div></header>
+  <header><h3 id={heading}>프로젝트</h3><div className="chat-project-header-actions"><button type="button" className="chat-project-new" aria-label="저장소에서 시작하기" onClick={onRemote}>저장소에서 시작하기</button><button type="button" className="chat-project-new" onClick={onNew}>＋ 새 프로젝트</button></div></header>
+  {!projects.length&&<p className="chat-project-empty">프로젝트는 하나의 이어지는 대화입니다. 프로젝트 이름을 누르면 본 대화가 열리고, 그 아래에서 작업 대화를 나눌 수 있습니다.</p>}
   <ul className="chat-project-list">
    {groupProjects(projects).map(group=><li className="chat-project-category" key={group.key}>
     {group.label&&<h4 title={group.label}>{group.label}</h4>}
     <ul className="chat-project-list" aria-label={group.label??undefined}>{group.projects.map(project=>{
-    const list=members.get(project.id)??[],open=!folded.has(project.id),limit=limits[project.id]??step,listId=heading+'-'+project.id;
+    const list=(members.get(project.id)??[]).filter(item=>item.id!==project.orchestratorSessionId),open=!folded.has(project.id),limit=limits[project.id]??step,listId=heading+'-'+project.id;
     return <li className="chat-project" key={project.id}>
      <div className="chat-project-head">
       <button className="chat-project-fold" type="button" aria-expanded={open} aria-controls={listId} onClick={()=>fold(project.id,!open)}
        onKeyDown={event=>{if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();fold(project.id,event.key==='ArrowRight');}}}>
-       <FoldChevron/><span className="chat-project-name" title={project.name}>{project.name}</span>
+       <FoldChevron/><span className="chat-sr">{project.name} 작업 대화 접기/펼치기</span></button>
+      <button type="button" className="chat-project-name" title="프로젝트 본 대화 열기" onClick={()=>onOpen(project.orchestratorSessionId)}>{project.name}</button>
+      <span className="chat-project-status">
        {active.has(project.id)&&<i className="chat-state-dot" data-tone="live" role="img" aria-label="작업 중이거나 답을 기다리는 대화 있음"/>}
        <span className="chat-project-count">{list.length}<span className="chat-sr">개 대화</span></span>
-      </button>
+      </span>
       <button className="chat-project-add" type="button" aria-label={`${project.name} 폴더 올리기`} title="이 프로젝트에 폴더 올리기" onClick={()=>setUploadTo(project)}><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 10V2.5M5 5.5l3-3 3 3M2.5 10v3.5h11V10"/></svg></button>
       <button className="chat-project-add" type="button" aria-label={`${project.name} 새 대화`} title="이 프로젝트에서 새 대화" disabled={starting!==null} aria-busy={starting===project.id||undefined}
        onClick={()=>{fold(project.id,true);onStart(project);}}>＋</button>
@@ -50,7 +53,8 @@ export function ProjectSection({projects,members,active,renderRow,onNew,onRemote
      {open&&<ProjectGit projectId={project.id} name={project.name}/>}
      {startError?.projectId===project.id&&<p className="chat-project-start-error session-menu-error" role="alert">{startError.message}</p>}
      <ul id={listId} hidden={!open} className="chat-project-sessions" aria-label={`${project.name} 대화`}>
-      {open&&list.slice(0,limit).map(item=>renderRow(item,item.id===project.orchestratorSessionId))}
+      {open&&!list.length&&<li className="chat-project-empty">작업 대화가 없습니다. ＋를 눌러 새 작업을 시작하세요.</li>}
+      {open&&list.slice(0,limit).map(item=>renderRow(item))}
       {open&&list.length>limit&&<li><button className="chat-project-more" type="button" aria-label={`${project.name} 더 보기`} onClick={()=>setLimits(before=>({...before,[project.id]:limit+step}))}>더 보기</button></li>}
      </ul>
     </li>;
