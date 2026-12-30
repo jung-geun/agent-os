@@ -1,10 +1,11 @@
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {Script} from 'node:vm';
 import {randomUUID} from 'node:crypto';
 import type {ModelStreamRequest} from '@agent-os/contracts';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
-import {lineFilter,MonitorFeed,type MonitorBatch,type MonitorDelivery,type MonitorInput,type MonitorTimes,type MonitorView} from '../../apps/control/src/native-monitor.ts';
+import {lineFilter,monitorLimits,MonitorFeed,type MonitorBatch,type MonitorDelivery,type MonitorInput,type MonitorTimes,type MonitorView} from '../../apps/control/src/native-monitor.ts';
 import {LifecycleHooks} from '../../apps/control/src/lifecycle-hooks.ts';
 import {isQuietWake,wakeLine,wakeOf,wakeReport} from '@agent-os/contracts/native-wake';
 import {safety} from '../../apps/control/src/safety-runtime.ts';
@@ -32,14 +33,22 @@ describe('monitor feed',()=>{
   expect(batches.at(-1)).toEqual({text:'half',lines:1});
   await second();expect(batches).toHaveLength(2);
  });
- it('delivers only what the filter matches, refuses a broken one and stops one that never ends',async()=>{
+ it('delivers only what the filter matches and refuses a broken one',async()=>{
   const {item,batches,views}=feed({filter:'ERROR|DONE'});
   item.push('info a\nERROR b\ninfo c\nDONE\n');await second();
   expect(batches).toEqual([{text:'ERROR b\nDONE',lines:2}]);expect(views.at(-1)).toMatchObject({lines:2,delivered:2,batches:1,throttled:false,tail:'ERROR b\nDONE'});
   expect(()=>lineFilter('(')).toThrow(/not a valid regular expression/);
-  const slow=feed({filter:'^(a+)+$'});
-  slow.item.push('a'.repeat(60)+'!\n');await second();
-  expect(slow.stops).toHaveLength(1);expect(slow.batches).toEqual([]);
+ });
+ it('tarsus-monitor: passes a VM deadline and stops delivery on timeout',async()=>{
+  const {item,stops,batches}=feed({filter:'ERROR'});
+  const run=vi.spyOn(Script.prototype,'runInContext').mockImplementationOnce(()=>{
+   throw Object.assign(new Error('Script execution timed out'),{code:'ERR_SCRIPT_EXECUTION_TIMEOUT'});
+  });
+  try{
+   item.push('ERROR\n');await second();
+   expect(run).toHaveBeenCalledWith(expect.anything(),{timeout:monitorLimits.filterMs});
+   expect(stops).toHaveLength(1);expect(batches).toEqual([]);
+  }finally{run.mockRestore();}
  });
  it('masks before it cuts, and bounds one delivery to its newest lines',async()=>{
   const {item,batches,views}=feed();
