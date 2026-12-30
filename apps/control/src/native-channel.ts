@@ -53,6 +53,15 @@ export interface NativeChannelGateway {
   * run again). The parent run, while it works, is told what was asked. Optional.
   */
  childMessage?(input:{sessionId:string;message:string;idempotencyKey:string;sender?:string;origin?:NativeOrigin}):Promise<NativeChildMessage>;
+ /**
+  * The newest run of a child's sub-session as recorded, so a channel can show its end without having followed it
+  * (discord-child-threads.ts). Null: there is none. Optional.
+  */
+ childStatus?(input:{sessionId:string}):Promise<NativeChildStatus|null>;
+ /** The child's sub-session that started with `task` around `at` (ms), for a thread from before it was recorded; `working`: some child started by then still runs. */
+ findChild?(input:{task:string;at:number}):Promise<{sessionId:string|null;working:boolean}>;
+ /** Every start and end of a child run, whether or not its parent is followed; returns the function that stops listening. */
+ onChildRun?(listener:(item:{sessionId:string;runId:string})=>void):()=>void;
  /** Runs that continue work an upgrade restart stopped (see NativeAgentService.resumeAfterRestart), so the channel follows them too. */
  /** Also runs resumed with "이어서 진행" or `/resume` (native-resume.ts), and notices of resumed sub-agents; `notice` is what the channel says as it follows one. */
  onResumed?(listener:(run:{runId:string;sessionId:string;channel:string|null;externalRef:string|null;notice?:string})=>void):()=>void;
@@ -89,6 +98,8 @@ export interface NativeChannelGateway {
 }
 /** One title change, with the chat channel its conversation belongs to (NativeChannelGateway.onTitled). */
 export interface NativeTitled {sessionId:string;channel:string|null;externalRef:string|null;title:string;manual:boolean}
+/** A child's newest run (NativeChannelGateway.childStatus); `finishedAt` in ms. */
+export interface NativeChildStatus {runId:string;state:NativeRunState;finalText:string|null;errorMessage:string|null;title:string|null;finishedAt:number|null}
 /** What became of a message for a sub-agent (NativeChannelGateway.childMessage). */
 export interface NativeChildMessage {runId:string;mode:'steered'|'resumed';attached:boolean;parentRunId:string|null;text:string}
 /** A main run that ended on a question, with the chat channel its conversation belongs to. */

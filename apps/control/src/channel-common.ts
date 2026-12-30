@@ -17,7 +17,7 @@ import {RunStatusSource} from './run-status-source.ts';
 import type {NativeChannelGateway,NativeCompletion} from './native-channel.ts';
 import type {IncomingAttachment} from './native-attachments.ts';
 import {documentsOnlyMessage} from './native-documents.ts';
-import {activeChildren,childLine,clip,InterimBatcher,InterimReplies,oneLine,renderLive,RunFold,stateLine,statusSubtext,type ChildLink,type InterimReply} from './discord-live.ts';
+import {activeChildren,activityIcons,clip,InterimBatcher,InterimReplies,oneLine,renderLive,RunFold,stateLine,statusSubtext,type ChildLink,type InterimReply} from './discord-live.ts';
 import {balanceFences,clipFenced,boxTables} from './discord-tables.ts';
 import {answerText,callFileName,escapeFence,newAskToken,typedAnswerText} from './discord-ask.ts';
 import {answeredAnswerNote,closedAnswerNote,singleAnswerQuestion} from './native-ask.ts';
@@ -869,7 +869,7 @@ export class ChatCore {
     // Nothing new was sent because the answer is the intermediate reply above: the status points up at it.
     const above=answerId===null&&result.state==='succeeded'&&!!shown&&result.finalText?.trim()===shown;
     const answerStatus=above?' · 답변은 위 ↑':answerId!==null?' · 답변은 아래 ↓':'';
-    view.set(stateLine(main)+(main.todos.length?' · 할 일 '+done+'/'+main.todos.length:'')+(result.state==='succeeded'?answerStatus:'')+(asked?' · 질문이 있습니다':'')+(activeChildren(links()).length?'\n'+activeChildren(links()).map(childLine).join('\n'):'')+(statusSubtext(main,statusSource.context())?'\n'+statusSubtext(main,statusSource.context()):''));
+    view.set(stateLine(main)+(main.todos.length?' · 할 일 '+done+'/'+main.todos.length:'')+(result.state==='succeeded'?answerStatus:'')+(asked?' · 질문이 있습니다':'')+activeChildren(links()).map(child=>'\n'+activityIcons.thread+' #'+child.index+(child.title?' '+child.title:'')+' · 분리 실행').join('')+(statusSubtext(main,statusSource.context())?'\n'+statusSubtext(main,statusSource.context()):''));
     await view.flush();
    }
   }finally{
