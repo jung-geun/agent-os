@@ -584,9 +584,9 @@ nativeAgent.messengerProjects=messengerProjects;
 discord.connectMessengerProjects(messengerProjects);slack.connectMessengerProjects(messengerProjects);telegram.connectMessengerProjects(messengerProjects);
 // A project's report route is the default of the automations that belong to it (automation.ts routeOf).
 automations.connectProjects({find:ref=>projects.reportOf(ref)});
-// Discord category links and legacy project task forums (docs/orchestrators.md §14).
-const projectDiscord=new ProjectDiscordLinks({db,projects,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Project Discord channels reported a problem')});
-await projectDiscord.start();discord.connectProjects(projectDiscord);
+// A project's main conversation in a Discord channel, and older category and task forum links (docs/orchestrators.md §14).
+const projectDiscord=new ProjectDiscordLinks({db,projects,store:hostPrivate,publicUrl:config.publicUrl,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Project Discord channels reported a problem')});
+await projectDiscord.start();discord.connectProjects(projectDiscord);nativeAgent.projectWorkerDone=item=>projectDiscord.workerDone(item);
 installProjects(nativeAgent,projects,projectDiscord);registerProjectRoutes(app,{projects,auth:ownerAuth,discord:projectDiscord,sidebar:new ProjectSidebarGroups(db),workspaces:workspaceProjects,messenger:messengerProjects});
 // Folders the owner sends from their own computer (project-imports.ts, docs/project-import.md); staging and journal are private to Control. A problem here leaves the feature off (503), not Control.
 const projectImports=new ProjectImportService({targetRoot:join(agentWorkspace,'project-imports'),stagingRoot:join(config.privateDir,'project-imports','staging'),journalDir:join(config.privateDir,'project-imports','journal'),
@@ -738,7 +738,7 @@ const externalOwners={mcp:externalAgentOwner(mcpClients,externalAccess,externalT
 const nativeExec=new NativeExecService({agent:nativeAgent,store:hostPrivate,tokens:{ownsSession:(id,sessionId)=>apiTokens.ownsSession(id,sessionId),rememberSession:(id,sessionId)=>apiTokens.rememberSession(id,sessionId)},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'agentos exec reported a problem')});
 const ownVersion=generationIdentity?.version??sourceVersion;
 const kubernetes=new KubernetesService();
-await registerCliRoutes(app,{diskScanStatus,mcpServers,meetCalendar,mcpCallbackOrigin:config.origin,kubernetes,quotaControl,remoteWatch,gitSources:()=>gitSources,security:()=>({security,reviews:securityReviews,fixes:securityFixes,schedule:securitySchedule}),exec:nativeExec,external:externalOwners,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,workspaces:{workspaces:workspaceProjects,hostId:controlHostId},
+await registerCliRoutes(app,{diskScanStatus,mcpServers,meetCalendar,mcpCallbackOrigin:config.origin,kubernetes,quotaControl,remoteWatch,gitSources:()=>gitSources,security:()=>({security,reviews:securityReviews,fixes:securityFixes,schedule:securitySchedule}),exec:nativeExec,external:externalOwners,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,projectDiscord,workspaces:{workspaces:workspaceProjects,hostId:controlHostId},
  ollama,
  fast:{explorer,protectedRoots,diskScan:diskScanRuntime,metrics:()=>metrics.status(),status:async()=>{
   const [state,release,stored,runs]=await Promise.all([readUpdateState(config.home),releases?.status(),hostPrivate.get('native-agent.json'),db.sql`SELECT count(*) AS n FROM native_runs WHERE state='running'`]);

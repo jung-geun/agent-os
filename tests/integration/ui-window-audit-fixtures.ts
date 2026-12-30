@@ -19,7 +19,7 @@ import {planDetail as remoteAgentPlan,remoteAgentsFixture} from './remote-agents
 import {studioAnswer,studioId,studioWindows} from './studio-ui-fixtures.ts';
 import {activityStatus,activitySummary} from './activity-ui-fixtures.ts';
 import {fakeFsAnswer} from './disk-explorer-ui-fixtures.ts';
-import {projectDetail,projectList,projectTodoClosed,projectTodoDetail,projectTodoList,sessionTodoBoard} from './projects-ui-fixtures.ts';
+import {projectDetail,projectDiscordView,projectList,projectTodoClosed,projectTodoDetail,projectTodoList,sessionTodoBoard} from './projects-ui-fixtures.ts';
 import {remoteGitAnswer} from './remote-git-ui-fixtures.ts';
 import {automationDeferredList,automationList,historyOf as automationHistoryOf} from './automation-ui-fixtures.ts';
 import {fakeVanishingVaultFolder,fakeVaultFolder,vaultGraph,vaultGraphUploadAnswer} from './agent-vault-ui-fixtures.ts';
@@ -812,6 +812,7 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/projects\/session\/[^/]+\/todos$/,()=>sessionTodoBoard],
  [/^\/api\/projects\/[^/]+\/todos$/,query=>query.get('filter')==='closed'?projectTodoClosed:projectTodoList],
  [/^\/api\/projects\/[^/]+\/todos\/[^/]+$/,()=>projectTodoDetail],
+ [/^\/api\/projects\/[^/]+\/discord$/,()=>projectDiscordView],
  [/^\/api\/projects\/[^/]+$/,()=>projectDetail],
  [/^\/api\/remote-agents$/,()=>({...remoteAgentsFixture,legacy:{items:[],error:null}})],
  [/^\/api\/remote-agents\/plans\/[^/]+$/,()=>remoteAgentPlan],

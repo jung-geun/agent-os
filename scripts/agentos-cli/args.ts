@@ -92,6 +92,7 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos session import 파일|폴더 [--again]
                                   Claude Code(~/.claude/projects) · Codex(~/.codex/sessions) 세션 JSONL을 새 대화로 가져오기(원본은 읽기만)
   agentos project [list] [--json]  프로젝트 목록 (열린 프로젝트 TODO 수)
+  agentos project discord PROJECT [CHANNEL_ID|none]  프로젝트 본 대화를 이을 Discord 채널 보기·고르기·해제
   agentos project todo PROJECT [list] [--filter open|all|closed|blocked]
                                   프로젝트 TODO(프로젝트의 모든 대화가 함께 쓰는 할 일) 목록 · show N · add 제목 [--detail 설명] [--priority high]
   agentos project todo PROJECT done|cancel N [결과] · reopen N · assign N none|orchestrator|owner|<대화 ID> · comment N 내용

@@ -1969,6 +1969,12 @@ export class NativeAgentService implements NativeChannelGateway {
     await sql`INSERT INTO native_sessions(id,title,channel,external_ref) VALUES(${id},${preview(input.title||'Discord',200)},${input.channel},${input.externalRef})`;
     createdExternal=id;
    }
+   // A project's main conversation takes only what was admitted for that project: a channel linked while the message was on its way
+   // must not let it in without the project's access check.
+   const [main]=await sql`SELECT id FROM projects WHERE session_id=${id} AND discord_main=1`;
+   if(main&&input.project?.id!==String(main.id))throw new AppError('conflict','방금 이 채널의 프로젝트 연결이 바뀌었습니다. 다시 보내 주세요.',409);
+   if(input.project?.kind==='task')await sql`INSERT INTO project_sessions(session_id,project_id,created_at,last_used_at,messenger_managed)
+    SELECT s.id,p.id,s.created_at,s.updated_at,1 FROM native_sessions s JOIN projects p ON p.id=${input.project.id} WHERE s.id=${id} AND s.project_id IS NULL ON CONFLICT DO NOTHING`;
    if(input.channel==='discord'&&guestOrigin?.success&&guestOrigin.data.kind==='guild')await this.messengerProjects?.attach(sql,id,input.externalRef,guestOrigin.data.guildId);
    return id;
   });
@@ -2965,6 +2971,8 @@ export class NativeAgentService implements NativeChannelGateway {
   if(!target)return {command:name,text:'이 대화는 Discord 같은 채널에 연결되어 있지 않습니다. 웹에서는 ＋ 새 세션을 쓰세요.',channelBound:false};
   if(target.ref.startsWith('discord-category:')||target.ref.includes('#category-left:'))
    return {command:name,text:'카테고리 프로젝트의 대화 연결은 웹 프로젝트 화면에서 관리하세요.',channelBound:false};
+  if((await this.db.sql`SELECT id FROM projects WHERE discord_main=1 AND discord_channel_id=${target.ref}`).length)
+   return {command:name,text:'이 채널은 프로젝트 본 대화에 고정되어 있습니다. 채널은 웹 프로젝트 화면에서 바꿉니다.',channelBound:false};
   const {channel,ref}=target,mine=ref+archivedMark,sql=this.db.sql;
   const rows=await sql`SELECT id,title,external_ref,updated_at FROM native_sessions WHERE channel=${channel} AND parent_session_id IS NULL AND (external_ref=${ref} OR substr(external_ref,1,${mine.length})=${mine}) ORDER BY updated_at DESC,rowid DESC LIMIT 200`;
   const current=rows.find(row=>row.external_ref===ref);
@@ -3023,6 +3031,7 @@ export class NativeAgentService implements NativeChannelGateway {
    (SELECT r.state FROM native_runs r WHERE r.session_id=s.id AND r.role='main' AND r.prompt NOT LIKE '/%' AND coalesce(r.idempotency_key,'') NOT LIKE 'resume-notice:%' ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1) AS last_state,
    (SELECT count(*) FROM native_runs r WHERE r.session_id=s.id) AS runs
    FROM native_sessions s WHERE s.parent_session_id IS NULL AND NOT EXISTS(SELECT 1 FROM project_private_contexts pc WHERE pc.session_id=s.id)
+   AND NOT EXISTS(SELECT 1 FROM projects p WHERE p.session_id=s.id AND p.discord_main=1)
    AND coalesce(s.external_ref,'') NOT LIKE 'discord-category:%' AND instr(coalesce(s.external_ref,''),'#category-left:')=0 AND (s.channel='console' OR (s.channel=${channel} AND coalesce(s.external_ref,'') NOT LIKE 'telegram:%' AND coalesce(s.external_ref,'') NOT LIKE 'slack:%' AND coalesce(s.external_ref,'') NOT LIKE 'googlechat:%'))
    ORDER BY s.updated_at DESC,s.rowid DESC LIMIT 300`;
   const here=(row:Record<string,unknown>)=>row.channel===channel&&typeof row.external_ref==='string'&&(row.external_ref===ref||row.external_ref.startsWith(mine));
@@ -3053,7 +3062,8 @@ export class NativeAgentService implements NativeChannelGateway {
   await this.db.tx(async tx=>{
    const [privateContext]=await tx`SELECT session_id FROM project_private_contexts WHERE session_id=${id}`;
    const [protectedLink]=await tx`SELECT id FROM native_sessions WHERE id=${id}
-    AND (external_ref LIKE 'discord-category:%' OR instr(external_ref,'#category-left:')>0)`;
+    AND (external_ref LIKE 'discord-category:%' OR instr(external_ref,'#category-left:')>0)
+    UNION ALL SELECT id FROM projects WHERE discord_main=1 AND (session_id=${id} OR discord_channel_id=${ref})`;
    if(protectedLink||privateContext||ref.startsWith('discord-category:')||ref.includes('#category-left:'))throw new AppError('not_found','이 세션으로 전환할 수 없습니다. 목록에 없는 세션입니다.',404);
    const [current]=await tx`SELECT id,title FROM native_sessions WHERE channel=${channel} AND external_ref=${ref}`;
    if(current&&String(current.id)===id)return;
@@ -3797,6 +3807,8 @@ export class NativeAgentService implements NativeChannelGateway {
   if(listening||this.jobWaits.has(run.id))return;
   if(child?.suppressWake)return;
   const hidden=await this.boards.hidesFromCoordinator(conversationId,run.sessionId),verification=await this.boards.workerVerification(run.id);
+  if(this.projectWorkerDone&&this.isProject(conversationId))await this.projectWorkerDone({runId:run.id,sessionId:run.sessionId,conversationId,title:title+(verification==='pending'?' · 검증 대기':''),state:outcome.state,
+   finalText:hidden?null:outcome.finalText,errorMessage:hidden?null:withoutProviderMessage(outcome.errorMessage)}).catch(error=>this.options.onError?.(error));
   this.projectWake.workerDone({...who?{requester:who}:{},runId:run.id,conversationId,parentRunId:run.parentId,title:title+(verification==='pending'?' · 검증 대기':''),state:outcome.state,finalText:hidden?null:outcome.finalText,errorMessage:hidden?null:withoutProviderMessage(outcome.errorMessage)});
  }
  /** A task graph's sub-agent ended: its graph looks at it (one message when the whole graph settled). Stopped by an update: recorded, so it continues. */
@@ -5523,6 +5535,8 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /** Only a newly created web project session has an execution folder of its own. */
  messengerProjects?:MessengerProjects;
+ /** A project's worker ended with no run listening: its main chat channel says so (project-discord.ts). */
+ projectWorkerDone?:(item:{runId:string;sessionId:string;conversationId:string;title:string;state:string;finalText:string|null;errorMessage:string|null})=>Promise<void>;
  projectRunDefaults?:(sessionId:string)=>Promise<ProjectRunDefaults>;
  projectSessionFolder?:(sessionId:string)=>Promise<string|null>;
  async checkProjectSessionFolder(folder:string,mustExist=true):Promise<string>{

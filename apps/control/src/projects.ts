@@ -183,7 +183,7 @@ export class ProjectService {
    connectionId:nullable(row.connection_id),model:nullable(row.model),workerTier:row.worker_tier,maxWorkers:Number(row.max_workers),access:row.access,state:row.state,pausedReason:nullable(row.paused_reason),
    statusMd:row.status_md??'',createdBy,createdAt:String(row.created_at),updatedAt:String(row.updated_at),
    // Its Discord channel and task forum (step O5, project-discord.ts).
-   discord:(row.discord_category_id||row.discord_channel_id)&&row.discord_guild_id?{guildId:String(row.discord_guild_id),categoryId:nullable(row.discord_category_id),legacyChannelId:row.discord_category_id?null:nullable(row.discord_channel_id),forumId:nullable(row.discord_forum_id),forumProblem:nullable(row.discord_forum_problem)}:null,
+   discord:(row.discord_category_id||row.discord_channel_id)&&row.discord_guild_id?{guildId:String(row.discord_guild_id),categoryId:nullable(row.discord_category_id),legacyChannelId:row.discord_category_id||Number(row.discord_main)===1?null:nullable(row.discord_channel_id),mainChannel:Number(row.discord_main)===1&&row.discord_channel_id?{id:String(row.discord_channel_id),name:nullable(row.discord_channel_name)}:null,forumId:nullable(row.discord_forum_id),forumProblem:nullable(row.discord_forum_problem)}:null,
    // Where its automations and notices report by default (0045, report-route.ts).
    reportRoute:row.report_route?{route:String(row.report_route),label:nullable(row.report_route_label)??String(row.report_route)}:null});
  }
