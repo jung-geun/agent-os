@@ -297,7 +297,12 @@ export class ChildThreadReconciler {
     const attempts=(this.#attempts.get(key)??0)+1;
     this.#attempts.set(key,attempts);
     // A transient failure is tried again a few times; the next sweep starts over.
-    if(attempts<4)this.#queue(key,Date.now()+30_000*attempts);else this.#attempts.delete(key);
+    if(attempts<4)this.#queue(key,Date.now()+30_000*attempts);
+    else{
+     this.#attempts.delete(key);this.#urgent.delete(key);
+     // Discord keeps refusing this one: not before an hour, so it cannot fill every sweep.
+     if(error instanceof Error&&error.message.startsWith('HTTP '))this.#blocked.set(key,Date.now()+3_600_000);
+    }
     if(!this.#reported.has('failed')){this.#reported.add('failed');this.host.report('Discord 하위 에이전트 스레드를 정리하지 못했습니다'+(error instanceof Error?'('+error.message+')':'')+'. 나중에 다시 시도합니다.');}
    }
   }
@@ -347,7 +352,8 @@ export class ChildThreadReconciler {
    if(!shownAlready){
     const settle=state==='interrupted'?this.timing.interruptedMs??120_000:this.timing.settleMs??20_000;
     if(status&&endedAt+settle>Date.now())return endedAt+settle;
-    if(entry.thread&&entry.archived){await this.#patch(used,entry,{archived:false});records.update(key,{archived:false});}
+    // Discord archives quiet threads by itself, and an archived one takes no edits: opened first.
+    if(entry.thread){await this.#patch(used,entry,{archived:false});records.update(key,{archived:false});}
     const message=await this.#showEnd(used,key,entry,status,state);
     records.update(key,{runId:status?.runId??entry.runId,shown:runId,endedAt,message});
    }
@@ -362,7 +368,7 @@ export class ChildThreadReconciler {
    if(!(!status&&current.named&&finalName.test(current.named))&&!(current.named===prefix||current.named?.startsWith(prefix+' · '))){
     const name=this.#name(state,current,status);
     const tags=await this.host.tags(current,state,[]).catch(()=>null);
-    await this.#patch(used,current,{...current.archived?{archived:false}:{},name,...tags?{applied_tags:tags}:{}});
+    await this.#patch(used,current,{archived:false,name,...tags?{applied_tags:tags}:{}});
     records.update(key,{named:name,archived:false});
    }
    if(records.get(key)!.archived)return null;
