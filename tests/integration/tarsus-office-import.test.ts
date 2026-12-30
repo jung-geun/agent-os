@@ -17,15 +17,19 @@ describe('tarsus: Office import',()=>{
  it('imports paragraphs literally into a separate artifact and warns about fidelity',async()=>{
   const bytes=doc('<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>안녕 &amp; [link](https://example.invalid)</w:t></w:r></w:p><w:p><w:r><w:t>둘째</w:t></w:r></w:p></w:body></w:document>'),before=bytes.slice();
   const imported=await importedArtifact(new File([bytes],'원본.docx'));
-  expect(imported).toMatchObject({kind:'document',entry:'document.json',title:'원본'});expect(bytes).toEqual(before);
+  expect(imported).toMatchObject({kind:'document',entry:'document.json',title:'원본 (가져옴)'});expect(bytes).toEqual(before);
   const content=StudioDocument.parse(JSON.parse(imported.content));expect(content.blocks).toHaveLength(2);expect(content.blocks[0]!.text).toContain('[link]');
   expect(imported.notes.join(' ')).toMatch(/원본은 변경하지 않습니다.*보존되지 않습니다/);
  });
- it('tarsus: identifies when exporting an imported document suggests the original filename',async()=>{
+ it('tarsus: suggests a distinct Office export filename, including for long names',async()=>{
   const bytes=doc('<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>');
-  const imported=await importedArtifact(new File([bytes],'보고서.docx'));
   const {exportFile}=await import('../../apps/web/src/studio-export.ts');
-  expect((await exportFile('document',imported.content,imported.title,'docx')).name).toBe('보고서.docx');
+  for(const name of ['보고서','a'.repeat(100)]){
+   const imported=await importedArtifact(new File([bytes],name+'.docx'));
+   const exported=await exportFile('document',imported.content,imported.title,'docx');
+   expect(exported.name).toMatch(/ \(가져옴\)\.docx$/);expect(exported.name).not.toBe(name+'.docx');
+  }
+  expect((await importedArtifact(new File([deck()],'발표.pptx'))).title).toBe('발표 (가져옴)');
  });
  it('uses presentation order, selected text boxes and their positions',async()=>{
   const {content,notes}=await importPptx(deck());const slides=StudioSlides.parse(JSON.parse(content)).slides;

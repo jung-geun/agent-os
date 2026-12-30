@@ -6,7 +6,9 @@ import {importDocx,importPptx} from './studio-import-office.ts';
 
 /** The body of POST /api/studio/artifacts for a picked file; Office imports are independent, lossy artifacts (docs/office-artifacts.md). */
 export async function importedArtifact(file:File):Promise<{title:string;kind:StudioKind;entry:string;content:string;note:string;notes:string[]}>{
- const title=file.name.replace(/\.[^.]*$/,'').trim().slice(0,200)||'가져온 파일',note=(file.name+'에서 가져옴').slice(-500);
+ const base=file.name.replace(/\.[^.]*$/,'').trim()||'가져온 파일';
+ // Office export uses the title as its suggested filename (limited to 80 characters). Leave room for this suffix.
+ const title=/\.(?:docx|pptx|xls[xm])$/i.test(file.name)?base.slice(0,65)+' (가져옴)':base.slice(0,200),note=(file.name+'에서 가져옴').slice(-500);
  if(/\.(?:docx|pptx)$/i.test(file.name)){
   if(file.size>zipLimits.fileBytes)throw new ImportProblem('파일은 '+zipLimits.fileBytes/1024/1024+' MB까지 가져올 수 있습니다.');
   const bytes=new Uint8Array(await file.arrayBuffer()),doc=/\.docx$/i.test(file.name);
