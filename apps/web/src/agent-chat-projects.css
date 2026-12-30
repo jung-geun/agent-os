@@ -50,3 +50,6 @@
 
 .chat-project-head .chat-project-drag{flex:none;cursor:grab;min-height:29px;padding:0 2px;color:var(--muted)}
 .chat-project-head .chat-project-drag:active{cursor:grabbing}
+
+.chat-project[data-drop-target="true"]>.chat-project-head{outline:1px solid var(--accent);outline-offset:-1px;border-radius:6px}
+.chat-project-head .chat-project-drag[aria-disabled="true"]{cursor:wait}
