@@ -139,7 +139,7 @@ describe('conversation completion hooks',()=>{
   const slow=gate();await build(r=>kid(r)?{hold:slow.wait,text:'late'}:toolResults(r).length?{text:'left running'}:spawn(1),{maxMs:action==='timeout'?150:10000});
   await end((await send()).runId);expect((await children())[0]?.state).toBe('running');
   if(action==='stop')await send('/stop');if(action==='archive')await service.sessionAdmin.setArchived(session,{value:true});if(action==='delete')await service.sessionAdmin.delete(session,{confirm:true});
-  await vi.waitFor(async()=>expect((await children()).map(r=>r.state)).toEqual(action==='delete'?[]:['cancelled']),{timeout:5000});
+  await vi.waitFor(async()=>expect((await children()).map(r=>r.state)).toEqual(action==='delete'?[]:[action==='timeout'?'interrupted':'cancelled']),{timeout:5000});
   if(action!=='timeout'){await new Promise(r=>setTimeout(r,200));expect((await mains()).filter(r=>String(r.prompt).startsWith('[AgentOS]'))).toHaveLength(0);}slow.open();
  },30_000);
 });
