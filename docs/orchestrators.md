@@ -594,3 +594,11 @@ send only approved instructions in a separate, normal turn to the current
 tool-capable orchestrator. The API does not enqueue work, append the draft to a
 session, execute output, or change any execution permissions. Planner failure does
 not affect normal turns.
+
+### 사이드바의 프로젝트 대화
+
+프로젝트 이름을 누르면 프로젝트 본 대화가 열립니다. 화살표로 그 아래의 작업 대화를 접거나 펼치고, ＋로 새 작업 대화를 시작합니다. 기존 대화와 메신저 연결은 그대로 남습니다. 프로젝트 순서는 왼쪽의 순서 변경 손잡이를 끌어 바꾸거나, 손잡이에 초점을 둔 뒤 위·아래 화살표로 옮길 수 있습니다. 순서는 서버에 저장됩니다.
+
+**저장소에서 시작하기**는 최근 프로젝트 저장소와, 등록된 Git 소스에서 최근 업데이트된 저장소를 보여 줍니다. 기존 프로젝트의 저장소 이름과 **저장소 연결/변경**은 이름 아래에서 확인할 수 있습니다. 자세한 동작은 [Git 소스 문서](git-sources.md#기존-프로젝트의-저장소-연결변경)를 참고하세요.
+
+작업 대화는 하나의 프로젝트에 속하지만 서로의 전체 대화 기록이 자동으로 합쳐지지는 않습니다. 프로젝트 실행 설정의 지침과 새 소유자 대화의 제한된 이어가기 요약을 사용하며, 메신저에는 기존 권한과 공유 범위를 유지합니다.

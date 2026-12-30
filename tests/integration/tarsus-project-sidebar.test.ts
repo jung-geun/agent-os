@@ -164,6 +164,14 @@ describe('tarsus-owner project sidebar',()=>{
   expect((await projects.list()).items).toEqual([]);
  });
 
+ it('tarsus-project order persists and refuses unknown projects',async()=>{
+  const a=await make('tarsus-order-a'),b=await make('tarsus-order-b');
+  await groups.reorder({projectId:b.project.id,beforeId:a.project.id});
+  expect((await new ProjectSidebarGroups(f.db).projects()).map(item=>item.id)).toEqual([b.project.id,a.project.id]);
+  await expect(groups.reorder({projectId:randomUUID(),beforeId:a.project.id})).rejects.toMatchObject({status:404});
+  expect((await groups.projects()).map(item=>item.id)).toEqual([b.project.id,a.project.id]);
+ });
+
  it('tarsus-owner routes require a real owner and their owner mutation origin check',async()=>{
   const app=Fastify(),a=await make('tarsus-routes'),item=await agent.createSession({title:'tarsus-menu'});
   let viewer:'guest'|'delegated'|'owner'='guest',originOK=false;
@@ -173,14 +181,15 @@ describe('tarsus-owner project sidebar',()=>{
   registerNativeAgentRoutes(app,{agent,auth});registerProjectRoutes(app,{projects,auth,sidebar:groups,workspaces});
   const url='/api/projects/sidebar/sessions/'+item.id,start='/api/projects/'+a.project.id+'/sidebar/sessions',get=()=>app.inject('/api/native-agent/sessions?projects=1'),
    fromSession=()=>app.inject({method:'POST',url:'/api/projects/session/'+item.id,payload:{name:'tarsus-from-session'}}),
+   reorder=()=>app.inject({method:'PUT',url:'/api/projects/sidebar/order',payload:{projectId:a.project.id,beforeId:a.project.id}}),
    writes=()=>Promise.all([app.inject({method:'PUT',url,payload:{projectId:a.project.id}}),app.inject({method:'POST',url:start,payload:{key:randomUUID()}}),
     app.inject({method:'POST',url:'/api/projects/sidebar/resolve',payload:{name:'tarsus-route',cwd:a.workspace.root}})]);
   try{
-   expect((await get()).statusCode).toBe(401);expect((await writes()).map(item=>item.statusCode)).toEqual([401,401,401]);expect((await fromSession()).statusCode).toBe(401);
-   viewer='delegated';originOK=true;
+   expect((await reorder()).statusCode).toBe(401);expect((await get()).statusCode).toBe(401);expect((await writes()).map(item=>item.statusCode)).toEqual([401,401,401]);expect((await fromSession()).statusCode).toBe(401);
+   viewer='delegated';originOK=true;expect((await reorder()).statusCode).toBe(403);
    expect((await get()).statusCode).toBe(403);expect((await writes()).map(item=>item.statusCode)).toEqual([403,403,403]);expect((await fromSession()).statusCode).toBe(403);
-   viewer='owner';originOK=false;expect((await writes()).map(item=>item.statusCode)).toEqual([403,403,403]);expect((await fromSession()).statusCode).toBe(403);
-   originOK=true;expect((await writes()).map(item=>item.statusCode)).toEqual([200,201,200]);
+   viewer='owner';originOK=false;expect((await reorder()).statusCode).toBe(403);expect((await writes()).map(item=>item.statusCode)).toEqual([403,403,403]);expect((await fromSession()).statusCode).toBe(403);
+   originOK=true;expect((await reorder()).statusCode).toBe(200);expect((await writes()).map(item=>item.statusCode)).toEqual([200,201,200]);
    expect((await get()).json().sidebar.groups[item.id]).toBe(a.project.id);
    const linked=await fromSession();expect(linked.statusCode).toBe(201);
    expect((await get()).json().sidebar.groups[item.id]).toBe(linked.json().id);

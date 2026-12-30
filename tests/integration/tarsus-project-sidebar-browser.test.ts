@@ -59,6 +59,10 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
      pending=false;result={body:discovery()};
     }else if(path==='/projects'&&pathname.endsWith('/run-settings')){
      settings={...payload,suggestions};result={body:settings};
+    }else if(method==='PUT'&&pathname==='/api/projects/sidebar/order'){
+     const projects=list.sidebar.projects,from=projects.findIndex(item=>item.id===payload.projectId),target=payload.beforeId;
+     if(from>=0){const [item]=projects.splice(from,1);projects.splice(projects.findIndex(value=>value.id===target)+(payload.after?1:0),0,item!);}
+     result={body:{ok:true}};
     }else if(method==='PUT'&&pathname.startsWith('/api/projects/sidebar/sessions/')){
      const id=pathname.split('/').at(-1)!;
      if(payload.projectId)ids[id]=payload.projectId;else delete ids[id];
@@ -95,17 +99,42 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
   try{
    await expect.poll(()=>fold(page).getAttribute('aria-expanded')).toBe('true');
    expect(await inside(page).locator(':scope > li').count()).toBeGreaterThan(0);
-   expect(await inside(page).getByRole('img',{name:'프로젝트 오케스트레이터'}).count()).toBe(1);
-   expect(await fold(page).getByRole('img',{name:/작업 중이거나 답/}).count()).toBe(1);
+   expect(await inside(page).getByRole('img',{name:'프로젝트 오케스트레이터'}).count()).toBe(0);
+   expect(await page.getByRole('button',{name:group1.name,exact:true}).count()).toBe(1);
+   expect(await page.locator('.chat-project-head').filter({hasText:group1.name}).getByRole('img',{name:/작업 중이거나 답/}).count()).toBe(1);
    expect(await inside(page).locator('.chat-subsessions .chat-row').count()).toBe(1);
    expect(await inside(page).locator(':scope > li > .chat-row .chat-thread-title').allTextContents()).toEqual([
-    '2026.12 릴리스 준비와 마이그레이션 롤백 경로 검토','프로젝트 · '+group1.name,'tarsus-이전 대화 1','tarsus-이전 대화 2','tarsus-이전 대화 3']);
+    '2026.12 릴리스 준비와 마이그레이션 롤백 경로 검토','tarsus-이전 대화 1','tarsus-이전 대화 2','tarsus-이전 대화 3','tarsus-이전 대화 4']);
    expect(await page.getByText('tarsus-이전 대화 5',{exact:true}).count()).toBe(0);
    await page.getByRole('button',{name:`${group1.name} 더 보기`}).click();await assertOne(page,'tarsus-이전 대화 5');
    const shown=await titles(page);expect(new Set(shown).size).toBe(shown.length);
    await fold(page).press('ArrowLeft');await expect.poll(()=>fold(page).getAttribute('aria-expanded')).toBe('false');
    await page.reload();await tarsusShowList(page);await expect.poll(()=>fold(page).getAttribute('aria-expanded')).toBe('false');
    await fold(page).press('ArrowRight');await expect.poll(()=>fold(page).getAttribute('aria-expanded')).toBe('true');expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },60_000);
+
+ it('tarsus-opens the project conversation and reorders with keyboard and drag',async()=>{
+  const {page,changes,errors}=await open(1200,'light');
+  try{
+   await page.getByRole('button',{name:group1.name,exact:true}).click();
+   const first=page.getByRole('button',{name:group1.name+' 순서 변경'}),second=page.getByRole('button',{name:group2.name+' 순서 변경'});
+   await second.focus();await second.press('ArrowUp');
+   await expect.poll(()=>changes.some(item=>item.path==='/api/projects/sidebar/order')).toBe(true);
+   await expect.poll(async()=>page.locator('.chat-project-name').first().textContent()).toBe(group2.name);
+   // Collapse the lists so the two handles are together, and wait for the source to receive real pointer events.
+   await page.getByRole('button',{name:group2.name+' 작업 대화 접기/펼치기'}).press('ArrowLeft');
+   await second.evaluate(button=>button.scrollIntoView({block:'center'}));await second.hover();
+   await first.hover({trial:true});
+   const from=(await second.boundingBox())!,to=(await first.boundingBox())!;
+   await page.mouse.move(from.x+from.width/2,from.y+from.height/2);await page.mouse.down();
+   await page.mouse.move(to.x+to.width/2,to.y+to.height/2-2,{steps:10});
+   await page.mouse.move(to.x+to.width/2,to.y+to.height/2);await page.mouse.up();
+   await expect.poll(()=>changes.filter(item=>item.path==='/api/projects/sidebar/order').length).toBe(2);
+   await expect.poll(async()=>page.locator('.chat-project-name').first().textContent()).toBe(group1.name);
+   await page.reload();await tarsusShowList(page);
+   await expect.poll(async()=>page.locator('.chat-project-name').first().textContent()).toBe(group1.name);
+   expect(errors).toEqual([]);
   }finally{await page.close();}
  },60_000);
 
@@ -140,8 +169,7 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
  it('tarsus-creates a project from the existing session menu and moves the row once',async()=>{
   const {page,changes,errors}=await open(1200,'light');
   try{
-   expect(await (await menu(page,'프로젝트 · '+group1.name)).getByRole('menuitem',{name:'이 대화로 프로젝트 만들기…'}).count()).toBe(0);
-   await page.keyboard.press('Escape');
+   expect(await page.getByLabel('프로젝트 · '+group1.name+' 메뉴',{exact:true}).count()).toBe(0);
    await (await menu(page,discord)).getByRole('menuitem',{name:'이 대화로 프로젝트 만들기…'}).click();
    const dialog=page.getByRole('dialog',{name:'이 대화로 프로젝트 만들기'}),name=dialog.getByLabel('이름');
    expect(await name.inputValue()).toBe(discord);
@@ -160,7 +188,7 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
  it.each([[1200,'light',false],[1200,'dark',false],[420,'light',false],[420,'dark',false],[390,'dark',true]] as const)('tarsus-fits %ipx in %s mode (phone=%s)',async(width,scheme,mobile)=>{
   const {page,errors}=await open(width,scheme,mobile);
   try{
-   const sidebar=page.locator('.chat-sidebar');await inside(page).getByRole('img',{name:'프로젝트 오케스트레이터'}).waitFor();
+   const sidebar=page.locator('.chat-sidebar');await page.getByRole('button',{name:group1.name,exact:true}).waitFor();
    expect(await page.locator('html').getAttribute('data-color-scheme')).toBe(scheme);
    expect(await sidebar.evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);
    expect(await sidebar.locator('.chat-project-name').evaluateAll(nodes=>nodes.every(node=>getComputedStyle(node).whiteSpace==='nowrap'))).toBe(true);

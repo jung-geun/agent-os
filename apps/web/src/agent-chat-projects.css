@@ -42,3 +42,14 @@
  .chat-projects :is(.chat-project-fold,.chat-project-add,.chat-project-new,.chat-project-more){min-height:36px}
  .chat-project-head .chat-project-add{width:36px}
 }
+
+.chat-project-head .chat-project-fold{flex:none;width:24px;justify-content:center}
+.chat-project-head .chat-project-name{flex:1;text-align:left;min-height:29px;overflow:hidden;text-overflow:ellipsis;font-size:13px}
+.chat-project-status{display:flex;align-items:center}
+.chat-project-empty{margin:4px 8px;color:var(--muted);font-size:12px;line-height:1.45}
+
+.chat-project-head .chat-project-drag{flex:none;cursor:grab;min-height:29px;padding:0 2px;color:var(--muted)}
+.chat-project-head .chat-project-drag:active{cursor:grabbing}
+
+.chat-project[data-drop-target="true"]>.chat-project-head{outline:1px solid var(--accent);outline-offset:-1px;border-radius:6px}
+.chat-project-head .chat-project-drag[aria-disabled="true"]{cursor:wait}
