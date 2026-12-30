@@ -72,3 +72,6 @@
 .chat-start-picker ul{list-style:none;margin:0;padding:0;max-height:180px;overflow:auto}
 .chat-start-picker button{width:100%;min-height:36px;text-align:left;overflow-wrap:anywhere}
 @container app-window (max-width:479px){.chat-start-picker{padding:0 10px}}
+
+.chat-execution-location{display:inline-flex;flex-wrap:wrap;gap:4px;align-items:center;min-width:0;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.chat-execution-location select{max-width:clamp(120px,30cqw,220px);min-height:32px;font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border-strong);border-radius:6px;padding:3px 6px}
