@@ -283,7 +283,7 @@ function AgentChat(){
   try{
    const made=ProjectSessionOpened.parse(await api(`/api/projects/${encodeURIComponent(project.id)}/sidebar/sessions`,{key}));
    projectKeys.current.delete(project.id);
-   if(selectionVersion.current===version){open(made.session.sessionId);setOpenedProject({sessionId:made.session.sessionId,project});if(!keepDraft)setDraft('');setNotice(text);}
+   if(selectionVersion.current===version){setAdopted(made.session.sessionId);open(made.session.sessionId);setOpenedProject({sessionId:made.session.sessionId,project});if(!keepDraft)setDraft('');setNotice(text);}
    void cache.invalidateQueries({queryKey:['native-agent','sessions']});
   }catch(reason){setProjectStartError({projectId:project.id,message:messageOf(reason)});}
   finally{startLock.current=false;setStartingProject(null);}
@@ -378,7 +378,7 @@ function AgentChat(){
     ?<p className="chat-readonly">하위 세션은 상위 세션의 에이전트가 맡긴 작업 기록이라 직접 지시할 수 없습니다. <button type="button" className="chat-link-button" onClick={()=>open(parentSessionId)}>상위 세션에서 지시하기</button></p>
     :<>{sessionId&&<NextInputSuggestions sessionId={sessionId} busy={busy} draft={draft} onPick={text=>{setDraft(text);(document.querySelector('textarea[aria-label="에이전트에게 보낼 지시"]') as HTMLTextAreaElement|null)?.focus();}}/>}<Composer localCall={localCall} preparing={startingProject!==null} sessionId={sessionId} projectName={currentProject?.name} focusProject={openedProject?.sessionId===sessionId} busy={busy} blocked={blocker!==null||startingProject!==null} draft={draft} onDraft={setDraft} sender={sender} waiting={waiting!==null} onNew={title=>void startNew(title)} onModelPicker={()=>modelPicker.current?.()??false} onLiveSession={sent} harness={harness} waitingAny={questionCount>0}
       controls={<ComposerControls ownModel={!harness.cli} harnessSlot={start||harness.shown?<HarnessPicker state={harness}/>:null} status={status.data} session={sessionId?{sessionId,connectionId:(current??loaded)?.connectionId??null,model:(current??loaded)?.model??null}:null} usage={contextUsage(history)} run={runUsage} working={busy} opener={modelPicker} contextOpen={side.view==='context'} onContext={()=>side.toggle('context')} modeSlot={modeSlot} subsSlot={subsSlot}/>}/></>}
-   {start&&sessionId===null&&<StartPicker projects={sidebar?.projects??[]} recent={items} busy={startingProject!==null} error={projectStartError?.message??''} onProject={project=>void startProject(project,'',true)} onRecent={openSession} onGit={()=>setStartGit(true)}/>}
+   {start&&sessionId===null&&<StartPicker projects={sidebar?.projects??[]} recent={items} busy={startingProject!==null||sender.sending} error={projectStartError?.message??''} onProject={project=>void startProject(project,'',true)} onRecent={openSession} onGit={()=>setStartGit(true)}/>}
    {start&&<Recommendations nowMs={now} onOpen={openSession} onDraft={text=>{const earlier=filled.current;filled.current=text;setDraft(before=>withRecommendation(before,earlier,text));focusComposer();}}/>}
    </div>
   </section>

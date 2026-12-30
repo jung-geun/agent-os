@@ -197,14 +197,19 @@ describe.skipIf(!chrome)('tarsus-start screen of an empty chat',()=>{
   const {page,box,sent,ran,errors}=await open({projects:true});
   try{
    await box.fill('프로젝트 초안');
+   await page.locator('.chat-composer input[type=file]').setInputFiles({name:'tarsus-project.txt',mimeType:'text/plain',buffer:Buffer.from('memo')});
+   await page.getByText('tarsus-project.txt').first().waitFor();
+   await expect.poll(()=>page.locator('.chat-send').isEnabled()).toBe(true);
    await page.locator('.chat-start-picker summary').click();
    const picker=page.getByRole('region',{name:'처음부터 시작하기'});
    await picker.getByLabel('검색').fill(tarsusProjects[0]!.name);
    await picker.getByRole('button',{name:tarsusProjects[0]!.name,exact:true}).click();
    await expect.poll(()=>sent.filter(item=>item.path.endsWith('/sidebar/sessions')).length).toBe(1);
    await expect.poll(()=>box.inputValue()).toBe('프로젝트 초안');
+   expect(await page.getByText('tarsus-project.txt').count()).toBeGreaterThan(0);
    await box.press('Enter');
    await expect.poll(()=>ran().map(item=>item.path)).toEqual(['/api/native-agent/sessions/'+tarsusNewChat.id+'/messages']);
+   expect(ran()[0]!.body.attachmentIds).toEqual([uuid(997)]);
    expect(errors).toEqual([]);
   }finally{await page.close();}
  },90_000);
