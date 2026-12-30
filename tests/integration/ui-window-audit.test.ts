@@ -208,14 +208,23 @@ function measure():Finding[]{
  // 9. Controls drawn on top of each other.
  // A popover (export menu, dropdown) floats over the page on purpose: controls inside an absolute or fixed layer are skipped.
  const floating=(element:Element)=>{for(let up:Element|null=element;up&&up!==content;up=up.parentElement){const position=getComputedStyle(up).position;if(position==='absolute'||position==='fixed')return true;}return false;};
- // The part of an element its scrolling or clipping ancestors actually show (null when scrolled out of view).
- const visible=(element:Element)=>{let {left,top,right,bottom}=element.getBoundingClientRect();for(let up=element.parentElement;up&&up!==content.parentElement;up=up.parentElement){if(getComputedStyle(up).overflow==='visible')continue;const box=up.getBoundingClientRect();left=Math.max(left,box.left);top=Math.max(top,box.top);right=Math.min(right,box.right);bottom=Math.min(bottom,box.bottom);}return right-left>1&&bottom-top>1?{left,top,right,bottom}:null;};
- const controls=all.filter(element=>element.matches('button,a[href],input:not([type=hidden]),select,textarea,summary,[role=tab]')&&!element.closest('[role=tablist] [role=tab]+[role=tab]')&&!floating(element));
+ // Clip each rendered box, not the union: a wrapped inline link has one box per line and the gaps are not clickable.
+ const visible=(element:Element)=>{
+  const clips=[];for(let up=element.parentElement;up&&up!==content.parentElement;up=up.parentElement)if(getComputedStyle(up).overflow!=='visible')clips.push(up.getBoundingClientRect());
+  return [...element.getClientRects()].flatMap(({left,top,right,bottom})=>{
+   for(const box of clips){left=Math.max(left,box.left);top=Math.max(top,box.top);right=Math.min(right,box.right);bottom=Math.min(bottom,box.bottom);}
+   return right-left>1&&bottom-top>1?[{left,top,right,bottom}]:[];
+  });
+ };
+ const controls=all.filter(element=>element.matches('button,a[href],input:not([type=hidden]),select,textarea,summary,[role=tab]')&&!element.closest('[role=tablist] [role=tab]+[role=tab]')&&!floating(element)).map(element=>({element,rects:visible(element)}));
  for(let i=0;i<controls.length;i++)for(let j=i+1;j<controls.length;j++){
-  const a=controls[i]!,b=controls[j]!;if(a.contains(b)||b.contains(a))continue;
-  const ra=visible(a),rb=visible(b);if(!ra||!rb)continue;
-  const w=Math.min(ra.right,rb.right)-Math.max(ra.left,rb.left),hgt=Math.min(ra.bottom,rb.bottom)-Math.max(ra.top,rb.top);
-  if(w>3&&hgt>3)add('controls-overlap',a,(a.textContent||a.getAttribute('aria-label')||'')+' ⨯ '+(b.textContent||b.getAttribute('aria-label')||''),`${Math.round(w)}×${Math.round(hgt)}px overlap with ${b.tagName.toLowerCase()}`);
+  const {element:a,rects:aa}=controls[i]!,{element:b,rects:bb}=controls[j]!;if(a.contains(b)||b.contains(a))continue;
+  let overlap:{w:number;h:number}|undefined;
+  for(const ra of aa)for(const rb of bb){
+   const w=Math.min(ra.right,rb.right)-Math.max(ra.left,rb.left),h=Math.min(ra.bottom,rb.bottom)-Math.max(ra.top,rb.top);
+   if(w>3&&h>3&&(!overlap||w*h>overlap.w*overlap.h))overlap={w,h};
+  }
+  if(overlap)add('controls-overlap',a,(a.textContent||a.getAttribute('aria-label')||'')+' ⨯ '+(b.textContent||b.getAttribute('aria-label')||''),`${Math.round(overlap.w)}×${Math.round(overlap.h)}px overlap with ${b.tagName.toLowerCase()}`);
  }
  const unique=new Map<string,Finding>();for(const finding of found)unique.set(finding.kind+finding.element+finding.text,finding);
  return [...unique.values()];
