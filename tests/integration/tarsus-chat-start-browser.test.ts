@@ -222,12 +222,12 @@ describe.skipIf(!chrome)('tarsus-start screen of an empty chat',()=>{
    await box.fill('원격 초안');
    await page.locator('.chat-start-picker summary').click();
    await page.getByRole('region',{name:'처음부터 시작하기'}).getByRole('button',{name:tarsusProjects[0]!.name,exact:true}).click();
-   await page.getByRole('alert').getByText(/SSH 실행 위치를 선택한 상태에서는 프로젝트 대화를 시작할 수 없습니다/).waitFor();
+   await page.getByRole('region',{name:'처음부터 시작하기'}).getByRole('alert').getByText(/SSH 실행 위치를 선택한 상태에서는 프로젝트 대화를 시작할 수 없습니다/).waitFor();
    expect(sent.filter(item=>item.path.endsWith('/sidebar/sessions'))).toEqual([]);
    expect(await box.inputValue()).toBe('원격 초안');
    await page.getByRole('button',{name:'GitHub·GitLab 저장소에서 시작하기'}).click();
-   await page.getByRole('alert').getByText(/SSH 실행 위치를 선택한 상태에서는 저장소에서 시작할 수 없습니다/).waitFor();
-   expect(await page.getByRole('dialog',{name:'GitHub·GitLab에서 열기'}).count()).toBe(0);
+   await page.getByRole('region',{name:'처음부터 시작하기'}).getByRole('alert').getByText(/SSH 실행 위치를 선택한 상태에서는 저장소에서 시작할 수 없습니다/).waitFor();
+   expect(await page.getByRole('dialog',{name:'저장소에서 시작하기'}).count()).toBe(0);
    expect(await page.getByLabel('실행 위치',{exact:true}).inputValue()).toBe('buildbox');expect(errors).toEqual([]);
   }finally{await page.close();}
  },90_000);
@@ -257,7 +257,7 @@ describe.skipIf(!chrome)('tarsus-start screen of an empty chat',()=>{
   try{
    await page.locator('.chat-start-picker summary').focus();await page.keyboard.press('Enter');
    await page.getByRole('button',{name:'GitHub·GitLab 저장소에서 시작하기'}).click();
-   await page.getByRole('dialog',{name:'GitHub·GitLab에서 열기'}).waitFor();
+   await page.getByRole('dialog',{name:'저장소에서 시작하기'}).waitFor();
    expect(errors).toEqual([]);
   }finally{await page.close();}
  },90_000);
