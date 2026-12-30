@@ -3,6 +3,7 @@ const {parentPort}=require('node:worker_threads');
 const {createServer}=require('node:http');
 const {WebSocketServer}=require('ws');
 const {performance}=require('node:perf_hooks');
+const {DatabaseSync}=require('node:sqlite');
 let previous;const gaps=[];
 const http=createServer((req,res)=>{
  res.setHeader('content-type','application/json');
@@ -19,6 +20,7 @@ sockets.on('connection',socket=>{
 });
 http.listen(0,'127.0.0.1',()=>parentPort.postMessage({port:http.address().port}));
 parentPort.on('message',message=>{
+ if(message.lock){const db=new DatabaseSync(message.lock);db.exec('BEGIN IMMEDIATE');parentPort.postMessage({locked:true});setTimeout(()=>{db.exec('COMMIT');db.close();},message.duration);}
  if(message==='reset'){gaps.length=0;previous=undefined;parentPort.postMessage({reset:true});}
  if(message==='report')parentPort.postMessage({gaps});
  if(message==='close'){for(const socket of sockets.clients)socket.terminate();sockets.close();http.close();}

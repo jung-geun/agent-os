@@ -4,6 +4,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {performance} from 'node:perf_hooks';
+import {Database} from '../../packages/db/src/index.ts';
 import {PrivateStore} from '../../apps/control/src/config.ts';
 import {DiscordChannelService} from '../../apps/control/src/discord-channel.ts';
 import {transcriptEntries} from '../../apps/control/src/native-transcript-cache.ts';
@@ -31,4 +32,13 @@ try{
  let iterations=0,maxWorkMs=0;const start=performance.now();
  while(performance.now()-start<5000){const t=performance.now();transcriptEntries(messages,[],value=>value);maxWorkMs=Math.max(maxWorkMs,performance.now()-t);iterations++;await delay(10);}
  await delay(500);await report('transcript');console.log(JSON.stringify({iterations,maxWorkMs:Math.round(maxWorkMs),errors}));
+ const dbPath=join(directory,'test.sqlite');const db=new Database(dbPath);
+ try{
+  await db.sql`CREATE TABLE t (id integer)`;
+  const resetDb=next();worker.postMessage('reset');await resetDb;await delay(300);
+  const locked=next();worker.postMessage({lock:dbPath,duration:1500});await locked;
+  const started=performance.now();await db.sql`INSERT INTO t (id) VALUES (1)`;
+  const statementMs=performance.now()-started;await delay(500);await report('sqlite-lock');
+  console.log(JSON.stringify({statementMs:Math.round(statementMs)}));
+ }finally{await db.close();}
 }finally{await service.close();worker.postMessage('close');await worker.terminate();await rm(directory,{recursive:true,force:true});}
