@@ -184,7 +184,7 @@ export function installDevHosts(agent:{devHosts:DevHostsHook|undefined;extraGuid
    const fingerprint=service.require(alias).entry.hostKey!.fingerprint;
    const check=()=>{if((expected??fingerprint)!==service.require(alias).entry.hostKey?.fingerprint)throw new AppError('ssh_host_key_mismatch','대화에 고정된 SSH 호스트 키가 다릅니다: '+alias,409);};
    check();
-   try{await service.connections.open(alias);}catch(error){
+   try{service.connections.checkChannel(alias);await service.connections.open(alias);service.connections.checkChannel(alias);}catch(error){
     if(error instanceof AppError&&error.code!=='sandbox_disconnected')throw error;
     throw new AppError('sandbox_disconnected','지정한 SSH 호스트 '+alias+'에 연결할 수 없습니다. 이 컴퓨터에서는 실행하지 않습니다. '+(error instanceof Error?error.message:''),503);
    }

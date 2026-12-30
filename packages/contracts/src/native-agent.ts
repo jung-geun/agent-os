@@ -163,6 +163,8 @@ export const NativeSession=z.object({
  id:z.uuid(),title:z.string(),channel:NativeChannel,externalRef:z.string().nullable(),parentSessionId:z.uuid().nullable(),
  /** For a chat-channel session: where it lives (DM or server channel) and who wrote last. */
  origin:NativeOrigin.nullable().optional(),
+ /** Immutable execution location, when chosen at creation. */
+ executionHost:SshAlias.optional(),
  /** The model this conversation chose for itself; both null when it follows the agent's default (`NativeConfig`). */
  connectionId:z.uuid().nullable(),model:z.string().nullable(),
  /** The tool permission mode its runs use now (its own choice, else the owner's default agent.permissionMode); sub-sessions show their parent's. */
