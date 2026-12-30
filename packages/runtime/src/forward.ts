@@ -22,7 +22,12 @@ export async function forwardSandboxPort(client:Pick<OpenShellClient,'sandbox'|'
    if(session.sandboxId!==ref.id)throw new AppError('runtime_identity_mismatch','Forward authorization identity changed',409);
    async function* input():AsyncIterable<TcpForwardFrame>{
     yield create(TcpForwardFrameSchema,{payload:{case:'init',value:{sandbox:ref.name,workspace:ref.workspace,serviceId:target.serviceId,target:{case:'tcp',value:{host:'127.0.0.1',port:target.port}},authorizationToken:session.token}}});
-    for await(const bytes of socket){const data=Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes);for(let offset=0;offset<data.length;offset+=65536)yield create(TcpForwardFrameSchema,{payload:{case:'data',value:data.subarray(offset,offset+65536)}});}
+    // The end of what the client sends leaves the socket open for the answer (a plain `for await` closes it on Node 24.24+); stopping early closes it.
+    let ended=false;
+    try{
+     for await(const bytes of socket.iterator({destroyOnReturn:false})){const data=Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes);for(let offset=0;offset<data.length;offset+=65536)yield create(TcpForwardFrameSchema,{payload:{case:'data',value:data.subarray(offset,offset+65536)}});}
+     ended=true;
+    }finally{if(!ended)socket.destroy();}
    }
    try{
     for await(const frame of client.raw.forwardTcp(input(),{signal:controller.signal})){
