@@ -27,7 +27,8 @@ export class ProjectDiscordLinks implements DiscordProjectHost {
  async start(){await readProjectSettings(this.options.store);await this.#reload();}
  async #reload(){
   const rows=await this.db.sql`SELECT id,slug,name,session_id,state,access,discord_guild_id,discord_channel_id,discord_category_id,discord_forum_id,discord_forum_problem,discord_main FROM projects WHERE (discord_category_id IS NOT NULL OR discord_channel_id IS NOT NULL) AND discord_guild_id IS NOT NULL`;
-  this.#links=new Map(rows.map(row=>[String(row.id),{projectId:String(row.id),slug:String(row.slug),name:String(row.name),sessionId:String(row.session_id),main:Number(row.discord_main)===1,state:row.state as ProjectState,access:row.access as ProjectAccess,
+  const threads=await this.db.sql`SELECT ps.project_id,s.external_ref FROM project_sessions ps JOIN native_sessions s ON s.id=ps.session_id WHERE ps.discord_thread=1 AND s.channel='discord'`;
+  this.#links=new Map(rows.map(row=>[String(row.id),{projectId:String(row.id),slug:String(row.slug),name:String(row.name),sessionId:String(row.session_id),main:Number(row.discord_main)===1,threads:threads.filter(item=>item.project_id===row.id).map(item=>String(item.external_ref)),state:row.state as ProjectState,access:row.access as ProjectAccess,
    guildId:String(row.discord_guild_id),channelId:row.discord_channel_id?String(row.discord_channel_id):null,categoryId:row.discord_category_id?String(row.discord_category_id):null,forumId:row.discord_forum_id?String(row.discord_forum_id):null,forumProblem:(row.discord_forum_problem??null) as ProjectDiscordForumProblem|null}]));
   for(const listener of this.#listeners){try{listener();}catch(error){this.options.onError?.(error);}}
  }
@@ -153,6 +154,7 @@ export class ProjectDiscordLinks implements DiscordProjectHost {
    await this.#bind(sql,sessionId,threadId);
    await sql`UPDATE project_sessions SET discord_thread=1 WHERE session_id=${sessionId}`;
   });
+  await this.#reload();
   await this.options.audit('project.discord_thread',{projectId:project.id,sessionId,threadId,channelId:channel.id,by:actor.requester});
   return {threadId,created:true};
  }

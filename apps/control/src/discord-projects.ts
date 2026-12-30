@@ -23,7 +23,7 @@ import {clip,oneLine} from './discord-live.ts';
 /** A project linked to a Discord text channel, as the Discord side needs it. */
 export interface ProjectChannelLink {
  projectId:string;slug:string;name:string;sessionId:string;state:ProjectState;access:ProjectAccess;
- guildId:string;channelId:string|null;/** The owner chose channelId as the main conversation. */main?:boolean;categoryId?:string|null;forumId:string|null;forumProblem:ProjectDiscordForumProblem|null;
+ guildId:string;channelId:string|null;/** The owner chose channelId as the main conversation. */main?:boolean;/** Threads the owner opened for task conversations of the web. */threads?:readonly string[];categoryId?:string|null;forumId:string|null;forumProblem:ProjectDiscordForumProblem|null;
 }
 /** What the project side asks of Discord. Nothing here creates, renames or deletes a channel. */
 export interface ProjectChannelResolver {

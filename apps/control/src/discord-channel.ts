@@ -1037,7 +1037,7 @@ export class DiscordChannelService {
   if(!channels.some(item=>item.guildId===guildId))return null;
   const place=await placeOf(this.#facts,channelId).catch(():Place=>({kind:'channel'}));
   // A public thread of a project's main channel is one of its task conversations, under the rule of that channel.
-  if(place.kind==='thread'&&!this.#projects?.links().some(link=>link.main&&link.guildId===guildId&&link.channelId===place.board))return null;
+  if(place.kind==='thread'&&!legacy?.task){return null;}
   if(place.kind==='channel')return null;
   return channels.find(item=>item.channelId===place.board&&item.guildId===guildId)??null;
  }
@@ -1735,7 +1735,9 @@ export class DiscordChannelService {
   const current=this.#projects?.links()??[];
   // Before any category: a channel the owner chose belongs to its project wherever it sits.
   const main=channel.type===11?current.find(item=>item.main&&item.guildId===guildId&&item.channelId===parent.id):undefined;
-  if(main)return {link:main,post:null,legacy:false,task:channelId};
+  // The bot's own threads are its workers' progress, except those the owner opened for a task conversation.
+  if(main&&(channel.owner_id!==this.#botId||main.threads?.includes(channelId))){return {link:main,post:null,legacy:false,task:channelId};}
+  if(main){return null;}
   const link=current.find(item=>item.guildId===guildId&&item.categoryId&&item.categoryId===parent.parent_id&&!this.#deletedCategories.has(item.categoryId))
    ??current.find(item=>thread&&channel.type===11&&item.guildId===guildId&&!item.categoryId&&item.forumId===parent.id);
   if(!link)return null;

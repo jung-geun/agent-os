@@ -369,12 +369,11 @@ describe('projects linked to Discord channels (real services)',()=>{
   const before=await agent.submitExternal({channel:'discord',externalRef:sibling,title:'예전',message:'기존 채널 이력',idempotencyKey:'old-1'});
   await agent.completion(before.runId);
   const project=await projects.create({name:'agent os',workDir:join(workspace,'app')},owner);
-  const manager={requester:{kind:'discord' as const,userId:OWNER,manager:true},role:'manager' as const};
-  await expect(links.link(project.id,CATEGORY,manager,true)).rejects.toMatchObject({code:'confirmation_required'});
-  await expect(links.link(project.id,CATEGORY,owner)).rejects.toMatchObject({code:'confirmation_required'});
-  await expect(links.link(project.id,PCHAN,owner,true)).rejects.toMatchObject({code:'invalid_input'});
-  await expect(links.link(project.id,CATEGORY,owner)).rejects.toMatchObject({code:'confirmation_required'});
-  expect((await links.link(project.id,CATEGORY,owner,true)).project.discord).toMatchObject({guildId:GUILD,categoryId:CATEGORY,legacyChannelId:null});
+  // A category link made before channels were chosen (project-discord.ts link no longer makes them) keeps working.
+  await f.db.sql`UPDATE projects SET discord_guild_id=${GUILD},discord_category_id=${CATEGORY} WHERE id=${project.id}`;
+  await f.db.sql`UPDATE native_sessions SET channel='discord',external_ref=${'discord-category:'+CATEGORY} WHERE id=${project.sessionId}`;
+  await links.start();
+  expect((await projects.get(project.id)).discord).toMatchObject({guildId:GUILD,categoryId:CATEGORY,legacyChannelId:null,mainChannel:null});
   const say=(target:string,text:string,mention=true,user=OWNER)=>discord.message(text,{channel_id:target,guild_id:GUILD,mentions:mention?[{id:BOT}]:[],author:{id:user}});
   const run=async(prompt:string)=> (await f.db.sql`SELECT session_id FROM native_runs WHERE instr(prompt,${prompt})>0`)[0]?.session_id;
   say(sibling,'no mention ignored',false);say(unlisted,'not listed ignored');say(PCHAN,'unknown user ignored',true,outsider);
@@ -406,9 +405,8 @@ describe('projects linked to Discord channels (real services)',()=>{
   expect(await run('root project turn')).toBe(project.sessionId);
  },60000);
 
- it('converts an existing channel link in place and only requires the owner confirmation once',async()=>{
+ it('keeps an existing channel link until the owner unlinks it, then takes the channel under the ordinary rules',async()=>{
   const project=await projects.create({name:'legacy',workDir:join(workspace,'app')},owner);
-  const other=await projects.create({name:'other',workDir:join(workspace,'app')},owner);
   await f.db.sql`UPDATE projects SET discord_guild_id=${GUILD},discord_channel_id=${PCHAN} WHERE id=${project.id}`;
   await f.db.sql`UPDATE native_sessions SET channel='discord',external_ref=${PCHAN} WHERE id=${project.sessionId}`;
   await links.start();
@@ -424,13 +422,11 @@ describe('projects linked to Discord channels (real services)',()=>{
   registerProjectRoutes(app,{projects,auth:{ownerPrincipal:signed,requireOwnerMutation:signed},discord:links});
   try{
    const call=(id:string,payload:object)=>app.inject({method:'POST',url:'/api/projects/'+id+'/discord',payload});
-   expect((await call(project.id,{channel:PCHAN})).statusCode).toBe(422);
-   expect((await call(project.id,{category:CATEGORY})).json()).toMatchObject({code:'confirmation_required'});
-   expect((await call(project.id,{category:CATEGORY,confirm:true})).json()).toMatchObject({project:{id:project.id,sessionId:project.sessionId,discord:{categoryId:CATEGORY}}});
-   expect((await call(other.id,{category:CATEGORY})).json()).toMatchObject({code:'conflict'});
-   expect((await call(project.id,{category:'none'})).statusCode).toBe(200);
-   expect((await call(other.id,{category:CATEGORY})).statusCode).toBe(200);
+   expect((await call(project.id,{category:CATEGORY})).statusCode).toBe(422);
+   expect((await call(project.id,{channel:PCHAN})).json()).toMatchObject({code:'conflict'});
+   expect((await call(project.id,{channel:'none'})).statusCode).toBe(200);
    expect((await f.db.sql`SELECT channel,external_ref FROM native_sessions WHERE id=${project.sessionId}`)[0]).toEqual({channel:'console',external_ref:null});
+   expect((await call(project.id,{channel:PCHAN})).json()).toMatchObject({project:{sessionId:project.sessionId,discord:{legacyChannelId:null,mainChannel:{id:PCHAN}}}});
   }finally{await app.close();}
  },60000);
 });

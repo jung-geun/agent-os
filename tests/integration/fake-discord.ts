@@ -49,7 +49,7 @@ export class FakeDiscord {
  /** Answers to interactions (clicks, menus, forms), in the order Discord received them. */
  readonly callbacks:{id:string;token:string;body:{type:number;data?:Record<string,unknown>}}[]=[];
  /** Channels and servers the bot can see, as Discord would answer for them; a thread or forum post has its `parent`, a forum its `tags`, a post the tags `applied` to it. */
- readonly channelInfo=new Map<string,{guild:string;name:string;type:number;parent?:string;tags?:{id:string;name:string}[];applied?:string[];overwrites?:{id:string;type:number;allow:string;deny:string}[]}>();
+ readonly channelInfo=new Map<string,{guild:string;name:string;type:number;parent?:string;owner?:string;tags?:{id:string;name:string}[];applied?:string[];overwrites?:{id:string;type:number;allow:string;deny:string}[]}>();
  /** Channels the bot asked to create (POST /guilds/{g}/channels), with the status each got (project channels and task forums). */
  readonly createdChannels:{guild:string;body:Record<string,unknown>;status:number}[]=[];
  /** Answer channel creation with 403 (no Manage Channels). */
@@ -166,6 +166,7 @@ export class FakeDiscord {
    this.applicationPatches.push(body!);this.json(response,200,{id:BOT});return;
   }
   if(url==='/users/@me'){this.json(response,200,{id:BOT,username:'agentbot'});return;}
+  if(url==='/users/@me/guilds'){this.json(response,200,[...this.guildNames].map(([id,name])=>({id,name})));return;}
   if(url==='/users/@me/channels'){this.json(response,200,{id:'77'+OWNER});return;}
   const reaction=/^\/channels\/(\d+)\/messages\/(\d+)\/reactions\/([^/]+)\/@me$/.exec(url);
   if(reaction&&(method==='PUT'||method==='DELETE')){
@@ -212,7 +213,7 @@ export class FakeDiscord {
    if(tags)this.channelPatches.push({id:info[1]!,body:body!,status:200});
    this.json(response,200,{id:info[1],type:11,name:thread?.name??channel?.name,...channel?.parent?{parent_id:channel.parent}:{},...tags?{applied_tags:tags}:{}});return;
   }
-  if(info&&method==='GET'){const channel=this.channelInfo.get(info[1]!);if(!channel){this.json(response,404,{code:10003,message:'Unknown Channel'});return;}this.json(response,200,{id:info[1],guild_id:channel.guild,name:channel.name,type:channel.type,...channel.parent?{parent_id:channel.parent}:{},...channel.tags?{available_tags:channel.tags}:{},...channel.applied?{applied_tags:channel.applied}:{},...channel.overwrites?{permission_overwrites:channel.overwrites}:{}});return;}
+  if(info&&method==='GET'){const channel=this.channelInfo.get(info[1]!);if(!channel){this.json(response,404,{code:10003,message:'Unknown Channel'});return;}this.json(response,200,{id:info[1],guild_id:channel.guild,name:channel.name,type:channel.type,...channel.owner?{owner_id:channel.owner}:{},...channel.parent?{parent_id:channel.parent}:{},...channel.tags?{available_tags:channel.tags}:{},...channel.applied?{applied_tags:channel.applied}:{},...channel.overwrites?{permission_overwrites:channel.overwrites}:{}});return;}
   info=/^\/guilds\/(\d+)\/channels$/.exec(url);
   if(info&&method==='GET'){this.json(response,200,[...this.channelInfo].filter(([,channel])=>channel.guild===info![1]&&channel.type!==11).map(([id,channel])=>({id,type:channel.type,name:channel.name,guild_id:channel.guild,parent_id:channel.parent??null})));return;}
   if(info&&method==='POST'){
@@ -267,7 +268,10 @@ export class FakeDiscord {
   }
   if(match&&method==='POST'){
    if(this.refuseThreads){this.json(response,403,{code:50013,message:'Missing Permissions'});return;}
-   const id=String(++this.ids);this.threads.push({id,parent:match[1]!,name:String(body?.name),created:String(body?.name)});this.json(response,201,{id,type:11});return;
+   const id=String(++this.ids);this.threads.push({id,parent:match[1]!,name:String(body?.name),created:String(body?.name)});
+   // A thread of a channel the test describes: Discord says where it is and that the bot opened it.
+   if(where){this.channelInfo.set(id,{guild:where.guild,name:String(body?.name),type:11,parent:match[1]!,owner:BOT});this.json(response,201,{id,type:11,name:String(body?.name),guild_id:where.guild,parent_id:match[1],owner_id:BOT});return;}
+   this.json(response,201,{id,type:11});return;
   }
   match=/^\/channels\/(\d+)\/messages$/.exec(url);
   if(match&&method==='POST'){
