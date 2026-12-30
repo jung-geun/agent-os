@@ -1895,6 +1895,29 @@ export class NativeAgentService implements NativeChannelGateway {
   buffered.length=0;
   return unsubscribe;
  }
+ private readonly childRunListeners=new Set<(item:{sessionId:string;runId:string})=>void>();
+ /** A chat channel keeps its child threads' state (see NativeChannelGateway.onChildRun). */
+ onChildRun(listener:(item:{sessionId:string;runId:string})=>void){this.childRunListeners.add(listener);return ()=>{this.childRunListeners.delete(listener);};}
+ /** The newest run of a child's sub-session (NativeChannelGateway.childStatus). */
+ async childStatus(input:{sessionId:string}){
+  const [row]=await this.db.sql`SELECT r.id,r.state,r.final_text,r.error_code,r.error_message,r.finished_at,s.title FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.session_id=${z.uuid().parse(input.sessionId)} AND r.parent_run_id IS NOT NULL ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1`;
+  if(!row)return null;
+  const finishedAt=row.finished_at===null?null:Date.parse(iso(row.finished_at));
+  // Stopped for an upgrade: it continues after the restart, so it counts as working for a while.
+  const resuming=row.error_code==='upgrade_suspended'&&finishedAt!==null&&Date.now()-finishedAt<600_000;
+  return {runId:String(row.id),state:resuming?'running' as const:NativeRun.shape.state.parse(row.state),finalText:nullable(row.final_text),errorMessage:nullable(row.error_message),title:nullable(row.title),finishedAt};
+ }
+ /** The child that started with `task` around `at` (NativeChannelGateway.findChild). */
+ async findChild(input:{task:string;at:number}){
+  const flat=(value:string)=>value.replace(/\s+/g,' ').trim();
+  const task=flat(input.task.replace(/…\s*$/,''));
+  const from=new Date(input.at-900_000).toISOString(),to=new Date(input.at+600_000).toISOString();
+  const rows=task.length<4?[]:await this.db.sql`SELECT session_id,prompt FROM native_runs WHERE parent_run_id IS NOT NULL AND created_at>=${from} AND created_at<=${to} ORDER BY created_at LIMIT 200`;
+  // The prompt carries lines around the task (where it works, what to do on failure). A short task is only trusted as a whole line.
+  const matches=new Set(rows.filter(row=>{const prompt=String(row.prompt);return task.length<12?prompt.split('\n').some(line=>flat(line)===task):flat(prompt).includes(task);}).map(row=>String(row.session_id)));
+  const [working]=await this.db.sql`SELECT id FROM native_runs WHERE parent_run_id IS NOT NULL AND state IN ('queued','running') AND created_at<=${to} LIMIT 1`;
+  return {sessionId:matches.size===1?[...matches][0]!:null,working:!!working};
+ }
  /** Serialised, so the global sequence matches the order in which a run produced its steps. */
  private emit(run:{id:string;sessionId:string;parentId:string|null;role:NativeRole},type:NativeEventType,payload:Record<string,unknown>,afterCommit?:()=>void){
   // The notice precedes the request, but attribution follows the actual reply (which may fail over again first).
@@ -1913,6 +1936,8 @@ export class NativeAgentService implements NativeChannelGateway {
    afterCommit?.();
    // A sub-session's steps are also part of its main session's live view.
    for(const [depth,id] of sessions.entries())for(const listener of this.listeners.get(id)??[])if(depth<2||this.historyListeners.has(listener))listener(event);
+   // After the conversation's listeners, so a view following the child has it already.
+   if(run.parentId&&(type==='run.started'||type==='run.finished'))for(const listener of this.childRunListeners){try{listener({sessionId:run.sessionId,runId:run.id});}catch(error){this.options.onError?.(error);}}
    if(type==='run.question')this.inboxChanged();
    if(type==='run.question'&&payload.state==='asked')this.track(this.tellVoiceAsk(run.sessionId,payload));
    this.channelMirror.observe(event);};

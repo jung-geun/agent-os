@@ -118,6 +118,7 @@ export class DiscordBoards {
   })();
  }
  get(post:string):BoardPost|undefined{return this.#items.get(post);}
+ all():BoardPost[]{return [...this.#items.values()];}
  /** The post of a child's sub-session (a resumed child keeps its post). */
  bySession(sessionId:string):BoardPost|undefined{for(const item of this.#items.values())if(item.childSessionId===sessionId)return item;return undefined;}
  get size(){return this.#items.size;}
