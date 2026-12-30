@@ -53,7 +53,11 @@ export async function collectUsagePage(db:Database,batch=usagePageSize):Promise<
     )`;
    const last=Number(end!.seq);
    const inserted=await sql`INSERT OR IGNORE INTO native_dashboard_measurements
-     SELECT * FROM native_dashboard_measurement_source WHERE seq>${cursor} AND seq<=${last} ORDER BY seq
+     SELECT source.* FROM native_dashboard_measurement_source source
+     JOIN native_events event ON event.seq=source.seq
+     WHERE source.seq>${cursor} AND source.seq<=${last}
+       AND NOT (event.type='run.usage' AND coalesce(json_extract(event.payload,'$.provisional'),0)=1)
+     ORDER BY source.seq
      RETURNING substr(at,1,16) AS minute,kind,provider,model,name,reason,coalesce(duration,-1) AS duration,input,cached,output,tokens,cost`;
    // RETURNING excludes ignored rows (both repeated requests and already collected events).
    // SUM(cost) and the UPSERT preserve NULL if no request in the group has an estimate.

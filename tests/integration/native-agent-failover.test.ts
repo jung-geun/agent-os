@@ -332,11 +332,22 @@ describe('model failover: runs',()=>{
 
  it('does not retry or switch on a non-retriable error',async()=>{
   // A request the provider refuses as invalid is the request's fault, not the connection's (a refused key is: see below).
-  const {service,served}=await make(()=>providerError('invalid_request'),{fallbacks:[{connectionId:C,model:'gpt-6.2-sol'}]});
+  const {service,served}=await make(()=>({...providerError('invalid_request'),zeroUsage:true}),{fallbacks:[{connectionId:C,model:'gpt-6.2-sol'}]});
   const session=await service.createSession({});
   expect(await ask(service,session.id,'안녕')).toMatchObject({state:'failed'});
   expect((await service.detail(session.id)).runs.at(-1)).toMatchObject({state:'failed',errorCode:'invalid_request'});
+  expect(await eventsOf(service,session.id,'run.usage')).toMatchObject([{reply:{provider:'anthropic',model:'claude-opus-5-5',stopReason:'error',tokens:{total:0}}}]);
   expect(served).toHaveLength(1);
+  expect(await eventsOf(service,session.id,'run.retry')).toEqual([]);
+  expect(await eventsOf(service,session.id,'run.failover')).toEqual([]);
+ },30000);
+
+ it('does not retry a provider output-length stop or switch models',async()=>{
+  const {service,served}=await make(()=>({text:'Partial reply',length:true}),{fallbacks:[{connectionId:C,model:'gpt-6.2-sol'}]});
+  const session=await service.createSession({});
+  expect(await ask(service,session.id,'Continue')).toMatchObject({state:'failed'});
+  expect(served).toHaveLength(1);
+  expect(await eventsOf(service,session.id,'run.usage')).toMatchObject([{reply:{provider:'anthropic',stopReason:'length'}}]);
   expect(await eventsOf(service,session.id,'run.retry')).toEqual([]);
   expect(await eventsOf(service,session.id,'run.failover')).toEqual([]);
  },30000);

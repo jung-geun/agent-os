@@ -45,6 +45,15 @@ export function basePrompt(role:NativeRole,environment:NativeEnvironment,tools:R
  return lines.join('\n');
 }
 
+// OpenClaw's Anthropic transport turns this marker into one system cache breakpoint and
+// budgets the remaining tool/history breakpoints. It never goes into the stored transcript.
+const anthropicCacheBoundary='\n<!-- OPENCLAW_CACHE_BOUNDARY -->\n';
+export function withNativePromptCacheBoundary(model:{provider:string;api:string},system:string,standing:string):string{
+ if(model.provider!=='anthropic'||model.api!=='anthropic-messages'||!standing||!system.startsWith(standing)||!system.slice(standing.length).trim())return system;
+ if(system.includes(anthropicCacheBoundary))return system;
+ return standing+anthropicCacheBoundary+system.slice(standing.length);
+}
+
 /** The Agent Vault line: the memory tools describe themselves; this only says when to use them. */
 export const memoryGuide='\nAgent Vault is your long-term memory: memory_search before relying on an earlier conversation (cite the ref), memory_remember for durable preferences, decisions, facts and lessons (never credentials). Finished work is journaled automatically.';
 

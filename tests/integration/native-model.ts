@@ -7,7 +7,7 @@ export const nativeSpec:z.infer<typeof ModelSpec>={id:'fixture-native',name:'Fix
 export const nativeLightSpec={...nativeSpec,id:'claude-haiku-5-5',name:'Fixture Haiku'};
 export const connectionId='5d1f6a5e-3b0c-4b8a-9d57-0c3a4d1f6a5e';
 
-export interface Turn {/** Reasoning the model shows before its text (a thinking block). */thinking?:string;/** Reasoning the provider kept hidden: an empty thinking block with only an encrypted signature. */hiddenThinking?:boolean;text?:string;splitText?:{at:number;wait:Promise<void>};tools?:{name:string;args:Record<string,unknown>}[];hold?:Promise<void>;afterText?:Promise<void>;fail?:{message:string;code:string};endTurn?:boolean;/** Input tokens this reply reports, i.e. how full the context was. */input?:number;/** Cached input tokens this reply reports reading. */cacheRead?:number}
+export interface Turn {/** Reasoning the model shows before its text (a thinking block). */thinking?:string;/** Reasoning the provider kept hidden: an empty thinking block with only an encrypted signature. */hiddenThinking?:boolean;text?:string;splitText?:{at:number;wait:Promise<void>};tools?:{name:string;args:Record<string,unknown>}[];hold?:Promise<void>;afterText?:Promise<void>;fail?:{message:string;code:string};endTurn?:boolean;length?:true;zeroUsage?:true;/** Input tokens this reply reports, i.e. how full the context was. */input?:number;/** Cached input tokens this reply reports reading. */cacheRead?:number}
 const usage={input:10,output:5,cacheRead:0,cacheWrite:0,totalTokens:15,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}};
 
 /** A model whose every reply is chosen by `decide` from the real request the agent sent. It speaks the host stream protocol the Pi driver validates. */
@@ -26,7 +26,7 @@ export function scriptedModel(decide:(request:ModelStreamRequest,call:number)=>T
    (titling?titleRequests:requests).push(request);
    if(titling)titleModels.push(modelId);
    const turn:Turn=titling?title(request,modelId):decide(request,call),content:Record<string,unknown>[]=[];
-   const message=(stopReason:string)=>structuredClone({role:'assistant',content,api:spec.api,provider:spec.provider,model:spec.id,usage:turn.input===undefined&&turn.cacheRead===undefined?usage:{...usage,input:turn.input??usage.input,cacheRead:turn.cacheRead??0,totalTokens:(turn.input??usage.input)+(turn.cacheRead??0)+usage.output},stopReason,timestamp:Date.now(),...turn.endTurn!==undefined?{endTurn:turn.endTurn}:{},...turn.fail&&stopReason==='error'?{errorMessage:turn.fail.message,errorCode:turn.fail.code}:{}});
+   const message=(stopReason:string)=>structuredClone({role:'assistant',content,api:spec.api,provider:spec.provider,model:spec.id,usage:turn.zeroUsage?{...usage,input:0,output:0,totalTokens:0}:turn.input===undefined&&turn.cacheRead===undefined?usage:{...usage,input:turn.input??usage.input,cacheRead:turn.cacheRead??0,totalTokens:(turn.input??usage.input)+(turn.cacheRead??0)+usage.output},stopReason,timestamp:Date.now(),...turn.endTurn!==undefined?{endTurn:turn.endTurn}:{},...turn.fail&&stopReason==='error'?{errorMessage:turn.fail.message,errorCode:turn.fail.code}:{}});
    yield {type:'start',partial:message('stop')};
    if(turn.hold){
     await new Promise<void>((resolve,reject)=>{const abort=()=>reject(authority.signal.reason??new DOMException('Aborted','AbortError'));if(authority.signal.aborted)return abort();authority.signal.addEventListener('abort',abort,{once:true});void turn.hold!.then(()=>{authority.signal.removeEventListener('abort',abort);resolve();});});
@@ -64,7 +64,7 @@ export function scriptedModel(decide:(request:ModelStreamRequest,call:number)=>T
     content.push(toolCall);
     yield {type:'toolcall_end',contentIndex:content.length-1,toolCall,partial:message('toolUse')};
    }
-   const reason=turn.tools?.length?'toolUse':'stop';
+   const reason=turn.length?'length':turn.tools?.length?'toolUse':'stop';
    yield {type:'done',reason,message:message(reason)};
   },
  };
