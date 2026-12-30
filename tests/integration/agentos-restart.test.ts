@@ -41,6 +41,22 @@ describe('forced restart and automatic resume',()=>{
   return {tools:[{name:'wait_agent',args:{runIds:spawned.map(item=>/agent ([0-9a-f-]{36})/.exec(item.text)![1]!),timeoutMs:600000}}]};
  };
 
+ it('tarsus-quiet: a restarted continuation preserves NO_REPLY as an explicit quiet completion',async()=>{
+  const before=scriptedModel(()=>({hold:new Promise<void>(()=>{}),text:'never'})),first=await make(before);
+  const session=await first.createSession({title:'tarsus-quiet restart'});
+  await first.submit(session.id,{message:'기다려 줘',idempotencyKey:'tarsus-quiet-restart'});
+  await until(()=>before.requests.length>0,'first request');
+  await restartOf(first).prepare({action:'prepare',id:'tarsus-quiet',mode:'force',resume:true,reason:'test',source:'cli'});
+  await first.close();agents.splice(0);
+  const after=scriptedModel(()=>({text:'NO_REPLY'})),second=await make(after);
+  const [resumed]=await second.resumeAfterRestart('restart');
+  expect(resumed).toBeDefined();
+  expect(await second.completion(resumed!.runId,AbortSignal.timeout(20_000))).toMatchObject({state:'succeeded',quiet:true,finalText:''});
+  const detail=await second.detail(session.id);
+  expect(detail.runs.find(run=>run.id===resumed!.runId)).toMatchObject({quiet:true,wake:{kind:'restart'}});
+  expect(detail.events.find(event=>event.runId===resumed!.runId&&event.type==='run.finished')?.payload.quiet).toBe(true);
+ },60000);
+
  it('stops a main run with two sub-agents and a queued message, then continues all of them after the restart',async()=>{
   const before=scriptedModel(working(new Promise<void>(()=>{}))),first=await make(before);
   const session=await first.createSession({title:'긴 작업'});

@@ -96,7 +96,7 @@ export class ChannelDelivery {
   try{
    const [run]=await this.db.sql`SELECT state,final_text,error_message FROM native_runs WHERE id=${runId}`;
    if(!run)throw new Error('Chat delivery run missing');
-   const saved={state:NativeRunState.parse(run.state),finalText:run.final_text===null?null:String(run.final_text),errorMessage:run.error_message===null?null:String(run.error_message),question:row.question===null?null:String(row.question),ask:row.ask?NativeQuestion.parse(JSON.parse(String(row.ask))):null};
+   const saved={state:NativeRunState.parse(run.state),finalText:run.final_text===null?null:String(run.final_text),quiet:run.state==='succeeded'&&run.final_text==='',errorMessage:run.error_message===null?null:String(run.error_message),question:row.question===null?null:String(row.question),ask:row.ask?NativeQuestion.parse(JSON.parse(String(row.ask))):null};
    if(isQuietCompletion(saved)){
     if(io.remove){
      const views=await this.db.sql`SELECT ref,message_id FROM native_channel_delivery_views WHERE run_id=${runId} AND ref=${ref.split('#')[0]!} AND closed_at IS NULL`;

@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {chromium,type Browser,type Page} from 'playwright';
 import {createServer,type ViteDevServer} from 'vite';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
-import {remoteClone,remoteDraft,remoteProject,remoteRepositories} from './remote-git-ui-fixtures.ts';
+import {remoteClone,remoteDraft,remoteProject,remoteRepositories,remoteSources} from './remote-git-ui-fixtures.ts';
 import {answer,tarsusProjectAnswer,tarsusProjectOpened,tarsusProjects,tarsusShowList} from './ui-window-audit-fixtures.ts';
 
 /** "GitHub·GitLab에서 열기" and a project's PR/MR dialog in a real browser, over answers of a made-up GitLab. */
@@ -87,7 +87,7 @@ describe.skipIf(!chrome)('tarsus remote repositories in Chrome',()=>{
    const view=()=>remoteClone(state==='failed'?{state,error:{code:'network_error',message:'저장소를 받지 못했습니다: 연결이 끊겼습니다.'}}:{state});
    if(method==='POST'&&path==='/api/git-workspaces/clones'){started=true;state='running';return {status:202,body:view()};}
    if(path.startsWith('/api/git-workspaces/clones/')){if(method==='DELETE')state='cancelled';return {body:view()};}
-   if(path==='/api/git-workspaces/sources'&&started&&state==='running')return {body:{running:view(),sources:[{id:'gitlab',name:'사내 GitLab',host:'https://gitlab.tarsus.example',provider:'gitlab',problem:null}]}};
+   if(path==='/api/git-workspaces/sources'&&started&&state==='running')return {body:{running:view(),sources:[remoteSources[0]]}};
    return null;
   });
   try{
@@ -101,6 +101,97 @@ describe.skipIf(!chrome)('tarsus remote repositories in Chrome',()=>{
    await dialog(page).getByRole('alert').filter({hasText:'연결이 끊겼습니다.'}).waitFor();
    // The choice is still there to try again.
    await dialog(page).getByRole('button',{name:'받아서 열기'}).waitFor();expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },60_000);
+
+ // ---- what cannot list repositories: an SSH key, no source, an ended sign-in ----
+ const ssh=remoteSources[1]!,token={...remoteSources[0]!,id:'github-2',name:'GitHub',host:'https://github.com',provider:'github'};
+ const sourceView=(id:string,patch:Record<string,unknown>={})=>({id,name:id,kind:'github',kindLabel:'GitHub',host:'https://github.com',insecureHttp:false,apiUrl:'https://api.github.com',method:'token',username:null,hasToken:true,tokenRef:null,ssh:null,
+  scopes:[],protectedBranches:['main'],allowDevHosts:false,caBundle:null,memo:'',oauth:null,usable:true,problem:null,status:null,lastUsedAt:null,addedAt:'2026-12-27T01:00:00.000Z',updatedAt:'2026-12-27T01:00:00.000Z',...patch});
+ const sshView=sourceView('ssh',{name:'tarsus SSH',method:'ssh',hasToken:false,scopes:['tarsus-org'],ssh:{keySource:'generated',keyPath:null,publicKey:'ssh-ed25519 AAAAfake tarsus',keyFingerprint:'SHA256:fake',user:'git',port:22,hostname:'github.com',hostKeyFingerprint:'SHA256:fakehost',hostKeyType:'ssh-ed25519'}});
+ const loginView=(patch:Record<string,unknown>={})=>({id:'7a000000-0000-4000-8000-0000000000aa',state:'running',kind:'github',host:'https://github.com',protocol:'https',method:'token',device:null,account:'tarsus',steps:[{id:'sign-in',state:'done',note:null},{id:'save',state:'running',note:null}],source:null,hostKeys:null,error:null,code:null,...patch});
+ const openDialog=(page:Page)=>page.getByRole('button',{name:'GitHub·GitLab에서 열기'}).click();
+
+ it('opens a repository of an SSH key by its address, and refuses another host or one outside the scopes before asking',async()=>{
+  const asked:unknown[]=[];
+  const {page,changes,errors}=await open(1200,'light',({method,path,payload})=>{
+   if(path==='/api/git-workspaces/sources')return {body:{running:null,sources:[ssh]}};
+   if(path==='/api/git-workspaces/branches'){asked.push(payload);return null;}
+   if(method==='POST'&&path==='/api/git-workspaces/clones')return {status:202,body:remoteClone({source:'ssh',repository:'tarsus-org/app'})};
+   if(path.startsWith('/api/git-workspaces/clones/')){return {body:remoteClone({state:'done',phase:'link',percent:null,project:remoteProject,opened:'new'})};}
+   return null;
+  });
+  try{
+   await openDialog(page);const field=dialog(page).getByLabel('저장소 주소'),go=dialog(page).getByRole('button',{name:'브랜치 고르기'});await field.waitFor();
+   // There is always something to do: type an address, sign in, or go to the settings.
+   await dialog(page).getByRole('button',{name:'GitHub·GitLab 로그인'}).waitFor();expect(await dialog(page).getByRole('link',{name:'설정 › Git 소스 ↗'}).getAttribute('href')).toBe('/agent-settings/git-sources');
+   await field.fill('https://gitlab.com/tarsus-org/app');await go.click();await dialog(page).getByRole('alert').filter({hasText:'호스트(github.com)가 아닌'}).waitFor();
+   await field.fill('someone/else');await field.press('Enter');await dialog(page).getByRole('alert').filter({hasText:'허용하지 않은 저장소입니다'}).waitFor();expect(asked).toEqual([]);
+   await field.fill('git@github.com:tarsus-org/app.git');await field.press('Enter');await dialog(page).getByLabel('전체 기록 받기').waitFor();
+   expect(asked).toEqual([{source:'ssh',repository:'tarsus-org/app',page:'1'}]);
+   // Back: what was typed is still there.
+   await dialog(page).getByRole('button',{name:'← 저장소 목록'}).click();expect(await field.inputValue()).toBe('git@github.com:tarsus-org/app.git');await go.click();
+   await expect.poll(()=>dialog(page).getByRole('combobox',{name:'브랜치'}).inputValue()).toBe('main');await dialog(page).getByRole('button',{name:'받아서 열기'}).click();
+   await page.getByText('저장소를 받아 프로젝트를 만들었습니다.').waitFor();
+   expect(changes.find(item=>item.path==='/api/git-workspaces/clones')?.payload).toEqual({source:'ssh',repository:'tarsus-org/app',branch:'main',full:false});expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },60_000);
+
+ it('signs in from an SSH key inside the dialog and comes back to the list of repositories',async()=>{
+  let signedIn=false,looks=0;
+  const {page,changes,errors}=await open(1200,'light',({method,path})=>{
+   if(path==='/api/git-workspaces/sources')return {body:{running:null,sources:signedIn?[ssh,token]:[ssh]}};
+   if(path==='/api/git-sources')return {body:{items:signedIn?[sshView,sourceView('github-2')]:[sshView],recent:[],helper:{active:true,note:null}}};
+   if(method==='POST'&&path==='/api/git-logins')return {body:loginView()};
+   if(path.startsWith('/api/git-logins/')){if(++looks>1)signedIn=true;return {body:signedIn?loginView({state:'done',steps:[{id:'sign-in',state:'done',note:null},{id:'save',state:'done',note:null}],source:sourceView('github-2')}):loginView()};}
+   return null;
+  });
+  try{
+   await openDialog(page);await dialog(page).getByRole('button',{name:'GitHub·GitLab 로그인'}).click();
+   // HTTPS is chosen (an SSH sign-in keeps no token, so it could not list either) and the scopes of the SSH source stay.
+   await dialog(page).getByRole('radio',{name:/^HTTPS/}).waitFor();expect(await dialog(page).getByRole('radio',{name:/^HTTPS/}).isChecked()).toBe(true);
+   expect(await dialog(page).getByLabel('허용 저장소 (비우면 전부)').inputValue()).toBe('tarsus-org');expect(await dialog(page).getByRole('button',{name:'Gitea·Bitbucket·기타 직접 입력'}).count()).toBe(0);
+   await dialog(page).getByRole('radio',{name:/^토큰 붙여넣기/}).check();await dialog(page).getByLabel('토큰',{exact:false}).and(dialog(page).locator('input[autocomplete^="new-"]')).fill('tarsus-made-up');
+   await dialog(page).getByRole('button',{name:'로그인 시작'}).click();
+   await dialog(page).getByRole('list',{name:'저장소'}).getByRole('button').first().waitFor();await dialog(page).getByText('연결했습니다. 열 저장소를 고르세요.').waitFor();
+   expect(await dialog(page).getByLabel('호스트').inputValue()).toBe('github-2');
+   expect(changes.map(item=>item.path)).toEqual(['/api/git-logins']);expect(changes[0]!.payload).toMatchObject({kind:'github',protocol:'https',method:'token',scopes:['tarsus-org'],protectedBranches:['main']});expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },60_000);
+
+ it('offers a sign-in without any source, and a new one when the old has ended or the host refuses the token',async()=>{
+  let sources:unknown[]=[],refused=false;
+  const {page,changes,errors}=await open(1200,'dark',({method,path})=>{
+   if(path==='/api/git-workspaces/sources')return {body:{running:null,sources}};
+   if(path==='/api/git-sources')return {body:{items:sources.length?[sourceView('github-2',{name:'GitHub'})]:[],recent:[],helper:{active:true,note:null}}};
+   if(path==='/api/git-workspaces/repositories'&&refused)return {status:502,body:{error:{code:'auth_failed',message:'호스트가 등록된 토큰을 거부했습니다 (HTTP 401).'}}};
+   if(method==='POST'&&path==='/api/git-logins'){refused=false;sources=[token];return {body:loginView({state:'done',steps:[],source:sourceView('github-2')})};}
+   if(path.startsWith('/api/git-logins/'))return {body:loginView({state:'done',steps:[],source:sourceView('github-2')})};
+   return null;
+  });
+  const again=async()=>{
+   await dialog(page).getByRole('button',{name:'다시 로그인 · 토큰 교체'}).click();await dialog(page).getByRole('radio',{name:/^토큰 붙여넣기/}).check();
+   await dialog(page).locator('input[autocomplete^="new-"]').fill('tarsus-made-up');await dialog(page).getByRole('button',{name:'로그인 시작'}).click();
+   await dialog(page).getByRole('list',{name:'저장소'}).getByRole('button').first().waitFor();expect(changes.at(-1)).toMatchObject({path:'/api/git-logins',payload:{source:'github-2',method:'token'}});
+   await page.keyboard.press('Escape');await dialog(page).waitFor({state:'detached'});
+  };
+  try{
+   await openDialog(page);await dialog(page).getByText('등록한 GitHub·GitLab이 없습니다.',{exact:false}).waitFor();await dialog(page).getByRole('link',{name:'설정 › Git 소스 ↗'}).waitFor();
+   await dialog(page).getByRole('button',{name:'GitHub·GitLab 로그인'}).click();await dialog(page).getByRole('heading',{name:'Git 로그인'}).waitFor();
+   await dialog(page).getByRole('button',{name:'← 저장소 목록'}).click();await dialog(page).getByText('등록한 GitHub·GitLab이 없습니다.',{exact:false}).waitFor();await page.keyboard.press('Escape');await dialog(page).waitFor({state:'detached'});
+   sources=[{...token,problem:'로그인이 만료되었습니다. 이 소스에서 다시 로그인하세요.',fix:'login'}];
+   await openDialog(page);await dialog(page).getByText('로그인이 만료되었습니다.',{exact:false}).waitFor();await again();
+   // A search asks the host again; the first list may still be a remembered one.
+   refused=true;await openDialog(page);await dialog(page).getByLabel('저장소 검색').fill('service');await dialog(page).getByRole('alert').filter({hasText:'토큰을 거부했습니다'}).waitFor();await again();expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },60_000);
+
+ it.each([[320,'light',true],[390,'dark',true],[1200,'light',false]] as const)('fits the address and the sign-in at %ipx in %s (phone %s)',async(width,scheme,mobile)=>{
+  const {page,errors}=await open(width,scheme,({path})=>path==='/api/git-workspaces/sources'?{body:{running:null,sources:[ssh]}}:path==='/api/git-sources'?{body:{items:[sshView],recent:[],helper:{active:true,note:null}}}:null,mobile);
+  try{
+   await openDialog(page);await dialog(page).getByLabel('저장소 주소').waitFor();await fits(page);await page.screenshot({path:join(shots,`tarsus-remote-address-${scheme}-${width}.png`)});
+   await dialog(page).getByRole('button',{name:'GitHub·GitLab 로그인'}).click();await dialog(page).getByRole('heading',{name:'Git 로그인'}).waitFor();await fits(page);await page.screenshot({path:join(shots,`tarsus-remote-login-${scheme}-${width}.png`)});
+   await dialog(page).getByRole('button',{name:'로그인 시작'}).scrollIntoViewIfNeeded();await page.screenshot({path:join(shots,`tarsus-remote-login-end-${scheme}-${width}.png`)});expect(errors).toEqual([]);
   }finally{await page.close();}
  },60_000);
 

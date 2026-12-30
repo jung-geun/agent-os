@@ -7,9 +7,10 @@ import {join} from 'node:path';
 import {afterAll,afterEach,beforeAll,beforeEach,describe,expect,it,vi} from 'vitest';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
-import {RemoteGitBranch,RemoteGitBranchList,RemoteGitClone,RemoteGitProject,RemoteGitRepositoryList,RemoteGitRequestDraft,RemoteGitSources} from '@agent-os/contracts/remote-git-workspace';
+import {RemoteGitBranch,RemoteGitBranchList,RemoteGitClone,RemoteGitProject,RemoteGitRepositoryList,RemoteGitRequestDraft,RemoteGitSources,remoteGitRepositoryFrom} from '@agent-os/contracts/remote-git-workspace';
 import {agentRoutePolicies} from '../../apps/control/src/agent-route-policy.ts';
-import {GitSourceService} from '../../apps/control/src/git-sources.ts';
+import {GitSourceService,runCommand,sshFingerprint} from '../../apps/control/src/git-sources.ts';
+import {SSH_KEYSCAN} from '../../apps/host-bridge/src/ssh.ts';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {ProjectService} from '../../apps/control/src/projects.ts';
 import {registerRemoteGitRoutes} from '../../apps/control/src/remote-git-routes.ts';
@@ -38,6 +39,15 @@ describe('remote git: names and the push',()=>{
   // A leading + in the name stays a part of the ref: the refspec itself starts with the commit id.
   expect(plainPushArgs(url,sha,'+main').at(-1)).toBe(sha+':refs/heads/+main');
   for(const [to,id,branch] of [['--force',sha,'a'],[url,'HEAD','a'],[url,'+'+sha,'a'],[url,sha,'a:b']] as const)expect(()=>plainPushArgs(to,id,branch)).toThrow();
+ });
+ it('reads the repository from what the owner types or copies from the host',()=>{
+  const github={host:'https://github.com',provider:'github' as const,scopes:[]},own={host:'https://git.example:8443',provider:'gitlab' as const,scopes:['org']};
+  for(const typed of ['org/app',' org/app ','org/app.git','https://github.com/org/app','https://github.com/org/app.git/','https://github.com/org/app/tree/main/src?x=1#y','github.com/org/app','git@github.com:org/app.git','ssh://git@github.com/org/app.git'])
+   expect(remoteGitRepositoryFrom(github,typed),typed).toEqual({repository:'org/app'});
+  for(const typed of ['https://git.example:8443/org/sub/app/-/tree/main','git.example:8443/org/sub/app','ssh://git@git.example:2222/org/sub/app.git','org/sub/app'])expect(remoteGitRepositoryFrom(own,typed),typed).toEqual({repository:'org/sub/app'});
+  for(const typed of ['','app','org/../app','--upload-pack=x','https://gitlab.com/org/app','https://github.com.evil.example/org/app','file:///etc/passwd','/etc/passwd/x y','ext::sh -c x','https://github.com/%zz/app'])expect(remoteGitRepositoryFrom(github,typed),typed).toHaveProperty('problem');
+  expect(remoteGitRepositoryFrom(own,'other/app')).toEqual({problem:'이 Git 소스에 허용하지 않은 저장소입니다: other/app (허용: org)'});
+  expect(remoteGitRepositoryFrom(own,'https://git.example/org/app')).toHaveProperty('problem');
  });
  it('reads the progress git prints',()=>{
   expect(cloneProgress('Receiving objects:  45% (9/20), 1.2 MiB | 3 MiB/s')).toEqual({phase:'receive',percent:45});
@@ -103,10 +113,40 @@ describe.skipIf(!gitAvailable)('remote git repositories as projects (fake GitHub
   await sources.create({id:'ssh',kind:'gitlab-self',method:'ssh',name:'tarsus SSH',host:'https://git.example.invalid',keySource:'generated'});
   try{
    const listed=RemoteGitSources.parse(keep(await git.sources()));
-   expect(listed.sources.map(item=>[item.id,item.provider,item.problem===null])).toEqual([['gh','github',true],['gl','gitlab',true],['ssh','gitlab',false]]);
+   expect(listed.sources.map(item=>[item.id,item.provider,item.access,item.problem===null,item.fix])).toEqual([['gh','github','list',true,null],['gl','gitlab','list',true,null],['ssh','gitlab','address',false,'host-key']]);
    expect((await failure(git.repositories({source:'ssh'}))).code).toBe('source_not_found');
    expect((await failure(git.repositories({source:'tea'}))).code).toBe('source_unsupported');
   }finally{await sources.remove('ssh');}
+ });
+
+ it('opens a repository of an SSH key: branches from git, the key and scopes of the chosen source, an origin over ssh',async()=>{
+  const bin=join(world,'tarsus-ssh'),log=join(world,'tarsus-ssh.log'),keyFile=join(world,'tarsus-hostkey');
+  expect(spawnSync('ssh-keygen',['-q','-t','ed25519','-N','','-f',keyFile]).status).toBe(0);
+  const blob=(await readFile(keyFile+'.pub','utf8')).split(' ')[1]!,serve='#!/bin/bash\nprintf "%s\\n" "$*" >> '+JSON.stringify(log)+'\ncd '+JSON.stringify(join(world,'host','srv'))+' && exec sh -c "${@: -1}"\n';
+  const refuse=(line:string)=>writeFile(bin,'#!/bin/bash\necho '+JSON.stringify(line)+' >&2\nexit 255\n');
+  await writeFile(bin,serve);await chmod(bin,0o755);
+  const keys=await new GitSourceService({store:{get:async()=>undefined,set:async()=>{}},privateDir:join(world,'private-ssh'),audit,sshBinary:bin,
+   run:async(file,args,options)=>file===SSH_KEYSCAN?{code:0,stdout:'git.example.invalid ssh-ed25519 '+blob+'\n',stderr:''}:runCommand(file,args,options)}).load();
+  const add=(id:string,scopes:string[])=>keys.create({id,kind:'gitlab-self',method:'ssh',name:'tarsus '+id,host:'https://git.example.invalid',sshPort:2222,scopes,keySource:'generated',confirmHostKey:sshFingerprint(blob)});
+  const over=await new RemoteGitWorkspaces({sources:keys,workspaceRoot:workspace,scratchRoot:join(world,'scratch'),projects:remoteGitProjects(f.db,projects,spine),audit}).start();
+  const run=async(source:string,repository:string,branch='main')=>{const {id}=await over.startClone({source,repository,branch});await expect.poll(()=>over.clone(id).state,{timeout:30_000}).not.toBe('running');return keep(over.clone(id));};
+  try{
+   // Two keys of one host: each reaches its own repositories only.
+   await add('a-org',['org']);await add('b-secret',['secret']);
+   expect(RemoteGitSources.parse(keep(await over.sources())).sources.map(item=>[item.id,item.access,item.scopes,item.problem,item.fix])).toEqual([['a-org','address',['org'],null,null],['b-secret','address',['secret'],null,null]]);
+   const listing=await failure(over.repositories({source:'a-org'}));expect(listing.code).toBe('source_unsupported');expect(listing.message).toContain('저장소 주소를 직접 넣거나');
+   expect(RemoteGitBranchList.parse(keep(await over.branches({source:'a-org',repository:'org/app'})))).toMatchObject({defaultBranch:'main',nextPage:null,items:[{name:'main',protected:true},{name:'develop',protected:false}]});
+   expect((await over.branches({source:'a-org',repository:'org/app',query:'DEV'})).items.map(item=>item.name)).toEqual(['develop']);
+   expect((await over.branches({source:'b-secret',repository:'secret/app'})).items[0]?.name).toBe('main');expect(await readFile(log,'utf8')).toMatch(/git-sources-keys\/b-secret .*secret\/app/);
+   expect((await failure(over.branches({source:'a-org',repository:'secret/app'}))).code).toBe('repository_not_allowed');expect((await failure(over.startClone({source:'a-org',repository:'secret/app',branch:'main'}))).code).toBe('repository_not_allowed');
+   expect(await run('a-org','org/app','nowhere')).toMatchObject({state:'failed',error:{code:'branch_not_found'}});
+   expect(await run('a-org','org/app','develop')).toMatchObject({state:'done',opened:'new',project:{name:'app'}});
+   const dir=join(workspace,'repos','git.example.invalid','org','app'),config=await readFile(join(dir,'.git','config'),'utf8');
+   expect(config).toContain('url = ssh://git@git.example.invalid:2222/org/app.git');expect(config).not.toMatch(/insteadOf|sshCommand|helper/i);expect(await host.must(dir,['rev-list','--count','HEAD'])).toBe('1');
+   expect(await run('a-org','org/app')).toMatchObject({state:'done',opened:'existing',currentBranch:'develop'});
+   for(const [line,code] of [['git@git.example.invalid: Permission denied (publickey).','auth_failed'],['ERROR: Repository not found.','repository_not_found'],['ssh: Could not resolve hostname git.example.invalid','network_error'],['Host key verification failed.','auth_failed']] as const){await refuse(line);expect((await failure(over.branches({source:'a-org',repository:'org/other'}))).code,line).toBe(code);}
+   expect(await run('a-org','org/other')).toMatchObject({state:'failed',error:{code:'auth_failed'}});
+  }finally{await over.close();await keys.close();}
  });
 
  it('lists only the repositories the source allows, over the pages of the host, and searches them',async()=>{

@@ -21,6 +21,7 @@ export const mcpAgentStatus=status('mcp',true,[
  client('mcp','fakeclient02','읽기 전용 대시보드 — 회의실 화면',{access:'read',scope:'agent:read',tasks:0,lastUsedAt:null,expiresAt:null}),
  client('mcp','fakeclient03','지난달 시험용',{state:'revoked',revokedAt:at}),
 ],connection('mcp','tailnet',true,{migrated:{at,scope:'tailnet'}}));
+Object.assign(mcpAgentStatus,{oauth:{enabled:true,forced:false,url:local+endpoint.mcp}});
 export const a2aAgentStatus=status('a2a',true,[client('a2a','fakeclient04','조사 에이전트')],connection('a2a','public',true));
 
 /** Both connections as a new install has them; no address beyond this Mac. */
