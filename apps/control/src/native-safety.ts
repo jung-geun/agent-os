@@ -38,7 +38,7 @@ export function newTaintTracker(){return new TaintTracker(taintsRun);}
  * `session_content`; a send that only reports where it went brings nothing in. A run that *received* a hand-over is `session_handoff`.
  */
 export function taintSourceOf(tool:string,args?:unknown):string{
- if(tool==='sessions_history'||tool==='tasks_list')return 'session_content';
+ if(tool==='sessions_history'||tool==='tasks_list'||tool==='project_conversations')return 'session_content';
  if(tool==='sessions_send'&&(args===undefined||(args as {wait?:unknown}|null)?.wait===true))return 'session_content';
  return tool;
 }

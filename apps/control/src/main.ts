@@ -187,6 +187,7 @@ import {registerProjectRoutes} from './projects-routes.ts';
 import {ProjectImportService,importProjectFolder} from './project-imports.ts';
 import {registerProjectImportRoutes} from './project-import-routes.ts';
 import {ProjectDiscordLinks} from './project-discord.ts';
+import {ProjectConversations} from './project-conversations.ts';
 import {DiscordPlaceNames} from './chat-place-names.ts';
 import {ProjectChecks} from './project-check.ts';
 import {RemoteAgentService,registerRemoteAgentRoutes} from './remote-agents.ts';
@@ -587,7 +588,7 @@ automations.connectProjects({find:ref=>projects.reportOf(ref)});
 // A project's main conversation in a Discord channel, and older category and task forum links (docs/orchestrators.md §14).
 const projectDiscord=new ProjectDiscordLinks({db,projects,store:hostPrivate,publicUrl:config.publicUrl,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Project Discord channels reported a problem')});
 await projectDiscord.start();discord.connectProjects(projectDiscord);nativeAgent.projectWorkerDone=item=>projectDiscord.workerDone(item);
-installProjects(nativeAgent,projects,projectDiscord);registerProjectRoutes(app,{projects,auth:ownerAuth,discord:projectDiscord,sidebar:new ProjectSidebarGroups(db),workspaces:workspaceProjects,messenger:messengerProjects});
+installProjects(nativeAgent,projects,projectDiscord,new ProjectConversations({db,sessionRole:id=>nativeAgent.conversationRole(id),claimPrivate:id=>nativeAgent.markPrivateProjectContext(id)}));registerProjectRoutes(app,{projects,auth:ownerAuth,discord:projectDiscord,sidebar:new ProjectSidebarGroups(db),workspaces:workspaceProjects,messenger:messengerProjects});
 // Folders the owner sends from their own computer (project-imports.ts, docs/project-import.md); staging and journal are private to Control. A problem here leaves the feature off (503), not Control.
 const projectImports=new ProjectImportService({targetRoot:join(agentWorkspace,'project-imports'),stagingRoot:join(config.privateDir,'project-imports','staging'),journalDir:join(config.privateDir,'project-imports','journal'),
  protectedRoots:[config.privateDir],project:importProjectFolder(db),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Project import reported a problem')});

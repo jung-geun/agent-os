@@ -248,6 +248,19 @@ describe('tarsus: a Discord channel as the main conversation of a project',()=>{
   expect(discord.createdChannels).toEqual([]);
  },60_000);
 
+ it('brings the answer of a run that was under way when the channel was chosen, once',async()=>{
+  const project=await create();
+  let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve;});
+  handler=request=>inOrchestrator(request)?{hold:held,text:'오래 걸린 답'}:undefined;
+  const {runId}=await agent.submit(project.sessionId,{message:'오래 걸리는 일',idempotencyKey:randomUUID()},{kind:'owner'});
+  await links.link(project.id,MAIN,owner);
+  release();
+  await agent.completion(runId);
+  await until(()=>said(MAIN).includes('오래 걸린 답'),'the answer');
+  await channel.close();await connect();await channel.start();await ready();await settle(6_500);
+  expect(said(MAIN).filter(text=>text==='오래 걸린 답')).toHaveLength(1);
+ },60_000);
+
  it('goes back to not connected when the channel is deleted in Discord',async()=>{
   const project=await create();
   await links.link(project.id,MAIN,owner);

@@ -4276,6 +4276,8 @@ export class NativeAgentService implements NativeChannelGateway {
     return row&&String(row.channel)==='console'?'owner':'guest';
    }};
  }
+ /** The effective role behind a conversation, for tools that open one to another agent (project-conversations.ts). */
+ conversationRole(sessionId:string):Promise<RunRole>{return this.paneData().sessionRole(sessionId);}
  /** Every pane for the owner's web view (agent-panes API): guests' and members' conversations are listed, marked restricted. */
  async panes(options:Omit<PaneListOptions,'caller'>={}):Promise<PaneList>{return listPanes(this.paneData(),{...options,caller:null});}
  /** Who words a run puts into another pane work for: its own requester, else its parent's; an owner's console run is the owner's. */
@@ -4509,7 +4511,7 @@ export class NativeAgentService implements NativeChannelGateway {
   this.track(Promise.resolve().then(()=>observe({runId,role,prompt,actualId,actualEffort})).catch(()=>{}));
  }
  /** Atomically claim private use before the context reaches any model or CLI. A concurrent channel bind wins or is refused. */
- private async markPrivateProjectContext(sessionId:string){
+ async markPrivateProjectContext(sessionId:string){
   const marked=await this.db.tx(async sql=>{
    const [session]=await sql`SELECT id FROM native_sessions WHERE id=${sessionId} AND channel='console' AND external_ref IS NULL AND parent_session_id IS NULL`;
    if(!session)return false;

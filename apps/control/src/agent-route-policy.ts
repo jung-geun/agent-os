@@ -777,6 +777,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/projects/messenger/undo','deny'],
  ['POST','/api/projects/messenger/link','deny'],
  ['PUT','/api/projects/messenger/channel','deny'],
+ ['PUT','/api/projects/sidebar/order','deny'],
  ['PUT','/api/projects/sidebar/sessions/:sessionId','deny'],
  ['POST','/api/projects/sidebar/resolve','deny'],
  // Folders sent from the owner's computer (project-import-routes.ts): the owner's own session only.

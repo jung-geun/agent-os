@@ -11,6 +11,7 @@ import {ProjectUsageService} from './project-usage.ts';
 import {ProjectTodoToolInput,projectTodoPriorityLabels,projectTodoStateLabels,type ProjectTodo} from '@agent-os/contracts/project-todos';
 import {actorName,type ProjectTodoService,type TodoActorContext} from './project-todos.ts';
 import type {ProjectDiscordLinks} from './project-discord.ts';
+import {projectConversationsTool,type ProjectConversations} from './project-conversations.ts';
 
 /*
  * The agent's project tools (docs/orchestrators.md §6.1-6.2, step O1).
@@ -194,12 +195,14 @@ export function installProjects(agent:{
   maxQueued?(sessionId:string):number|null;runLimited?(sessionId:string):Promise<boolean>;usageLine?(sessionId:string):Promise<string>}|undefined;
  /** Step O2: tells the orchestrators about workers a restart cut off, once projects are known. */
  projectsReady?():void;
-},service:ProjectService,discord?:ProjectDiscordLinks){
+},service:ProjectService,discord?:ProjectDiscordLinks,conversations?:ProjectConversations){
  const tools=agent.runTools,roleOf=(requester:NativeRequester|null)=>agent.requesterRole(requester);
  // project_todo: in a project's conversation and its sub-agents (their main conversation is the project's), as an optional tool.
  const inProject=(run:NativeRunContext)=>!!service.projectOf(run.role==='main'?run.sessionId:run.mainSessionId??'');
  agent.runTools=run=>[...tools(run),...run.role!=='main'?[]:service.projectOf(run.sessionId)?[projectReportTool(service,run)]:[projectTool(service,run,roleOf,discord)],
-  ...inProject(run)?[projectTodoTool(service.todos,run,roleOf)]:[]];
+  ...inProject(run)?[projectTodoTool(service.todos,run,roleOf)]:[],
+  // Any main run may ask; the tool itself finds the project its conversation belongs to, or refuses.
+  ...conversations&&run.role==='main'?[projectConversationsTool(conversations,run,roleOf)]:[]];
  // Step O2: projects' own run slots (orchestrator.maxProjectRuns), workers that outlive their run and wake a project that is active.
  agent.projects={prompt:(sessionId,privateOwner)=>service.promptFor(sessionId,privateOwner),tier:sessionId=>service.tierFor(sessionId),workerLimit:sessionId=>service.workerLimit(sessionId),
   isProject:sessionId=>service.isProject(sessionId),wakeable:sessionId=>service.wakeable(sessionId),maxRuns:()=>service.maxRuns(),
