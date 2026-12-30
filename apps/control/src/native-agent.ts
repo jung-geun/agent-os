@@ -1898,8 +1898,8 @@ export class NativeAgentService implements NativeChannelGateway {
   const task=flat(input.task.replace(/…\s*$/,''));
   const from=new Date(input.at-900_000).toISOString(),to=new Date(input.at+600_000).toISOString();
   const rows=task.length<4?[]:await this.db.sql`SELECT session_id,prompt FROM native_runs WHERE parent_run_id IS NOT NULL AND created_at>=${from} AND created_at<=${to} ORDER BY created_at LIMIT 200`;
-  // A short task is only trusted as a whole: it could be part of another one.
-  const matches=new Set(rows.filter(row=>{const prompt=flat(String(row.prompt));return task.length<12?prompt===task:prompt.includes(task);}).map(row=>String(row.session_id)));
+  // The prompt carries lines around the task (where it works, what to do on failure). A short task is only trusted as a whole line.
+  const matches=new Set(rows.filter(row=>{const prompt=String(row.prompt);return task.length<12?prompt.split('\n').some(line=>flat(line)===task):flat(prompt).includes(task);}).map(row=>String(row.session_id)));
   const [working]=await this.db.sql`SELECT id FROM native_runs WHERE parent_run_id IS NOT NULL AND state IN ('queued','running') AND created_at<=${to} LIMIT 1`;
   return {sessionId:matches.size===1?[...matches][0]!:null,working:!!working};
  }
