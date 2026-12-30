@@ -35,11 +35,13 @@ import {noRepository,remoteGitClient,remoteGitError as fail,type ProviderPage,ty
  */
 
 type Sources=Pick<GitSourceService,'usable'|'list'|'relaySources'|'session'|'http'>;
-export interface RemoteGitProjectRow {id:string;name:string;workDir:string;state:string;sessionId:string}
+export interface RemoteGitProjectRow {id:string;name:string;workDir:string;state:string;sessionId:string;sourceId?:string|null}
 export interface RemoteGitProjects {
  list():Promise<RemoteGitProjectRow[]>;
  /** Throws while projects are switched off. */
  enabled():void;
+ /** Only updates the project and binds a new checkout; never rewrites session or origin rows. */
+ connect?(row:RemoteGitProjectRow,input:{cwd:string;source:string;repo:string}):Promise<void>;
  /** The project of a folder, made when there is none (WorkspaceProjectService.resolveWeb). */
  open(name:string,cwd:string):Promise<WorkspaceResolution>;
 }
@@ -55,11 +57,12 @@ export interface RemoteGitWorkspaceOptions {
  requestCreated?:(host:string,repository:string,provider:RemoteGitProvider,number:number,sessionId:string)=>Promise<void>;
 }
 /** The projects as this service needs them, from the database and the two project services. */
-export function remoteGitProjects(db:Database,projects:{settings():{enabled:boolean}},workspaces:{resolveWeb(input:unknown):Promise<WorkspaceResolution>}):RemoteGitProjects{
+export function remoteGitProjects(db:Database,projects:{settings():{enabled:boolean}},workspaces:{resolveWeb(input:unknown):Promise<WorkspaceResolution>;connectGit?(id:string,previousDir:string,previousSource:string|null,input:{cwd:string;source:string;repo:string}):Promise<void>}):RemoteGitProjects{
  return {
-  list:async()=>(await db.sql`SELECT id,name,work_dir,state,session_id FROM projects ORDER BY created_at,rowid`).map(row=>({id:String(row.id),name:String(row.name),workDir:String(row.work_dir),state:String(row.state),sessionId:String(row.session_id)})),
+  list:async()=>(await db.sql`SELECT id,name,work_dir,state,session_id,git_source_id FROM projects ORDER BY updated_at DESC,rowid`).map(row=>({id:String(row.id),name:String(row.name),workDir:String(row.work_dir),state:String(row.state),sessionId:String(row.session_id),sourceId:typeof row.git_source_id==='string'?row.git_source_id:null})),
   enabled:()=>{if(!projects.settings().enabled)throw new AppError('projects_disabled','프로젝트 기능이 꺼져 있습니다.',409);},
   open:(name,cwd)=>workspaces.resolveWeb({name,cwd}),
+  connect:workspaces.connectGit?(row,input)=>workspaces.connectGit!(row.id,row.workDir,row.sourceId??null,input):undefined,
  };
 }
 /** A source git reaches; `Source` adds the host's API, which needs a token. */
@@ -116,13 +119,26 @@ export class RemoteGitWorkspaces{
  private problem(view:GitSourceView):string|null{return view.usable?null:view.problem??'지금 쓸 수 없습니다';}
  /** Whether the host's API answers for it: lists and PR/MRs. */
  private listable(view:GitSourceView){return view.method==='token'&&!!view.apiUrl;}
- async sources():Promise<RemoteGitSources>{
+ async sources(targetProjectId?:string):Promise<RemoteGitSources>{
   const {items}=await this.options.sources.list();
+  const recent:NonNullable<RemoteGitSources['recent']>=[],seen=new Set<string>();
+  if(!targetProjectId){
+   const rows=(await this.options.projects.list()).filter(row=>row.state!=='archived').slice(0,20);
+   const origins=await Promise.all(rows.map(row=>this.originOf(row.workDir).catch(()=>null)));
+   for(const [index,row] of rows.entries()){
+    const origin=origins[index];if(!origin?.path||!RemoteGitRepoPath.safeParse(origin.path).success)continue;
+    const path=origin.path,usable=items.filter(view=>this.provider(view)&&!this.problem(view)&&this.matches(view.host,origin)&&gitPathAllowed(view.scopes,path));
+    const source=row.sourceId?usable.find(view=>view.id===row.sourceId):usable[0];
+    if(!source)continue;
+    const key=keyOf(source.host,path);if(seen.has(key))continue;
+    seen.add(key);recent.push({source:source.id,repository:path,project:this.ref(row)});if(recent.length===5)break;
+   }
+  }
   return {sources:items.flatMap(view=>{const provider=this.provider(view);if(!provider)return [];
     const problem=this.problem(view);
     return [{id:view.id,name:view.name,host:view.host,provider,access:this.listable(view)?'list' as const:'address' as const,scopes:view.scopes,problem,
      fix:problem===null?null:view.method==='token'?'login' as const:gitHostKeyTrouble(view)?'host-key' as const:'settings' as const}];}),
-   running:[...this.jobs.values()].find(job=>job.view.state==='running')?.view??null};
+   recent,running:[...this.jobs.values()].find(job=>job.view.state==='running'&&job.view.targetProjectId===targetProjectId)?.view??null};
  }
  private async reach(id:string):Promise<Reach>{
   const view=(await this.options.sources.usable()).find(item=>item.id===id),relay=this.options.sources.relaySources().find(item=>item.id===id);
@@ -283,7 +299,7 @@ export class RemoteGitWorkspaces{
    const found=new Map<string,RemoteGitProjectRow>(),rows=(await this.options.projects.list()).filter(row=>row.state!=='archived');
    const hosts=[...new Set((await this.options.sources.list()).items.map(item=>item.host))];
    for(let at=0;at<rows.length;at+=8){
-    // Read together, kept in order: the oldest project of a repository is the one that is opened.
+    // Read together, kept in order: the most recently updated matching project is the one that is opened.
     const origins=await Promise.all(rows.slice(at,at+8).map(async row=>({row,origin:await this.originOf(row.workDir).catch(()=>null)})));
     for(const {row,origin} of origins)if(origin&&origin.path!==null)for(const host of hosts)if(this.matches(host,origin)){const key=keyOf(host,origin.path);if(!found.has(key))found.set(key,row);}
    }
@@ -301,18 +317,21 @@ export class RemoteGitWorkspaces{
   const input=RemoteGitCloneStart.parse(value);
   if(this.closed)throw fail('clone_busy','AgentOS가 다시 시작하는 중입니다.',503,true);
   this.options.projects.enabled();
+  const target=input.targetProjectId?await this.projectRow(input.targetProjectId):null;
+  if(target)await this.checkAttachment(target,input.confirmKeepFolder);
   const reach=await this.reach(input.source),source=reach.view.method==='ssh'?reach:await this.source(input.source);
   this.allowed(source,input.repository);
   for(const [id,job] of this.jobs)if(job.finished&&(Date.now()-job.finished>limits.keptJobMs||this.jobs.size>=limits.keptJobs))this.jobs.delete(id);
   const running=[...this.jobs.values()].filter(job=>job.view.state==='running');
   // The same repository twice (two windows, a second click) is one clone.
-  const same=running.find(job=>job.view.source===input.source&&job.view.repository.toLowerCase()===input.repository.toLowerCase());
+  const same=running.find(job=>job.view.targetProjectId===input.targetProjectId&&job.view.source===input.source&&job.view.repository.toLowerCase()===input.repository.toLowerCase()&&(!target||job.view.branch===input.branch));
   if(same)return same.view;
+  if(target&&running.some(job=>job.view.targetProjectId===target.id))throw fail('clone_busy','이 프로젝트의 저장소를 이미 변경 중입니다.',409,true);
   if(running.length>=limits.running)throw fail('clone_busy','저장소는 '+limits.running+'개까지 함께 받습니다. 하나가 끝난 뒤 다시 시도하세요.',409,true);
   const job:Job={abort:new AbortController(),finished:0,done:Promise.resolve(),
-   view:{id:randomUUID(),source:input.source,repository:input.repository,branch:input.branch,full:input.full===true,state:'running',phase:'check',percent:null,error:null,project:null,opened:null,currentBranch:null,startedAt:new Date().toISOString()}};
+   view:{id:randomUUID(),source:input.source,repository:input.repository,branch:input.branch,full:input.full===true,state:'running',phase:'check',percent:null,error:null,project:null,opened:null,currentBranch:null,startedAt:new Date().toISOString(),targetProjectId:input.targetProjectId}};
   this.jobs.set(job.view.id,job);
-  job.done=this.finish(job,this.runClone(job,source,input.name));
+  job.done=this.finish(job,target?this.attach(job,source,target,input.confirmKeepFolder):this.runClone(job,source,input.name));
   return job.view;
  }
  private async finish(job:Job,work:Promise<void>){
@@ -323,8 +342,8 @@ export class RemoteGitWorkspaces{
    if(state==='failed')job.view.error=error instanceof AppError?{code:error.code,message:error.message}:{code:'git_failed',message:'저장소를 받지 못했습니다.'};
   }
   this.openedCache=null;job.finished=Date.now();job.view.state=state;
-  const {id,source,repository,branch,full,opened,project,error}=job.view;
-  await this.audit('remote_git.clone',{id,source,repository,branch,full,state,opened,projectId:project?.id??null,error:error?.code??null});
+  const {id,source,repository,branch,full,opened,project,error,targetProjectId}=job.view;
+  await this.audit('remote_git.clone',{id,source,repository,branch,full,state,opened,projectId:project?.id??targetProjectId??null,error:error?.code??null});
  }
  /** Ends a clone and waits until what it had received is gone. One whose project is being made is finished instead. */
  async cancelClone(id:string):Promise<RemoteGitClone>{
@@ -333,16 +352,61 @@ export class RemoteGitWorkspaces{
   await job.done;return job.view;
  }
  private async keepBranch(view:RemoteGitClone,dir:string){const now=await this.head(dir);if(now!==view.branch)view.currentBranch=now;}
+ private async checkAttachment(row:RemoteGitProjectRow,confirmed?:true){
+  if(!this.options.projects.connect||row.state==='archived')throw fail('project_unusable','이 프로젝트의 저장소를 변경할 수 없습니다.',409);
+  const origin=await this.originOf(row.workDir);
+  if(!origin&&!confirmed){
+   const entries=await readdir(row.workDir).catch(()=>null);
+   if(!entries||entries.length)throw new AppError('project_git_confirm_folder','기존 작업 폴더를 그대로 둔 채 별도 저장소를 받을지 확인해 주세요.',409);
+  }
+  return origin;
+ }
+ private async cloneRoot(){
+  await mkdir(this.reposRoot,{recursive:true});
+  const root=await realpath(this.reposRoot);
+  if(!pathInside(await realpath(this.options.workspaceRoot),root))throw fail('folder_taken','작업 폴더의 repos 폴더가 다른 곳을 가리킵니다: '+root,409);
+  return root;
+ }
+ private async receive(job:Job,source:Reach,root:string,holding:string){
+  const {view}=job,{signal}=job.abort;
+  signal.throwIfAborted();view.phase='receive';
+  const out=await this.scratch(home=>this.relayed(source,root,home,['clone','--progress','--no-recurse-submodules','--single-branch','--branch',view.branch,...view.full?[]:['--depth','1'],'--',this.address(source,view.repository),holding],
+   {timeoutMs:this.options.cloneTimeoutMs??limits.cloneMs,signal,onLine:line=>{const step=cloneProgress(line);if(step){view.phase=step.phase;view.percent=step.percent;}}}));
+  signal.throwIfAborted();
+  if(out.code!==0)throw this.failure(out,'저장소를 받지 못했습니다',source);
+ }
+ private async attach(job:Job,source:Reach,row:RemoteGitProjectRow,confirmed?:true){
+  const {view}=job,{signal}=job.abort,host=source.view.host;
+  const origin=await this.checkAttachment(row,confirmed);
+  // Picking another account for the same transport/repository doesn't change origin, HEAD or any files.
+  const reuse=origin?.path&&this.matches(host,origin)&&origin.path===view.repository&&origin.transport===(source.view.method==='ssh'?'ssh':'http')
+   &&source.view.method!=='ssh';
+  let allocation:string|undefined;
+  try{
+   let cwd:string;
+   if(reuse){cwd=origin.top;await this.keepBranch(view,cwd);}
+   else{
+    const root=await this.cloneRoot();
+    // Allocate a unique parent; no existing checkout (even another project's copy of this repo) is a clone destination.
+    allocation=await mkdtemp(join(root,'project-'));
+    cwd=join(allocation,view.repository.split('/').at(-1)!);
+    await this.receive(job,source,root,cwd);
+   }
+   await this.checkAttachment(row,confirmed);
+   signal.throwIfAborted();view.phase='link';view.percent=null;
+   await this.options.projects.connect!(row,{cwd,source:source.view.id,repo:host+'/'+view.repository});
+   view.project=this.ref(row);view.opened='existing';allocation=undefined;
+  }finally{
+   if(allocation)await rm(allocation,{recursive:true,force:true,maxRetries:3});
+  }
+ }
  private async runClone(job:Job,source:Reach,name:string|undefined):Promise<void>{
   const {view}=job,{signal}=job.abort,host=source.view.host;
   this.openedCache=null;
   const known=(await this.opened()).get(keyOf(host,view.repository));
   signal.throwIfAborted();
   if(known){view.phase='link';view.opened='existing';view.project=this.ref(known);await this.keepBranch(view,known.workDir);return;}
-  await mkdir(this.reposRoot,{recursive:true});
-  const root=await realpath(this.reposRoot);
-  // A link left in place of the folder must not send the clone elsewhere.
-  if(!pathInside(await realpath(this.options.workspaceRoot),root))throw fail('folder_taken','작업 폴더의 repos 폴더가 다른 곳을 가리킵니다: '+root,409);
+  const root=await this.cloneRoot();
   const target=join(root,new URL(host).host.replace(/[^A-Za-z0-9.-]/g,'_'),...view.repository.split('/'));
   let fresh=false;
   if(await exists(target)){
@@ -352,12 +416,8 @@ export class RemoteGitWorkspaces{
    await this.keepBranch(view,target);
   }else{
    const holding=join(root,'.partial-'+process.pid+'-'+view.id);
-   signal.throwIfAborted();view.phase='receive';
    try{
-    const out=await this.scratch(home=>this.relayed(source,root,home,['clone','--progress','--no-recurse-submodules','--single-branch','--branch',view.branch,...view.full?[]:['--depth','1'],'--',this.address(source,view.repository),holding],
-     {timeoutMs:this.options.cloneTimeoutMs??limits.cloneMs,signal,onLine:line=>{const step=cloneProgress(line);if(step){view.phase=step.phase;view.percent=step.percent;}}}));
-    signal.throwIfAborted();
-    if(out.code!==0)throw this.failure(out,'저장소를 받지 못했습니다',source);
+    await this.receive(job,source,root,holding);
     await mkdir(dirname(target),{recursive:true});
     if(!pathInside(root,await realpath(dirname(target)))||await exists(target))throw fail('folder_taken','이 자리에 다른 폴더가 생겼습니다: '+target,409);
     signal.throwIfAborted();view.phase='link';view.percent=null;
@@ -385,10 +445,11 @@ export class RemoteGitWorkspaces{
   return row;
  }
  /** The registered source a checkout belongs to: one whose scopes name the repository before one open to everything. */
- private async remoteOf(origin:Origin|null):Promise<{view:GitSourceView;repository:string}|null>{
+ private async remoteOf(origin:Origin|null,sourceId?:string|null):Promise<{view:GitSourceView;repository:string}|null>{
   if(!origin||origin.path===null||!RemoteGitRepoPath.safeParse(origin.path).success)return null;
-  const views=(await this.options.sources.usable()).filter(view=>this.provider(view)&&this.listable(view)&&this.matches(view.host,origin)&&gitPathAllowed(view.scopes,origin.path));
-  const view=views.find(item=>item.scopes.length)??views[0];
+  const views=(await this.options.sources.usable()).filter(view=>this.provider(view)&&this.matches(view.host,origin)&&gitPathAllowed(view.scopes,origin.path));
+  const candidates=views.filter(item=>this.listable(item));
+  const view=sourceId?views.find(item=>item.id===sourceId):candidates.find(item=>item.scopes.length)??candidates[0];
   return view?{view,repository:origin.path}:null;
  }
  private async changed(top:string):Promise<{branch:string|null;changed:number|null}>{
@@ -399,21 +460,24 @@ export class RemoteGitWorkspaces{
  }
  /** What the project's folder looks like now. Reads this computer only. */
  async project(id:string):Promise<RemoteGitProject>{
-  const origin=await this.originOf((await this.projectRow(id)).workDir);
-  if(!origin)return {git:null};
-  const [{branch,changed},heads,remote]=await Promise.all([this.changed(origin.top),this.read(origin.top,['for-each-ref','--sort=-committerdate','--count=200','--format=%(refname:lstrip=2)','refs/heads']),this.remoteOf(origin)]);
+  const row=await this.projectRow(id),origin=await this.originOf(row.workDir);
+  const details={workDir:row.workDir,connection:null as RemoteGitProject['connection']};
+  if(!origin)return {...details,git:null};
+  const [{branch,changed},heads,remote]=await Promise.all([this.changed(origin.top),this.read(origin.top,['for-each-ref','--sort=-committerdate','--count=200','--format=%(refname:lstrip=2)','refs/heads']),this.remoteOf(origin,row.sourceId)]);
+  if(origin.path!==null)details.connection={source:row.sourceId??remote?.view.id??null,host:remote?.view.host??origin.hostname,repository:origin.path};
+  const sendable=remote&&this.listable(remote.view)?remote:null;
   const rules=remote?.view.protectedBranches??[],names=lines(heads.stdout).filter(name=>RemoteGitBranch.safeParse(name).success&&!gitBranchProtected(rules,name));
-  return {git:{branch,changed,protected:branch!==null&&gitBranchProtected(rules,branch),
-   branches:remote?[...names.filter(name=>name===branch),...names.filter(name=>name!==branch)].slice(0,100):[],
-   remote:remote?{source:remote.view.id,host:remote.view.host,provider:this.provider(remote.view)!,repository:remote.repository}:null}};
+  return {...details,git:{branch,changed,protected:branch!==null&&gitBranchProtected(rules,branch),
+   branches:sendable?[...names.filter(name=>name===branch),...names.filter(name=>name!==branch)].slice(0,100):[],
+   remote:sendable?{source:remote.view.id,host:remote.view.host,provider:this.provider(remote.view)!,repository:remote.repository}:null}};
  }
  private guarded(branch:string){return fail('target_protected','보호 브랜치는 올리지 않습니다: '+branch+'. 작업 브랜치를 만들어 커밋한 뒤 다시 시도하세요.',409);}
  /** The checkout, the source and the branch's commit, once nothing known here or at the host rules a request out. */
  private async sendable(id:string,branch:string){
   const row=await this.projectRow(id);
   if(row.state==='archived')throw fail('project_unusable','보관한 프로젝트입니다.',409);
-  const origin=await this.originOf(row.workDir),remote=await this.remoteOf(origin);
-  if(!origin||!remote)throw fail('not_a_remote_project','등록한 GitHub·GitLab 저장소를 받은 프로젝트가 아닙니다.',409);
+  const origin=await this.originOf(row.workDir),remote=await this.remoteOf(origin,row.sourceId);
+  if(!origin||!remote||!this.listable(remote.view))throw fail('not_a_remote_project','등록한 GitHub·GitLab 저장소를 받은 프로젝트가 아닙니다.',409);
   const {view,repository}=remote,{top}=origin;
   if(gitBranchProtected(view.protectedBranches,branch))throw this.guarded(branch);
   const head=await this.line(top,['rev-parse','--verify','--quiet','refs/heads/'+branch+'^{commit}']);

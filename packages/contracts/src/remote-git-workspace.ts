@@ -41,11 +41,14 @@ export const RemoteGitClone=z.object({
  /** The branch the folder is on, when it is not the one asked for (an existing clone is never switched). */
  currentBranch:z.string().nullable(),
  startedAt:z.string(),
+ /** Set only when updating an existing project. */
+ targetProjectId:z.uuid().optional(),
 });
 export type RemoteGitClone=z.infer<typeof RemoteGitClone>;
 export const RemoteGitCloneStart=z.object({source:GitSourceId,repository:RemoteGitRepoPath,branch:RemoteGitBranch,
  /** The branch's whole history instead of its newest commit. */
- full:z.boolean().optional(),name:z.string().trim().min(1).max(80).optional()}).strict();
+ full:z.boolean().optional(),name:z.string().trim().min(1).max(80).optional(),
+ targetProjectId:z.uuid().optional(),confirmKeepFolder:z.literal(true).optional()}).strict();
 
 export const RemoteGitSources=z.object({
  sources:z.array(z.object({id:GitSourceId,name:z.string(),host:z.string(),provider:RemoteGitProvider,
@@ -57,6 +60,7 @@ export const RemoteGitSources=z.object({
   problem:z.string().nullable(),fix:z.enum(['login','host-key','settings']).nullable()})),
  /** A clone that is still going on: the dialog shows it again after it was closed. */
  running:RemoteGitClone.nullable(),
+ recent:z.array(z.object({source:GitSourceId,repository:RemoteGitRepoPath,project:ProjectRef})).optional(),
 });
 export type RemoteGitSources=z.infer<typeof RemoteGitSources>;
 
@@ -97,7 +101,10 @@ export const RemoteGitBranchList=z.object({defaultBranch:z.string().nullable(),i
 export type RemoteGitBranchList=z.infer<typeof RemoteGitBranchList>;
 
 /** A project's git state, read on this computer only. `git` null: the project's folder is not the top of a git repository. */
-export const RemoteGitProject=z.object({git:z.object({
+export const RemoteGitProject=z.object({
+ workDir:z.string().optional(),
+ connection:z.object({source:GitSourceId.nullable(),host:z.string(),repository:z.string()}).nullable().optional(),
+ git:z.object({
  branch:z.string().nullable(),
  /** Changed and new files not committed yet; null: could not be read in time. */
  changed:z.number().int().nullable(),
