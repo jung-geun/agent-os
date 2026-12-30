@@ -2,6 +2,7 @@ import {useEffect,useId,useRef,useState,type FormEvent,type ReactNode} from 'rea
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {RemoteGitProject,RemoteGitRequestDraft,RemoteGitRequestResult} from '@agent-os/contracts/remote-git-workspace';
 import {ApiError,api,noAutoRetry} from './api.ts';
+import {RemoteGitOpen} from './remote-git-open.tsx';
 import {messageOf} from './agent-chat-settings.tsx';
 import './agent-chat-session-menu.css';
 import './remote-git.css';
@@ -9,7 +10,7 @@ import './remote-git.css';
 /*
  * A project's git line (apps/control/src/remote-git-routes.ts, docs/git-sources.md): the branch of its folder, the files changed and not
  * committed, and "PR 만들기" ("MR" on GitLab) where it was cloned from a registered host. Shown in the chat's project list and on the
- * card of the 프로젝트 app; nothing where the folder is no repository. The request is made only by the button in the dialog, with the
+ * card of the 프로젝트 app, including a connection action for plain folders. The request is made only by the button in the dialog, with the
  * title and text the owner read there.
  */
 type Git=NonNullable<RemoteGitProject['git']>;
@@ -18,14 +19,27 @@ export function ProjectGit({projectId,name}:{projectId:string;name:string}){
  const [open,setOpen]=useState(false),button=useRef<HTMLButtonElement>(null),wasOpen=useRef(false);
  // Back to the button once the dialog is gone: while it is open the page behind it takes no focus.
  useEffect(()=>{if(wasOpen.current&&!open)button.current?.focus();wasOpen.current=open;},[open]);
- const git=useQuery({queryKey:['projects',projectId,'git'],queryFn:async()=>RemoteGitProject.parse(await api(base(projectId))),...noAutoRetry,refetchInterval:60_000,refetchIntervalInBackground:false,staleTime:15_000}).data?.git;
- if(!git)return null;
- const word=git.remote?.provider==='gitlab'?'MR':'PR';
+ const [edit,setEdit]=useState(false),[notice,setNotice]=useState(''),editButton=useRef<HTMLButtonElement>(null),wasEditing=useRef(false),cache=useQueryClient();
+ useEffect(()=>{if(wasEditing.current&&!edit)editButton.current?.focus();wasEditing.current=edit;},[edit]);
+ const query=useQuery({queryKey:['projects',projectId,'git'],queryFn:async()=>RemoteGitProject.parse(await api(base(projectId))),...noAutoRetry,refetchInterval:60_000,refetchIntervalInBackground:false,staleTime:15_000});
+ const git=query.data?.git,connection=query.data?.connection;
+ if(!query.data)return query.error?<p className="session-menu-error" role="alert">{messageOf(query.error)}</p>:null;
+ const word=git?.remote?.provider==='gitlab'?'MR':'PR';
  return <div className="project-git">
-  <span className="project-git-branch" title={git.branch??undefined}><span aria-hidden="true">⑂ </span><span className="remote-git-sr">브랜치 </span>{git.branch??'브랜치 없음'}</span>
+  <span className="project-git-repository" title={connection?connection.host+'/'+connection.repository:query.data.workDir}>{connection?connection.repository:git?'로컬 저장소':'저장소 미연결'}</span>
+  <button ref={editButton} type="button" className="project-git-send" aria-label={name+(connection?' 저장소 변경':' 저장소 연결')} onClick={()=>{setNotice('');setEdit(true);}}>{connection?'저장소 변경':'저장소 연결'}</button>
+  {git&&<><span className="project-git-branch" title={git.branch??undefined}><span aria-hidden="true">⑂ </span><span className="remote-git-sr">브랜치 </span>{git.branch??'브랜치 없음'}</span>
   {git.changed!==null&&<span className="project-git-changed">{git.changed?'변경 '+git.changed+'개':'변경 없음'}</span>}
   {git.remote&&<button ref={button} type="button" className="project-git-send" aria-label={name+' '+word+' 만들기'} onClick={()=>setOpen(true)}>{word} 만들기</button>}
-  {open&&git.remote&&<RequestDialog projectId={projectId} git={git} repository={git.remote.repository} word={word} onClose={()=>setOpen(false)}/>}
+  {open&&git.remote&&<RequestDialog projectId={projectId} git={git} repository={git.remote.repository} word={word} onClose={()=>setOpen(false)}/>}</>}
+  {notice&&<span role="status" className="session-dialog-note">{notice}</span>}
+  {edit&&<Dialog title={name+' · 저장소 설정'} busy={false} onClose={()=>setEdit(false)}>
+   {connection&&<p>현재 저장소: {connection.host}/{connection.repository}{connection.source?' · Git 소스 '+connection.source:''}</p>}
+   {query.data.workDir&&<p className="session-dialog-note">현재 작업 폴더: {query.data.workDir}</p>}
+   <RemoteGitOpen targetProjectId={projectId} onBack={()=>setEdit(false)} onClose={()=>setEdit(false)} onOpen={(_,message)=>{
+    setNotice(message);setEdit(false);void cache.invalidateQueries({queryKey:['projects']});
+   }}/>
+  </Dialog>}
  </div>;
 }
 

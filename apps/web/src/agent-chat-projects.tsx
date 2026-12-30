@@ -103,7 +103,7 @@ export function NewProjectDialog({item,onClose,onCreated}:{item?:NativeSessionSu
 }
 
 export function RemoteProjectDialog({onClose,onOpen}:{onClose:()=>void;onOpen:OpenProject}){
- return <ProjectDialog title="GitHub·GitLab에서 열기" onClose={onClose} busy={false}><RemoteGitOpen onBack={onClose} onClose={onClose} onOpen={onOpen}/></ProjectDialog>;
+ return <ProjectDialog title="저장소에서 시작하기" onClose={onClose} busy={false}><RemoteGitOpen onBack={onClose} onClose={onClose} onOpen={onOpen}/></ProjectDialog>;
 }
 
 /** Sends a folder of this computer into a project's work folder, as a folder of the same name. */
