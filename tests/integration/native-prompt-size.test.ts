@@ -208,7 +208,7 @@ describe('native agent prompt size',()=>{
   expect(all.map(tool=>tool.name)).toEqual(expect.arrayContaining(['browser','remote_vm','remote_agent','terminal','agentos_settings','automation_save','agentos_upgrade','project']));
   for(const tool of all){
    expect(tool.description.length,tool.name).toBeLessThanOrEqual(1_300);
-   // automation_save carries the whole automation event enum (2026-12-18: + agentos.updated took it to ~2,007).
+   // automation_save carries the whole automation event enum (2026-12-30: ~2,035 with the git.remote.* events, the id's UUID regex left to the validator).
    expect(JSON.stringify(tool.parameters).length,tool.name).toBeLessThanOrEqual(tool.name==='automation_save'?2_100:2_000);
    // Validator-only schema noise never reaches the model.
    expect(JSON.stringify(tool.parameters),tool.name).not.toMatch(/"\$schema"|"~standard"|"maxLength"/);
