@@ -472,6 +472,7 @@ const shippedSkillFiles=[
  // The code review of the 보안 점검 (security-review.ts): its sub-agents are task runs.
  {dir:'./security-review-skill/',roles:['main','coding','task']},
  {dir:'./plugin-dev-skill/',roles:['main','coding']},
+ {dir:'./office-skill/',roles:['main','coding']},
  // Agent sessions as panes (native-panes.ts): every role, since sub-agents read and wait for their siblings too.
  {dir:'./agentos-panes-skill/',roles:['main','coding','task']},
 ] as const;
