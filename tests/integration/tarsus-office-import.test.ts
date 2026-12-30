@@ -21,6 +21,12 @@ describe('tarsus: Office import',()=>{
   const content=StudioDocument.parse(JSON.parse(imported.content));expect(content.blocks).toHaveLength(2);expect(content.blocks[0]!.text).toContain('[link]');
   expect(imported.notes.join(' ')).toMatch(/원본은 변경하지 않습니다.*보존되지 않습니다/);
  });
+ it('tarsus: identifies when exporting an imported document suggests the original filename',async()=>{
+  const bytes=doc('<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>');
+  const imported=await importedArtifact(new File([bytes],'보고서.docx'));
+  const {exportFile}=await import('../../apps/web/src/studio-export.ts');
+  expect((await exportFile('document',imported.content,imported.title,'docx')).name).toBe('보고서.docx');
+ });
  it('uses presentation order, selected text boxes and their positions',async()=>{
   const {content,notes}=await importPptx(deck());const slides=StudioSlides.parse(JSON.parse(content)).slides;
   expect(slides).toHaveLength(2);expect(slides[0]!.elements[0]).toMatchObject({type:'markdown',text:'two',x:10,y:10,w:50,h:20});expect(slides[1]!.elements[0]).toMatchObject({text:'one'});expect(notes.join(' ')).toMatch(/매크로.*외부 연결/);
