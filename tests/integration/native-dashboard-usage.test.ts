@@ -221,4 +221,4 @@ it('reads an indexed window with 500,000 journal events',async()=>{
  }
  console.info(`Dashboard benchmark: 500000 events / 25000 measurements, load ${writeMs.toFixed(1)} ms, paged collection ${collectionMs.toFixed(1)} ms; 30d read median ${measurements.toSorted((a,b)=>a-b)[4]!.toFixed(1)} ms, max ${Math.max(...measurements).toFixed(1)} ms`);
  expect(measurements.toSorted((a,b)=>a-b)[4]).toBeLessThan(50);
-},30_000);
+},120_000); // filling the journal alone takes 17 s on an idle computer

@@ -73,7 +73,8 @@ describe('forced restart and automatic resume',()=>{
   expect(await mains(session.id)).toEqual([expect.objectContaining({id:runId,state:'interrupted',errorCode:'upgrade_suspended',errorMessage:restartSuspendedMessage}),expect.objectContaining({id:queued.runId,state:'queued'})]);
   const stoppedChildren=await subRuns(session.id);
   expect(stoppedChildren).toHaveLength(2);
-  for(const child of stoppedChildren)expect(child.state).toMatch(/interrupted|cancelled/);
+  // Never cancelled, whichever of parent and child settles first: that would keep it from continuing.
+  expect(stoppedChildren.map(child=>child.state)).toEqual(['interrupted','interrupted']);
   expect(JSON.parse((await f.store.get('last-restart.json'))!)).toMatchObject({id:'r-1111',state:'prepared',suspended:1,children:2,queued:1});
   await first.close();agents.splice(0);
 

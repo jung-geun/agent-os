@@ -153,7 +153,7 @@ describe('web console in step with Discord',()=>{
   expect(history!.runs.get(queued)!.state).toBe('failed');
  });
 
- it('sub-agents in the session list: done, failed out of time, and cut off by a restart say so once they ended',async()=>{
+ it('sub-agents in the session list: done, stopped at the time limit, and cut off by a restart say so once they ended',async()=>{
   const child=budgets.child as {timeoutMs:number},before=child.timeoutMs;
   child.timeoutMs=1500;
   let hang!:()=>void;const hanging=new Promise<void>(resolve=>{hang=resolve;});
@@ -176,7 +176,7 @@ describe('web console in step with Discord',()=>{
    expect((await agent.completion(accepted.runId,AbortSignal.timeout(30_000))).state).toBe('succeeded');
    const subs=(await agent.listSessions()).items.filter(item=>item.parentSessionId===session.id);
    const listed=await Promise.all(subs.map(async item=>{const [row]=await f.db.sql`SELECT prompt,state FROM native_runs WHERE session_id=${item.id}`;return {id:item.id,kind:String(row!.prompt).includes('느린')?'slow':'quick',list:item.lastState,row:String(row!.state)};}));
-   expect(Object.fromEntries(listed.map(item=>[item.kind,{list:item.list,row:item.row}]))).toEqual({quick:{list:'succeeded',row:'succeeded'},slow:{list:'failed',row:'failed'}});
+   expect(Object.fromEntries(listed.map(item=>[item.kind,{list:item.list,row:item.row}]))).toEqual({quick:{list:'succeeded',row:'succeeded'},slow:{list:'interrupted',row:'interrupted'}}); // resumable since #20 (docs/task-pipeline.md)
    // A sub-agent still working when Control stops: the next start ends it, and the list says so.
    const slow=listed.find(item=>item.kind==='slow')!;
    const [parent]=await f.db.sql`SELECT parent_run_id,role FROM native_runs WHERE session_id=${slow.id}`;

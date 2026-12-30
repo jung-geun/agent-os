@@ -115,8 +115,10 @@ describe('Control in generation mode',()=>{
   const before={...calls};
   await old.close();controls.splice(controls.indexOf(old),1);
   expect(calls['browser.close']).toBe((before['browser.close']??0)+1);
-  expect(await waitFor(async()=>(calls['browser.initialize']??0)===2,15_000,200)).toBe(true);
-  expect(calls['screen.initialize']).toBe(2);expect(calls['computer.initialize']).toBe(2);expect(calls['compute.start']).toBe(2);
+  // They open one after another.
+  const opened=['browser.initialize','screen.initialize','computer.initialize','compute.start'];
+  await waitFor(async()=>opened.every(name=>calls[name]===2),15_000,200);
+  expect(Object.fromEntries(opened.map(name=>[name,calls[name]]))).toEqual(Object.fromEntries(opened.map(name=>[name,2])));
   expect((await fresh.app.inject({method:'POST',url:'/api/browser/control',payload:{action:'start'}})).statusCode).not.toBe(503);
   expect(await admission()).toBe(true);
  },120_000);
