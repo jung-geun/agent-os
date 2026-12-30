@@ -103,7 +103,7 @@ export function automationTools(automations:AutomationService,run?:Pick<NativeRu
   name,label:name,description,parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(schema,{io:'input',override:({zodSchema,jsonSchema})=>{
    // The help describes event fields; the ASCII field-name regex is for the validator only.
    if(zodSchema===AutomationFilter.shape.field)delete jsonSchema.pattern;
-   if(name==='automation_save'){delete jsonSchema.maxLength;delete jsonSchema.minLength;delete jsonSchema.format;delete jsonSchema.minimum;delete jsonSchema.maximum;delete jsonSchema.minItems;delete jsonSchema.maxItems;delete jsonSchema.default;}
+   if(name==='automation_save'){delete jsonSchema.maxLength;delete jsonSchema.minLength;delete jsonSchema.format;delete jsonSchema.minimum;delete jsonSchema.maximum;delete jsonSchema.minItems;delete jsonSchema.maxItems;delete jsonSchema.default;delete jsonSchema.pattern;}
   }})),executionMode:'sequential',replay:'never',
   execute:async(_id,args,signal)=>{signal?.throwIfAborted();return text(await run(schema.parse(args)));},
  });

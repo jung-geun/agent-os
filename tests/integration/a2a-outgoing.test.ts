@@ -73,17 +73,17 @@ describe('outgoing A2A 1.0',()=>{
   expect(await outgoingA2aTool(store,run)).toBeNull();
   expect((await tool!.execute('old',{peer:peer.name,text:'review'})).details).toMatchObject({externalFailed:true});
  });
- it('waits for an owner confirmation even with full permissions and journals the actual remote answer',async()=>{
+ it('waits for an owner confirmation and journals the actual remote answer; full mode opens no card and refuses',async()=>{
   const f=await integrationFixture(),workspace=join(f.root,'a2a-workspace');
   const mock=transport({message:agentText('Remote review complete',{reply:telemetry})});
   const request=vi.spyOn(webGuard,'guardedFetch').mockImplementation(mock);
-  const model=scriptedModel((_req,call)=>call===0?{tools:[{name:'a2a_send',args:{peer:peer.name,text:'Review the release note'}}]}:{text:'Review collected'});
+  const model=scriptedModel((_req,call)=>call%2===0?{tools:[{name:'a2a_send',args:{peer:peer.name,text:'Review the release note'}}]}:{text:'Review collected'});
   const agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async(type,payload)=>{await appendEvent(f.db.sql,{type,payload});},taintConfirmMs:5000});
   try{
    await mkdir(workspace);await f.store.set('a2a-peers.json',JSON.stringify([peer]));
    await agent.start();await agent.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
    const session=await agent.createSession({});
-   await agent.setSessionPermissionMode(session.id,{mode:'full'});
+   await agent.setSessionPermissionMode(session.id,{mode:'auto'});
    const {runId}=await agent.submit(session.id,{message:'Ask the reviewer for an opinion',idempotencyKey:'review-one'},{kind:'owner'});
    await vi.waitFor(()=>expect(agent.questions.open(session.id)[0]?.question.call).toMatchObject({tool:'a2a_send',input:expect.stringContaining('Review the release note')}));
    expect(request).not.toHaveBeenCalled();
@@ -96,6 +96,11 @@ describe('outgoing A2A 1.0',()=>{
    expect(events.find(item=>item.type==='tool.result'&&item.payload.name==='a2a_send')?.payload).toMatchObject({externalName:peer.name,reportedReply:telemetry,summary:'Remote review complete'});
    expect(events.find(item=>item.type==='run.finished')?.payload.externalReplies).toEqual([{source:'a2a',model:telemetry.model,name:telemetry.model,answers:1,tokens:telemetry.tokens}]);
    expect(JSON.stringify(events)).not.toContain(peer.token);
+   const unattended=await agent.createSession({});await agent.setSessionPermissionMode(unattended.id,{mode:'full'});
+   const second=await agent.submit(unattended.id,{message:'Ask the reviewer for an opinion',idempotencyKey:'review-two'},{kind:'owner'});
+   expect((await agent.completion(second.runId,AbortSignal.timeout(10_000))).state).toBe('succeeded');
+   expect(JSON.stringify(model.requests.at(-1)!.context)).toContain('Blocked by full mode');
+   expect(agent.questions.open(unattended.id)).toEqual([]);expect(request).toHaveBeenCalledTimes(1);
   }finally{request.mockRestore();await agent.close();await f.close();}
  },30_000);
 

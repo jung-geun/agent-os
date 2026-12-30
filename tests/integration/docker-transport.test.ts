@@ -22,7 +22,8 @@ async function streams(){
  const channels=await Promise.all([establishRelay(server,key,'plugin'),establishRelay(client,key,'control')]);
  const pair=channels.map(channel=>new DockerByteStream(channel)) as [DockerByteStream,DockerByteStream];cleanup.push(()=>pair.forEach(stream=>stream.destroy()));return pair;
 }
-async function collect(stream:AsyncIterable<Uint8Array>){const chunks:Buffer[]=[];for await(const chunk of stream)chunks.push(Buffer.from(chunk));return Buffer.concat(chunks);}
+/** Reads one direction to its end and keeps the other open (a plain `for await` closes both on Node 24.24+). */
+async function collect(stream:DockerByteStream){const chunks:Buffer[]=[];for await(const chunk of stream.iterator({destroyOnReturn:false}))chunks.push(Buffer.from(chunk));return Buffer.concat(chunks);}
 describe('sandbox Docker authenticated byte transport',()=>{
  it('domain separates Docker credentials from general relay authority',()=>{const credential=randomBytes(32).toString('base64url');expect(dockerRelayToken(credential)).not.toBe(credential);expect(dockerRelayToken(credential)).not.toBe(dockerRelayToken(credential+'x'));});
  it('streams binary input with bounded credit, preserves half-close and delayed output',async()=>{

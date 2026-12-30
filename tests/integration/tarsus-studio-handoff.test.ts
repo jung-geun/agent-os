@@ -198,9 +198,9 @@ describe('tarsus artifact delivery through a real run (fake model and connector)
  },60_000);
  afterAll(async()=>{await agent?.close();});
  const cards=async(id:string)=>(await h.f.db.sql`SELECT payload FROM native_events WHERE session_id=${id} AND type='run.question' ORDER BY seq`).map(row=>(typeof row.payload==='string'?JSON.parse(row.payload):row.payload) as {state:string;ask?:NativeQuestion});
- const start=async(read=false)=>{
+ const start=async(read=false,mode:'auto'|'full'='auto')=>{
   sendConnector.mockClear();
-  const session=await agent.createSession({title:'deliver'});await agent.setSessionPermissionMode(session.id,{mode:'full'});
+  const session=await agent.createSession({title:'deliver'});await agent.setSessionPermissionMode(session.id,{mode});
   const {artifact}=await h.studio.create({kind:'document',title:'Quarterly',content:JSON.stringify({blocks:[{type:'markdown',text:'# Numbers'}]})},{author:'owner',sessionId:session.id});
   const share:Turn={tools:[{name:'message',args:{action:'artifact_share',artifactId:artifact.id,target,viewerLogin}}]};
   script=request=>{const done=toolResults(request).length;return read&&done===0?{tools:[{name:'artifact_read',args:{id:artifact.id}}]}:done===(read?1:0)?share:{text:'end'};};
@@ -209,13 +209,13 @@ describe('tarsus artifact delivery through a real run (fake model and connector)
  };
  const waitForCard=async(id:string)=>{for(let turn=0;turn<500;turn++){const found=(await cards(id)).find(event=>event.state==='asked');if(found)return found.ask!;await new Promise(done=>setTimeout(done,20));}throw new Error('no card');};
 
- it('waits for the owner in person, also with full permissions, then sends once',async()=>{
+ it('waits for the owner in person, whatever the mode is switched to, then sends once',async()=>{
   const t=await start(),card=await waitForCard(t.session.id);
   expect(card.call).toMatchObject({tool:studioDeliveryCardTool,input:expect.stringMatching(/^제목: Quarterly\n종류: 문서\n버전: 1 /)});
   expect(card.call!.input).toContain('│ # Numbers');expect(card.call!.input).toContain('보낼 곳: Slack #fake-channel ('+target+')');
   expect(card.options?.map(option=>option.label)).toEqual(['한 번 허용','거절']);
   const answer='질문: '+card.question+'\n답변: 한 번 허용';
-  await agent.setSessionPermissionMode(t.session.id,{mode:'manual'});await agent.setSessionPermissionMode(t.session.id,{mode:'full'});
+  await agent.setSessionPermissionMode(t.session.id,{mode:'manual'});await agent.setSessionPermissionMode(t.session.id,{mode:'auto'});
   await expect(agent.submit(t.session.id,{message:answer,idempotencyKey:'manager-'+t.artifact.id},{kind:'slack',userId:'UFAKE',manager:true} as never)).rejects.toMatchObject({status:403});
   await new Promise(done=>setTimeout(done,300));
   expect(sendConnector).not.toHaveBeenCalled();expect(await h.shares.share(t.artifact.id)).toBeNull();
@@ -224,6 +224,14 @@ describe('tarsus artifact delivery through a real run (fake model and connector)
   const share=(await h.shares.share(t.artifact.id))!;
   expect(share).toMatchObject({viewerIds:[viewerId],version:1,messenger:true});
   expect(sendConnector).toHaveBeenCalledExactlyOnceWith(target,expect.stringContaining('/shared/'+share.id),expect.any(Function));
+ },90_000);
+ it('full permissions never open the card: the delivery is refused and nothing is shared or sent',async()=>{
+  const t=await start(false,'full');
+  expect((await t.finish()).state).toBe('succeeded');
+  expect(await cards(t.session.id)).toEqual([]);
+  expect(sendConnector).not.toHaveBeenCalled();expect(await h.shares.share(t.artifact.id)).toBeNull();
+  const results=await h.f.db.sql`SELECT payload FROM native_events WHERE session_id=${t.session.id} AND type='tool.result'`;
+  expect(JSON.stringify(results)).toContain('Blocked by full mode');
  },90_000);
  it('a run that read the artifact first is refused without a delivery card',async()=>{
   const t=await start(true);

@@ -7,6 +7,7 @@ import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {lineFilter,MonitorFeed,type MonitorBatch,type MonitorDelivery,type MonitorInput,type MonitorTimes,type MonitorView} from '../../apps/control/src/native-monitor.ts';
 import {LifecycleHooks} from '../../apps/control/src/lifecycle-hooks.ts';
 import {isQuietWake,wakeLine,wakeOf,wakeReport} from '@agent-os/contracts/native-wake';
+import {safety} from '../../apps/control/src/safety-runtime.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolResults,userTexts,type Turn} from './native-model.ts';
 
@@ -96,7 +97,7 @@ describe('monitors of a conversation',()=>{
  let f:IntegrationFixture,workspace:string;
  const services:NativeAgentService[]=[];
  beforeEach(async()=>{f=await integrationFixture();workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});},60000);
- afterEach(async()=>{for(const service of services.splice(0))await service.close();await f?.close();},60000);
+ afterEach(async()=>{for(const service of services.splice(0))await service.close();await f?.close();safety.reset();},60000);
  async function make(decide:Parameters<typeof scriptedModel>[0],times:MonitorTimes&{sessionWakes?:number}={batchMs:150}){
   const model=scriptedModel(decide);
   const service=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,projectWakeMs:60,monitorTimes:times,store:f.store,audit:async()=>{}});
@@ -208,7 +209,7 @@ describe('monitors of a conversation',()=>{
    return {text:'ok'};
   });
   // These synthetic shell calls are known in advance; do not wait on a confirmation card.
-  await service.setSessionPermissionMode(session.id,{mode:'full'});
+  await safety.update(state=>({...state,taintConfirm:'off'}));
   await openWatch(service,session.id);
   await until(()=>model.requests.some(request=>toolResults(request).some(result=>result.name==='jobs'&&result.text.includes('\nSECOND_BACKGROUND\n'))),'the ordinary background result');
   await until(()=>model.requests.some(request=>userTexts(request).some(text=>text.includes('\nSECOND_MATCH\n'))),'the second monitor delivery');
@@ -239,7 +240,7 @@ describe('monitors of a conversation',()=>{
    return {text:'ok'};
   });
   // These synthetic shell calls are known in advance; do not wait on a confirmation card.
-  await service.setSessionPermissionMode(session.id,{mode:'full'});
+  await safety.update(state=>({...state,taintConfirm:'off'}));
   await openWatch(service,session.id);
   await until(async()=>!!await readFile(join(workspace,'running')).catch(()=>null),'the foreground child process');
   expect((await send(service,session.id,'move it to the background')).steered).toBe(true);
