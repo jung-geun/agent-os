@@ -1950,7 +1950,7 @@ export class NativeAgentService implements NativeChannelGateway {
      actor=rule?{kind:'rule',name:'자동 모드 · '+rule}:{kind:'agent',name:'자동 모드 분류기',runId:run.id,model:typeof payload.classifierModel==='string'?pipelineText(payload.classifierModel,known,120):null};
      answer=payload.state==='allowed'?'허용':'거절';
     }
-    if(actor&&answer)await recordPipelineDecision(this.db.sql,{id:'tool:'+String(row!.seq),sessionId:run.sessionId,runId:run.id,at:iso(row!.created_at),
+    if(actor&&answer)await recordPipelineDecision(this.db.sql,{id:'tool:'+String(row!.seq),sessionId:run.sessionId,runId:run.id,at:row!.created_at instanceof Date?row!.created_at.toISOString():iso(row!.created_at),
      actor,question:payload.tool+' 도구 호출을 허용할까요?',options:['허용','거절'],answer},safety.knownSecrets()).catch(error=>this.options.onError?.(error));
    }
    return ()=>{const event=NativeEvent.parse({seq:Number(row!.seq),sessionId:run.sessionId,runId:run.id,parentRunId:run.parentId,role:run.role,type,payload,at:iso(row!.created_at)});

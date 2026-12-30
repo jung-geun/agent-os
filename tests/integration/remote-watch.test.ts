@@ -88,7 +88,7 @@ it.each(['github','gitlab'] as const)('%s polls read-only, emits transitions, an
  expect(f.wake).toHaveBeenCalledTimes(2);
  expect(f.wake.mock.calls[1]?.[2]).toContain('병합되었습니다');
  expect(polls.at(-1)?.items.map(item=>item.now)).toEqual(expect.arrayContaining([
-  expect.objectContaining({number:1,state:'merged',mergedSha,merger:{name:'maintainer'}}),
+  expect.objectContaining({number:1,state:'merged',mergedSha:mergeSha,merger:{name:'maintainer'}}),
   expect.objectContaining({number:2,state:'closed',closer:{name:'actual-closer'}}),
  ]));
  expect(f.requests.every(req=>req.method==='GET'&&req.authenticated)).toBe(true);
