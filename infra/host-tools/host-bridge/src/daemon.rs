@@ -813,7 +813,7 @@ mod idle_wait_tests {
         let dir = std::env::temp_dir().join(format!("tarsus-bridge-wait-{}-{}", std::process::id(), now_iso().replace(':', "")));
         fs::create_dir(&dir).unwrap();
         let path = dir.join("bridge.sock");
-        let bridge = Bridge::start(Options { socket_path: path.to_string_lossy().into_owned(), journal_dir: dir.join("journal").to_string_lossy().into_owned(), token: "a".repeat(64), authorize_url: "http://127.0.0.1:4310/auth".into() }).unwrap();
+        let bridge = Bridge::start(Options { socket_path: path.to_string_lossy().into_owned(), journal_dir: dir.join("journal").to_string_lossy().into_owned(), credential: "a".repeat(64), authorize_url: "http://127.0.0.1:4310/auth".into() }).unwrap();
         for _ in 0..3 {
             let mut stream = UnixStream::connect(&path).unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
