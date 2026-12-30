@@ -85,7 +85,7 @@ describe('전체 권한 (full) in the agent',()=>{
    if(r.length===2)return {tools:[{name:'exec',args:{command:'printf checked'}}]};
    return {text:r.map(x=>x.text).join(' / ')};};
   const accepted=await a.submit(session.id,{message:'Read and run',idempotencyKey:'pin-check'});
-  await asked(session.id);expect(calls).toEqual(['read_file:peer.txt']);
+  expect(await asked(session.id)).toContain('SSH buildbox');expect(calls).toEqual(['read_file:peer.txt']);
   const card=(await eventsOf(session.id,'run.question')).find(event=>event.payload.state==='asked')!;
   await a.questionQueue.answer({items:[{askId:card.payload.askId,answer:'한 번 허용'}]});
   const done=await a.completion(accepted.runId,AbortSignal.timeout(15000));
@@ -95,7 +95,8 @@ describe('전체 권한 (full) in the agent',()=>{
   offline=true;
   const before=model.requests.length;
   const next=await a.submit(session.id,{message:'Try once more',idempotencyKey:'pin-offline'});
-  expect(await a.completion(next.runId,AbortSignal.timeout(10000))).toMatchObject({state:'failed',errorCode:'sandbox_disconnected',errorMessage:expect.stringContaining('buildbox offline')});
+  expect(await a.completion(next.runId,AbortSignal.timeout(10000))).toMatchObject({state:'failed',errorMessage:expect.stringContaining('buildbox offline')});
+  expect((await a.detail(session.id)).runs.find(run=>run.id===next.runId)?.errorCode).toBe('sandbox_disconnected');
   expect(model.requests).toHaveLength(before);expect(calls).toHaveLength(2);
   await expect(a.createSession({executionHost:'buildbox'})).rejects.toMatchObject({status:503});
  },35_000);

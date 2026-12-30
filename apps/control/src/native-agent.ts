@@ -6743,7 +6743,8 @@ export class NativeAgentService implements NativeChannelGateway {
    const suggestion=trusted&&!locked&&!hookAsk&&!pauseShell?suggestRule(ruleCall,{rules:await this.toolRules.applicable(ruleIds).catch(()=>[]),readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil}):null;
    const offer=suggestion?{rules:suggestion.patterns.map(item=>toolRuleText({tool:suggestion.tool,...item})).join(', '),scopes:(['session',...ruleIds.projectId?['project' as const]:[],'global'] as ToolRuleScope[])}:null;
    const ruleCard=(moded.decision==='confirm'?modeConfirmText(moded,verdict==='allow'?undefined:verdict.confirm):verdict!=='allow'?verdict.confirm:'')||(projectCmd?'프로젝트 파일('+cmdLimit!.guardedFrom+')의 명령 템플릿이 요구한 명령입니다.':'')||(remote?.outside?'개발 컴퓨터 '+remote.host+': '+remote.outside:'')||(outboundA2a?'등록된 외부 A2A 에이전트에 카드의 본문을 보냅니다.':'');
-   const cardText=hookAsk?hookAsk+(ruleCard?'\n'+ruleCard:''):ruleCard;
+   const explanation=hookAsk?hookAsk+(ruleCard?'\n'+ruleCard:''):ruleCard;
+   const cardText=pin?.fingerprint?'실행 위치: SSH '+pin.alias+'\n'+explanation:explanation;
    // PermissionRequest hooks: a refusal counts for every card. An allow stands in for the owner only where the permission mode alone asks:
    // never for plan mode, outside input, secrets, another machine, admin tools, a command template or another hook's question.
    const requested=hookAllowed?{behavior:'allow' as const,updatedInput:null,message:'',interrupt:false}:await hookRun.permissionRequest(toolCall,args,suggestion?[{type:'addRules',rules:suggestion.patterns.map(item=>({toolName:suggestion.tool,ruleContent:item.pattern})),behavior:'allow',destination:'session'}]:[]).catch(error=>{this.options.onError?.(error);return null;});
