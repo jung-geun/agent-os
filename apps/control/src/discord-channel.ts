@@ -1648,13 +1648,16 @@ export class DiscordChannelService {
   return this.#reporting=this.#reporting.then(async()=>{
    const host=this.#projects;
    if(!host?.pendingReports||!this.#config.enabled)return;
+   // A channel that refuses its line waits for the next try; the lines of other projects still go out.
+   const refused=new Set<string>();
    for(const item of await host.pendingReports()){
     const connection=this.#state==='ready'?this.#connection:undefined;
     if(!connection||this.#closed)return;
+    if(refused.has(item.channelId))continue;
     // The nonce makes a line whose acknowledgement was lost one message, not two.
     const nonce=createHash('sha256').update('project-report:'+item.id).digest('hex').slice(0,25);
     try{await this.#lane(connection,item.channelId).run(()=>this.#poster(connection).send(item.channelId,{content:this.#mask(connection,item.body),nonce,enforce_nonce:true,allowed_mentions:{parse:[]},flags:suppressNotifications}));}
-    catch{this.#report('프로젝트 작업 완료 보고를 Discord에 올리지 못했습니다. 다시 연결되면 보냅니다.');return;}
+    catch{refused.add(item.channelId);this.#report('프로젝트 작업 완료 보고를 Discord에 올리지 못했습니다. 다음 보고나 재연결 때 다시 보냅니다.');continue;}
     await host.reportSent?.(item.id);
    }
   }).catch(()=>{if(!this.#closed)this.#report('프로젝트 작업 완료 보고를 처리하지 못했습니다.');});

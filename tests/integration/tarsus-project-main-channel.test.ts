@@ -216,6 +216,21 @@ describe('tarsus: a Discord channel as the main conversation of a project',()=>{
   expect(said(SIBLING)).toEqual([]);
  },60_000);
 
+ it('keeps the line of a channel that refuses it for the next try and still sends those of other projects',async()=>{
+  const blocked=await create(),other=await create('other');
+  await links.link(blocked.id,MAIN,owner);await links.link(other.id,SIBLING,owner);
+  const done=(sessionId:string,title:string)=>links.workerDone({runId:randomUUID(),sessionId:randomUUID(),conversationId:sessionId,title,state:'succeeded',finalText:title+' 결과',errorMessage:null});
+  discord.refuseMessagesIn.set(MAIN,403);
+  await done(blocked.sessionId,'막힌 채널의 작업');await done(other.sessionId,'다른 프로젝트의 작업');
+  await until(()=>said(SIBLING).some(text=>text.includes('다른 프로젝트의 작업')),'the other project\'s line');
+  expect((await links.pendingReports()).map(item=>item.channelId)).toEqual([MAIN]);
+  discord.refuseMessagesIn.delete(MAIN);
+  await done(other.sessionId,'그다음 작업');
+  await until(async()=>!(await links.pendingReports()).length,'the kept line sent');
+  expect(said(MAIN).filter(text=>text.includes('막힌 채널의 작업'))).toHaveLength(1);
+  expect(said(SIBLING).filter(text=>text.includes('다른 프로젝트의 작업'))).toHaveLength(1);
+ },60_000);
+
  it('keeps a thread of the channel as a task conversation of the project and opens one of the web on request',async()=>{
   const project=await create();
   await links.link(project.id,MAIN,owner);
