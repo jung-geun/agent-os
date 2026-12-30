@@ -810,7 +810,18 @@ mod idle_wait_tests {
     use super::*;
     #[test]
     fn tarsus_acceptor_serves_and_stops_without_a_timer() {
-        let dir = std::env::temp_dir().join(format!("tarsus-bridge-wait-{}-{}", std::process::id(), now_iso().replace(':', "")));
+        // Unix socket path limits apply to the supplied path, not its resolved length.
+        // Prefer a shorter relative path while keeping all test data under the scratch directory.
+        let root = std::env::var_os("AGENTOS_SCRATCH").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let cwd = std::env::current_dir().unwrap();
+        let left: Vec<_> = cwd.components().collect();
+        let right: Vec<_> = root.components().collect();
+        let common = left.iter().zip(&right).take_while(|(a, b)| a == b).count();
+        let mut relative = std::path::PathBuf::new();
+        for _ in common..left.len() { relative.push(".."); }
+        for part in &right[common..] { relative.push(part.as_os_str()); }
+        let base = if relative.as_os_str().len() < root.as_os_str().len() { relative } else { root };
+        let dir = base.join(format!("tarsus-b-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
         fs::create_dir(&dir).unwrap();
         let path = dir.join("bridge.sock");
         let bridge = Bridge::start(Options { socket_path: path.to_string_lossy().into_owned(), journal_dir: dir.join("journal").to_string_lossy().into_owned(), credential: "a".repeat(64), authorize_url: "http://127.0.0.1:4310/auth".into() }).unwrap();
