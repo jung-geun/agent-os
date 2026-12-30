@@ -234,6 +234,10 @@ describe.skipIf(!chrome)('tarsus-start screen of an empty chat',()=>{
     return {sideways:stage.scrollWidth-stage.clientWidth,page:document.documentElement.scrollWidth-innerWidth,outside:out.filter(({box})=>box.left<edge.left-1||box.right>edge.right+1).map(item=>item.node),small:out.filter(({box})=>box.height<24||box.width<24).map(item=>item.node)};
    });
    expect(await measure()).toEqual({sideways:0,page:0,outside:[],small:[]});
+   await page.locator('.chat-start-picker summary').click();
+   const pickerFits=await page.locator('.chat-start-picker').evaluate(node=>{const edge=node.closest('.chat-stage')!.getBoundingClientRect();return [...node.querySelectorAll<HTMLElement>('summary,input,button')].filter(item=>item.getClientRects().length>0).every(item=>{const box=item.getBoundingClientRect();return box.left>=edge.left-1&&box.right<=edge.right+1&&box.height>=24;});});
+   expect(pickerFits).toBe(true);
+   await page.locator('.chat-start-picker summary').click();
    for(const [button,menu] of [['.chat-harness-button','.chat-harness-menu'],['.chat-model-button:not(.chat-harness-button)','.chat-model-picker'],['.perm-mode-chip','.perm-mode-menu'],['.chat-composer-icon','.chat-plus-menu']] as const){
     await page.locator('.chat-composer '+button).click();await page.locator(menu+':popover-open[data-placed]').waitFor();
     const at=await page.locator(menu).evaluate(node=>{const {left,right,top,bottom}=node.getBoundingClientRect();return left>=0&&top>=0&&right<=innerWidth&&bottom<=innerHeight;});
