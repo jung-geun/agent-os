@@ -18,7 +18,8 @@ if(mode==='waiting'){
 }
 const runner=await new RunnerDaemon(identity).listen();
 async function switches(){
- const return Number(/^voluntary_ctxt_switches:\s+(\d+)$/m.exec(status)?.[1]);
+ const status=await readFile('/proc/self/status','utf8');
+ return Number(/^voluntary_ctxt_switches:\s+(\d+)$/m.exec(status)?.[1]);
 }
 try{
  await delay(2000);
