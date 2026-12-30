@@ -3097,10 +3097,13 @@ export class DiscordChannelService {
     await old.flush();
    }).catch(()=>{report('Discord 쓰레드에 하위 에이전트의 중간 답변을 올리지 못했습니다.');});
   };
+  // After the main status is finalized, only follow child events: late main events must not redraw it as running.
+  let mainClosed=false;
   const listener=(event:NativeEvent)=>{
    if(event.runId===runId){
-    // The conversation's own title (also from before this view started: the replay): shown on the post or thread.
+    // Titles may arrive after completion even though the finished progress view must not be redrawn.
     if(event.type==='session.titled'&&typeof event.payload.title==='string')this.#titlePost(channelId,event.payload.title);
+    if(mainClosed)return;
     mainSessionId=event.sessionId;
     main.apply(event);
     if(!deferred.visible&&(((event.type==='message.delta'||event.type==='message.final')&&typeof event.payload.text==='string'&&event.payload.text.trim())||(event.type==='run.question'&&event.payload.state==='asked')))void reveal();
@@ -3186,7 +3189,10 @@ export class DiscordChannelService {
    for(const child of links())child.stopTyping?.();
    if(!followed){stopWatching(unwatch);for(const child of links())letGo(child);}
   }
+  mainClosed=true;
   if(!main.terminal||main.state!==result.state){main.state=result.state;main.tools.clear();main.pending='';}
+  // A move triggered just before completion may still be creating the current view. Finish it before posting the answer or testing its id.
+  await mainMessage.flush();
   /**
    * Followed on after it ended normally: children still working are shown until they end, and a child's title written from its
    * answer arrives after the run, so its thread is renamed with it. A restart meanwhile is the reconciler's to finish.
