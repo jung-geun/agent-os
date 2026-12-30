@@ -40,5 +40,17 @@ try{
   const started=performance.now();await db.sql`INSERT INTO t (id) VALUES (1)`;
   const statementMs=performance.now()-started;await delay(500);await report('sqlite-lock');
   console.log(JSON.stringify({statementMs:Math.round(statementMs)}));
+  // The independent mock client demonstrates a worker timer, not a production connector or its delivery guarantees.
+  await service.close();await delay(300);
+  const mock=new Worker(new URL('./tarsus-connector-worker-client.cjs',import.meta.url),{workerData:{url:`ws://127.0.0.1:${port}`}});
+  try{
+   const first=await new Promise<{ready?:boolean;error?:boolean;closed?:boolean}>((resolve,reject)=>{mock.once('message',resolve);mock.once('error',reject);});
+   if(!first.ready)throw new Error('worker mock did not connect');
+   const resetWorker=next();worker.postMessage('reset');await resetWorker;await delay(300);
+   const lockWorker=next();worker.postMessage({lock:dbPath,duration:1500});await lockWorker;
+   const workerStarted=performance.now();await db.sql`INSERT INTO t (id) VALUES (2)`;
+   const workerStatementMs=performance.now()-workerStarted;await delay(500);await report('sqlite-lock-mock-worker');
+   console.log(JSON.stringify({workerStatementMs:Math.round(workerStatementMs)}));
+  }finally{await mock.terminate();}
  }finally{await db.close();}
 }finally{await service.close();worker.postMessage('close');await worker.terminate();await rm(directory,{recursive:true,force:true});}
