@@ -14,7 +14,7 @@ sockets.on('connection',socket=>{
  socket.on('message',raw=>{
   const frame=JSON.parse(String(raw));
   if(frame.op===2)socket.send(JSON.stringify({op:0,t:'READY',s:1,d:{resume_gateway_url:`ws://127.0.0.1:${http.address().port}`,session_id:'test',user:{id:'999000111',username:'agentbot'}}}));
-  if(frame.op===1){const now=performance.now();if(previous!==undefined)gaps.push(now-previous);previous=now;socket.send(JSON.stringify({op:11}));}
+  if(frame.op===1){const now=performance.now();if(previous!==undefined)gaps.push(now-previous);previous=now;socket.send(JSON.stringify({op:11,d:null}));}
  });
 });
 http.listen(0,'127.0.0.1',()=>parentPort.postMessage({port:http.address().port}));

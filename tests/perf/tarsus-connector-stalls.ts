@@ -16,7 +16,7 @@ const directory=await mkdtemp(join(tmpdir(),'tarsus-connector-'));
 const {port}=await next();
 const store=new PrivateStore(directory);await store.initialize();
 const errors:string[]=[];
-const agent={submitExternal:async()=>({runId:'test',state:'queued'}),completion:async()=>({state:'succeeded',finalText:null,errorMessage:null,question:null})} as NativeChannelGateway;
+const agent={submitExternal:async()=>({runId:'test',state:'queued',position:0}),completion:async()=>({state:'succeeded',finalText:null,errorMessage:null,question:null})} as NativeChannelGateway;
 const service=new DiscordChannelService(store,agent,{apiBase:`http://127.0.0.1:${port}`,now:()=>0,onError:error=>errors.push(String(error))});
 try{
  await service.update({enabled:true,token:'fake-discord-bot-token-for-tests-only-not-a-real-token',allowedUserIds:['123456789']});
