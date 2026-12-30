@@ -122,7 +122,10 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
    await second.focus();await second.press('ArrowUp');
    await expect.poll(()=>changes.some(item=>item.path==='/api/projects/sidebar/order')).toBe(true);
    await expect.poll(async()=>page.locator('.chat-project-name').first().textContent()).toBe(group2.name);
-   await second.scrollIntoViewIfNeeded();await first.scrollIntoViewIfNeeded();
+   // Collapse the lists so the two handles are together, and wait for the source to receive real pointer events.
+   await page.getByRole('button',{name:group2.name+' 작업 대화 접기/펼치기'}).press('ArrowLeft');
+   await second.evaluate(button=>button.scrollIntoView({block:'center'}));await second.hover();
+   await first.hover({trial:true});
    const from=(await second.boundingBox())!,to=(await first.boundingBox())!;
    await page.mouse.move(from.x+from.width/2,from.y+from.height/2);await page.mouse.down();
    await page.mouse.move(to.x+to.width/2,to.y+to.height/2-2,{steps:10});
