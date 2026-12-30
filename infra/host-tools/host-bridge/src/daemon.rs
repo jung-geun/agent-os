@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -57,13 +58,14 @@ const TIMED_OUT: &str = "Host operation timed out; effects may have occurred";
 pub(crate) struct Execution {
     aborted: AtomicBool,
     reason: Mutex<Option<String>>,
+    browser_socket: Mutex<Option<TcpStream>>,
     pgid: AtomicI32,
     done: (Mutex<bool>, Condvar),
 }
 
 impl Execution {
     fn new() -> Execution {
-        Execution { aborted: AtomicBool::new(false), reason: Mutex::new(None), pgid: AtomicI32::new(0), done: (Mutex::new(false), Condvar::new()) }
+        Execution { aborted: AtomicBool::new(false), reason: Mutex::new(None), browser_socket: Mutex::new(None), pgid: AtomicI32::new(0), done: (Mutex::new(false), Condvar::new()) }
     }
     /// The first reason wins, like `AbortController.abort`.
     fn abort(&self, reason: &str) {
@@ -72,6 +74,13 @@ impl Execution {
             *slot = Some(reason.to_string());
         }
         self.aborted.store(true, Ordering::SeqCst);
+        drop(slot);
+        if let Some(socket) = lock(&self.browser_socket).take() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+    pub(crate) fn browser_abort(&self, socket: TcpStream) -> BrowserAbort<'_> {
+        BrowserAbort { execution: self, pending: Some(socket) }
     }
     pub(crate) fn is_aborted(&self) -> bool {
         self.aborted.load(Ordering::SeqCst)
@@ -95,6 +104,31 @@ impl Execution {
         while !*done {
             done = self.done.1.wait(done).unwrap_or_else(|poison| poison.into_inner());
         }
+    }
+}
+
+/// One browser action owns this registration. Before Fetch.enable succeeds the
+/// socket is not interrupted, so the setup/cleanup path retains its old semantics.
+pub(crate) struct BrowserAbort<'a> {
+    execution: &'a Execution,
+    pending: Option<TcpStream>,
+}
+
+impl BrowserAbort<'_> {
+    pub(crate) fn arm(&mut self) {
+        let Some(socket) = self.pending.take() else { return; };
+        let mut slot = lock(&self.execution.browser_socket);
+        if self.execution.is_aborted() {
+            let _ = socket.shutdown(Shutdown::Both);
+        } else {
+            *slot = Some(socket);
+        }
+    }
+}
+
+impl Drop for BrowserAbort<'_> {
+    fn drop(&mut self) {
+        lock(&self.execution.browser_socket).take();
     }
 }
 
