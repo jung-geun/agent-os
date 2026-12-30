@@ -413,7 +413,8 @@ export class ChildThreadReconciler {
   if(!message){
    const sample=(chunks[0]??'').trim().slice(0,160);
    // In a conversation's channel only the child's own message counts: other state lines there are the parent's or a sibling's.
-   const said=entry.thread&&own.some(item=>endLine.test(item.content)||sample.length>=12&&item.content.includes(sample));
+   // A view still at work (its activity log quotes the reply as it came) is not the result: it is about to be replaced.
+   const said=entry.thread&&own.some(item=>endLine.test(item.content)||item.id!==entry.message&&!workingView.test(item.content)&&sample.length>=12&&item.content.includes(sample));
    const old=entry.message?recent.find(item=>item.id===entry.message):undefined;
    // A message that already shows an end (the live view's last) is left as it is.
    if(old&&endLine.test(old.content))return old.id;

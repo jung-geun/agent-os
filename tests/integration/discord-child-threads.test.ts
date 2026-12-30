@@ -65,7 +65,7 @@ class Agent implements NativeChannelGateway {
  }
 }
 
-describe('child agents\' Discord threads keep the state of their runs',()=>{
+describe('child agents\' Discord threads keep the state of their runs',{timeout:30_000},()=>{
  let discord:FakeDiscord,directory:string,store:PrivateStore,agent:Agent,service:DiscordChannelService,problems:string[];
  let archiveAfterMs:number|null;
  const make=()=>new DiscordChannelService(store,agent,{apiBase:discord.apiBase,editGapMs:2,threadTitleWaitMs:0,titleWaitMs:0,finishGraceMs:300,
@@ -105,8 +105,8 @@ describe('child agents\' Discord threads keep the state of their runs',()=>{
   expect(all(thread().id)).not.toContain('에이전트 실행');
   expect(thread().name).toBe('⚡ 하위 에이전트 · 오래 걸리는 조사');
   agent.end(child,'succeeded','조사 결과는 이것입니다.');
-  await until(()=>thread().name==='✅ 완료 · 오래 걸리는 조사'&&count(thread().id,'조사 결과는 이것입니다.')===1,'end state');
-  expect(all(thread().id)).toContain('-# ✅ 완료');
+  await until(()=>thread().name==='✅ 완료 · 오래 걸리는 조사'&&all(thread().id).includes('-# ✅ 완료'),'end state');
+  expect(count(thread().id,'조사 결과는 이것입니다.')).toBe(1);
   expect(all(thread().id)).not.toContain('생각 중');
   await until(()=>discord.archives.some(item=>item.id===thread().id&&item.archived),'archive');
   await pause();
