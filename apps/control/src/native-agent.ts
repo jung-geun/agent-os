@@ -40,7 +40,7 @@ import {Type} from 'typebox';
 import {validateToolArguments,type ImageContent,type Model,type TextContent,type ToolResultMessage,type UserMessage} from '@earendil-works/pi-ai';
 import {AppError,type ModelSpec,type ModelStreamEvent,type ModelStreamRequest} from '@agent-os/contracts';
 import {nativeQueueLimits,NativeQueueMode,NativeQueue,parseQueuePrefix,type NativeQueueItem,NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeAskUserInput,NativeQuestion,NativeRun,TodoCommand,TodoInput,NativeSession,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,type NativeSessionTrait,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
-import {copyTranscript,nativeTranscriptCacheBytes,sameTranscriptInode,transcriptEntries,transcriptVersion,type TranscriptVersion} from './native-transcript-cache.ts';
+import {copyTranscript,nativeTranscriptCacheBytes,sameTranscriptInode,transcriptVersion,writeTranscript,type TranscriptVersion} from './native-transcript-cache.ts';
 import {decodeHistoryCursor,historyCursor,historyLastSeq,historyPageBytes,historyPageTurns,historyPinned,historyRoots,historyRows,historyScope,historySizes} from './native-history-page.ts';
 import type {Database} from '@agent-os/db';
 import {durableMessages} from '../../../packages/runner/src/harness/pi-state.ts';
@@ -5824,11 +5824,15 @@ export class NativeAgentService implements NativeChannelGateway {
    return message;
   });
   const path=this.sessionFile(sessionId),temporary=path+'.'+randomUUID()+'.tmp';
-  const {bytes,entries}=transcriptEntries(durableMessages(stored,true),this.warmTranscript?.path===path?this.warmTranscript.entries:[],raw=>StoredMessage.parse(raw));
+  const durable=durableMessages(stored,true),old=this.warmTranscript?.path===path?this.warmTranscript.entries:[];
   await mkdir(dirname(path),{recursive:true,mode:0o700});
   const file=await open(temporary,'wx',0o600);
   try{
-   try{await file.writeFile(bytes);await file.sync();}finally{await file.close();}
+   let entries:TranscriptVersion<z.infer<typeof StoredMessage>>['entries']|null;
+   try{
+    entries=await writeTranscript(durable,old,raw=>StoredMessage.parse(raw),chunk=>file.writeFile(chunk));
+    await file.sync();
+   }finally{await file.close();}
    const version=entries?await stat(temporary,{bigint:true}).catch(()=>null):null;
    await rename(temporary,path);
    // Another Control generation may replace the path. Never associate our data with its inode.
