@@ -215,11 +215,18 @@ export function installDevHosts(agent:{devHosts:DevHostsHook|undefined;extraGuid
    if(root!==hostRoot&&!root.startsWith(hostRoot==='/'?'/':hostRoot+'/'))throw new AppError('invalid_input','Project folder must be inside the sandbox work root.',422);
    const channel=(argv:string[],pty:boolean)=>{check();return service.connections.channel(alias,argv,pty);};
    // Looked up at every use: a shell ended by a switch-off is replaced once the owner switched the connection on again.
-   const shell=()=>{let slot=shells.get(run.sessionId);if(!slot||slot.alias!==alias||slot.root!==root||slot.fingerprint!==fingerprint){slot?.shell.close();slot={alias,root,fingerprint,shell:new SandboxShell(root,(argv,pty)=>service.connections.channel(alias,argv,pty))};shells.set(run.sessionId,slot);}return slot.shell;};shell();
+   const freshShell=()=>new SandboxShell(root,channel);
+   const shell=()=>{let slot=shells.get(run.sessionId);if(!slot||slot.alias!==alias||slot.root!==root||slot.fingerprint!==fingerprint){slot?.shell.close();slot={alias,root,fingerprint,shell:new SandboxShell(root,(argv,pty)=>service.connections.channel(alias,argv,pty))};shells.set(run.sessionId,slot);}return slot.shell;};if(pinnedFingerprint===undefined)shell();
    // Every operation: the state as it is on disk now, then the signal that ends the operation when the connection is switched off.
    const joined=async(signal?:AbortSignal)=>{await service.reconcile();check();return withSignal(service.signal(alias),signal);};
    return {alias,root,get full(){return pinnedFingerprint===undefined&&requireHost().entry.sandboxFull===true;},guide:'작업 위치: '+alias+' ('+entry.facts?.os+' '+entry.facts?.arch+', 홈 '+home+', 작업 루트 '+root+') — 셸·파일 도구는 이 컴퓨터에서만 실행됩니다.'+(pinnedFingerprint===undefined?' 전체 권한 샌드박스입니다.':' 대화의 권한 모드와 확인 카드가 적용됩니다.'),
-    exec:async(command,cwd,ms,signal)=>{const both=await joined(signal),granted=service.signal(alias);try{return await shell().exec(command,cwd===undefined?undefined:resolveRemoteCwd(root,home,cwd),ms,both,check);}catch(error){throw granted.aborted?granted.reason:error;}},
+    exec:async(command,cwd,ms,signal)=>{
+     const both=await joined(signal),granted=service.signal(alias),pinned=pinnedFingerprint!==undefined,active=pinned?freshShell():shell();
+     // Guarded calls are judged against the explicit cwd or work root, not a previous command's cwd or shell state.
+     try{return await active.exec(command,cwd===undefined?undefined:resolveRemoteCwd(root,home,cwd),ms,both,check);}
+     catch(error){throw granted.aborted?granted.reason:error;}
+     finally{if(pinned)active.close();}
+    },
     bytes:async(path,limit,signal)=>sandboxBytes(channel,root,resolveRemoteCwd(root,home,path),limit,await joined(signal),check),
     file:async(op,path,args,signal)=>sandboxFile(channel,root,resolveRemoteCwd(root,home,path),op,args,await joined(signal),check)};
   },forRun:(run,defaultHost,defaultCwd)=>devHostsForRun(service,run,defaultHost,guard,defaultCwd),legacyHost:alias=>service.require(alias).entry.sandboxFull!==true,check:alias=>{service.require(alias);}};
