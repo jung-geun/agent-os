@@ -1249,7 +1249,7 @@ export const auditWindows:AuditWindow[]=[
  }},
  {id:'tarsus-task-console-project-remote',path:'/task-console',answer:tarsusProjectAnswer,prepare:async page=>{
   await tarsusShowList(page);
-  await page.getByRole('button',{name:'GitHub·GitLab에서 열기'}).click({timeout:5000});await page.getByRole('list',{name:'저장소'}).getByRole('button').first().waitFor({timeout:5000});
+  await page.getByRole('button',{name:'저장소에서 시작하기'}).click({timeout:5000});await page.getByRole('list',{name:'저장소'}).getByRole('button').first().waitFor({timeout:5000});
  }},
  {id:'tarsus-task-console-project-request',path:'/task-console',answer:tarsusProjectAnswer,prepare:async page=>{
   await tarsusShowList(page);await page.locator('.project-git-send').first().click({timeout:5000});await page.getByLabel('제목').waitFor({timeout:5000});

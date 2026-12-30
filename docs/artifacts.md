@@ -75,6 +75,8 @@ Code: `studio-shares.ts` (store and rules), `studio-share-routes.ts` (owner), `s
 
 **The gate is closed.** `studioFrameIsolation` (contracts/studio-share.ts) records per browser whether the hostile artifacts stay inside the frame. While Safari or Firefox is `false`, no share, invite or viewer account can be made, nothing is sent through a messenger and every viewer
 route refuses, whatever the tables say; taking access away still works. It is a constant in the source, never a setting. Open it only after both engines passed every test of `studio-frame-browser.test.ts` and `studio-shared-browser.test.ts` AND a security review with the browsers as shipped (the retail Safari and Firefox, not Playwright's builds).
+See [the shipped-browser release check](studio-shipped-browser-gate.md) for current evidence, open blockers and the owner runbook.
+
 State on 2026-12-28: it was opened for a few hours on Playwright results alone and closed again after an independent review, unreleased. The expanded browser tests include name lookups and connections (see "Rendering"); these tests do not replace review with shipped browsers.
 Earlier the tests found two holes, now closed: in both engines `history.back()` in the sandbox moved the whole tab (the frame's first script takes the history methods away), and in Firefox `top.close()` closed a tab with a single history entry (`keepTabOpen` in `studio-pick.tsx` adds one; whoever embeds the frame must do the same).
 Run them with `STUDIO_ENGINES=webkit,firefox` (a missing engine is then an error), `STUDIO_REPEAT=25` for ways out that are open only sometimes. The names a browser looks up come from its own network log (Chromium, Firefox) or from a DNS server inside the test, which WebKit needs:

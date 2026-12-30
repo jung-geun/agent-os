@@ -10,14 +10,17 @@ if settings.get_user_value('preload-engines') is None:
     Gio.Settings.sync()
 PY
 ibus-daemon --daemonize --replace --xim
-attempt=0
-until ibus engine hangul >/dev/null 2>&1; do
-    attempt=$((attempt + 1))
-    if [ "$attempt" -ge 30 ]; then
-        echo 'ibus_hangul_start_failed' >&2
-        exit 1
-    fi
-    sleep 0.1
-done
+# Probe immediately, then back off to 400ms; keep the former 2.9s sleep budget.
+ibus_ready() {
+    for pause in 0.1 0.2 0.4 0.4 0.4 0.4 0.4 0.4 0.2; do
+        ibus engine hangul >/dev/null 2>&1 && return 0
+        sleep "$pause"
+    done
+    ibus engine hangul >/dev/null 2>&1
+}
+if ! ibus_ready; then
+    echo 'ibus_hangul_start_failed' >&2
+    exit 1
+fi
 /opt/agent-os/chromium about:blank &
 exec xfce4-session
