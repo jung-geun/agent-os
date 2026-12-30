@@ -5,6 +5,7 @@ import {compactAtRange} from './native-context.ts';
 import {NativeFallbacks} from './native-failover.ts';
 import {PermissionMode} from './permission-mode.ts';
 import {NativeForkOrigin} from './native-branch.ts';
+import {SshAlias} from './remote-hosts.ts';
 import {NativeWake} from './native-wake.ts';
 
 /** Where Control itself runs. It decides how far the native agent may reach, never the agent or a channel. */
@@ -162,6 +163,8 @@ export const NativeSession=z.object({
  id:z.uuid(),title:z.string(),channel:NativeChannel,externalRef:z.string().nullable(),parentSessionId:z.uuid().nullable(),
  /** For a chat-channel session: where it lives (DM or server channel) and who wrote last. */
  origin:NativeOrigin.nullable().optional(),
+ /** Immutable execution location, when chosen at creation. */
+ executionHost:SshAlias.optional(),
  /** The model this conversation chose for itself; both null when it follows the agent's default (`NativeConfig`). */
  connectionId:z.uuid().nullable(),model:z.string().nullable(),
  /** The tool permission mode its runs use now (its own choice, else the owner's default agent.permissionMode); sub-sessions show their parent's. */
@@ -584,7 +587,8 @@ export type NativeSideAnswer=z.infer<typeof NativeSideAnswer>;
 export const NativeTier=z.enum(['light','standard','heavy','frontier']);
 export type NativeTier=z.infer<typeof NativeTier>;
 
-export const NativeSessionCreate=z.object({title:z.string().trim().min(1).max(200).optional()}).strict();
+export const NativeSessionCreate=z.object({title:z.string().trim().min(1).max(200).optional(),executionHost:SshAlias.optional()}).strict();
+export const NativeExecutionHosts=z.object({items:z.array(z.object({alias:SshAlias,label:z.string(),online:z.boolean().nullable()}))});
 export const NativeMessage=z.object({message:z.string().trim().min(1).max(32000),idempotencyKey:z.string().min(1).max(200)}).strict();
 /** `steered`: the message went into the run already working (its `runId`) instead of starting a run of its own. */
 /** One conversation's queue (`agent.maxQueuedPerSession`): its bounds and default, and how long a prompt merged messages may make. */

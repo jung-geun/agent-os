@@ -639,6 +639,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['PUT','/api/native-agent/config','deny'],
  ['GET','/api/native-agent/fallbacks','deny'],
  ['GET','/api/native-agent/sessions','deny'],
+ ['GET','/api/native-agent/execution-hosts','deny'],
  ['GET','/api/native-agent/questions','deny'],
  // The chat's start screen (chat-start.ts): who does a conversation's work, and what the owner could begin with. The owner's own session only.
  ['GET','/api/chat-start/sessions/:id/harness','deny'],

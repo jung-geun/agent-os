@@ -33,6 +33,14 @@ export class FakeDiscord {
  /** Answer changes of forum tags (available_tags) with 403 (no Manage Channels). */
  refuseTagEdits=false;
  refuseThreads=false;
+ /** Threads the server lists as active (GET /guilds/{g}/threads/active), by server. */
+ readonly activeThreads=new Map<string,{id:string;parent_id:string;name:string;owner_id:string;last_message_id?:string}[]>();
+ /** Channels whose messages can be read back, besides the threads the bot opened. */
+ readonly readable=new Set<string>();
+ /** Threads archived or taken out of the archive (PATCH /channels/{id} {archived}), in order. */
+ readonly archives:{id:string;archived:boolean}[]=[];
+ /** Answer a request 429 with the `retry_after` (seconds) this returns, when it returns one. */
+ rateLimit?:(method:string,path:string)=>number|undefined;
  /** Channels whose new messages are refused with this status (403: no permission, 404: the channel was deleted), e.g. a report route gone bad. */
  readonly refuseMessagesIn=new Map<string,number>();
  /** Answer renames of threads and posts with 403 (the bot lacks Manage Threads for a post somebody else made). */
@@ -198,7 +206,7 @@ export class FakeDiscord {
    this.channelPatches.push({id:info[1]!,body:body!,status:200});
    this.json(response,200,{id:info[1],guild_id:channel.guild,name:channel.name,type:channel.type,available_tags:channel.tags});return;
   }
-  if(info&&method==='PATCH'&&(typeof body?.name==='string'||Array.isArray(body?.applied_tags))){
+  if(info&&method==='PATCH'&&(typeof body?.name==='string'||Array.isArray(body?.applied_tags)||typeof body?.archived==='boolean')){
    const thread=this.threads.find(item=>item.id===info![1]),channel=this.channelInfo.get(info[1]!);
    const name=typeof body!.name==='string'?body!.name:undefined,tags=Array.isArray(body!.applied_tags)?body!.applied_tags as string[]:undefined;
    if(this.refuseRenames&&(name!==undefined||tags)){if(name!==undefined)this.renames.push({id:info[1]!,name,status:403});this.json(response,403,{code:50013,message:'Missing Permissions'});return;}
@@ -206,6 +214,7 @@ export class FakeDiscord {
    if(!thread&&!channel){if(name!==undefined)this.renames.push({id:info[1]!,name,status:404});this.json(response,404,{code:10003,message:'Unknown Channel'});return;}
    if(thread&&name!==undefined)thread.name=name;
    if(thread&&tags)thread.tags=tags;
+   if(typeof body!.archived==='boolean')this.archives.push({id:info[1]!,archived:body!.archived});
    if(channel&&name!==undefined)channel.name=name;
    if(channel&&tags)channel.applied=tags;
    if(name!==undefined)this.renames.push({id:info[1]!,name,status:200});
@@ -228,6 +237,18 @@ export class FakeDiscord {
   }
   info=/^\/guilds\/(\d+)$/.exec(url);
   if(info&&method==='GET'){const name=this.guildNames.get(info[1]!);if(name===undefined){this.json(response,404,{code:10004});return;}this.json(response,200,{id:info[1],name});return;}
+  const wait=this.rateLimit?.(method,url);
+  if(wait!==undefined){this.json(response,429,{retry_after:wait,global:false});return;}
+  const listed=/^\/guilds\/(\d+)\/threads\/active$/.exec(url);
+  if(listed&&method==='GET'){this.json(response,200,{threads:(this.activeThreads.get(listed[1]!)??[]).map(item=>({...item,thread_metadata:{archived:false}})),members:[]});return;}
+  // A thread's messages, newest first; `after` gives the oldest ones after it, as Discord does.
+  const read=/^\/channels\/(\d+)\/messages\?(.*)$/.exec(url);
+  if(read&&method==='GET'&&(this.readable.has(read[1]!)||this.threads.some(thread=>thread.id===read[1]))){
+   const params=new URLSearchParams(read[2]),limit=Number(params.get('limit')??50),after=params.get('after');
+   const all=[...this.messages].filter(([,message])=>message.channel===read[1]).sort(([a],[b])=>BigInt(a)<BigInt(b)?-1:1);
+   const picked=after===null?all.slice(-limit):all.filter(([id])=>BigInt(id)>BigInt(after)).slice(0,limit);
+   this.json(response,200,picked.reverse().map(([id,message])=>({id,channel_id:read[1],content:message.content,author:(message.body.author as {id:string}|undefined)??{id:BOT}})));return;
+  }
   if(this.hangBodyOnce?.(method,url)){
    delete this.hangBodyOnce;response.once('close',()=>{this.hungBodiesClosed++;});response.writeHead(200,{'Content-Type':'application/json'});response.write('{');return;
   }

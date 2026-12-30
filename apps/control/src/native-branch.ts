@@ -121,7 +121,7 @@ export class NativeBranches {
    const id=randomUUID(),title=clip(request.title??text(source.title)+' · 분기',200)||'분기한 대화';
    const pairs:[string,string][]=[];
    await this.sql.begin(async sql=>{
-    await sql`INSERT INTO native_sessions(id,title,channel,connection_id,model,permission_mode,forked_from_session_id,forked_from_run_id) VALUES(${id},${title},'console',${source.connection_id??null},${source.model??null},${source.permission_mode??null},${sessionId},${request.runId??null})`;
+    await sql`INSERT INTO native_sessions(id,title,channel,connection_id,model,permission_mode,forked_from_session_id,forked_from_run_id,execution_host,execution_host_fingerprint) VALUES(${id},${title},'console',${source.connection_id??null},${source.model??null},${source.permission_mode??null},${sessionId},${request.runId??null},${source.execution_host??null},${source.execution_host_fingerprint??null})`;
     for(const turn of included){
      const row=turn.row,copy=randomUUID();
      pairs.push([String(row.id),copy]);

@@ -52,6 +52,7 @@
 | `terminal.agents/viewer/autoOpen` | `agent-terminals-tool.ts:35-49` | manager | N | N |
 | `discord.catchUp`, `slack.catchUp`, `telegram.keepHistory` | `chat-retry.ts:54-58` | manager | N | N |
 | `discord.forumTags` | `discord-forum.ts:228` | manager | N | N |
+| `discord.childThreadArchiveMinutes` | `discord-child-threads.ts` | manager | N | N |
 | `update.channel`, `update.auto`(새 설치 off), `update.keepReleases`, `update.watchMinutes`, `update.periodicCheck` | `package-update.ts:31-44` | manager | C(beta) | C |
 | `turns.turns`, `turns.unlimited` | `agentos-settings.ts:242-243` | manager | N | N(무제한은 C: 비용) |
 | `discord.enabled` / `allowedUserIds` / `managerUserIds` / `allowedChannels` / `pairing` / `botProfile` | `:260-270` | manager (manager 목록은 owner) | C(끄기·본인 제외) | allowedUserIds **추가**는 A(새 사람에게 에이전트 접근), 제거 C, managerUserIds O+A |

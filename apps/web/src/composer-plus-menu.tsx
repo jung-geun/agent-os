@@ -21,7 +21,7 @@ const icons={
  sliders:<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M4 6h7M15 6h1M4 14h1M9 14h7" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/><circle cx="13" cy="6" r="2" fill="none" stroke="currentColor" strokeWidth="1.5"/><circle cx="7" cy="14" r="2" fill="none" stroke="currentColor" strokeWidth="1.5"/></svg>,
 };
 
-export function ComposerPlusMenu({sessionId,recorder,attachDisabled,recordDisabled,onAttach,onSession,className}:{sessionId:string|null;recorder:Recorder;/** No more attachments (a message in flight, or the limit). */attachDisabled:boolean;recordDisabled:boolean;onAttach:()=>void;onSession:(id:string)=>void;className?:string}){
+export function ComposerPlusMenu({sessionId,noLive,recorder,attachDisabled,recordDisabled,onAttach,onSession,className}:{sessionId:string|null;noLive?:boolean;recorder:Recorder;/** No more attachments (a message in flight, or the limit). */attachDisabled:boolean;recordDisabled:boolean;onAttach:()=>void;onSession:(id:string)=>void;className?:string}){
  const base=useId(),menu=useRef<HTMLDivElement>(null),button=useRef<HTMLButtonElement>(null);
  const [open,setOpen]=useState(false),[settings,setSettings]=useState(false),returning=useRef(false);
  // Back to the button once the dialog is gone: focused earlier, the dialog's own pending focus could still take it and lose it.
@@ -66,12 +66,12 @@ export function ComposerPlusMenu({sessionId,recorder,attachDisabled,recordDisabl
      <li role="none"><button type="button" role="menuitemcheckbox" aria-checked={reply.on} aria-label="음성으로 답하기" data-on={reply.on||undefined} disabled={!reply.available||reply.busy} onClick={()=>void reply.toggle()}>
       {icons.speaker}<span>음성으로 답하기</span><small>{reply.available?(reply.on?'켜짐':'꺼짐'):'대화 시작 후'}</small>
      </button>{reply.error&&<span className="chat-plus-error" role="status">{reply.error}</span>}</li>
-     <li role="none"><button type="button" role="menuitem" aria-label="음성 대화 설정" onClick={()=>{close();setSettings(true);}}>
+     <li role="none"><button type="button" role="menuitem" aria-label="음성 대화 설정" disabled={noLive} onClick={()=>{close();setSettings(true);}}>
       {icons.sliders}<span>음성 대화 설정</span><small>엔진 · 마이크 · 스피커</small>
      </button></li>
     </ul>
    </section>
   </div>
-  {settings&&typeof document!=='undefined'&&createPortal(<LiveOverlay sessionId={sessionId} onSession={onSession} onClose={()=>{returning.current=true;setSettings(false);}}/>,document.body)}
+  {settings&&!noLive&&typeof document!=='undefined'&&createPortal(<LiveOverlay sessionId={sessionId} onSession={onSession} onClose={()=>{returning.current=true;setSettings(false);}}/>,document.body)}
  </span>;
 }
