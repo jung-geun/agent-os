@@ -59,6 +59,10 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
      pending=false;result={body:discovery()};
     }else if(path==='/projects'&&pathname.endsWith('/run-settings')){
      settings={...payload,suggestions};result={body:settings};
+    }else if(method==='PUT'&&pathname==='/api/projects/sidebar/order'){
+     const projects=list.sidebar.projects,from=projects.findIndex(item=>item.id===payload.projectId),target=payload.beforeId;
+     if(from>=0){const [item]=projects.splice(from,1);projects.splice(projects.findIndex(value=>value.id===target),0,item!);}
+     result={body:{ok:true}};
     }else if(method==='PUT'&&pathname.startsWith('/api/projects/sidebar/sessions/')){
      const id=pathname.split('/').at(-1)!;
      if(payload.projectId)ids[id]=payload.projectId;else delete ids[id];
@@ -110,6 +114,20 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
   }finally{await page.close();}
  },60_000);
 
+ it('tarsus-opens the project conversation and reorders with keyboard and drag',async()=>{
+  const {page,changes,errors}=await open(1200,'light');
+  try{
+   await page.getByRole('button',{name:group1.name,exact:true}).click();
+   const first=page.getByRole('button',{name:group1.name+' 순서 변경'}),second=page.getByRole('button',{name:group2.name+' 순서 변경'});
+   await second.focus();await second.press('ArrowUp');
+   await expect.poll(()=>changes.some(item=>item.path==='/api/projects/sidebar/order')).toBe(true);
+   await expect.poll(async()=>page.locator('.chat-project-name').first().textContent()).toBe(group2.name);
+   await first.dragTo(second);
+   await expect.poll(()=>changes.filter(item=>item.path==='/api/projects/sidebar/order').length).toBe(2);
+   expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },60_000);
+
  it('tarsus-creates a project without a folder, moves and removes Discord, then opens a project composer before sending',async()=>{
   const {page,changes,errors}=await open(1200,'light',false,true);
   try{
@@ -141,8 +159,7 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
  it('tarsus-creates a project from the existing session menu and moves the row once',async()=>{
   const {page,changes,errors}=await open(1200,'light');
   try{
-   expect(await (await menu(page,'프로젝트 · '+group1.name)).getByRole('menuitem',{name:'이 대화로 프로젝트 만들기…'}).count()).toBe(0);
-   await page.keyboard.press('Escape');
+   expect(await page.getByLabel('프로젝트 · '+group1.name+' 메뉴',{exact:true}).count()).toBe(0);
    await (await menu(page,discord)).getByRole('menuitem',{name:'이 대화로 프로젝트 만들기…'}).click();
    const dialog=page.getByRole('dialog',{name:'이 대화로 프로젝트 만들기'}),name=dialog.getByLabel('이름');
    expect(await name.inputValue()).toBe(discord);
@@ -161,7 +178,7 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
  it.each([[1200,'light',false],[1200,'dark',false],[420,'light',false],[420,'dark',false],[390,'dark',true]] as const)('tarsus-fits %ipx in %s mode (phone=%s)',async(width,scheme,mobile)=>{
   const {page,errors}=await open(width,scheme,mobile);
   try{
-   const sidebar=page.locator('.chat-sidebar');await inside(page).getByRole('img',{name:'프로젝트 오케스트레이터'}).waitFor();
+   const sidebar=page.locator('.chat-sidebar');await page.getByRole('button',{name:group1.name,exact:true}).waitFor();
    expect(await page.locator('html').getAttribute('data-color-scheme')).toBe(scheme);
    expect(await sidebar.evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);
    expect(await sidebar.locator('.chat-project-name').evaluateAll(nodes=>nodes.every(node=>getComputedStyle(node).whiteSpace==='nowrap'))).toBe(true);
