@@ -35,6 +35,8 @@ export class FakeDiscord {
  refuseThreads=false;
  /** Threads the server lists as active (GET /guilds/{g}/threads/active), by server. */
  readonly activeThreads=new Map<string,{id:string;parent_id:string;name:string;owner_id:string;last_message_id?:string}[]>();
+ /** Channels whose messages can be read back, besides the threads the bot opened. */
+ readonly readable=new Set<string>();
  /** Threads archived or taken out of the archive (PATCH /channels/{id} {archived}), in order. */
  readonly archives:{id:string;archived:boolean}[]=[];
  /** Answer a request 429 with the `retry_after` (seconds) this returns, when it returns one. */
@@ -241,7 +243,7 @@ export class FakeDiscord {
   if(listed&&method==='GET'){this.json(response,200,{threads:(this.activeThreads.get(listed[1]!)??[]).map(item=>({...item,thread_metadata:{archived:false}})),members:[]});return;}
   // A thread's messages, newest first; `after` gives the oldest ones after it, as Discord does.
   const read=/^\/channels\/(\d+)\/messages\?(.*)$/.exec(url);
-  if(read&&method==='GET'&&this.threads.some(thread=>thread.id===read[1])){
+  if(read&&method==='GET'&&(this.readable.has(read[1]!)||this.threads.some(thread=>thread.id===read[1]))){
    const params=new URLSearchParams(read[2]),limit=Number(params.get('limit')??50),after=params.get('after');
    const all=[...this.messages].filter(([,message])=>message.channel===read[1]).sort(([a],[b])=>BigInt(a)<BigInt(b)?-1:1);
    const picked=after===null?all.slice(-limit):all.filter(([id])=>BigInt(id)>BigInt(after)).slice(0,limit);

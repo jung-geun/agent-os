@@ -207,6 +207,7 @@ describe('child agents\' Discord threads keep the state of their runs',{timeout:
  });
 
  it('shows a detached child\'s end in a DM, where there is no thread',async()=>{
+  discord.readable.add(CHANNEL);
   await connect();
   const main=await ask(false);
   const child=agent.spawn(main,'DM 작업');

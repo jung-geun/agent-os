@@ -2321,7 +2321,7 @@ export class DiscordChannelService {
    await this.#boards.update(channel_id,{childRunId:result.runId});
    const recorded=this.#childRecords.get(channel_id);
    // Continued: open again (Discord takes a thread out of the archive when someone writes in it).
-   if(result.mode==='resumed'&&recorded)this.#childRecords.update(channel_id,{runId:result.runId,shown:null,endedAt:null,archived:false,named:null,message:null,after:recorded.message??recorded.after});
+   if(result.mode==='resumed'&&recorded&&recorded.runId!==result.runId)this.#childRecords.update(channel_id,{runId:result.runId,shown:null,endedAt:null,archived:false,named:null,message:null,after:recorded.message??recorded.after});
    if(result.mode==='steered'){this.#react(connection,channel_id,id,reactionIcons.succeeded);return;}
    // Back under its parent run, which this channel follows: that run's view shows it in this post (its child view finds the post).
    if(result.attached&&result.parentRunId&&this.#followed.has(result.parentRunId)){
@@ -2956,7 +2956,7 @@ export class DiscordChannelService {
      }
     }
     // The same run followed again (a reconnect, a replay): no second introduction, and its message goes on.
-    const again=!!recorded&&recorded.runId===event.runId&&recorded.channel===child.channelId;
+    const again=!!recorded&&recorded.runId===event.runId&&recorded.channel===child.channelId&&recorded.message!==null;
     const earlier=recorded&&recorded.channel===child.channelId?recorded:undefined;
     child.delivered=again&&recorded!.shown===event.runId;
     child.named??=earlier?.named??null;
