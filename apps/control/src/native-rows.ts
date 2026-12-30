@@ -43,7 +43,8 @@ export class NativeSessionRows {
  /** 전체 권한 deadlines of main conversations. */
  mainFullAccess(){return this.db.sql`SELECT full_access_until FROM native_sessions WHERE parent_session_id IS NULL AND full_access_until IS NOT NULL`;}
  /** A new web console conversation. */
- insertConsole(id:unknown,title:unknown){return this.db.sql`INSERT INTO native_sessions(id,title,channel) VALUES(${id},${title},'console')`;}
+ insertConsole(id:string,title:string,host?:string,fingerprint?:string){return this.db.sql`INSERT INTO native_sessions(id,title,channel,execution_host,execution_host_fingerprint) VALUES(${id},${title},'console',${host??null},${fingerprint??null})`;}
+ executionHost(id:string){return this.db.sql`SELECT execution_host,execution_host_fingerprint FROM native_sessions WHERE id=${id}`;}
  /** A session's title and parent session. */
  titleAndParent(id:unknown){return this.db.sql`SELECT title,parent_session_id FROM native_sessions WHERE id=${id}`;}
  /** A session's channel, channel reference and parent session. */

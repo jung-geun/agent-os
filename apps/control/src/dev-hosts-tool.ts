@@ -165,7 +165,8 @@ function commandText(tool:string,args:unknown):string|null{
 }
 
 /** What NativeAgentService.devHosts holds (native-agent.ts reads it when a run starts and when spawn_agent names a host). */
-export interface DevHostsHook {/** Why a command of a tool other than exec (terminal, pane, code_execution, automation_save) may not run: it names an SSH connection that is off. */refuseCall?(tool:string,args:unknown):Promise<string|null>;legacyHost?(alias:string):boolean;available?():boolean;forRun(run:NativeRunContext,defaultHost?:string,defaultCwd?:string):DevHostExec;check(alias:string):void;selectionSet?(sessionId:string):Promise<boolean>;selected(sessionId:string):Promise<string|undefined>;select(sessionId:string,alias:string):Promise<void>;sandbox(run:NativeRunContext,alias:string,workDir?:string):NonNullable<DevHostExec['sandbox']>;status(alias:string):string}
+export interface DevHostsHook {locations():Promise<{alias:string;label:string;online:boolean|null}[]>;pin(alias:string,fingerprint?:string):Promise<string>;
+/** Why a command of a tool other than exec (terminal, pane, code_execution, automation_save) may not run: it names an SSH connection that is off. */refuseCall?(tool:string,args:unknown):Promise<string|null>;legacyHost?(alias:string):boolean;available?():boolean;forRun(run:NativeRunContext,defaultHost?:string,defaultCwd?:string):DevHostExec;check(alias:string):void;selectionSet?(sessionId:string):Promise<boolean>;selected(sessionId:string):Promise<string|undefined>;select(sessionId:string,alias:string):Promise<void>;sandbox(run:NativeRunContext,alias:string,workDir?:string,pinnedFingerprint?:string):NonNullable<DevHostExec['sandbox']>;status(alias:string):string}
 /** Wiring (main.ts, after installAgentOSSettings, which replaces extraGuide): exec host, dev_hosts, dev_sync, spawn_agent host, the prompt line. */
 export function installDevHosts(agent:{devHosts:DevHostsHook|undefined;extraGuide:(role:NativeRole)=>string},service:DevHostService,guard?:Pick<SshCommandGuard,'refuse'>){
  const shells=new Map<string,{alias:string;root:string;fingerprint:string;shell:SandboxShell}>();
@@ -175,6 +176,20 @@ export function installDevHosts(agent:{devHosts:DevHostsHook|undefined;extraGuid
  agent.devHosts={
   available:()=>service.usableCount()>0,
   ...guard?{refuseCall:async(tool:string,args:unknown)=>{const text=commandText(tool,args);return text?guard.refuse(text):null;}}:{},
+  locations:async()=>{
+   await service.reconcile();return service.usable().filter(([alias,entry])=>alias!==LOCAL_HOST&&!!entry.facts?.home).map(([alias,entry])=>({alias,label:entry.label,online:entry.status?.online??null}));
+  },
+  pin:async(alias,expected)=>{
+   await service.reconcile();
+   const fingerprint=service.require(alias).entry.hostKey!.fingerprint;
+   const check=()=>{if((expected??fingerprint)!==service.require(alias).entry.hostKey?.fingerprint)throw new AppError('ssh_host_key_mismatch','대화에 고정된 SSH 호스트 키가 다릅니다: '+alias,409);};
+   check();
+   try{await service.connections.open(alias);}catch(error){
+    if(error instanceof AppError&&error.code!=='sandbox_disconnected')throw error;
+    throw new AppError('sandbox_disconnected','지정한 SSH 호스트 '+alias+'에 연결할 수 없습니다. 이 컴퓨터에서는 실행하지 않습니다. '+(error instanceof Error?error.message:''),503);
+   }
+   await service.reconcile();check();return fingerprint;
+  },
   selectionSet:async id=>(await service.options.store.get(key(id)))!==undefined,
   selected:async id=>{
    await service.reconcile();
@@ -190,17 +205,20 @@ export function installDevHosts(agent:{devHosts:DevHostsHook|undefined;extraGuid
    await service.options.store.set(key(id),JSON.stringify(binding));const old=shells.get(id);if(old){old.shell.close();shells.delete(id);}
   },
   status:alias=>service.connections.status(alias).state,
-  sandbox:(run,alias,workDir)=>{
-   if(!trustedRole(run))throw refuse();const fingerprint=service.requireSandbox(alias).entry.hostKey!.fingerprint;
-   const check=()=>{if(!trustedRole(run))throw refuse();service.connections.checkChannel(alias);if(service.requireSandbox(alias).entry.hostKey?.fingerprint!==fingerprint)throw new AppError('ssh_host_key_mismatch','실행 중 호스트가 변경되었습니다.',409);};
-   const {entry,root:hostRoot,home}=service.requireSandbox(alias),root=workDir?resolveRemoteCwd(hostRoot,home,workDir):hostRoot;
+  sandbox:(run,alias,workDir,pinnedFingerprint)=>{
+   if(!trustedRole(run))throw refuse();
+   const requireHost=()=>pinnedFingerprint===undefined?service.requireSandbox(alias):service.require(alias);
+   const fingerprint=pinnedFingerprint??requireHost().entry.hostKey!.fingerprint;
+   const check=()=>{if(!trustedRole(run))throw refuse();service.connections.checkChannel(alias);if(requireHost().entry.hostKey?.fingerprint!==fingerprint)throw new AppError('ssh_host_key_mismatch','실행 중 호스트가 변경되었습니다.',409);};
+   check();
+   const {entry,root:hostRoot,home}=requireHost(),root=workDir?resolveRemoteCwd(hostRoot,home,workDir):hostRoot;
    if(root!==hostRoot&&!root.startsWith(hostRoot==='/'?'/':hostRoot+'/'))throw new AppError('invalid_input','Project folder must be inside the sandbox work root.',422);
    const channel=(argv:string[],pty:boolean)=>{check();return service.connections.channel(alias,argv,pty);};
    // Looked up at every use: a shell ended by a switch-off is replaced once the owner switched the connection on again.
    const shell=()=>{let slot=shells.get(run.sessionId);if(!slot||slot.alias!==alias||slot.root!==root||slot.fingerprint!==fingerprint){slot?.shell.close();slot={alias,root,fingerprint,shell:new SandboxShell(root,(argv,pty)=>service.connections.channel(alias,argv,pty))};shells.set(run.sessionId,slot);}return slot.shell;};shell();
    // Every operation: the state as it is on disk now, then the signal that ends the operation when the connection is switched off.
    const joined=async(signal?:AbortSignal)=>{await service.reconcile();check();return withSignal(service.signal(alias),signal);};
-   return {alias,root,get full(){return service.requireSandbox(alias).entry.sandboxFull===true;},guide:'작업 위치: sandbox '+alias+' ('+entry.facts?.os+' '+entry.facts?.arch+', 홈 '+home+', 작업 루트 '+root+') — 셸·파일 도구는 이 컴퓨터에서만 전체 권한으로 실행됩니다.',
+   return {alias,root,get full(){return pinnedFingerprint===undefined&&requireHost().entry.sandboxFull===true;},guide:'작업 위치: '+alias+' ('+entry.facts?.os+' '+entry.facts?.arch+', 홈 '+home+', 작업 루트 '+root+') — 셸·파일 도구는 이 컴퓨터에서만 실행됩니다.'+(pinnedFingerprint===undefined?' 전체 권한 샌드박스입니다.':' 대화의 권한 모드와 확인 카드가 적용됩니다.'),
     exec:async(command,cwd,ms,signal)=>{const both=await joined(signal),granted=service.signal(alias);try{return await shell().exec(command,cwd===undefined?undefined:resolveRemoteCwd(root,home,cwd),ms,both,check);}catch(error){throw granted.aborted?granted.reason:error;}},
     bytes:async(path,limit,signal)=>sandboxBytes(channel,root,resolveRemoteCwd(root,home,path),limit,await joined(signal),check),
     file:async(op,path,args,signal)=>sandboxFile(channel,root,resolveRemoteCwd(root,home,path),op,args,await joined(signal),check)};

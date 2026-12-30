@@ -39,7 +39,7 @@ import {Agent,type AgentEvent,type AgentMessage,type AgentTool,type AgentToolCal
 import {Type} from 'typebox';
 import {validateToolArguments,type ImageContent,type Model,type TextContent,type ToolResultMessage,type UserMessage} from '@earendil-works/pi-ai';
 import {AppError,type ModelSpec,type ModelStreamEvent,type ModelStreamRequest} from '@agent-os/contracts';
-import {nativeQueueLimits,NativeQueueMode,NativeQueue,parseQueuePrefix,type NativeQueueItem,NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeAskUserInput,NativeQuestion,NativeRun,TodoCommand,TodoInput,NativeSession,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,type NativeSessionTrait,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
+import {nativeQueueLimits,NativeQueueMode,NativeQueue,parseQueuePrefix,type NativeQueueItem,NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeAskUserInput,NativeQuestion,NativeRun,TodoCommand,TodoInput,NativeSession,NativeSessionCreate,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,type NativeSessionTrait,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
 import {copyTranscript,nativeTranscriptCacheBytes,sameTranscriptInode,transcriptEntries,transcriptVersion,type TranscriptVersion} from './native-transcript-cache.ts';
 import {decodeHistoryCursor,historyCursor,historyLastSeq,historyPageBytes,historyPageTurns,historyPinned,historyRoots,historyRows,historyScope,historySizes} from './native-history-page.ts';
 import type {Database} from '@agent-os/db';
@@ -745,7 +745,8 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /** exec that opted in (onRestart "rerun"), on this computer, as its run would start it now. */
  private async execAgain(row:JobRow,args:Record<string,unknown>):Promise<((signal:AbortSignal)=>Promise<AgentToolResult<unknown>>)|string>{
-  if(await this.devHosts?.selected(row.sessionId))return '샌드박스를 쓰게 된 대화라 이 컴퓨터에서 다시 실행하지 않았습니다.';
+  const pin=await this.executionPin(row.sessionId);
+  if(pin?.fingerprint||await this.devHosts?.selected(row.sessionId))return '샌드박스를 쓰게 된 대화라 이 컴퓨터에서 다시 실행하지 않았습니다.';
   const run=this.jobRunContext(row),context=this.toolContext();
   context.scratch=()=>context.scope==='workspace'?workspaceConversationScratch(this.options.home,context.root,row.sessionId):conversationScratch(this.options.home,row.sessionId);
   context.dependencyEnv=()=>dependencyEnvironment(this.options.home);
@@ -1629,10 +1630,24 @@ export class NativeAgentService implements NativeChannelGateway {
  /** Working terminals by the conversation they belong to, for the TUI's task list. */
  async sessionTerminals(){return sessionTerminals(this.backgroundSource());}
  async createSession(input:unknown){
-  const {title}=z.object({title:z.string().trim().min(1).max(200).optional()}).strict().parse(input??{}),id=randomUUID();
-  await this.sessionRows.insertConsole(id,title??'새 대화');
+  const {title,executionHost}=NativeSessionCreate.parse(input??{}),id=randomUUID();
+  const fingerprint=executionHost&&executionHost!=='local'?await this.requireExecutionHosts().pin(executionHost):undefined;
+  await this.sessionRows.insertConsole(id,title??'새 대화',executionHost,fingerprint);
   publishAutomationEvent('session.created',{sessionId:id,title:title??'새 대화',channel:'console'});
   return this.getSession(id);
+ }
+ async executionHosts(){return {items:await this.devHosts?.locations()??[]};}
+ private requireExecutionHosts(){
+  if(!this.devHosts)throw new AppError('sandbox_disconnected','이 서버에서 SSH 실행 위치를 사용할 수 없습니다. 이 컴퓨터에서는 대신 실행하지 않습니다.',503);
+  return this.devHosts;
+ }
+ private async executionPin(sessionId:string){
+  const [row]=await this.sessionRows.executionHost(sessionId);
+  if(typeof row?.execution_host!=='string')return null;
+  const alias=row.execution_host;
+  if(alias==='local')return {alias};
+  if(typeof row.execution_host_fingerprint!=='string'||!row.execution_host_fingerprint)throw new AppError('sandbox_disconnected','대화에 고정된 SSH 호스트 키가 없습니다: '+alias,503);
+  return {alias,fingerprint:row.execution_host_fingerprint};
  }
  /** First use wins atomically, including simultaneous requests from different web windows. */
  async ensureVoiceMain(ownerId:string):Promise<string>{
@@ -2755,6 +2770,8 @@ export class NativeAgentService implements NativeChannelGateway {
     return '`/permissions`로 목록을, `/permissions rm <id>`로 삭제합니다. 추가·편집은 웹 설정 "도구 허용 규칙"에서 합니다. 자동 모드 분류기: `/permissions auto`, `/permissions blocked`.';
    }
    case 'sandbox':{
+    const pin=await this.executionPin(run.sessionId);
+    if(pin)return '실행 위치: '+pin.alias+' · 새 대화를 만들 때 지정되어 변경할 수 없습니다.';
     if(!this.devHosts)return '개발 컴퓨터가 연결되지 않았습니다.';
     const [row]=await this.sessionRows.channel(run.sessionId);
     const role=requester===undefined&&row?.channel==='console'?'owner':this.requesterRole(requester);
@@ -4456,7 +4473,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const project=await this.projectRunDefaults?.(sessionId);
   if(project?.allowedHarnesses&&!project.allowedHarnesses.some(harness=>harness===input.harness))throw new AppError('forbidden','이 프로젝트에서 허용하지 않은 하니스입니다.',403);
   if(project?.environment&&project.environment.kind!=='local')throw new AppError('invalid_input','원격 실행 프로젝트의 대화에서는 로컬 CLI를 쓸 수 없습니다.',422);
-  const host=await this.devHosts?.selected(sessionId);
+  const host=(await this.executionPin(sessionId))?.alias??await this.devHosts?.selected(sessionId);
   if(host&&host!=='local')throw new AppError('invalid_input','개발 컴퓨터 샌드박스를 쓰는 대화에서는 이 컴퓨터의 CLI 에이전트에 맡길 수 없습니다.',422);
   // A project's chat works in the project's folder, as its own agent does (runAgent).
   const folder=(await this.projectSessionFolder?.(sessionId))??project?.workDir,cwd=folder?await this.checkProjectSessionFolder(folder):undefined;
@@ -5878,7 +5895,9 @@ export class NativeAgentService implements NativeChannelGateway {
     if(project?.allowedHarnesses&&!project.allowedHarnesses.some(harness=>harness===(input.engine??'native')))throw new AppError('forbidden','이 프로젝트에서 허용하지 않은 하니스입니다.',403);
     if(trusted&&(!input.engine||input.engine==='native')&&!input.model&&!input.tier&&project?.model)input={...input,model:project.model.model};
     if(!input.effort&&project?.effort&&project.effort!=='auto')input={...input,effort:project.effort};
-    const inherited=await this.devHosts?.selected(parent.sessionId)??(trusted&&project?.environment?.kind==='sandbox'&&!await this.devHosts?.selectionSet?.(parent.sessionId)?project.environment.host:undefined);
+    const pin=await this.executionPin(parent.sessionId);
+    if(pin&&[input.sandbox,input.host].some(host=>host!==undefined&&host!==pin.alias))throw new AppError('forbidden','하위 작업에서 고정된 실행 위치를 바꿀 수 없습니다.',403);
+    const inherited=pin?.alias??await this.devHosts?.selected(parent.sessionId)??(trusted&&project?.environment?.kind==='sandbox'&&!await this.devHosts?.selectionSet?.(parent.sessionId)?project.environment.host:undefined);
     let sandbox=input.sandbox??input.host??inherited;
     if(input.sandbox&&input.host&&input.host!==input.sandbox||inherited&&sandbox!==inherited)throw new AppError('forbidden','하위 작업에서 샌드박스를 벗어날 수 없습니다.',403);
     if(sandbox&&sandbox!=='local'){
@@ -5905,7 +5924,7 @@ export class NativeAgentService implements NativeChannelGateway {
      return {...fallback,note:(fallback.note?fallback.note+'; ':'')+'definition model '+wanted.model+' not connected, picked by tier'};
     });
     const sessionId=randomUUID(),placed=sandbox&&sandbox!=='local'?{}:await this.placeChild(parent,id,sessionId,input);
-    if(sandbox&&sandbox!=='local')await this.devHosts!.select(sessionId,sandbox);
+    if(sandbox&&sandbox!=='local'&&!pin)await this.devHosts!.select(sessionId,sandbox);
     try{
     // A child in a worktree works (and its CLI runs) in the worktree's copy of the directory it was given.
     const cwd=placed.record?.cwd??input.cwd;
@@ -5924,7 +5943,7 @@ export class NativeAgentService implements NativeChannelGateway {
     await start?.recheck();
     await this.db.tx(async sql=>{
      await start?.stands(sql);
-     await sql`INSERT INTO native_sessions(id,title,channel,parent_session_id,agent_profile) VALUES(${sessionId},${start?.title??taskTitle(input.task)},'console',${parent.sessionId},${profile?JSON.stringify(profile):null})`;
+     await sql`INSERT INTO native_sessions(id,title,channel,parent_session_id,agent_profile,execution_host,execution_host_fingerprint) VALUES(${sessionId},${start?.title??taskTitle(input.task)},'console',${parent.sessionId},${profile?JSON.stringify(profile):null},${pin?.alias??null},${pin?.fingerprint??null})`;
      await sql`INSERT INTO native_runs(owner_generation,id,session_id,parent_run_id,role,prompt,prompt_hash,state,model,started_at) VALUES(${this.options.generation?.id??null},${id},${sessionId},${parent.id},${input.role},${prompt},${createHash('sha256').update(prompt).digest('hex')},'running',${cli?.label??choice.binding?.model??null},${now})`;
      if(!cli&&['owner','manager'].includes(this.runRole(parent)))await this.boards.register(sql,{sessionId,runId:id,parentSessionId:parent.sessionId,parentRunId:parent.id,...start?{graphId:start.graphId}:{}});
      await sql`UPDATE native_sessions SET updated_at=${now} WHERE id=${parent.sessionId}`;
@@ -6344,7 +6363,12 @@ export class NativeAgentService implements NativeChannelGateway {
   const effectiveProject=run.projectDefaults,projectEnvironment=effectiveProject?.environment;
   if(effectiveProject?.allowedHarnesses&&!effectiveProject.allowedHarnesses.includes('native'))throw new AppError('forbidden','이 프로젝트에서 네이티브 하니스를 허용하지 않았습니다.',403);
   const roleNow=this.runRole(run),trustedProject=roleNow==='owner'||roleNow==='manager';
-  const selectedSandbox=await this.devHosts?.selected(run.sessionId),selectionSet=!!selectedSandbox||await this.devHosts?.selectionSet?.(run.sessionId);
+  const pin=await this.executionPin(run.sessionId);
+  if(pin?.fingerprint){
+   if(!trustedProject)throw new AppError('forbidden','개발 컴퓨터는 소유자·관리자의 실행에서만 쓸 수 있습니다.',403);
+   await this.requireExecutionHosts().pin(pin.alias,pin.fingerprint);
+  }
+  const selectedSandbox=pin?(pin.fingerprint?pin.alias:undefined):await this.devHosts?.selected(run.sessionId),selectionSet=!!pin||!!selectedSandbox||await this.devHosts?.selectionSet?.(run.sessionId);
   const configuredHost=trustedProject&&!selectionSet&&projectEnvironment?.kind==='dev-host'?projectEnvironment.host:undefined;
   const configuredSandbox=trustedProject&&!selectionSet&&projectEnvironment?.kind==='sandbox'?projectEnvironment.host:undefined;
   const sandbox=selectedSandbox??configuredSandbox;
@@ -6368,7 +6392,7 @@ export class NativeAgentService implements NativeChannelGateway {
   // Development computers (dev-hosts.ts): a child started with spawn_agent host runs exec there by default (its prompt's line names it).
   if(this.devHosts)context.devHosts=this.devHosts.forRun(this.runContext(run),(run.parentId?/^(?:Working directory: [^\n]+\n)?Development computer: ([A-Za-z0-9][A-Za-z0-9_.-]{0,62})\b/.exec(prompt)?.[1]:undefined)??configuredHost,configuredHost?effectiveProject?.workDir:undefined);
   if(this.gitAuth){const git=this.gitAuth.forRun(this.runContext(run));if(git)context.git=git;}
-  if(sandbox){context.devHosts!.sandbox=this.devHosts!.sandbox(this.runContext(run),sandbox,configuredSandbox?effectiveProject?.workDir:undefined);environment.workspaceRoot=context.devHosts!.sandbox.root;}
+  if(sandbox){context.devHosts!.sandbox=this.devHosts!.sandbox(this.runContext(run),sandbox,configuredSandbox?effectiveProject?.workDir:undefined,pin?.fingerprint);environment.workspaceRoot=context.devHosts!.sandbox.root;}
   // How long an ask_user call waits for its answer in the run (agent.askWaitMinutes); read once per run.
   const askMinutes=run.role==='main'?await readAskWaitMinutes(this.options.store):askWaitLimits.defaultMinutes;
   // Effort and fast mode are read once, so a run keeps the settings it started with.
@@ -6644,7 +6668,8 @@ export class NativeAgentService implements NativeChannelGateway {
    // The owner's keys are nobody else's to read: what a member's or guest's agent reads can end up in the chat.
    if((role==='member'||role==='guest')&&readsSecretFile(name,await withRealPaths(context.root,args))){await this.safetyBlocked(run,role,name,'policy');return {block:true,reason:secretReadRefused};}
    // A call aimed at a development computer (dev-hosts.ts): the owner's or a manager's run alone; outside its work root it asks (needsCard below).
-   const remote=context.devHosts?.judge(name,input);
+   if(name==='exec'&&pin&&typeof input.host==='string'&&input.host!==pin.alias)return {block:true,reason:'이 대화의 실행 위치는 '+pin.alias+'에 고정되어 있습니다.'};
+   const remote=context.devHosts?.judge(name,pin?.fingerprint&&name==='exec'?{...input,host:pin.alias}:input);
    if((remote||sandbox)&&role!=='owner'&&role!=='manager'){await this.safetyBlocked(run,role,name,'policy');return {block:true,reason:'개발 컴퓨터('+(sandbox??remote?.host)+')는 소유자·관리자의 실행에서만 쓸 수 있습니다. 이 컴퓨터에서 하거나 요청자에게 알리세요.'};}
    // A terminal's or automation's command that reaches an SSH connection the owner switched off (ssh-command-guard.ts); exec checks itself.
    const sshOff=await this.devHosts?.refuseCall?.(name,input);
