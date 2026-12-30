@@ -32,8 +32,10 @@ function normalize<T extends Identity>(node: T): T {
 export function parseManifest(input: unknown): Manifest {
   const m = manifest.parse(input);
   const members = m.members.map(normalize).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  for (const keys of [members.map(n => n.id), members.map(n => `${n.host}:${n.port}`), members.map(n => fingerprint(new X509Certificate(n.cert)))]) {
-    if (new Set(keys).size !== members.length) throw new Error('Duplicate voter identity, endpoint or certificate');
+  const certificates = members.map(n => new X509Certificate(n.cert));
+  const publicKeys = certificates.map(cert => cert.publicKey.export({type: 'spki', format: 'der'}).toString('base64'));
+  for (const keys of [members.map(n => n.id), members.map(n => `${n.host}:${n.port}`), publicKeys]) {
+    if (new Set(keys).size !== members.length) throw new Error('Duplicate voter identity, endpoint or public key');
   }
   // One installation must never be its own quorum, including in a two-node partition.
   const total = members.reduce((sum, n) => sum + n.weight, 0);

@@ -94,6 +94,29 @@ describe.skipIf(process.platform !== 'linux')('cluster owner enrollment and dedi
     await expect(startCluster(x)).rejects.toThrow(/revoked/);
   });
 
+  it('requires the DNS name even when the server certificate is pinned', async () => {
+    const x = dir(), y = dir();
+    const p = await freePort(); let q = await freePort(); while (p === q) q = await freePort();
+    const a = createIdentity(x, 'node-a.example.invalid', p), b = createIdentity(y, 'localhost', q);
+    const approved = config(a, b);
+    const server = approved.members.find(n => n.id === a.id)!;
+    const client = approved.members.find(n => n.id === b.id)!;
+    // Intentionally bypass manifest validation at the transport test boundary only, to simulate a bad endpoint.
+    const mismatched = {...server, host: 'localhost'};
+    const fixture = {...approved, members: [mismatched, client]};
+    const handlers = {revoked: () => [], heartbeat: () => ({ready: false, term: 0}), vote: () => false};
+    const wire = makeTransport(fixture, mismatched, readIdentity(x).key, handlers);
+    wire.server.listen(p, 'localhost');
+    await once(wire.server, 'listening');
+    try {
+      const {transport} = makeTransport(fixture, client, readIdentity(y).key, handlers);
+      await expect(transport.heartbeat(mismatched)).rejects.toMatchObject({code: 'ERR_TLS_CERT_ALTNAME_INVALID'});
+    } finally {
+      const ending = once(wire.server, 'close');
+      wire.server.close(); wire.disconnect(); await ending;
+    }
+  });
+
   it('runs two real listeners in one process and drops leadership on losing a peer', async () => {
     const x = dir(), y = dir();
     const p = await freePort(); let q = await freePort(); while (p === q) q = await freePort();
