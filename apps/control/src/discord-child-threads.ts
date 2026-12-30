@@ -196,6 +196,8 @@ export class ChildThreadReconciler {
  #held=new Map<string,number>();
  /** Work waiting: when each key is due. Backfill candidates are keyed 'legacy:<thread>'. */
  #due=new Map<string,number>();
+ /** What just happened (a run started or ended, a view let go): handled before the backlog of old records and threads. */
+ #urgent=new Set<string>();
  #blocked=new Map<string,number>();
  #legacy=new Map<string,z.infer<typeof ActiveThread>>();
  #attempts=new Map<string,number>();
@@ -223,19 +225,19 @@ export class ChildThreadReconciler {
  stop(){
   this.#signal=undefined;
   clearTimeout(this.#timer);clearInterval(this.#sweeper);
-  this.#due.clear();this.#blocked.clear();this.#legacy.clear();
+  this.#due.clear();this.#urgent.clear();this.#blocked.clear();this.#legacy.clear();
  }
  hold(runId:string){this.#held.set(runId,(this.#held.get(runId)??0)+1);}
  release(runId:string){
   const count=(this.#held.get(runId)??0)-1;
   if(count>0){this.#held.set(runId,count);return;}
   this.#held.delete(runId);
-  for(const [key,entry] of this.host.records.all())if(entry.runId===runId)this.#queue(key);
+  for(const [key,entry] of this.host.records.all())if(entry.runId===runId){this.#urgent.add(key);this.#queue(key);}
   this.#arm();
  }
  /** A child run started or ended. */
  changed(sessionId:string){
-  for(const [key,entry] of this.host.records.all())if(entry.sessionId===sessionId)this.#queue(key);
+  for(const [key,entry] of this.host.records.all())if(entry.sessionId===sessionId){this.#urgent.add(key);this.#queue(key);}
   this.#arm();
  }
 
@@ -267,8 +269,11 @@ export class ChildThreadReconciler {
   try{
    while(this.#signal===signal&&!signal.aborted){
     const now=Date.now();
-    let key:string|undefined,best=Infinity;
-    for(const [candidate,due] of this.#due){const at=this.#when(candidate,due);if(at<=now&&at<best){key=candidate;best=at;}}
+    let key:string|undefined,best=Infinity,first=false;
+    for(const [candidate,due] of this.#due){
+     const at=this.#when(candidate,due),urgent=this.#urgent.has(candidate);
+     if(at<=now&&(urgent&&!first||urgent===first&&at<best)){key=candidate;best=at;first=urgent;}
+    }
     if(key===undefined)break;
     this.#due.delete(key);this.#blocked.delete(key);
     if(await this.#one(key,signal))await delay(this.timing.paceMs??3_000,undefined,{signal,ref:false}).catch(()=>undefined);
@@ -281,7 +286,7 @@ export class ChildThreadReconciler {
   try{
    const later=key==='backfill'?await this.#list(used):key.startsWith('legacy:')?await this.#takeIn(key.slice(7),used):await this.#reconcile(key,used);
    this.#attempts.delete(key);
-   if(later!==null)this.#queue(key,later);
+   if(later!==null)this.#queue(key,later);else this.#urgent.delete(key);
   }catch(error){
    if(signal.aborted||this.#signal!==signal)return false;
    if(error instanceof Limited){
