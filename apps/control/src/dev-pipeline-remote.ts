@@ -6,7 +6,8 @@ import type {RemoteActor,RequestState} from './remote-watch-provider.ts';
 export type PipelinePoll={repo:PipelineRepo;revision:string;previousCheck:number;checked:number;items:{before?:RequestState;now:RequestState;sessionId?:string}[]};
 const external=(actor:RemoteActor|undefined,repo:PipelineRepo,secrets:readonly string[]):PipelineDetails['actor']=>{
  const name=actor?pipelineText(actor.name,secrets,64):null;
- return actor?.human?{kind:'human',role:'unknown',channel:repo.provider,name}:{kind:'unknown',name};
+ // Git provider account types cannot tell whether a person, an agent, or a rule made a particular API call.
+ return {kind:'unknown',name,channel:repo.provider};
 };
 
 /** Write before advancing the watch checkpoint. Retrying the batch with the same predecessor doesn't add duplicate observations. */
@@ -27,8 +28,8 @@ export async function recordPipelinePoll(db:Database,poll:PipelinePoll,secrets:r
    if(now.openedAt&&now.openedAt>=since&&now.openedAt<=observedAt)add('pr.opened',now.openedAt,{actor:external(now.opener,repo,secrets)},'created');
    if(now.state!=='open'){
     const at=now.state==='merged'?now.mergedAt:now.closedAt;
-    if(at&&at>=since&&at<=observedAt)add(now.state==='merged'?'pr.merged':'pr.closed',at,{actor:external(now.state==='merged'?now.merger:now.closer,repo,secrets)});
-    continue;
+    if(!at||at<since||at>observedAt)continue;
+    add(now.state==='merged'?'pr.merged':'pr.closed',at,{actor:external(now.state==='merged'?now.merger:now.closer,repo,secrets)});
    }
   }else{
    if(now.state!==before.state){
@@ -50,6 +51,7 @@ export async function recordPipelinePoll(db:Database,poll:PipelinePoll,secrets:r
    }
   }
   for(const [checkId,check] of Object.entries(now.checks??{})){
+   if(!before&&now.state!=='open'&&(!check.at||check.at<since||check.at>observedAt))continue;
    const old=before?.head===head?before?.checks?.[checkId]:undefined;
    if(old?.result===check.result&&(check.attempt===undefined||old.attempt===undefined||old.attempt===check.attempt))continue;
    add('pr.ci',check.at&&check.at>=since?check.at:undefined,{result:check.result,checkKind:check.kind},[head,checkId,check.attempt??[revision,previousCheck],check.result]);
@@ -61,6 +63,11 @@ export async function recordPipelinePoll(db:Database,poll:PipelinePoll,secrets:r
 export async function recordPipelineRequest(db:Database,repo:PipelineRepo,number:number,sessionId:string,secrets:readonly string[],now=new Date().toISOString()){
  const repository=pipelineRepoKey(repo);
  if(pipelineText(repository,secrets,350)!==repository)return;
- await appendPipeline(db.sql,{id:pipelineId('remote',repository,number,'pr.opened','created'),kind:'pr.opened',at:now,sessionId,repo:repository,request:number,
-  details:{provider:repo.provider,clock:'observed',actor:{kind:'human',role:'owner',channel:'web'}}});
+ const common={at:now,sessionId,repo:repository,request:number};
+ await db.tx(async sql=>{
+  // A poll may have already seen this opening. Keep independent evidence of the verified session association.
+  await appendPipeline(sql,{...common,id:pipelineId('bind',repository,number),kind:'internal.pr-bound',details:{provider:repo.provider}});
+  await appendPipeline(sql,{...common,id:pipelineId('remote',repository,number,'pr.opened','created'),kind:'pr.opened',
+   details:{provider:repo.provider,clock:'observed',actor:{kind:'human',role:'owner',channel:'web'}}});
+ });
 }

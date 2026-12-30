@@ -14,5 +14,6 @@ CREATE TABLE dev_pipeline_events (
 );
 CREATE INDEX dev_pipeline_time ON dev_pipeline_events(at DESC,id DESC);
 CREATE INDEX dev_pipeline_request ON dev_pipeline_events(repo,request) WHERE request IS NOT NULL;
+CREATE INDEX dev_pipeline_request_head ON dev_pipeline_events(repo,sha) WHERE request IS NOT NULL;
 CREATE INDEX dev_pipeline_commit ON dev_pipeline_events(repo,sha) WHERE kind='commit';
 CREATE INDEX dev_pipeline_session ON dev_pipeline_events(session_id,kind) WHERE session_id IS NOT NULL;

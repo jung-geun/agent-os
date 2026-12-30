@@ -22,7 +22,7 @@ const label=(event:PipelineEvent)=>pipelineLabels[event.kind]+(event.result?' ·
 const symbol=(event:PipelineEvent)=>({assigned:'배',commit:'커','pr.opened':'열','pr.updated':'갱','pr.reopened':'재','pr.conflict':'!','pr.resolved':'해','pr.review_requested':'요','pr.ready':'준','pr.approved':'승','pr.merged':'병','pr.closed':'닫','pr.ci':'CI',decision:'결'}[event.kind]);
 const tone=(event:PipelineEvent)=>event.kind==='pr.conflict'||event.result==='failure'?'attention':event.kind==='pr.approved'||event.kind==='pr.merged'||event.result==='success'?'positive':event.kind==='commit'||event.kind==='assigned'?'local':'remote';
 function actorLabel(actor:PipelineActor|undefined){
- if(!actor||actor.kind==='unknown')return actor?.name?actor.name+' · 주체 유형 알 수 없음':'알 수 없음';
+ if(!actor||actor.kind==='unknown')return [actor?.name,actor?.channel,'주체 유형 알 수 없음'].filter(Boolean).join(' · ');
  if(actor.kind==='human')return [actor.name,({owner:'소유자',manager:'관리자',member:'멤버',unknown:'역할 알 수 없음'})[actor.role],actor.channel].filter(Boolean).join(' · ');
  if(actor.kind==='agent')return ['에이전트',actor.runId?.slice(0,8),actor.model].filter(Boolean).join(' · ');
  return '자동 규칙 · '+actor.name;
@@ -100,7 +100,7 @@ export function DevPipelinePage(){
  }});
  const filterSet=Object.values(filters).some(value=>value.trim());
  const submit=(event:FormEvent)=>{event.preventDefault();setFilters(draft);};
- const move=(direction:number)=>setEndDay(dateInput(offsetDate(new Date(endDay+'T00:00:00'),direction*zoom)));
+ const move=(direction:number)=>{const next=dateInput(offsetDate(new Date(endDay+'T00:00:00'),direction*zoom));if(/^\d{4}-/.test(next)&&next>='1970-01-01'&&next<='9999-12-30')setEndDay(next);};
  const denied=query.error instanceof ApiError&&[401,403].includes(query.error.status);
  return <section className="dev-pipeline"><header><h1>개발 타임라인</h1><p>작업·결정·커밋·PR·CI를 기록된 시각에 표시합니다. 빈 구간은 기록이 없는 시간입니다.</p></header>
   {!denied&&<>

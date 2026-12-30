@@ -8,7 +8,7 @@ import {afterEach,expect,it} from 'vitest';
 import {AppError,type Principal} from '@agent-os/contracts';
 import {pipelineRequestUrl} from '@agent-os/contracts/dev-pipeline';
 import {Database} from '@agent-os/db';
-import {appendPipeline,listDevPipeline,observeWorktreePipeline,pipelineText,worktreePipelineRepo} from '../../apps/control/src/dev-pipeline.ts';
+import {appendPipeline,listDevPipeline,observeWorktreePipeline,pipelineText,recordPipelineDecision,worktreePipelineRepo} from '../../apps/control/src/dev-pipeline.ts';
 import {recordPipelinePoll,recordPipelineRequest} from '../../apps/control/src/dev-pipeline-remote.ts';
 import {registerDevPipelineCli,registerDevPipelineRoutes} from '../../apps/control/src/dev-pipeline-routes.ts';
 import {authorizeCli} from '../../apps/control/src/cli-routes.ts';
@@ -38,7 +38,7 @@ it('retains observed events after restart, joins the exact head in the same repo
  await appendPipeline(db.sql,{id:'commit',kind:'commit',at:at(16),sessionId,repo:key,sha});
  const opened=request({openedAt:at(20),draft:true,reviewers:[]});
  const problem=request({openedAt:at(20),updatedAt:at(26),draft:false,reviewers:['user:3'],conflict:true,approved:true,
-  review:{id:88,at:at(26),actor:{name:'reviewer',human:true}},checks:{test:{kind:'check',result:'failure',attempt:323,at:at(24)}}});
+  review:{id:88,at:at(26),actor:{name:'reviewer'}},checks:{test:{kind:'check',result:'failure',attempt:323,at:at(24)}}});
  await recordPipelinePoll(db,poll(15,21,[{now:opened}]),[]);
  const changed=poll(21,30,[{before:opened,now:problem}]);
  await recordPipelinePoll(db,changed,[]);
@@ -47,15 +47,16 @@ it('retains observed events after restart, joins the exact head in the same repo
  await recordPipelinePoll(restarted,{...changed,checked:Date.parse(at(35))},[]);
  const resolved=request({updatedAt:at(36),approved:true,head:sha,checks:{test:{kind:'check',result:'success',attempt:324,at:at(40)}}});
  await recordPipelinePoll(restarted,poll(35,45,[{before:problem,now:resolved}]),[]);
- await recordPipelinePoll(restarted,poll(45,60,[{before:resolved,now:request({state:'merged',mergedAt:at(52),merger:{name:'maintainer',human:true}})}]),[]);
+ await recordPipelinePoll(restarted,poll(45,60,[{before:resolved,now:request({state:'merged',mergedAt:at(52),merger:{name:'maintainer'}})}]),[]);
  const view=await listDevPipeline(restarted,{...range,repo:'team/app',pr:8,agent:'test-model'});
  expect(view.lanes).toHaveLength(1);
  const [lane]=view.lanes;expect(lane).toMatchObject({sessionId,title:'릴리스 검증',requests:[{number:8,url:'https://github.com/team/app/pull/8'}]});
  expect(lane!.events.map(event=>event.kind)).toEqual(expect.arrayContaining(['assigned','commit','pr.opened','pr.updated','pr.review_requested','pr.ready','pr.approved','pr.conflict','pr.resolved','pr.merged']));
  expect(lane!.events.filter(event=>event.kind==='pr.conflict')).toMatchObject([{at:at(30),clock:'observed',actor:{kind:'unknown'}}]);
- expect(lane!.events.filter(event=>event.kind==='pr.approved')).toMatchObject([{at:at(26),actor:{kind:'human',role:'unknown',channel:'github',name:'reviewer'}}]);
+ expect(lane!.events.filter(event=>event.kind==='pr.approved')).toMatchObject([{at:at(26),actor:{kind:'unknown',channel:'github',name:'reviewer'}}]);
  expect(lane!.events.filter(event=>event.kind==='pr.ci')).toMatchObject([{at:at(24),result:'failure'},{at:at(40),result:'success'}]);
  expect((await listDevPipeline(restarted,{since:at(45),until:at(60),agent:'test-model'})).lanes[0]?.sessionId).toBe(sessionId);
+ expect((await listDevPipeline(restarted,{since:at(15),until:at(19),pr:8})).lanes[0]).toMatchObject({sessionId,events:[{kind:'commit'}],requests:[{number:8}]});
  expect((await listDevPipeline(restarted,{...range,pr:9})).lanes).toEqual([]);
 });
 
@@ -71,8 +72,8 @@ it('does not infer historical opens, transition through unknown, or link an ambi
  expect(lanes[0]).toMatchObject({sessionId:null,events:[{kind:'pr.opened'},{kind:'pr.closed',actor:{kind:'unknown'}}]});
  expect((await listDevPipeline(db,{...range,pr:9})).lanes).toEqual([]);
  // A separate explicit origin survives even without the source conversation table.
- await recordPipelineRequest(db,repo,12,'explicit-session',[],at(26));
  await recordPipelinePoll(db,poll(25,27,[{now:request({number:12,openedAt:at(26)})}]),[]);
+ await recordPipelineRequest(db,repo,12,'explicit-session',[],at(28));
  ({lanes}=await listDevPipeline(db,{...range,pr:12}));
  expect(lanes[0]).toMatchObject({sessionId:'explicit-session',events:[{kind:'pr.opened',actor:{kind:'human',role:'owner'}}]});
 });
@@ -105,8 +106,21 @@ it('keeps reads private for the owner and local CLI, and rejects a member or del
  const web=()=>app.inject({method:'GET',url:'/api/dev-pipeline'});
  expect((await web()).statusCode).toBe(401);
  principal={kind:'owner',id:'owner:test',delegated:true,permissions:['*'],prefixes:['']};expect((await web()).statusCode).toBe(403);
- principal={...principal,delegated:false};const valid=await web();expect(valid.statusCode).toBe(200);expect(valid.headers['cache-control']).toBe('no-store');
+ principal={kind:'owner',id:'owner:test',permissions:['*'],prefixes:['']};const valid=await web();expect(valid.statusCode).toBe(200);expect(valid.headers['cache-control']).toBe('no-store');
  const cli=(authorization?:string)=>app.inject({method:'GET',url:'/api/cli/dev-pipeline',remoteAddress:'127.0.0.1',headers:{host:'127.0.0.1:1234',...authorization?{authorization}:{}}});
  expect((await cli()).statusCode).toBe(401);expect((await cli('Bearer test-only-token')).statusCode).toBe(200);
  expect(agentRoutePolicy('GET','/api/dev-pipeline')).toBe('deny');
+});
+
+
+it('records bounded decision evidence, masks secrets before clipping, and keeps its authenticated origin',async()=>{
+ const {db}=await fixture(),testSecret=['denim','walnut','known'].join('-');
+ const decision={id:'ask-12',sessionId,runId:randomUUID(),at:at(42),question:'어느 테스트? '+testSecret,options:['스테이징','취소'],answer:'스테이징 '+testSecret,
+  actor:{kind:'human',role:'manager',channel:'discord',name:'tester'} as const};
+ await recordPipelineDecision(db.sql,decision,[testSecret]);
+ await recordPipelineDecision(db.sql,{...decision,answer:'a retry must not replace the accepted answer'},[testSecret]);
+ const {lanes}=await listDevPipeline(db,range);
+ expect(lanes[0]?.events).toMatchObject([{kind:'decision',actor:decision.actor,options:decision.options}]);
+ expect(lanes[0]?.events[0]?.answer).toMatch(/^스테이징 /);
+ expect(JSON.stringify(lanes)).not.toContain(testSecret);
 });

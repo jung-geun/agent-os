@@ -1,3 +1,4 @@
+import type {PipelinePoll} from '../../apps/control/src/dev-pipeline-remote.ts';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {execFileSync} from 'node:child_process';
@@ -51,9 +52,9 @@ async function fixture(provider:'github'|'gitlab'){
  await gitSources.create({kind:github?'github-enterprise':'gitlab-self',method:'token',name:'test',host:origin,allowInsecureHttp:true,token:authValue,scopes:['team/app']});
  const store=memory(),events:AutomationBusEvent[]=[],wake=vi.fn(async(_session:string,_key:string,_text:string)=>{});
  cleanups.push(subscribe(event=>{if(event.event.startsWith('git.remote.'))events.push(event);}));
- const start=async()=>{
+ const start=async(timeline?:(poll:PipelinePoll)=>Promise<void>)=>{
   const watch=await new RemoteWatch({store,api:url=>gitSources.repositoryApi(url,[provider]),discover:async()=>[remote,remote,origin+'/another/no.git','https://unregistered.invalid/team/app.git','https://bad.invalid/%xy'],
-   now:()=>now,leader:()=>true,wake}).start(false);
+   now:()=>now,leader:()=>true,wake,...timeline?{timeline}:{}}).start(false);
   cleanups.push(()=>watch.close());return watch;
  };
  return {start,events,wake,requests,store,authValue,mode:(value:typeof mode)=>{mode=value;},advance:(n=120_001)=>{now+=n;},conditional:()=>conditional};
@@ -102,4 +103,18 @@ it('discovers all local fetch remotes only, including workspace clones',async()=
  git('init');git('remote','add','origin','git@github.com:team/app.git');git('remote','add','another','https://gitlab.example/team/sub/app.git');
  git('config','remote.origin.pushurl','https://should-not-be-read.example/team/app.git');
  expect((await discoverRemotes(dir,[repo])).sort()).toEqual(['git@github.com:team/app.git','https://gitlab.example/team/sub/app.git']);
+});
+
+
+it('commits the timeline before moving the checkpoint and retries the same predecessor after a failure',async()=>{
+ const f=await fixture('github');let reject=true;
+ const timeline=vi.fn(async(_batch:PipelinePoll)=>{if(reject)throw new Error('pipeline database unavailable');});
+ const watch=await f.start(timeline);
+ await watch.poll();expect(timeline).not.toHaveBeenCalled();
+ const persisted=[...f.store.state];
+ f.advance();f.mode('changed');await expect(watch.poll()).rejects.toThrow('pipeline database unavailable');
+ expect([...f.store.state]).toEqual(persisted);expect(f.events).toEqual([]);
+ reject=false;await watch.poll();expect(timeline).toHaveBeenCalledTimes(2);
+ expect(timeline.mock.calls[0]?.[0]).toEqual(timeline.mock.calls[1]?.[0]);
+ expect([...f.store.state]).not.toEqual(persisted);expect(f.events.length).toBeGreaterThan(0);
 });

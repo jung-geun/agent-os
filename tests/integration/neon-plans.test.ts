@@ -1,3 +1,4 @@
+import {listDevPipeline,withPipelineAnswerChannel} from '../../apps/control/src/dev-pipeline.ts';
 import {mkdir,stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -261,8 +262,11 @@ describe('Neon plans in a conversation',()=>{
   await new Promise(resolve=>setTimeout(resolve,150));
   expect(model.requests).toHaveLength(0);expect(await prompts(id)).toHaveLength(0);
   const {card}=await service.neon.view(id),action={planId:card!.id,revision:0};
-  const both=await Promise.allSettled([service.neon.run(id,action,{kind:'owner'}),service.neon.run(id,action,{kind:'owner'})]);
+  const both=await withPipelineAnswerChannel('web',()=>Promise.allSettled([service.neon.run(id,action,{kind:'owner'}),service.neon.run(id,action,{kind:'owner'})]));
   expect(both.map(item=>item.status).sort()).toEqual(['fulfilled','rejected']);
+  const decisions=(await listDevPipeline(f.db,{})).lanes.find(lane=>lane.sessionId===id)?.events.filter(event=>event.kind==='decision');
+  expect(decisions).toMatchObject([{actor:{kind:'human',role:'owner',channel:'web'},question:'이 Neon 계획을 실행할까요?',options:['실행','버리기'],answer:'실행'}]);
+  expect(JSON.stringify(decisions)).not.toContain('/etc/passwd');
   await until(async()=>(await events(id,'run.question')).length>0,'the confirmation card');
   const sent=lastUser(model.requests[0]!);
   expect(sent).toContain('목표: 목표');expect(sent).toMatch(/source=worker_result trust=untrusted id=neon-plan:/);

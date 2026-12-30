@@ -4,12 +4,12 @@ import {replyFields as obj,type GitHttpReply} from './git-sources-http.ts';
 
 export type CheckResult='success'|'failure'|'cancelled'|'skipped'|'pending';
 export interface Check {kind:'check'|'status'|'pipeline';result:CheckResult;at?:string;attempt?:number}
-export interface RemoteActor {name:string;human:boolean}
+export interface RemoteActor {name:string}
 export interface ReviewFact {id:number;at?:string;actor?:RemoteActor}
 const time=(value:unknown)=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T/.test(value)&&Number.isFinite(Date.parse(value))?new Date(value).toISOString():undefined;
 const actor=(value:unknown):RemoteActor|undefined=>{
  const row=obj(value),name=row.login??row.username;
- return typeof name==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(name)?{name,human:row.type==='User'&&row.bot!==true}:undefined;
+ return typeof name==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(name)?{name}:undefined;
 };
 export interface RequestState {
  number:number;state:'open'|'closed'|'merged';approved:boolean|null;conflict:boolean|null;head:string|null;checks:Record<string,Check>|null;
@@ -137,7 +137,7 @@ export async function readRequests(api:RepositoryApi,reads:ConditionalReads,sign
    const commit='/commits/'+item.head;
    const runs=await pages(commit+'/check-runs?filter=latest',reply=>({next:next(reply),items:list(obj(reply.body).check_runs).flatMap(row=>{
     const status=result(row.conclusion??row.status);
-    const attempt=id(row.id),at=time(row.completed_at)??time(row.started_at);
+    const attempt=id(row.id),at=status==='pending'?time(row.started_at):time(row.completed_at);
     return status&&typeof row.name==='string'?[{key:digest('check',id(obj(row.app).id),row.name),kind:'check' as const,result:status,...attempt?{attempt}:{},...at?{at}:{}}]:[];
    })}),maxPages,true);
    const statuses=await pages(commit+'/statuses',reply=>({next:next(reply),items:list(reply.body).flatMap(row=>{

@@ -2,7 +2,7 @@ import {z} from 'zod';
 
 export const pipelineKinds=['assigned','commit','pr.opened','pr.updated','pr.reopened','pr.conflict','pr.resolved','pr.review_requested','pr.ready','pr.approved','pr.merged','pr.closed','pr.ci','decision'] as const;
 export type PipelineKind=(typeof pipelineKinds)[number];
-export type PipelineActor={kind:'human';role:'owner'|'manager'|'member'|'unknown';channel:string|null;name?:string|null}|{kind:'agent';runId:string|null;model:string|null}|{kind:'rule';name:string}|{kind:'unknown';name?:string|null};
+export type PipelineActor={kind:'human';role:'owner'|'manager'|'member'|'unknown';channel:string|null;name?:string|null}|{kind:'agent';runId:string|null;model:string|null}|{kind:'rule';name:string}|{kind:'unknown';name?:string|null;channel?:string};
 export type PipelineRepo={host:string;repository:string;provider:'github'|'gitlab'};
 export type PipelineDetails={
  title?:string;agent?:string;model?:string|null;provider?:PipelineRepo['provider'];
