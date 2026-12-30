@@ -4590,7 +4590,10 @@ export class NativeAgentService implements NativeChannelGateway {
   const who=outcome.state==='succeeded'&&!run.suspending?this.detachRequester(run):null,stopping:Promise<void>[]=[];
   for(const id of run.children){const child=this.active.get(id);if(!child)continue;
    if(who&&!child.suppressWake&&this.markDetached(child,who))continue;
-   child.suppressWake=true;child.cancelled=true;child.controller.abort(new DOMException('Parent run ended','AbortError'));stopping.push(child.done);
+   child.suppressWake=true;
+   // A restart stops both: the child is interrupted like its parent, or the next start takes it for work somebody cancelled and leaves it.
+   if(run.suspending&&outcome.state==='interrupted'&&child.suspending)child.shuttingDown=true;else child.cancelled=true;
+   child.controller.abort(new DOMException('Parent run ended','AbortError'));stopping.push(child.done);
   }
   await Promise.all(stopping);
   this.repoClaims.delete(run.id);

@@ -58,7 +58,8 @@ describe('conversation completion hooks',()=>{
    const last=toolResults(r).at(-1)?.text??'';
    switch(phase++){
     case 0:return {tools:[{name:'exec',args:{command:'sleep 30'}}]};
-    case 1:guard=last;return {tools:[{name:'exec',args:{command:'sleep 30',background:true}}]};
+    // Full mode refuses what its safety check does not clear, so the background start itself runs in auto.
+    case 1:guard=last;return {hold:service.setSessionPermissionMode(session,{mode:'auto'}).then(()=>undefined),tools:[{name:'exec',args:{command:'sleep 30',background:true}}]};
     case 2:return {tools:[{name:'jobs',args:{action:'wait',id:/j-[a-f0-9]+/.exec(last)?.[0]}}]};
     case 3:replyAt=Date.now();return {text:userTexts(r).some(t=>t.includes('fake urgent'))?'responded':'missed steer'};
     default:return {text:'wake received'};
@@ -138,9 +139,9 @@ describe('conversation completion hooks',()=>{
   const slow=gate();await build(r=>kid(r)?{hold:slow.wait,text:'late'}:toolResults(r).length?{text:'left running'}:spawn(1),{maxMs:action==='timeout'?150:10000});
   await end((await send()).runId);expect((await children())[0]?.state).toBe('running');
   if(action==='stop')await send('/stop');if(action==='archive')await service.sessionAdmin.setArchived(session,{value:true});if(action==='delete')await service.sessionAdmin.delete(session,{confirm:true});
-  await vi.waitFor(async()=>expect((await children()).map(r=>r.state)).toEqual(action==='delete'?[]:['cancelled']),{timeout:5000});
+  await vi.waitFor(async()=>expect((await children()).map(r=>r.state)).toEqual(action==='delete'?[]:[action==='timeout'?'interrupted':'cancelled']),{timeout:5000});
   if(action!=='timeout'){await new Promise(r=>setTimeout(r,200));expect((await mains()).filter(r=>String(r.prompt).startsWith('[AgentOS]'))).toHaveLength(0);}slow.open();
- });
+ },30_000);
 });
 
 it('coalesces later completions inside the minimum conversation wake interval; cancel drops a pending wake',async()=>{

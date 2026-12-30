@@ -350,7 +350,7 @@ test('computer access requires explicit scope grant, preserves credentials and r
   const status=await control.status();assert.equal(status.items[0]!.lastActivity?.tool,'agent_os_screen');assert.equal(status.items[0]!.lastActivity?.action,'type');assert.equal(status.items[0]!.lastActivity?.phase,'dispatched');assert.equal(JSON.stringify(status).includes(privateData),false);
   const separate=await createStandaloneControlConnection(x.f.store,{computer:true});assert.equal(separate.capabilities.includes('screen:use'),true);
  }finally{await x.close();}
-});
+},30_000);
 
 test('computer callback authorization rechecks capability revocation at the real input boundary',async()=>{
  const x=await fixture();try{

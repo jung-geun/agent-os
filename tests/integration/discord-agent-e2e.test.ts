@@ -40,7 +40,11 @@ describe('Discord live replies from the real agent',()=>{
  const webView=async(sessionId:string)=>{
   const detail=await agent.detail(sessionId);
   let history:ConsoleHistory|null=consoleHistoryReducer(null,{type:'snapshot',detail:{...detail,events:[]}});
-  for(const event of detail.events)history=consoleHistoryReducer(history,{type:'event',event:ConsoleEvent.parse(event)});
+  for(const event of detail.events){
+   // The web draws no safety journal entries and drops them (a member's exec is refused, and journaled, where no sandbox isolates it).
+   if(event.type.startsWith('safety.'))continue;
+   history=consoleHistoryReducer(history,{type:'event',event:ConsoleEvent.parse(event)});
+  }
   return {detail,roots:buildRunTree(history!)};
  };
  const todos=(statuses:string[])=>({name:'todo_write',args:{todos:statuses.map((status,index)=>({content:'할 일 '+(index+1),status}))}});
