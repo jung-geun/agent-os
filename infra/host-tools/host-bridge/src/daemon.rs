@@ -842,6 +842,23 @@ impl Bridge {
 #[cfg(test)]
 mod idle_wait_tests {
     use super::*;
+
+    #[test]
+    fn browser_socket_interrupt_before_and_after_arm() {
+        for abort_first in [true, false] {
+            let execution = Execution::new();
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (mut peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut interrupt = execution.browser_abort(client.try_clone().unwrap());
+            if abort_first { execution.abort("cancelled"); }
+            interrupt.arm();
+            if !abort_first { execution.abort("cancelled"); }
+            assert_eq!(peer.read(&mut [0u8]).unwrap(), 0);
+        }
+    }
+
     #[test]
     fn tarsus_acceptor_serves_and_stops_without_a_timer() {
         // Unix socket path limits apply to the supplied path, not its resolved length.

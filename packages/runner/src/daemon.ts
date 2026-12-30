@@ -36,7 +36,17 @@ export class RunnerDaemon{
   if(!journal.pid||!journal.pidStart)throw new AppError('operation_uncertain','Worker identity was not durably established',503);
   const stamp=await pidStart(journal.pid);if(stamp!==null&&stamp!==journal.pidStart)throw new AppError('operation_uncertain','Worker PID was reused; refusing process-group signal',503);
   const send=async(signal:NodeJS.Signals)=>{for(const member of await this.members(journal.pid!)){if(await pidStart(member.pid)!==member.start)throw new AppError('operation_uncertain','Run member identity changed before signal',503);try{process.kill(member.pid,signal);}catch(error){if((error as NodeJS.ErrnoException).code!=='ESRCH')throw error;}}};
-  if((await this.members(journal.pid)).length){await send('SIGTERM');const deadline=Date.now()+5000;while(Date.now()<deadline&&(await this.members(journal.pid)).length)await delay(50);if((await this.members(journal.pid)).length)await send('SIGKILL');const killDeadline=Date.now()+2000;while(Date.now()<killDeadline&&(await this.members(journal.pid)).length)await delay(50);}
+  const waitForExit=async(limit:number)=>{
+   const deadline=performance.now()+limit;let interval=50;
+   while((await this.members(journal.pid!)).length){
+    const remaining=deadline-performance.now();if(remaining<=0)return;
+    await delay(Math.min(interval,remaining));interval=Math.min(250,interval*2);
+   }
+  };
+  if((await this.members(journal.pid)).length){
+   await send('SIGTERM');await waitForExit(5000);
+   if((await this.members(journal.pid)).length){await send('SIGKILL');await waitForExit(2000);}
+  }
   if((await this.members(journal.pid)).length)throw new AppError('operation_uncertain','Run process group termination could not be confirmed',503);
  }
  private async reconcile(){await this.load();const journal=this.current;if(!journal||journal.active.quiescent)return;
