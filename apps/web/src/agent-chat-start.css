@@ -58,3 +58,17 @@
  .chat-start-head h2{font-size:22px}
  .chat-recommend{padding:0 10px}
 }
+
+/* Start choices stay in the scrolling stage, not in a clipped popover. */
+.chat-stage[data-start]{padding-top:max(16px,calc((100cqh - 460px)/2))}
+.chat-start-picker{max-width:800px;margin:8px auto 0;padding:0 20px;box-sizing:border-box;color:var(--text)}
+.chat-start-picker details{border:1px solid var(--border);border-radius:var(--card-r);background:var(--surface)}
+.chat-start-picker summary{display:flex;justify-content:space-between;gap:8px;min-height:40px;align-items:center;padding:0 12px;cursor:pointer;font-weight:600}
+.chat-start-picker summary:focus-visible,.chat-start-picker button:focus-visible,.chat-start-picker input:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.chat-start-picker-body{display:grid;gap:8px;padding:0 12px 12px}
+.chat-start-picker label{display:grid;gap:4px;font-size:13px}
+.chat-start-picker input{box-sizing:border-box;width:100%;min-width:0;min-height:36px;font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border-strong);border-radius:6px;padding:6px 8px}
+.chat-start-picker h3,.chat-start-picker p{margin:0;font-size:13px;color:var(--muted)}
+.chat-start-picker ul{list-style:none;margin:0;padding:0;max-height:180px;overflow:auto}
+.chat-start-picker button{width:100%;min-height:36px;text-align:left;overflow-wrap:anywhere}
+@container app-window (max-width:479px){.chat-start-picker{padding:0 10px}}

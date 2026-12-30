@@ -11,7 +11,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const CHUNK: usize = 64 * 1024;
@@ -32,7 +32,7 @@ pub struct Router {
     refused: AtomicU64,
     closing: AtomicBool,
     cut: AtomicBool,
-    done: AtomicBool,
+    done: (Mutex<bool>, Condvar),
     wake: (RawFd, RawFd),
     port: u16,
 }
@@ -50,14 +50,15 @@ impl Router {
             refused: AtomicU64::new(0),
             closing: AtomicBool::new(false),
             cut: AtomicBool::new(false),
-            done: AtomicBool::new(false),
+            done: (Mutex::new(false), Condvar::new()),
             wake: sys::pipe()?,
             port: listener.local_addr()?.port(),
         });
         let shared = router.clone();
         std::thread::Builder::new().name("router".into()).stack_size(256 * 1024).spawn(move || {
             Loop { shared: &shared, on_error, connections: Vec::new(), buffer: vec![0; CHUNK] }.run(listener);
-            shared.done.store(true, Ordering::SeqCst);
+            *shared.done.0.lock().unwrap() = true;
+            shared.done.1.notify_all();
         })?;
         Ok(router)
     }
@@ -86,14 +87,9 @@ impl Router {
     }
     /// Waits until the port is given back and every connection ended.
     pub fn wait_closed(&self, limit: Duration) -> bool {
-        let until = Instant::now() + limit;
-        while !self.done.load(Ordering::SeqCst) {
-            if Instant::now() >= until {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        true
+        let (done, changed) = &self.done;
+        let (done, _) = changed.wait_timeout_while(done.lock().unwrap(), limit, |done| !*done).unwrap();
+        *done
     }
     fn count(&self, id: &Arc<str>, change: isize) {
         let target = self.target.lock().unwrap().as_ref().map(|(target, _)| target.clone());
@@ -343,5 +339,19 @@ impl Loop<'_> {
             self.shared.count(&generation, 1);
             self.connections.push(Connection { generation, client, upstream, connected: false, request: Flow::default(), response: Flow::default(), answered: false, last: Instant::now() });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_closed_times_out_or_observes_completion() {
+        let router = Router::listen(0, Box::new(|error| panic!("{error}"))).unwrap();
+        assert!(!router.wait_closed(Duration::ZERO));
+        router.close(true);
+        assert!(router.wait_closed(Duration::from_secs(2)));
+        assert!(router.wait_closed(Duration::ZERO));
     }
 }

@@ -212,6 +212,47 @@ describe.skipIf(!gitAvailable)('remote git repositories as projects (fake GitHub
   await expect(stat(folder('org/other'))).rejects.toMatchObject({code:'ENOENT'});
  });
 
+ it('connects and changes an existing project without moving its files or its workspace and messenger sessions',async()=>{
+  const original=join(workspace,'existing-folder');await mkdir(original);await writeFile(join(original,'notes.txt'),'keep these notes');
+  const project=await bound('existing project',original),oldWeb=await spine.createWebSession(project.id,{key:randomUUID()});
+  const address={platform:'slack',connectorId:'tarsus',teamId:'team-57',channelId:'channel-57'} as const;
+  const origin=await spine.authorize(project.id,{address}),thread=await spine.openThread(address,'thread-57');
+  await projects.setRunSettings(project.id,{name:project.name,defaults:{instructions:'Keep the project instructions'}});
+  const start={source:'gl',targetProjectId:project.id,repository:'org/app',branch:'main'};
+  expect((await failure(git.startClone(start))).code).toBe('project_git_confirm_folder');
+  expect(await git.project(project.id)).toMatchObject({workDir:original,git:null});
+  const linked=await settled((await git.startClone({...start,confirmKeepFolder:true})).id);
+  expect(linked).toMatchObject({state:'done',targetProjectId:project.id,project:{id:project.id,orchestratorSessionId:project.orchestratorSessionId}});
+  const first=await git.project(project.id);expect(first.connection).toMatchObject({source:'gl',repository:'org/app'});
+  expect(first.workDir).not.toBe(original);expect(await readFile(join(original,'notes.txt'),'utf8')).toBe('keep these notes');
+  expect(await spine.webSessionFolder(oldWeb.session.sessionId)).toBe(original);
+  const newWeb=await spine.createWebSession(project.id,{key:randomUUID()});expect(await spine.webSessionFolder(newWeb.session.sessionId)).toBe(first.workDir);
+  expect(await projects.runDefaultsFor(project.orchestratorSessionId)).toMatchObject({workDir:first.workDir,instructions:'Keep the project instructions'});
+  expect(await spine.openThread(address,'thread-57')).toMatchObject({sessionId:thread.sessionId,origin:{id:origin.id},created:false});
+  expect((await git.sources()).recent).toContainEqual({source:'gl',repository:'org/app',project:linked.project});
+  const from=first.workDir!;await writeFile(join(from,'local-change.txt'),'a change that was never committed');
+  const refused=await settled((await git.startClone({...start,repository:'org/other',branch:'missing'})).id);
+  expect(refused.state).toBe('failed');expect((await git.project(project.id)).workDir).toBe(from);
+  const changed=await settled((await git.startClone({...start,repository:'org/other'})).id);
+  expect(changed).toMatchObject({state:'done',project:linked.project});
+  expect(await git.project(project.id)).toMatchObject({connection:{source:'gl',repository:'org/other'}});
+  expect(await readFile(join(from,'local-change.txt'),'utf8')).toBe('a change that was never committed');
+  expect(await spine.webSessionFolder(newWeb.session.sessionId)).toBe(from);
+  expect(await spine.lookupOrigin(address)).toMatchObject({origin:{id:origin.id},project:{id:project.id}});
+ });
+
+ it('changes the source for the same checkout without touching its origin, branch, or uncommitted files',async()=>{
+  const start={source:'gl',repository:'org/last',branch:'main'},opened=await settled((await git.startClone(start)).id);
+  const project=opened.project!,dir=folder('org/last');
+  await writeFile(join(dir,'uncommitted.txt'),'keep');
+  const before=await readFile(join(dir,'.git','config'),'utf8');
+  const changed=await settled((await git.startClone({...start,targetProjectId:project.id,source:'gh',branch:'develop'})).id);
+  expect(changed).toMatchObject({state:'done',currentBranch:'main',project});
+  expect(await git.project(project.id)).toMatchObject({workDir:dir,connection:{source:'gh',repository:'org/last'}});
+  expect(await readFile(join(dir,'.git','config'),'utf8')).toBe(before);
+  expect(await readFile(join(dir,'uncommitted.txt'),'utf8')).toBe('keep');
+ });
+
  it('links a clone that is there without a project, and never touches another folder in its place',async()=>{
   const dir=folder('org/app');await mkdir(join(dir,'..'),{recursive:true});await host.must(workspace,['clone','--quiet',host.bare('org/app'),dir]);await host.must(dir,['remote','set-url','origin',host.origin+'/org/app.git']);
   await writeFile(join(dir,'mine.txt'),'keep');
@@ -329,9 +370,9 @@ describe.skipIf(!gitAvailable)('remote git repositories as projects (fake GitHub
 
  it('says nothing of a folder that is no repository, and offers no request for one that is not registered',async()=>{
   const plain=join(workspace,'plain'),local=join(workspace,'local');await mkdir(plain);await mkdir(local);await host.must(local,['init','--quiet','-b','work']);
-  expect(await git.project((await bound('tarsus-plain',plain)).id)).toEqual({git:null});
+  expect(await git.project((await bound('tarsus-plain',plain)).id)).toMatchObject({git:null,connection:null});
   const other=await bound('tarsus-local',local);
-  expect(await git.project(other.id)).toEqual({git:{branch:'work',changed:0,protected:false,branches:[],remote:null}});
+  expect(await git.project(other.id)).toMatchObject({git:{branch:'work',changed:0,protected:false,branches:[],remote:null}});
   expect((await failure(git.draft(other.id,{branch:'work'}))).code).toBe('not_a_remote_project');
  });
 

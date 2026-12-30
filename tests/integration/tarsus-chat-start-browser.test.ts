@@ -193,6 +193,37 @@ describe.skipIf(!chrome)('tarsus-start screen of an empty chat',()=>{
   }finally{await page.close();}
  },90_000);
 
+ it('tarsus-start-picker searches projects and sends the retained draft to the created project session',async()=>{
+  const {page,box,sent,ran,errors}=await open({projects:true});
+  try{
+   await box.fill('프로젝트 초안');
+   await page.locator('.chat-composer input[type=file]').setInputFiles({name:'tarsus-project.txt',mimeType:'text/plain',buffer:Buffer.from('memo')});
+   await page.getByText('tarsus-project.txt').first().waitFor();
+   await expect.poll(()=>page.locator('.chat-send').isEnabled()).toBe(true);
+   await page.locator('.chat-start-picker summary').click();
+   const picker=page.getByRole('region',{name:'처음부터 시작하기'});
+   await picker.getByLabel('검색').fill(tarsusProjects[0]!.name);
+   await picker.getByRole('button',{name:tarsusProjects[0]!.name,exact:true}).click();
+   await expect.poll(()=>sent.filter(item=>item.path.endsWith('/sidebar/sessions')).length).toBe(1);
+   await expect.poll(()=>box.inputValue()).toBe('프로젝트 초안');
+   expect(await page.getByText('tarsus-project.txt').count()).toBeGreaterThan(0);
+   await box.press('Enter');
+   await expect.poll(()=>ran().map(item=>item.path)).toEqual(['/api/native-agent/sessions/'+tarsusNewChat.id+'/messages']);
+   expect(ran()[0]!.body.attachmentIds).toEqual([uuid(997)]);
+   expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },90_000);
+
+ it('tarsus-start-picker opens the existing git flow with the keyboard',async()=>{
+  const {page,errors}=await open();
+  try{
+   await page.locator('.chat-start-picker summary').focus();await page.keyboard.press('Enter');
+   await page.getByRole('button',{name:'GitHub·GitLab 저장소에서 시작하기'}).click();
+   await page.getByRole('dialog',{name:'GitHub·GitLab에서 열기'}).waitFor();
+   expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },90_000);
+
  it.each([[320,'light',false],[420,'dark',false],[760,'light',false],[1200,'dark',false],[1600,'light',false],[320,'dark',true],[390,'light',true]] as const)('tarsus-fits %ipx in %s mode (phone=%s) with its menus inside the window',async(width,scheme,mobile)=>{
   const {page,errors,shot}=await open({width,scheme,mobile});
   try{
@@ -203,6 +234,10 @@ describe.skipIf(!chrome)('tarsus-start screen of an empty chat',()=>{
     return {sideways:stage.scrollWidth-stage.clientWidth,page:document.documentElement.scrollWidth-innerWidth,outside:out.filter(({box})=>box.left<edge.left-1||box.right>edge.right+1).map(item=>item.node),small:out.filter(({box})=>box.height<24||box.width<24).map(item=>item.node)};
    });
    expect(await measure()).toEqual({sideways:0,page:0,outside:[],small:[]});
+   await page.locator('.chat-start-picker summary').click();
+   const pickerFits=await page.locator('.chat-start-picker').evaluate(node=>{const edge=node.closest('.chat-stage')!.getBoundingClientRect();return [...node.querySelectorAll<HTMLElement>('summary,input,button')].filter(item=>item.getClientRects().length>0).every(item=>{const box=item.getBoundingClientRect();return box.left>=edge.left-1&&box.right<=edge.right+1&&box.height>=24;});});
+   expect(pickerFits).toBe(true);
+   await page.locator('.chat-start-picker summary').click();
    for(const [button,menu] of [['.chat-harness-button','.chat-harness-menu'],['.chat-model-button:not(.chat-harness-button)','.chat-model-picker'],['.perm-mode-chip','.perm-mode-menu'],['.chat-composer-icon','.chat-plus-menu']] as const){
     await page.locator('.chat-composer '+button).click();await page.locator(menu+':popover-open[data-placed]').waitFor();
     const at=await page.locator(menu).evaluate(node=>{const {left,right,top,bottom}=node.getBoundingClientRect();return left>=0&&top>=0&&right<=innerWidth&&bottom<=innerHeight;});
