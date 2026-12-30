@@ -1,3 +1,4 @@
+import {ClusterSettings} from './cluster-settings.tsx';
 import {CollaborationSettings} from './collaboration-settings.tsx';
 import type {ComponentType} from 'react';
 import {AgentOSSettingsPage} from './agentos-settings-page.tsx';
@@ -103,6 +104,7 @@ export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'plugins',title:'플러그인',icon:'wrench',group:'AgentOS',section:'시스템',summary:'내장 플러그인 앱 목록 · 켜기·끄기 · 권한 · 개발 모드',path:'/agent-settings/plugins',component:PluginsPanel},
  {id:'agentos-settings',title:'고급 설정',icon:'gauge',group:'AgentOS',section:'시스템',alsoIn:'에이전트',summary:'모든 설정 키를 분류 탭(에이전트·메신저·보안·자동화·연결·시스템)으로 나눠 검색·편집(턴 제한 포함) · 기본값에서 바뀐 값 표시·기본값으로 · AgentOS 다시 시작 · 전용 화면이 있는 항목은 그 화면을 권장',path:'/agent-settings/agentos-settings',component:AgentOSSettingsPage},
  {id:'account',title:'소유자 계정',icon:'user',group:'AgentOS',section:'계정·보안',summary:'로그인 비밀번호 변경 · 다른 세션 종료',path:'/agent-settings/account',component:OwnerAccountSettings},
+ {id:'cluster-stage1',title:'클러스터',icon:'user',group:'AgentOS',section:'계정·보안',summary:'실험적 노드 연결 · 로컬 임대 상태',path:'/agent-settings/cluster',component:ClusterSettings},
  {id:'collaboration-members',title:'멤버',icon:'user',group:'AgentOS',section:'계정·보안',summary:'멤버 초대 · 계정 비활성화',path:'/agent-settings/members',component:CollaborationSettings},
  {id:'login-security',title:'로그인 보안',icon:'user',group:'AgentOS',section:'계정·보안',summary:'2차 인증(OTP·패스키) · 패스키 전용 · 로그인 토큰 · 신뢰 기기·세션',path:'/agent-settings/login-security',component:LoginSecuritySettings},
  {id:'security-check',title:'보안 점검',icon:'lock',group:'AgentOS',section:'계정·보안',summary:'내 코드의 알려진 취약 패키지 · GitHub Actions 위험 설정 · 새로 생긴 문제만 보기',path:'/agent-settings/security-check',component:SecurityCheckSettings,useStatus:useSecurity},

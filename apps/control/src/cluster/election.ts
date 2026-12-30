@@ -112,13 +112,14 @@ export class Election {
       const term = Math.max(...live.map(a => a.term)) + 1;
       if (!Number.isSafeInteger(term)) { this.stop(); return; }
       const until = this.time() + leaderLeaseMs;
-      const grants = await Promise.all(eligible.map(async ({v}) => {
+      if (!this.vote(this.self.id, term)) return;
+      const grants = await Promise.all(eligible.filter(({v}) => v.id !== this.self.id).map(async ({v}) => {
         try {
-          return (v.id === this.self.id ? this.vote(this.self.id, term) : await this.transport.vote(v, term)) ? v.weight : 0;
+          return (await this.transport.vote(v, term)) ? v.weight : 0;
         } catch { return 0; }
       }));
       const now = this.time();
-      if (this.ready(now) && now < until && grants.reduce((sum, weight) => sum + weight, 0) > this.total / 2) {
+      if (this.ready(now) && now < until && grants.reduce((sum, weight) => sum + weight, this.self.weight) > this.total / 2) {
         this.lease = {token: term, until};
       }
     } catch { this.stop(); }

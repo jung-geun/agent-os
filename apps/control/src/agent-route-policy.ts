@@ -25,6 +25,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/member/security/sessions/revoke-others','deny'],
  ['POST','/api/member/security/sessions/:id/revoke','deny'],
  ['GET','/api/member/session','deny'],
+ ['GET','/api/cluster/status','deny'],
  ['GET','/api/collaboration/members','deny'],
  ['POST','/api/collaboration/invites','deny'],
  ['PATCH','/api/collaboration/members/:id','deny'],
