@@ -1,7 +1,8 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {createHash} from 'node:crypto';
 import {AppError} from '@agent-os/contracts';
 import {parseGitRemote} from '@agent-os/contracts/git-sources';
-import {pipelineRequestUrl,PipelineQuery,type PipelineDetails,type PipelineEvent,type PipelineKind,type PipelineLane,type PipelineRepo,type PipelineView} from '@agent-os/contracts/dev-pipeline';
+import {pipelineRequestUrl,PipelineQuery,type PipelineActor,type PipelineDetails,type PipelineEvent,type PipelineKind,type PipelineLane,type PipelineRepo,type PipelineView} from '@agent-os/contracts/dev-pipeline';
 import type {Database,Row,Sql} from '@agent-os/db';
 import {gitGuardFlags,runGit} from './git-repos.ts';
 import {hideSecrets} from './native-safety.ts';
@@ -21,6 +22,15 @@ export async function appendPipeline(sql:Sql,input:Input){
  const {id,kind,at,observedAt=at,sessionId=null,runId=null,repo=null,request=null,sha=null,details={}}=input;
  await sql`INSERT INTO dev_pipeline_events(id,kind,at,observed_at,session_id,run_id,repo,request,sha,details)
   VALUES(${id},${kind},${at},${observedAt},${sessionId},${runId},${repo},${request},${sha},${sql.json(details)}) ON CONFLICT(id) DO NOTHING`;
+}
+// Set only after the Web or local CLI route has authenticated its caller. Never trust a channel supplied by the client.
+const answerChannel=new AsyncLocalStorage<'web'|'cli'>();
+export const pipelineAnswerChannel=()=>answerChannel.getStore()??null;
+export const withPipelineAnswerChannel=<T>(channel:'web'|'cli',fn:()=>T)=>answerChannel.run(channel,fn);
+export async function recordPipelineDecision(sql:Sql,input:{id:string;sessionId:string;runId:string|null;question:string;options?:readonly string[];answer:string;actor:PipelineActor;at?:string},known:readonly string[]){
+ const {id,sessionId,runId,question,options,answer,actor,at=new Date().toISOString()}=input;
+ await appendPipeline(sql,{id:pipelineId('decision',sessionId,id),kind:'decision',at,sessionId,runId,details:{actor,question:pipelineText(question,known,200),
+  ...options?.length?{options:options.slice(0,12).map(option=>pipelineText(option,known,100))}:{},answer:pipelineText(answer,known,200)}});
 }
 const local=(repo:string)=>'local:'+pipelineId(repo).slice(0,12);
 export async function worktreePipelineRepo(repo:string):Promise<string>{
@@ -45,7 +55,7 @@ export async function observeWorktreePipeline(db:Database,record:WorktreeRecord,
  const [assigned]=await db.sql`SELECT repo,observed_at FROM dev_pipeline_events WHERE session_id=${record.sessionId} AND kind='assigned' ORDER BY at LIMIT 1`;
  if(!assigned||typeof assigned.repo!=='string')return;
  const ref='refs/heads/'+record.branch;
- const opts={cwd:record.gitDir,timeoutMs:3000,maxBytes:96*1024};
+ const opts={cwd:record.gitDir,timeoutMs:3000,maxBytes:96*1024,env:{GIT_NO_LAZY_FETCH:'1',GIT_ALLOW_PROTOCOL:'',GIT_NO_REPLACE_OBJECTS:'1'}};
  const output=await runGit([...gitGuardFlags,'log','--first-parent','--ancestry-path','--format=%H%x09%cI','-n','300',record.base+'..'+ref,'--'],opts);
  if(output.code!==0)return;
  const facts=output.stdout.trim().split('\n').flatMap(line=>{
@@ -83,7 +93,7 @@ export async function listDevPipeline(db:Database,raw:unknown,now=Date.now()):Pr
    WHERE p.session_id IS NOT NULL OR c.session_id IS NOT NULL GROUP BY p.repo,p.request,p.session_id,c.session_id`;
   const matches=new Map<string,{bound:Set<string>;matched:Set<string>}>();
   for(const row of links){
-   const key=prKey(row),match=matches.get(key)??{bound:new Set<string>(),matched:new Set<string>()};
+   const key=prKey({repo:row.repo,request:row.request}),match=matches.get(key)??{bound:new Set<string>(),matched:new Set<string>()};
    if(row.bound)match.bound.add(String(row.bound));if(row.matched)match.matched.add(String(row.matched));matches.set(key,match);
   }
   const sessionOf=(e:PipelineEvent)=>{

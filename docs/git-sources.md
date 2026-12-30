@@ -209,6 +209,8 @@ Control 안의 **git 중계기**(`apps/control/src/git-relay.ts`)가 이 컴퓨�
 
 ## PR/MR·CI 원격 감시
 
+관측한 PR 상태 변화와 작업·커밋을 함께 보려면 [개발 타임라인](dev-pipeline.md)을 여세요.
+
 **설정 › Git 소스 › PR/MR·CI 원격 감시**에서 저장소별로 켜거나 끄고, 연결 여부, 열린 요청 수, 최근 확인과 다음 확인, 실패 사유를 볼 수 있습니다. 로컬 워크스페이스와 프로젝트 작업 폴더의 fetch remote 중 등록된 GitHub·GitLab(자체 호스팅 포함) 소스로 읽을 수 있는 저장소를 자동으로 감시합니다. 터미널에서는 `agentos git watch` 또는 `agentos git watch --json`으로 확인합니다.
 
 - 기존 Git 소스의 API 인증과 저장소 허용 범위를 사용합니다. SSH 키만 있는 소스로는 REST 상태를 읽지 못합니다. GitHub는 PR·Checks·커밋 상태 읽기, GitLab은 MR·승인·파이프라인 읽기 권한이 필요합니다. 사용할 수 없는 승인·CI API 응답(403/404)은 해당 항목을 확인하지 못한 것으로 처리합니다.

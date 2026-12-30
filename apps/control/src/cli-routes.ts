@@ -1,3 +1,5 @@
+import {withPipelineAnswerChannel} from './dev-pipeline.ts';
+import {registerDevPipelineCli} from './dev-pipeline-routes.ts';
 import {continuePipeline,listPipeline} from './native-task-pipeline.ts';
 import {registerMeetCliRoutes} from './meet-cli-routes.ts';
 import type {MeetCalendar} from './meet-calendar.ts';
@@ -170,6 +172,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
  registerCliComposerRoutes(app,{local,agent:deps.agent,models:deps.models});
  // Its panel of sub-agents and background jobs (← ←).
  registerCliTaskRoutes(app,{local,agent:deps.agent});
+ registerDevPipelineCli(app,deps.agent.db,local);
  if(deps.workspaces)registerCliWorkspaceRoutes(app,{local,...deps.workspaces});
  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/cli/'))reply.header('cache-control','no-store');return payload;});
 
@@ -208,7 +211,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
  app.delete('/api/cli/sessions/:id',async request=>{local(request);const {confirm}=z.object({confirm:z.enum(['1','true']).optional()}).parse(request.query??{});return deps.agent.sessionAdmin.delete(Id.parse(request.params).id,{confirm:confirm!==undefined});});
  app.post('/api/cli/sessions/import',async request=>{local(request);return deps.agent.sessionAdmin.importFrom(request.body,{anywhere:true});});
  app.get('/api/cli/sessions/:id/export',async request=>{local(request);const {format}=z.object({format:z.enum(['md','html']).default('md')}).parse(request.query??{});const page=await deps.agent.sharedExport(Id.parse(request.params).id,format);return {body:page.body,filename:page.filename};});
- app.post('/api/cli/sessions/:id/messages',async(request,reply)=>{local(request);const body=Message.parse(request.body),{id}=Id.parse(request.params);deps.agent.ownerTyped?.(id,body);return reply.code(202).send(await deps.agent.submit(id,body,{kind:'owner'}));});
+ app.post('/api/cli/sessions/:id/messages',async(request,reply)=>{local(request);const body=Message.parse(request.body),{id}=Id.parse(request.params);deps.agent.ownerTyped?.(id,body);return reply.code(202).send(await withPipelineAnswerChannel('cli',()=>deps.agent.submit(id,body,{kind:'owner'})));});
  app.post('/api/cli/sessions/:id/resume',async(request,reply)=>{local(request);return reply.code(202).send(await deps.agent.resumeSession(Id.parse(request.params).id,request.body??{},{kind:'owner'}));});
  // The CLI prints the text; its strict answer schema may be older than NativeUsageAccount.stored, so that field never goes out here.
  app.post('/api/cli/side',async request=>{local(request);const answer=await deps.agent.sideCommand(request.body,undefined,true);return answer.usages?{...answer,usages:withoutStored(answer.usages,Date.now())}:answer;});

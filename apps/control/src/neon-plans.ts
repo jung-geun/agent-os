@@ -40,6 +40,7 @@ export interface NeonModels {
 }
 export interface NeonHost {
  inboxChanged?:()=>void;
+ decision?:(input:{sessionId:string;planId:string;runId:string|null;requester:NativeRequester;answer:'실행'|'버리기'})=>Promise<void>;
  store:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
  models:NeonModels;
  /** Whether this requester is the owner or a manager now. */
@@ -276,7 +277,9 @@ export class NeonPlans {
  async discard(sessionId:string,input:unknown,requester:NativeRequester):Promise<NeonView>{
   this.permit(requester);
   const {planId}=NeonPlanAction.partial({revision:true}).parse(input);
-  const pending=await this.change(sessionId,entry=>{const card=this.shownCard(entry,planId,null);delete entry.card;return card.pendingUsage??[];});
+  const card=await this.change(sessionId,entry=>{const found=this.shownCard(entry,planId,null);delete entry.card;return found;});
+  const pending=card.pendingUsage??[];
+  if(card.state==='ready')await this.host.decision?.({sessionId,planId,runId:null,requester,answer:'버리기'}).catch(error=>this.host.onError(error));
   const working=this.working.get(sessionId);
   if(working?.id===planId){working.controller.abort();await working.done;}
   if(pending.length)await this.host.pendingUsage(sessionId,pending).catch(error=>this.host.onError(error));
@@ -297,6 +300,7 @@ export class NeonPlans {
   let accepted:NativeAccepted;
   try{accepted=await this.host.enqueue(sessionId,neonRunMessage(sessionId,card.id,card.goal,plan),'neon-plan:'+card.id+':'+card.revision,requester);}
   catch(error){await this.change(sessionId,entry=>{entry.card??=card;});throw error;}
+  await this.host.decision?.({sessionId,planId,runId:accepted.runId,requester,answer:'실행'}).catch(error=>this.host.onError(error));
   await this.host.audit('native_agent.neon_run',{sessionId,planId:card.id,revision:card.revision,steps:plan.nodes.length,runId:accepted.runId,by:requester.kind});
   if(card.pendingUsage?.length)await this.host.pendingUsage(sessionId,card.pendingUsage).catch(error=>this.host.onError(error));
   return {accepted,view:await this.view(sessionId)};

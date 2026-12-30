@@ -1,3 +1,4 @@
+import {pipelineFixture} from './dev-pipeline-fixtures.ts';
 import {NativeQueuedQuestion} from '@agent-os/contracts/native-agent';
 import {automationApprovalChoices} from '@agent-os/contracts/automation-approval';
 import {CliAgentStatus,cliAgentDefinitions} from '@agent-os/contracts/cli-agents';
@@ -1219,6 +1220,7 @@ const chatStates:Record<string,Pick<AuditWindow,'answer'|'prepare'>>={
 const chatState=process.env.UI_AUDIT_CHAT;
 if(chatState&&!Object.hasOwn(chatStates,chatState))throw new Error('UI_AUDIT_CHAT: '+Object.keys(chatStates).join(', '));
 export const auditWindows:AuditWindow[]=[
+ {id:'dev-pipeline',path:'/dev-pipeline',prepare:async page=>{await page.getByRole('button',{name:/결정$/}).click();await page.getByText('선택: 스테이징에서 검증').waitFor();}},
  {id:'library',path:'/library'},
  {id:'library-marketplace',path:'/library',prepare:async page=>{await page.click('#library-tab-marketplace');await page.waitForTimeout(800);}},
  {id:'agents',path:'/agents'},
@@ -1531,6 +1533,7 @@ export const auditWindows:AuditWindow[]=[
 ];
 
 export function answer(method:string,pathname:string,query:URLSearchParams):Answer|null{
+ if(method==='GET'&&pathname==='/api/dev-pipeline')return {body:pipelineFixture(query)};
  if(method==='GET'&&pathname==='/api/housekeeping/notice')return {body:{notice:null}};
  if(method==='GET'&&pathname==='/api/housekeeping')return {body:exampleHousekeeping()};
  if(method==='GET'&&pathname==='/api/housekeeping/storage')return {body:exampleStorageView()};

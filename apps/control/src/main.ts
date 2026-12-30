@@ -222,6 +222,8 @@ import {reportRoutes} from './report-routes.ts';
 import {DevHostService} from './dev-hosts.ts';
 import {gitRepoSources,registerGitRepoRoutes} from './git-repos-routes.ts';
 import {RemoteWatch,discoverRemotes} from './remote-watch.ts';
+import {recordPipelinePoll,recordPipelineRequest} from './dev-pipeline-remote.ts';
+import {registerDevPipelineRoutes} from './dev-pipeline-routes.ts';
 import {RemoteGitWorkspaces,remoteGitProjects} from './remote-git-workspace.ts';
 import {registerRemoteGitRoutes} from './remote-git-routes.ts';
 import {registerDevHostRoutes} from './dev-hosts-routes.ts';
@@ -629,13 +631,18 @@ const remoteWatch=await new RemoteWatch({
     WHERE w.on_control=1 AND s.worktree_state='ready' AND s.worktree_path IS NOT NULL AND p.state!='archived'`;
   return discoverRemotes(agentWorkspace,roots.map(row=>String(row.root)));
  },
+ timeline:poll=>recordPipelinePoll(db,poll,safety.knownSecrets()),
  wake:(sessionId,key,text)=>nativeAgent.wakeForRemoteGit(sessionId,key,text),
  onError:()=>app.log.warn('Git 원격 감시 상태 확인 또는 알림 실패'),
 }).start();
 app.addHook('preClose',async()=>remoteWatch.close());
+registerDevPipelineRoutes(app,db,auth);
 registerGitSourceRoutes(app,{gitSources,remoteWatch,auth:ownerAuth});installGitSources(nativeAgent,gitSources,devHosts);
 // 저장소를 프로젝트로 열기 (remote-git-*.ts, docs/git-sources.md): clones of the owner's GitHub/GitLab repositories as projects, and their PR/MR.
-const remoteGit=await new RemoteGitWorkspaces({sources:gitSources,workspaceRoot:agentWorkspace,scratchRoot:join(config.privateDir,'remote-git'),projects:remoteGitProjects(db,projects,workspaceProjects),requestCreated:(...origin)=>remoteWatch.bind(...origin),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}}).start();
+const remoteGit=await new RemoteGitWorkspaces({sources:gitSources,workspaceRoot:agentWorkspace,scratchRoot:join(config.privateDir,'remote-git'),projects:remoteGitProjects(db,projects,workspaceProjects),requestCreated:async(host,repository,provider,number,sessionId)=>{
+ await recordPipelineRequest(db,{host,repository,provider},number,sessionId,safety.knownSecrets()).catch(()=>app.log.warn('개발 타임라인 PR 기록 실패'));
+ await remoteWatch.bind(host,repository,provider,number,sessionId);
+},audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}}).start();
 registerRemoteGitRoutes(app,{remoteGit,auth:ownerAuth});
 // 초기화권 (reset-passes.ts, docs/reset-passes.md): the subscriptions' limit reset passes — shown, told about, and used by the owner's mode.
 const resetPasses=new ResetPassService({store:hostPrivate,models,notifyOwner:text=>automations.notifyOwner(text),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Reset passes reported a problem')}).start();

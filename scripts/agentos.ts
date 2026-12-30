@@ -143,6 +143,13 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
   try{return await gitCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
   catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
  }
+ if(argv[lead]==='pipeline'){
+  const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
+  const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
+  const {pipelineCommand}=await import('./agentos-cli/dev-pipeline.ts');
+  try{return await pipelineCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
+  catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
+ }
  // `agentos security scan|findings|list|rm`: 보안 점검 (scripts/agentos-cli/security.ts, docs/security-check.md).
  if(argv[lead]==='security'){
   const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];

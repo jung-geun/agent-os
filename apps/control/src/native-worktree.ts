@@ -312,6 +312,7 @@ export interface WorktreeSweep {
  /** Disk space is short: free folders go too. */
  low?:boolean;
  before?:(record:WorktreeRecord)=>Promise<void>;
+ observe?:(record:WorktreeRecord)=>Promise<void>;
 }
 /** Keeps a record's commits whatever happens to its branch. */
 const pin=(record:Pick<WorktreeRecord,'id'>)=>'refs/agentos/saved/'+record.id;
@@ -601,19 +602,21 @@ export class NativeWorktrees {
   * Now and then: undoes what a crash left half made, closes records whose child is gone, gives back the folders that had to stay
   * until now, and trims the pools. What cannot be told stays as it is.
   */
- async sweep({idle,low=false,before}:WorktreeSweep):Promise<void>{
+ async sweep({idle,low=false,before,observe}:WorktreeSweep):Promise<void>{
   for(const record of await this.registry.all()){
    if(record.mode!=='git'||record.state==='removed')continue;
    if(record.making){
     if(!this.making.has(record.id)&&(record.making===process.pid||!processAlive(record.making)))await withRepoLock(this.lockKey(record),()=>record.releasedAt?this.clearHalfMade(record):this.undo(record)).catch(()=>undefined);
     continue;
    }
+   if(record.state==='active'||!record.releasedAt)await observe?.(record);
    if(!await exists(record.dir)||record.held&&Date.now()-Date.parse(record.held.at)<HOUR)continue;
    const since=await idle(record).catch(()=>null);
    if(since===null)continue;
    if(record.state==='active'){
     if(since<(record.kind==='manual'?worktreeLimits.leftHours:1)*HOUR)continue;
-    await this.finish(record.id,'interrupted');
+    const finished=await this.finish(record.id,'interrupted');
+    if(finished)await observe?.(finished);
    }
    // Asked again right before the folder moves: another Control may have let the child go on meanwhile.
    await this.release(record.id,async item=>{
