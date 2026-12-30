@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {copyFile,mkdir,readdir,readFile} from 'node:fs/promises';
+import {copyFile,cp,mkdir,readdir,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {afterEach,beforeEach,describe,expect,it} from 'vitest';
 import {Database} from '@agent-os/db';
@@ -204,6 +204,8 @@ describe('migration 0056 on an existing database',()=>{
   try{
    const older=join(f.root,'older');await mkdir(older);
    for(const name of (await readdir(migrationsDir)).filter(name=>name.endsWith('.sql')&&name<'0056'))await copyFile(join(migrationsDir,name),join(older,name));
+   // Up to 0056 itself: what later releases add (0089 needs a restart) is not this test's.
+   const studio=join(f.root,'studio');await cp(older,studio,{recursive:true});await copyFile(join(migrationsDir,'0056_studio_artifacts.sql'),join(studio,'0056_studio_artifacts.sql'));
    const privateDir=join(f.root,'old-private');await mkdir(privateDir);
    const databasePath=join(privateDir,'agent-os.db'),db=new Database(databasePath);
    try{
@@ -214,9 +216,10 @@ describe('migration 0056 on an existing database',()=>{
     const columns=()=>db.raw.prepare('SELECT name,type FROM pragma_table_info(?)').all('artifacts');
     const before=columns();expect(before.length).toBeGreaterThan(0);
     expect(await pendingMigrations(db)).toContain('0056_studio_artifacts.sql');
-    expect((await migrateGeneration(db,{databasePath,privateDir,version:'9.9.9'})).applied).toContain('0056_studio_artifacts.sql');
+    expect((await migrateGeneration(db,{databasePath,privateDir,version:'9.9.9',dir:studio})).applied).toEqual(['0056_studio_artifacts.sql']);
     expect(columns()).toEqual(before);
     expect((await db.sql`SELECT title FROM native_sessions`)[0]!.title).toBe('이전 대화');
+    await db.migrate();
     const store=new StudioStore(db),{artifact}=await store.create({title:'x',kind:'web',content:'<p>x</p>'},{author:'agent',sessionId:session,runId:run});
     expect(artifact).toMatchObject({sessionId:session,runId:run});
     await db.sql`DELETE FROM native_runs WHERE id=${run}`;await db.sql`DELETE FROM native_sessions WHERE id=${session}`;
