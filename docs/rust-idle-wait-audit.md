@@ -11,10 +11,10 @@
 | 디스크 스캔 | Rust `infra/disk-scan`, TS 워커 fallback; 결과 집계·캐시는 Control TS | npm 세 플랫폼·컨테이너에 포함; 소스 Linux 설치는 선택 빌드 | 새 스캔 기본 Rust, 저장한 `ts` 유지, 실행·응답 실패 시 해당 스캔만 TS fallback. Control RSS 목표 미달은 기존 문서 참조 |
 | 명령·PTY | Rust `job-runner`, `host-pty`; 명령 관리와 durable journal은 TS, Node job runner 대체 경로 존재 | npm 세 플랫폼·컨테이너 포함, 런타임 선택 항목 | job-runner 실행 가능하면 우선, 없거나 시작 실패 시 Node; PTY는 해당 기능에서 사용. 워커 전체의 Rust 전환은 아님 |
 | 센서·캐시 정리 | macOS 일회성 `host-sensors`·`cache-cleanup` Rust; 수집·정책 TS | macOS npm에 선택 도구 포함; Linux는 별도 Rust 센서 미빌드 | macOS에서 해당 기능에 사용, Linux는 TS가 `/proc`·`/sys` 읽음. 독립 Rust metricsd와 이력 API는 미구현 |
-| 실행 격리 | Linux `native-exec-sandbox`, `native-auth-exec` Rust; 권한·정책·제어는 TS | 전자는 Linux 패키지·컨테이너에 선택 도구; 후자는 별도 crate (동일 배포 경로로 단정 불가) | 기능·플랫폼·설정에 따라 사용. 전체 Control의 Rust화가 아님 |
+| 실행 격리 | Linux `native-exec-sandbox`, `native-auth-exec` Rust; 권한·정책·제어는 TS | `native-exec-sandbox`는 Linux 호스트 npm 플랫폼 패키지에서 선택 바이너리이며 AgentOS 컨테이너 이미지에도 빌드된다. `native-auth-exec`는 별도 에이전트 샌드박스 이미지(`infra/agent.Dockerfile`, arm64)에 빌드되며 호스트 npm 바이너리가 아니다 | 기능·플랫폼·설정에 따라 사용. 전체 Control의 Rust화가 아님 |
 | 스케줄·에이전트·파일 감시·음성 | Control/runner, cron·hook, 파일 감시, 모델/MCP, 음성 파이프라인 대부분 TS | Node 패키지에 포함 | Rust cron·센티널·파일 감시·음성 파이프라인은 계획 단계. Go CLI도 일부 구현이며 전체 TS CLI 대체 아님 |
 
-근거: `scripts/build-npm-package.ts`, `infra/docker/agentos/Containerfile`, `packages/contracts/src/npm-package.ts`, `scripts/services.ts`, `scripts/rust-supervisor.ts`, `apps/control/src/disk-scan-setting.ts`, `scripts/build-metrics.ts`, `apps/control/src/native-job-process.ts`.
+근거: `scripts/build-npm-package.ts`, `infra/docker/agentos/Containerfile`, `infra/agent.Dockerfile`, `packages/contracts/src/npm-package.ts`, `scripts/services.ts`, `scripts/rust-supervisor.ts`, `apps/control/src/disk-scan-setting.ts`, `scripts/build-metrics.ts`, `apps/control/src/native-job-process.ts`.
 
 ## 대기 감사
 
