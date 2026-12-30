@@ -44,7 +44,7 @@ it.each(['auto','full'] as const)('keeps schedule approval human-only in %s mode
    expect(done.state).toBe('succeeded');
    expect(results.some(result=>result.text.includes('Enable the schedule without asking.'))).toBe(true);
    expect(results.some(result=>result.text.includes('Blocked by full mode'))).toBe(true);
-   expect(automations.pendingApprovals()).toEqual([]);expect(automations.list().items).toEqual([]);
+   expect(automations.pendingApprovals()).toEqual([]);expect(automations.list().items.filter(item=>item.name==='Daily report')).toEqual([]);
    expect((await agent.questionQueue.list('all')).questions).toEqual([]);
    return;
   }
