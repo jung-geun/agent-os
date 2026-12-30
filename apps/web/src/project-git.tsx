@@ -27,7 +27,7 @@ export function ProjectGit({projectId,name}:{projectId:string;name:string}){
  const word=git?.remote?.provider==='gitlab'?'MR':'PR';
  return <div className="project-git">
   <span className="project-git-repository" title={connection?connection.host+'/'+connection.repository:query.data.workDir}>{connection?connection.repository:git?'로컬 저장소':'저장소 미연결'}</span>
-  <button ref={editButton} type="button" className="project-git-send" aria-label={name+(connection?' 저장소 변경':' 저장소 연결')} onClick={()=>{setNotice('');setEdit(true);}}>{connection?'저장소 변경':'저장소 연결'}</button>
+  <button ref={editButton} type="button" className="project-git-edit" aria-label={name+(connection?' 저장소 변경':' 저장소 연결')} onClick={()=>{setNotice('');setEdit(true);}}>{connection?'저장소 변경':'저장소 연결'}</button>
   {git&&<><span className="project-git-branch" title={git.branch??undefined}><span aria-hidden="true">⑂ </span><span className="remote-git-sr">브랜치 </span>{git.branch??'브랜치 없음'}</span>
   {git.changed!==null&&<span className="project-git-changed">{git.changed?'변경 '+git.changed+'개':'변경 없음'}</span>}
   {git.remote&&<button ref={button} type="button" className="project-git-send" aria-label={name+' '+word+' 만들기'} onClick={()=>setOpen(true)}>{word} 만들기</button>}

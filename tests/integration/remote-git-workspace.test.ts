@@ -225,8 +225,8 @@ describe.skipIf(!gitAvailable)('remote git repositories as projects (fake GitHub
   expect(linked).toMatchObject({state:'done',targetProjectId:project.id,project:{id:project.id,orchestratorSessionId:project.orchestratorSessionId}});
   const first=await git.project(project.id);expect(first.connection).toMatchObject({source:'gl',repository:'org/app'});
   expect(first.workDir).not.toBe(original);expect(await readFile(join(original,'notes.txt'),'utf8')).toBe('keep these notes');
-  expect(await spine.webSessionFolder(oldWeb.session.id)).toBe(original);
-  const newWeb=await spine.createWebSession(project.id,{key:randomUUID()});expect(await spine.webSessionFolder(newWeb.session.id)).toBe(first.workDir);
+  expect(await spine.webSessionFolder(oldWeb.session.sessionId)).toBe(original);
+  const newWeb=await spine.createWebSession(project.id,{key:randomUUID()});expect(await spine.webSessionFolder(newWeb.session.sessionId)).toBe(first.workDir);
   expect(await projects.runDefaultsFor(project.orchestratorSessionId)).toMatchObject({workDir:first.workDir,instructions:'Keep the project instructions'});
   expect(await spine.openThread(address,'thread-57')).toMatchObject({sessionId:thread.sessionId,origin:{id:origin.id},created:false});
   expect((await git.sources()).recent).toContainEqual({source:'gl',repository:'org/app',project:linked.project});
@@ -237,7 +237,7 @@ describe.skipIf(!gitAvailable)('remote git repositories as projects (fake GitHub
   expect(changed).toMatchObject({state:'done',project:linked.project});
   expect(await git.project(project.id)).toMatchObject({connection:{source:'gl',repository:'org/other'}});
   expect(await readFile(join(from,'local-change.txt'),'utf8')).toBe('a change that was never committed');
-  expect(await spine.webSessionFolder(newWeb.session.id)).toBe(from);
+  expect(await spine.webSessionFolder(newWeb.session.sessionId)).toBe(from);
   expect(await spine.lookupOrigin(address)).toMatchObject({origin:{id:origin.id},project:{id:project.id}});
  });
 
