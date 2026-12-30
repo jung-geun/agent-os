@@ -310,7 +310,7 @@ function FrontierSwitch({shared}:{shared:Shared}){
  const status=all?'켜짐':enabled?'일부 켜짐':'꺼짐 · 승인하면 사용';
  return <div className="tier-frontier-control">
   <label className="aos-switch"><input type="checkbox" role="switch" className="mac-switch" aria-label="고비용 모델 전체 허용" checked={all} disabled={disabled} onChange={event=>void update('all',event.target.checked)}/><span>{status}</span></label>
-  <details><summary>제공사·계열별 허용</summary>{frontierChoices.map(([key,name])=><label className="aos-switch" key={key}><input type="checkbox" role="switch" checked={all||scopes.includes(key)} disabled={disabled||all||key==='astra'&&scopes.includes('openai')||(key==='fable'||key==='mythos')&&scopes.includes('anthropic')} onChange={event=>void update(key,event.target.checked)}/><span>{name}</span></label>)}</details>
+  <details><summary>제공사·계열 허용</summary>{frontierChoices.map(([key,name])=><label className="aos-switch" key={key}><input type="checkbox" role="switch" checked={all||scopes.includes(key)} disabled={disabled||all||key==='astra'&&scopes.includes('openai')||(key==='fable'||key==='mythos')&&scopes.includes('anthropic')} onChange={event=>void update(key,event.target.checked)}/><span>{name}</span></label>)}</details>
   <CellError text={shared.errors.frontier}/>
  </div>;
 }

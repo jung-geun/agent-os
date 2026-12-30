@@ -78,7 +78,7 @@ describe.skipIf(chrome===null)('설정 › 모델 등급: the tier table',()=>{
    expect(await frontier.locator('[data-provider="google"]').innerText()).toContain('자동 선택 안 함');
    expect(await ladder.locator('figcaption').innerText()).toMatch(/더 깊이 생각.*다음 등급.*꺼짐 · 승인하면 사용/s);
    const control=page.locator('[data-tier="frontier"] .tier-frontier-control');
-   await control.getByText('제공사·계열별 허용').click();
+   await control.getByText('제공사·계열 허용').click();
    await control.getByRole('switch',{name:'Astra'}).check();
    await expect.poll(()=>last('agent.subagentModels')).toMatchObject({value:{top:['astra']}});
    await expect.poll(()=>control.getByText('일부 켜짐').isVisible()).toBe(true);
