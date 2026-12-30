@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {percentile,type VoiceCallCost,type VoiceCallEngine,type VoiceCallState,type VoiceCallView,type VoiceCloseReason} from '@agent-os/contracts/voice-call';
 import type {NativeCompletion} from './native-channel.ts';
+import {isQuietCompletion} from '@agent-os/contracts/native-wake';
 import {isSilentOpus} from './discord-voice-opus.ts';
 import {speechText} from './native-voice.ts';
 import {wrapToolResult} from './run-taint.ts';
@@ -137,6 +138,7 @@ export function shortResult(text:string,max=300):string{
 }
 /** The words of a finished run. */
 export function resultText(result:NativeCompletion):string{
+ if(isQuietCompletion(result))return '';
  if(result.state==='succeeded')return [result.finalText?.trim(),result.question].filter(Boolean).join('\n\n')||'작업을 마쳤습니다.';
  return (result.state==='cancelled'?'작업이 취소되었습니다.':'작업이 실패했습니다.')+(result.errorMessage?' '+clip(result.errorMessage,300):'');
 }
@@ -396,8 +398,8 @@ export class VoiceCallSession {
  /** A run ended. A second report of the same end changes nothing. */
  private finished(work:VoiceWork,text:string){
   if(work.state!=='running')return;
-  work.state='finished';work.text=text;work.finish();
-  if(!work.foreground)this.announce(work);
+  work.state=text?'finished':'delivered';work.text=text;work.finish();
+  if(text&&!work.foreground)this.announce(work);
  }
  private async quick(work:VoiceWork,ms:number,signal:AbortSignal):Promise<string|null>{
   work.foreground=true;

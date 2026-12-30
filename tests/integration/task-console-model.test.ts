@@ -18,11 +18,11 @@ const finished=(state:string,extra:Record<string,unknown>={})=>({state,totalToke
 describe('task console history model',()=>{
  it('tarsus-quiet: groups only consecutive silent wake completions, keeping their journal views',()=>{
   const second='aaaaaaaa-0f3b-4f43-8f1d-6b2f0e6f9a12',normal='aaaaaaaa-0f3b-4f43-8f1d-6b2f0e6f9a13',last='aaaaaaaa-0f3b-4f43-8f1d-6b2f0e6f9a14';
-  const h=apply(start([run({wake:{kind:'monitor'}}),run({id:second,wake:{kind:'job'},state:'succeeded',finalText:''}),run({id:normal,state:'succeeded'}),run({id:last,wake:{kind:'notice'},state:'succeeded',finalText:''})]),
+  const h=apply(start([run({wake:{kind:'monitor'},quiet:false}),run({id:second,wake:{kind:'job'},state:'succeeded',finalText:''}),run({id:normal,state:'succeeded'}),run({id:last,wake:{kind:'notice'},state:'succeeded',finalText:''})]),
    event('tool.start',{toolCallId:'a',name:'exec',input:{}}),event('tool.result',{toolCallId:'a',name:'exec',isError:false,durationMs:1,summary:'recorded output'}),event('run.finished',finished('succeeded',{quiet:true})))!;
   const roots=buildRunTree(h),groups=foldQuietWakes(foldRewound(roots));
   expect(groups.map(group=>group.kind)).toEqual(['quiet','turn','quiet']);
-  expect(groups[0]).toMatchObject({views:[{run:{id:main,finalText:''}},{run:{id:second}}]});
+  expect(groups[0]).toMatchObject({views:[{run:{id:main,finalText:'',quiet:true}},{run:{id:second}}]});
   expect(roots[0]?.timeline.some(step=>step.kind==='text')).toBe(false);
   expect(JSON.stringify(roots[0]?.timeline)).toContain('recorded output');
  });

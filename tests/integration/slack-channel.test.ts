@@ -135,7 +135,7 @@ describe('Slack channel for the native agent (Socket Mode)',()=>{
   const before=texts(CHANNEL);
   const wake=()=>agent.outside!({runId:agent.runId=randomUUID(),sessionId:randomUUID(),channel:'discord',externalRef:'slack:'+CHANNEL,mode:'queued',line:'이벤트 안내',follow:true,deferredWake:true,requester:null});
   agent.hold();
-  agent.results.push({state:'succeeded',finalText:'',errorMessage:null,question:null});
+  agent.results.push({state:'succeeded',finalText:'',quiet:true,errorMessage:null,question:null});
   wake();
   await until(()=>!!agent.listener,'quiet watch');
   await new Promise(resolve=>setTimeout(resolve,100));

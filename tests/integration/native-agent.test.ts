@@ -238,7 +238,7 @@ describe('native Pi agent service',()=>{
   else expect(await service.notifyConversation(session.id,'[AgentOS] fixture',{key:randomUUID(),wake:true,requester:{kind:'owner'},why:{kind}})).toBe('queued');
   await finish(service,(await service.detail(session.id)).runs[0]!.id);
   const detail=await service.detail(session.id);
-  const quiet=!['schedule','restart','person'].includes(kind);
+  const quiet=!['schedule','person'].includes(kind);
   expect(detail.runs[0]).toMatchObject({state:'succeeded',finalText:quiet?'':null});
   expect(detail.events.filter(event=>['message.delta','message.interim','message.final'].includes(event.type))).toEqual([]);
   expect(detail.events.find(event=>event.type==='run.finished')?.payload.quiet).toBe(quiet?true:undefined);
@@ -259,11 +259,11 @@ describe('native Pi agent service',()=>{
   }
  });
 
- it('tarsus-quiet: preserves an interim answer and does not hide a wake steered by a person',async()=>{
+ it.each(['job','restart'] as const)('tarsus-quiet: preserves an interim answer and does not hide a %s wake steered by a person',async kind=>{
   const gate=Promise.withResolvers<void>();
   const model=scriptedModel((request,call)=>call===0?{text:'이미 알린 결과',tools:[{name:'exec',args:{command:'echo ready'}}]}:call===2?{hold:gate.promise,text:'NO_REPLY'}:{text:'NO_REPLY'});
   const service=await make(model),first=await service.createSession({}),second=await service.createSession({});
-  const wake=(id:string)=>service.notifyConversation(id,'[AgentOS] fixture',{key:randomUUID(),wake:true,requester:{kind:'owner'},why:{kind:'job'}});
+  const wake=(id:string)=>service.notifyConversation(id,'[AgentOS] fixture',{key:randomUUID(),wake:true,requester:{kind:'owner'},why:{kind}});
   await wake(first.id);await finish(service,(await service.detail(first.id)).runs[0]!.id);
   expect((await service.detail(first.id)).runs[0]?.finalText).toBe('이미 알린 결과');
   expect((await events(service,first.id)).filter(event=>event.type==='message.final')).toEqual([]);
@@ -271,7 +271,7 @@ describe('native Pi agent service',()=>{
   await expect.poll(()=>model.requests.length).toBe(3);
   try{expect((await send(service,second.id,'새 사람 지시')).steered).toBe(true);}finally{gate.resolve();}
   await finish(service,(await service.detail(second.id)).runs[0]!.id);
-  expect((await service.detail(second.id)).runs[0]).toMatchObject({state:'succeeded',finalText:null});
+  expect((await service.detail(second.id)).runs[0]).toMatchObject({state:'succeeded',quiet:false,finalText:null});
  });
 
  it.each([true,false])('tarsus-quiet: open todo items send a quiet end back only when nothing goes on (a job still runs: %s)',async working=>{

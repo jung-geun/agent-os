@@ -9,6 +9,8 @@ import {applyPath,applySlash,atToken,localCommand,pathMatches,slashMatches} from
 import {nextMode,type AgentScreen} from '../../scripts/agentos-cli/tui-agent.ts';
 import type {SetupScreen,SetupDeps} from '../../scripts/agentos-cli/tui-setup.ts';
 import {buildApp} from '../../scripts/agentos-cli/tui.ts';
+import {applyEvent,emptyChat} from '../../scripts/agentos-cli/chat-model.ts';
+import {renderTranscript} from '../../scripts/agentos-cli/tui-transcript.ts';
 
 /*
  * The agent TUI (docs/tui.md): the renderer (widths, wrapping, Korean, line diffs), the input (history, several lines, slash and @
@@ -20,6 +22,15 @@ import {buildApp} from '../../scripts/agentos-cli/tui.ts';
 const plain=painter(false);
 const strip=(text:string)=>text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g,'');
 const tick=(ms=5)=>new Promise(resolve=>setTimeout(resolve,ms));
+
+it('tarsus-quiet: the TUI renders no answer for a deliberate quiet completion',()=>{
+ const sessionId=randomUUID(),runId=randomUUID(),model=emptyChat(sessionId);
+ applyEvent(model,{seq:1,sessionId,runId,parentRunId:null,role:'main',type:'run.started',payload:{},at:new Date().toISOString()});
+ applyEvent(model,{seq:2,sessionId,runId,parentRunId:null,role:'main',type:'run.finished',payload:{state:'succeeded',quiet:true},at:new Date().toISOString()});
+ const text=renderTranscript(model,{width:80,paint:plain,showThinking:false,expandTools:false}).join('\n');
+ expect(text).not.toMatch(/NO_REPLY|답변을 남기지 않았습니다|답변은 아래/);
+ expect(model.runs[0]?.items.filter(item=>item.kind==='text')).toEqual([]);
+});
 
 describe('agent TUI: renderer',()=>{
  it('counts Korean as two columns and never draws a row wider than the terminal',()=>{
