@@ -37,6 +37,7 @@ describe.skipIf(!chrome)('tarsus-start screen of an empty chat',()=>{
   const respond=(item:Sent,query:URLSearchParams):Reply|null=>{
    const {method,path}=item,own=options.reply?.(item);
    if(own)return own;
+   if(method==='GET'&&path==='/api/native-agent/execution-hosts')return {body:{items:[]}};
    if(method==='POST'&&path==='/api/native-agent/sessions')return {status:201,body:{id:made,title:String(item.body.title),channel:'console',externalRef:null,parentSessionId:null,connectionId:null,model:null,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}};
    if(method==='POST'&&/\/(messages|tasks)$/.test(path))return {status:202,body:{runId:uuid(998),state:'running',position:0}};
    if(method==='POST'&&path==='/api/native-agent/attachments')return {status:201,body:{id:uuid(997),name:String(item.body.name),mimeType:'text/plain',bytes:4}};
@@ -211,6 +212,26 @@ describe.skipIf(!chrome)('tarsus-start screen of an empty chat',()=>{
    await expect.poll(()=>ran().map(item=>item.path)).toEqual(['/api/native-agent/sessions/'+tarsusNewChat.id+'/messages']);
    expect(ran()[0]!.body.attachmentIds).toEqual([uuid(997)]);
    expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },90_000);
+
+ it('tarsus-sends the explicitly selected SSH execution host even after the first request reports offline',async()=>{
+  let offline=true;
+  const {page,box,ran,sent,errors}=await open({reply:({method,path})=>{
+   if(path==='/api/native-agent/execution-hosts')return {body:{items:[{alias:'buildbox',label:'Build box',online:false}]}};
+   if(method==='POST'&&path==='/api/native-agent/sessions'&&offline)return problem(503,'sandbox_disconnected','SSH 호스트 buildbox에 연결할 수 없습니다.');
+   return null;
+  }});
+  try{
+   const picker=page.getByLabel('실행 위치',{exact:true});expect(await picker.inputValue()).toBe('local');
+   await picker.selectOption('buildbox');
+   await box.fill('원격 작업 초안');await box.press('Enter');
+   await page.getByText('SSH 호스트 buildbox에 연결할 수 없습니다.').waitFor();
+   expect(await box.inputValue()).toBe('원격 작업 초안');expect(await picker.inputValue()).toBe('buildbox');expect(ran()).toEqual([]);
+   offline=false;await box.press('Enter');await expect.poll(()=>ran().length).toBe(1);
+   const creates=sent.filter(item=>item.method==='POST'&&item.path==='/api/native-agent/sessions');
+   expect(creates.map(item=>item.body.executionHost)).toEqual(['buildbox','buildbox']);
+   expect(ran()[0]!.path).toBe('/api/native-agent/sessions/'+made+'/messages');expect(errors).toEqual([]);
   }finally{await page.close();}
  },90_000);
 

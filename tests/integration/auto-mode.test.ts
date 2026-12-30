@@ -160,7 +160,7 @@ describe('the classifier in the agent',()=>{
  const makeAgent=async(options:{taintConfirmMs?:number;autoModeMs?:number}={})=>{
   const a=agent=new NativeAgentService(f.db,{home:f.config.home,userHome:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async()=>{},failover:{retries:0},webGuard:{allowAddress:address=>address==='127.0.0.1'},taintConfirmMs:400,...options});
   // A development computer: whatever names /srv is outside its work root and asks, as dev-hosts-tool.ts judges it.
-  a.devHosts={available:()=>true,check:()=>{},status:()=>'connected',selected:async()=>undefined,select:async()=>{},sandbox:()=>{throw new Error('none');},
+  a.devHosts={locations:async()=>[],pin:async()=>{throw new Error('not configured');},available:()=>true,check:()=>{},status:()=>'connected',selected:async()=>undefined,select:async()=>{},sandbox:()=>{throw new Error('none');},
    forRun:()=>({available:true,tools:()=>[],settle:async()=>null,
     judge:(tool,args)=>{const input=args as {host?:string;command?:string};return tool==='exec'&&input.host==='build'?{host:'build',...input.command?.includes('/srv')?{outside:'작업 루트 밖(/srv)을 바꿀 수 있습니다'}:{}}:undefined;},
     prepare:async(_host,input)=>{ran.push(input.command);return {file:'/bin/echo',args:['remote ok'],env:{},cwd:'/w',label:'build'};}})} as NonNullable<NativeAgentService['devHosts']>;

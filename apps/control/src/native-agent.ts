@@ -6670,12 +6670,13 @@ export class NativeAgentService implements NativeChannelGateway {
    // A call aimed at a development computer (dev-hosts.ts): the owner's or a manager's run alone; outside its work root it asks (needsCard below).
    if(name==='exec'&&pin&&typeof input.host==='string'&&input.host!==pin.alias)return {block:true,reason:'이 대화의 실행 위치는 '+pin.alias+'에 고정되어 있습니다.'};
    const remote=context.devHosts?.judge(name,pin?.fingerprint&&name==='exec'?{...input,host:pin.alias}:input);
+   const policyRoot=pin?.fingerprint?context.devHosts!.sandbox!.root:context.root;
    if((remote||sandbox)&&role!=='owner'&&role!=='manager'){await this.safetyBlocked(run,role,name,'policy');return {block:true,reason:'개발 컴퓨터('+(sandbox??remote?.host)+')는 소유자·관리자의 실행에서만 쓸 수 있습니다. 이 컴퓨터에서 하거나 요청자에게 알리세요.'};}
    // A terminal's or automation's command that reaches an SSH connection the owner switched off (ssh-command-guard.ts); exec checks itself.
    const sshOff=await this.devHosts?.refuseCall?.(name,input);
    if(sshOff){await this.safetyBlocked(run,role,name,'policy');return {block:true,reason:sshOff};}
    // A held run ("말하는 도중 시작") reads only until the model has read the owner's final words, whatever the mode.
-   if(this.heldRuns.has(run.id)&&modeCall('plan',name,args,{root:context.root}).decision!=='allow'){await this.safetyBlocked(run,role,name,'held');return {block:true,reason:heldBlockedReason(name)};}
+   if(this.heldRuns.has(run.id)&&modeCall('plan',name,args,{root:policyRoot}).decision!=='allow'){await this.safetyBlocked(run,role,name,'held');return {block:true,reason:heldBlockedReason(name)};}
    if(name==='agentos_settings'&&(taint.tainted||taint.readSecret)){await this.safetyBlocked(run,role,name,'taint');return {block:true,reason:managerOnly+' 신뢰할 수 없는 자료를 읽은 작업에서는 설정을 다룰 수 없습니다.'};}
    // Permission mode after the role policy, so it never allows what the role may not do; read each call, so a switch applies at once.
    // 전체 권한 (full) applies to a run of the owner's or a manager's alone: one a guest's, member's or automation's words went into is
@@ -6683,9 +6684,9 @@ export class NativeAgentService implements NativeChannelGateway {
    const remoteFull=remoteTools.has(name)&&context.devHosts?.sandbox?.full===true;
    const sessionMode=remoteFull?'full':(await this.permissionMode(run.sessionId)).mode,fullRole=role==='owner'||role==='manager';
    const full=sessionMode==='full'&&fullRole,limited=sessionMode==='full'&&!fullRole?fullLimitedNote:'';
-   const moded=modeCall(sessionMode==='full'&&!fullRole?'auto':sessionMode,name,placed,{root:context.root});
+   const moded=modeCall(sessionMode==='full'&&!fullRole?'auto':sessionMode,name,placed,{root:policyRoot});
    if(moded.decision==='hide'){await this.safetyBlocked(run,role,name,'mode-'+moded.mode);return {block:true,reason:modeBlockedReason(moded)};}
-   const risk=taintRiskOf(name,placed,{root:context.root,readSecret:taint.readSecret});
+   const risk=taintRiskOf(name,placed,{root:policyRoot,readSecret:taint.readSecret});
    const verdict=taint.checkRisky(name,risk.risk,{...risk.outsideWorkspace!==undefined?{outsideWorkspace:risk.outsideWorkspace}:{},...risk.summary?{summary:risk.summary}:{}},role,state.taintConfirm);
    if(verdict!=='allow'&&'deny' in verdict){if(sessionMode==='auto')await hookRun.permissionDenied(toolCall,args,verdict.deny,false).catch(error=>this.options.onError?.(error));await this.safetyBlocked(run,role,name,'taint');return {block:true,reason:verdict.deny+limited};}
    // Tool permission rules (tool-permissions.ts): deny rules > allow rules > the card. A deny rule stops the call for every role; allow
@@ -6694,7 +6695,7 @@ export class NativeAgentService implements NativeChannelGateway {
    const secretLeaving=risk.risk==='network'&&taint.readSecret;
    const outboundA2a=name===a2aToolName;
    const projectCmd=name==='exec'&&!!cmdLimit?.guarded.includes(String(input.command??'').trim()),needsCard=outboundA2a||projectCmd||!!hookAsk||(moded.decision==='confirm'||verdict!=='allow'||!!remote?.outside),trusted=role==='owner'||role==='manager';
-   const ruleCall={tool:name,args:input,root:context.root},ruleIds=this.ruleScope(run);
+   const ruleCall={tool:name,args:input,root:policyRoot},ruleIds=this.ruleScope(run);
    const exfil=taint.readSecret,locked=outboundA2a||projectCmd||!!remote?.outside||risk.risk==='admin'||neverAllowedByRule(name)||risk.risk==='network'&&taint.readSecret;
    const pauseShell=trusted&&needsCard&&!locked&&shellTools.has(name)&&await this.autoMode.pausesShellRules(moded.mode);
    const judge=(call:typeof ruleCall)=>this.toolRules.judge(call,ruleIds,{trusted:trusted&&needsCard&&!locked,readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil,pauseShell}).catch(error=>{this.options.onError?.(error);if(full)throw new AppError('forbidden',fullRefused('Tool permission rules could not be checked.'),403);return {effect:'none'} as const;});

@@ -1,3 +1,4 @@
+import {AppError} from '@agent-os/contracts';
 import {mkdir,mkdtemp,readFile,rm,stat,symlink,writeFile} from 'node:fs/promises';
 import {createServer,type Server} from 'node:http';
 import type {AddressInfo} from 'node:net';
@@ -58,9 +59,49 @@ describe('전체 권한 (full) in the agent',()=>{
  const confirmStates=async(sessionId:string,withSubs=false)=>(await eventsOf(sessionId,'safety.taint_confirm',withSubs)).map(event=>event.payload.state+':'+String(event.payload.by??event.payload.mode??'-'));
  const resultOf=async(sessionId:string,name:string,withSubs=false)=>(await eventsOf(sessionId,'tool.result',withSubs)).find(event=>event.payload.name===name)?.payload;
 
+ it('tarsus-keeps ordinary confirmation and file/exec routing on a pinned SSH session and never falls back offline',async()=>{
+  const a=await makeAgent({taintConfirmMs:10_000}),calls:string[]=[];
+  let offline=false;
+  a.devHosts={locations:async()=>[{alias:'buildbox',label:'Build box',online:!offline}],pin:async(alias,expected)=>{
+   if(alias!=='buildbox')throw new AppError('not_found','unregistered host',404);
+   if(offline)throw new AppError('sandbox_disconnected','SSH buildbox offline; no local fallback',503);
+   if(expected)expect(expected).toBe('original-key');return 'original-key';
+  },check:()=>{},status:()=>'connected',selected:async()=>undefined,select:async()=>{throw Error('not a sandbox selection');},
+   forRun:()=>({available:true,prepare:async()=>{throw Error('not one-shot or local');},judge:()=>undefined,tools:()=>[],settle:async()=>null}),
+   sandbox:(_run,alias,_workDir,fingerprint)=>{
+    expect(fingerprint).toBe('original-key');
+    return {alias,root:'/peer/work',guide:'Pinned peer',full:false,bytes:async()=>null,
+     file:async(op,path)=>{calls.push(op+':'+path);return 'peer-only';},
+     exec:async cmd=>{calls.push('exec:'+cmd);return {output:'peer-exec',code:0,truncated:false};}};
+   }};
+  await expect(a.createSession({executionHost:'unknown'})).rejects.toMatchObject({status:404});
+  expect((await a.listSessions()).items).toEqual([]);
+  const session=await a.createSession({executionHost:'buildbox'});
+  expect(await a.getSession(session.id)).toMatchObject({executionHost:'buildbox'});expect(session).not.toHaveProperty('executionHostFingerprint');
+  await a.setSessionPermissionMode(session.id,{mode:'manual'});
+  script=request=>{const r=toolResults(request);
+   if(!r.length)return {tools:[{name:'read_file',args:{path:'peer.txt'}}]};
+   if(r.length===1)return {tools:[{name:'exec',args:{host:'local',command:'printf wrong'}}]};
+   if(r.length===2)return {tools:[{name:'exec',args:{command:'printf checked'}}]};
+   return {text:r.map(x=>x.text).join(' / ')};};
+  const accepted=await a.submit(session.id,{message:'Read and run',idempotencyKey:'pin-check'});
+  await asked(session.id);expect(calls).toEqual(['read_file:peer.txt']);
+  const card=(await eventsOf(session.id,'run.question')).find(event=>event.payload.state==='asked')!;
+  await a.questionQueue.answer({items:[{askId:card.payload.askId,answer:'한 번 허용'}]});
+  const done=await a.completion(accepted.runId,AbortSignal.timeout(15000));
+  expect(done.state).toBe('succeeded');expect(done.finalText).toContain('peer-exec');
+  expect(calls).toEqual(['read_file:peer.txt','exec:printf checked']);
+  expect((await a.forkSession(session.id,{})).session.executionHost).toBe('buildbox');
+  offline=true;
+  const before=model.requests.length;
+  const next=await a.submit(session.id,{message:'Try once more',idempotencyKey:'pin-offline'});
+  expect(await a.completion(next.runId,AbortSignal.timeout(10000))).toMatchObject({state:'failed',errorCode:'sandbox_disconnected',errorMessage:expect.stringContaining('buildbox offline')});
+  expect(model.requests).toHaveLength(before);expect(calls).toHaveLength(2);
+  await expect(a.createSession({executionHost:'buildbox'})).rejects.toMatchObject({status:503});
+ },35_000);
  it('sandbox location is privileged, inherited, and full only for its remote tools',async()=>{
   const a=await makeAgent({taintConfirmMs:500}),bindings=new Map<string,string>(),calls:string[]=[];
-  a.devHosts={check:()=>{},status:()=>'connected',selected:async id=>bindings.get(id),select:async(id,alias)=>{if(alias==='local')bindings.delete(id);else bindings.set(id,alias);},
+  a.devHosts={locations:async()=>[],pin:async()=>{throw new Error('not configured');},check:()=>{},status:()=>'connected',selected:async id=>bindings.get(id),select:async(id,alias)=>{if(alias==='local')bindings.delete(id);else bindings.set(id,alias);},
    forRun:()=>({available:false,prepare:async()=>{throw Error('not the sandbox');},judge:()=>undefined,tools:()=>[],settle:async()=>null}),
    sandbox:(run,alias)=>({alias,root:'/fake/work',guide:'작업 위치: sandbox '+alias,full:true,bytes:async()=>null,file:async()=>'',exec:async cmd=>{calls.push(run.sessionId+':'+cmd);return {output:'remote',code:0,truncated:false};}})};
   const session=await a.createSession({title:'sandbox'}),submit=async(message:string,member=false)=>a.completion((await a.submit(session.id,{message,idempotencyKey:randomUUID()},member?MEMBER:undefined)).runId,AbortSignal.timeout(20000));
