@@ -273,6 +273,22 @@ export class WorkspaceProjectService {
   if(!isAbsolute(path))throw new AppError('invalid_input','작업 폴더의 절대 경로를 입력하세요.',422);
   return this.resolve({location:{hostId:await this.options.hostId(),cwd:path}},name);
  }
+ /** Changes only the primary checkout. Existing workspace/session/origin links continue to refer to their original rows. */
+ async connectGit(id:string,previousDir:string,previousSource:string|null,{cwd,source,repo}:{cwd:string;source:string;repo:string}){
+  const folder=await this.place({hostId:await this.options.hostId(),cwd});
+  if('neutral' in folder||folder.kind!=='git'||folder.root!==cwd)throw new AppError('invalid_input','프로젝트 저장소로 사용할 수 없는 폴더입니다.',422);
+  await this.options.checkWebFolder?.(folder.root);
+  await this.db.tx(async sql=>{
+   const stamp=this.stamp();
+   const [updated]=await sql`UPDATE projects SET work_dir=${folder.root},repo=${repo},git_source_id=${source},updated_at=${stamp}
+    WHERE id=${id} AND state<>'archived' AND work_dir=${previousDir} AND git_source_id IS NOT DISTINCT FROM ${previousSource} RETURNING id`;
+   if(!updated)throw new AppError('conflict','프로젝트 설정이 바뀌었습니다. 다시 확인해 주세요.',409);
+   await sql`INSERT INTO project_workspaces(id,project_id,host_id,root,root_kind,on_control,created_at,last_used_at)
+    VALUES(${randomUUID()},${id},${folder.hostId},${folder.root},'git',1,${stamp},${stamp}) ON CONFLICT(host_id,root) DO NOTHING`;
+   const [workspace]=await sql`SELECT project_id FROM project_workspaces WHERE host_id=${folder.hostId} AND root=${folder.root}`;
+   if(workspace?.project_id!==id)throw new AppError('conflict','이 폴더는 이미 다른 프로젝트에 연결되어 있습니다.',409);
+  });
+ }
  private async runDefaults(projectId:string){
   const [row]=await this.db.sql`SELECT settings FROM project_run_defaults WHERE project_id=${projectId}`;
   try{const parsed=ProjectRunDefaults.safeParse(typeof row?.settings==='string'?JSON.parse(row.settings):row?.settings);return parsed.success?parsed.data:{};}catch{return {};}

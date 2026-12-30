@@ -54,7 +54,7 @@ describe('LLM requests carry placeholders for secrets',()=>{
   });const service=await make(model);
   service.devHosts={locations:async()=>[],pin:async()=>{throw new Error('not configured');},selected:async()=>'fake-box',select:async()=>{},check:()=>{},status:()=>'connected',
    forRun:()=>({available:false,prepare:async()=>{throw Error('not the remote transport');},judge:()=>undefined,tools:()=>[],settle:async()=>null}),
-   sandbox:()=>({alias:'fake-box',full:true,root:'/fake/work',guide:'sandbox fake-box',file:async(_op,_path,args)=>{payload=String((args as {content:string}).content);return 'ok';},bytes:async()=>null,exec:async()=>({code:0,truncated:false,output:''})})};
+   sandbox:()=>({alias:'fake-box',full:false/* full mode refuses remote writes */,root:'/fake/work',guide:'sandbox fake-box',file:async(_op,_path,args)=>{payload=String((args as {content:string}).content);return 'ok';},bytes:async()=>null,exec:async()=>({code:0,truncated:false,output:''})})};
   const session=await service.createSession({});expect((await finish(service,(await send(service,session.id,'Use the placeholder: '+KEY)).runId)).state).toBe('succeeded');
   expect(first(payload,'api-key')).toBe(payload);expect(payload.length).toBeGreaterThan(0);expect(payload).not.toContain(KEY);
  });

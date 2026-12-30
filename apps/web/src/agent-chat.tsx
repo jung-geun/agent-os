@@ -279,6 +279,9 @@ function AgentChat(){
   open(next);setDraft('');setNotice(text);
  }
  async function startProject(project:ChatProject,text='',keepDraft=false){
+  // Project sessions use the project's own execution environment, not the new-chat host picker.
+  // Never silently discard an explicit SSH choice when switching into one.
+  if(sessionId===null&&startHost!=='local'){setProjectStartError({projectId:project.id,message:'SSH 실행 위치를 선택한 상태에서는 프로젝트 대화를 시작할 수 없습니다. 먼저 이 컴퓨터를 선택하세요.'});return;}
   if(startLock.current)return;
   startLock.current=true;setStartingProject(project.id);setProjectStartError(null);
   const version=selectionVersion.current,key=projectKeys.current.get(project.id)??crypto.randomUUID();
@@ -386,7 +389,7 @@ function AgentChat(){
         {remoteStart&&!executionHosts.data?.items.some(item=>item.alias===startHost)&&<option value={startHost}>{startHost} (사용할 수 없음)</option>}
         {executionHosts.data?.items.map(item=><option key={item.alias} value={item.alias}>{item.label===item.alias?item.alias:item.label+' ('+item.alias+')'}{item.online===false?' · 오프라인':''}</option>)}
        </select>{executionHosts.isError&&<small role="status">SSH 호스트 목록을 가져오지 못했습니다.</small>}</label>:executionHost&&executionHost!=='local'?<span className="chat-execution-location" title="고정된 실행 위치">SSH · {executionHost}</span>:null}</>} status={status.data} session={sessionId?{sessionId,connectionId:(current??loaded)?.connectionId??null,model:(current??loaded)?.model??null}:null} usage={contextUsage(history)} run={runUsage} working={busy} opener={modelPicker} contextOpen={side.view==='context'} onContext={()=>side.toggle('context')} modeSlot={modeSlot} subsSlot={subsSlot}/>}/></>}
-   {start&&sessionId===null&&<StartPicker projects={sidebar?.projects??[]} recent={items} busy={startingProject!==null||sender.sending} error={projectStartError?.message??''} onProject={project=>void startProject(project,'',true)} onRecent={openSession} onGit={()=>setStartGit(true)}/>}
+   {start&&sessionId===null&&<StartPicker projects={sidebar?.projects??[]} recent={items} busy={startingProject!==null||sender.sending} error={projectStartError?.message??''} onProject={project=>void startProject(project,'',true)} onRecent={openSession} onGit={()=>{if(remoteStart){setProjectStartError({projectId:'',message:'SSH 실행 위치를 선택한 상태에서는 저장소에서 시작할 수 없습니다. 먼저 이 컴퓨터를 선택하세요.'});return;}setStartGit(true);}}/>}
    {start&&<Recommendations nowMs={now} onOpen={openSession} onDraft={text=>{const earlier=filled.current;filled.current=text;setDraft(before=>withRecommendation(before,earlier,text));focusComposer();}}/>}
    </div>
   </section>
@@ -464,7 +467,7 @@ function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,
   <ul>
    {loading&&<li className="chat-muted chat-list-note">불러오는 중…</li>}
    {sidebar&&<ProjectSection projects={sidebar.projects} members={members} active={active} renderRow={renderRow} starting={startingProject} startError={projectStartError}
-    onNew={()=>setProjectDialog({kind:'new'})} onRemote={()=>setProjectDialog({kind:'remote'})} onStart={onStartProject}/>}
+    onNew={()=>setProjectDialog({kind:'new'})} onRemote={()=>setProjectDialog({kind:'remote'})} onStart={onStartProject} onOpen={onPick} onChanged={onChanged}/>}
    {!loading&&(archiveView?!mains.length:!items.length)&&<li className="chat-muted chat-list-note">{archiveView?'보관한 대화가 없습니다.':'아직 세션이 없습니다. 아래에 지시를 보내면 세션이 만들어집니다.'}</li>}
    {!archiveView&&sidebar&&mains.length>0&&<li className="chat-project-category"><h3>개별 대화와 자동화</h3></li>}
    {mains.map(item=>renderRow(item))}

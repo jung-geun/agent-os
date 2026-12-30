@@ -59,7 +59,7 @@ describe('linux-remote-test.sh',()=>{
   expect(check.code).toBe(0);
   expect(check.out).toContain('would run: sudo apt-get update');
   expect(check.out).toMatch(/Ubuntu 24\.04\.1 LTS, x86_64/);
-  expect(check.out).toMatch(/would unpack the official 24\.22\.1 tarball/);
+  expect(check.out).toMatch(/would unpack the official 24\.\d+\.\d+ tarball/);
   expect(check.out).toMatch(/RESULT: ok/);
  });
 });

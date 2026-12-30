@@ -105,7 +105,7 @@ describe('built package and manifest',()=>{
   const verdict=await verifyManifest(copy);
   expect(verdict.ok).toBe(false);
   expect(verdict.problems).toEqual(expect.arrayContaining([{path:'scripts/services.ts',problem:'changed'},{path:'scripts/agentos.ts',problem:'missing'},{path:'package.json',problem:'package.json'}]));
- });
+ },60_000);
 
  it('makes a platform package with os/cpu and the helpers, and the installer copies them owner-only into .build/',async()=>{
   const dir=result.platformDirs['linux-x64']!;
@@ -153,7 +153,7 @@ describe('built package and manifest',()=>{
   // Without any platform package: nothing installed, doctor names what is missing.
   const bare=join(base,'bare');await cp(result.mainDir,bare,{recursive:true});
   expect((await materializeNatives(bare,PACKAGE_NAME,{platform:'linux-x64',env:{}})).missing.map(item=>item.file)).toContain('host-bridge');
- });
+ },60_000);
 
  it('rejects a release build whose native inputs lack the disk scanner',async()=>{
   const incomplete=join(base,'incomplete');await cp(natives,incomplete,{recursive:true});

@@ -1,6 +1,8 @@
 packages:
   - apps/*
   - packages/*
+# Not hard links (pnpm's default on Linux): OpenClaw refuses to load a provider plugin (Meta) whose files have several.
+packageImportMethod: clone-or-copy
 minimumReleaseAgeExclude:
   - '@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.316'
   - '@anthropic-ai/claude-agent-sdk-darwin-x64@0.3.316'

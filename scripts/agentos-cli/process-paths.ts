@@ -1,6 +1,6 @@
 import {execFile} from 'node:child_process';
 import {existsSync} from 'node:fs';
-import {readlink} from 'node:fs/promises';
+import {readFile,readdir,readlink} from 'node:fs/promises';
 import {isAbsolute,join,sep} from 'node:path';
 
 function readProcessList(file:string,args:string[],maxBuffer=32*1024*1024):Promise<string>{
@@ -8,7 +8,20 @@ function readProcessList(file:string,args:string[],maxBuffer=32*1024*1024):Promi
 }
 /** Includes cwd, open files, executables and mapped files. Failure is different from an empty list. */
 export async function openProcessPaths():Promise<string[]>{
- return lsofPaths([]);
+ try{return await lsofPaths([]);}
+ // Minimal Linux installs have no lsof; the kernel lists the same paths. Any other failure stays a failure.
+ catch(error){if(process.platform==='linux'&&(error as NodeJS.ErrnoException).code==='ENOENT')return procPaths();throw error;}
+}
+/** What lsof reads on Linux: cwd, executable, open files and mapped files. Processes of other users are skipped, as lsof does. */
+export async function procPaths(proc='/proc'):Promise<string[]>{
+ const out=new Set<string>(),add=(path:string)=>{if(isAbsolute(path))out.add(path.replace(/ \(deleted\)$/,''));};
+ for(const pid of (await readdir(proc)).filter(name=>/^\d+$/.test(name))){
+  const dir=join(proc,pid),fds=await readdir(join(dir,'fd')).catch(()=>[]);
+  for(const path of await Promise.all(['cwd','exe',...fds.map(fd=>join('fd',fd))].map(name=>readlink(join(dir,name)).catch(()=>''))))add(path);
+  // address perms offset dev inode path
+  for(const line of (await readFile(join(dir,'maps'),'utf8').catch(()=>'')).split('\n')){const path=/^(?:\S+\s+){5}(\/.*)$/.exec(line)?.[1];if(path)add(path);}
+ }
+ return [...out];
 }
 async function lsofPaths(args:string[]):Promise<string[]>{
  const file=['/usr/bin/lsof','/usr/sbin/lsof'].find(path=>existsSync(path))??'lsof';

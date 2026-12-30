@@ -8,7 +8,7 @@ import {randomUUID} from 'node:crypto';
 import {existsSync, writeFileSync, readdirSync, readFileSync} from 'node:fs';
 import {relative} from 'node:path';
 import {DatabaseSync, type StatementSync} from 'node:sqlite';
-import {setImmediate as macrotask} from 'node:timers/promises';
+import {setImmediate as macrotask,setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {flattenCteChains, nestedTooDeep} from './cte-flatten.ts';
 import {translate, translateExpression, SCALAR, LIST, type DecodeClass, type Hint, type Part, type Translation, type AdvisoryCall} from './dialect.ts';
@@ -115,7 +115,7 @@ export interface DatabaseOptions {
  slowTransactionMs?:number;
  /** Warn once while a statement or transaction has waited this many ms for the connection. */
  slowWaitMs?:number;
- /** SQLite busy_timeout in ms: how long a statement blocks the event loop on another process's lock. */
+ /** Maximum time to retry another connection's transient write lock, without blocking the event loop. */
  busyTimeoutMs?:number;
  /** Minimum ms between busy/locked warnings; failures in between are counted as `suppressed`. */
  busyWarningIntervalMs?:number;
@@ -152,6 +152,10 @@ function busyErrcode(error:unknown):number|undefined{
  if(typeof error!=='object'||error===null||!('errcode' in error)||typeof error.errcode!=='number')return undefined;
  const primary=error.errcode&0xff;return primary===5||primary===6?error.errcode:undefined;
 }
+
+// BUSY_SNAPSHOT requires a new transaction; LOCKED does not use SQLite's busy handler either.
+const retryableBusy=(error:unknown)=>{const code=busyErrcode(error);return code===5||code===261;};
+const busyBackoffMs=10;
 
 interface Ctx {active:boolean;now:string;notices:{channel:string;payload:string}[];locks:Set<string>;sp:number}
 interface Handle {ctx?:Ctx;owner:object}
@@ -218,7 +222,7 @@ export class SqliteDatabase {
   this.diagnostics=diagnostics;
   if(path!==':memory:'&&!existsSync(path))writeFileSync(path,'',{mode:0o600,flag:'wx'});
   this.raw=new DatabaseSync(path);
-  this.raw.exec('PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;PRAGMA foreign_keys=ON;PRAGMA busy_timeout='+this.limits.busyTimeoutMs+';PRAGMA trusted_schema=OFF;');
+  this.raw.exec('PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;PRAGMA foreign_keys=ON;PRAGMA busy_timeout=0;PRAGMA trusted_schema=OFF;');
   const fn=(name:string,impl:(...args:any[])=>unknown,varargs=false)=>this.raw.function(name,{varargs,directOnly:true,deterministic:false},impl as (...args:unknown[])=>null);
   fn('now',()=>this.clock||this.tick());
   fn('aos_clock',()=>this.tick());
@@ -273,12 +277,13 @@ export class SqliteDatabase {
   const site=capture();
   await this.acquire(site);
   this.hold(site);
+  try{await this.retryBoundary(begin);}catch(error){this.unhold();this.release();throw this.fail(error,begin,site);}
   const ctx:Ctx={active:true,now:this.tick(),notices:[],locks:new Set(),sp:0};
-  try{this.raw.exec(begin);}catch(error){this.unhold();this.release();throw this.fail(error,begin,site);}
   this.current=ctx;let committed=false;
   try{
    const result=await this.als.run(ctx,()=>fn(this.sql({ctx,owner:this.root.owner}) as TransactionSql));
-   try{this.raw.exec('COMMIT');}catch(error){throw this.fail(error,'COMMIT',site);}
+   ctx.active=false; // Late queries must not join once COMMIT has started.
+   try{await this.retryBoundary('COMMIT');}catch(error){throw this.fail(error,'COMMIT',site);}
    committed=true;return result;
   }finally{
    if(!committed&&this.raw.isTransaction)try{this.raw.exec('ROLLBACK');}catch{/* connection already outside a transaction */}
@@ -287,6 +292,18 @@ export class SqliteDatabase {
    this.unhold();
    this.release();
    if(committed)this.deliver(ctx.notices);
+  }
+ }
+ /** Retry only while BEGIN has not started or COMMIT still owns the same transaction. Never replay fn. */
+ private async retryBoundary(sql:'BEGIN IMMEDIATE'|'BEGIN DEFERRED'|'COMMIT'){
+  const deadline=performance.now()+this.limits.busyTimeoutMs;
+  for(;;){
+   try{this.raw.exec(sql);return;}
+   catch(error){
+    const remaining=deadline-performance.now();
+    if(!retryableBusy(error)||remaining<=0||this.raw.isTransaction!==(sql==='COMMIT'))throw error;
+    await delay(Math.min(remaining,busyBackoffMs));
+   }
   }
  }
  async savepoint<T>(ctx:Ctx,fn:(sql:TransactionSql)=>T|Promise<T>):Promise<T> {
@@ -307,7 +324,7 @@ export class SqliteDatabase {
   queueMicrotask(()=>{if(!this.held&&this.txWaiters.length){this.held=true;this.txWaiters.shift()!();}});
  }
  /** True when a statement created now on this handle would have to wait for another chain's transaction. */
- contended(handle:Handle):boolean{return this.held&&!handle.ctx&&this.als.getStore()!==this.current;}
+ contended(handle:Handle):boolean{return this.held&&!handle.ctx&&(!this.current||this.als.getStore()!==this.current);}
  private emit(level:number,msg:string,fields:Record<string,unknown>){
   try{this.diagnostics(JSON.stringify({level,time:Date.now(),msg,...fields}));}catch{/* diagnostics must never affect database work */}
  }
@@ -354,7 +371,7 @@ export class SqliteDatabase {
   this.als.exit(()=>setImmediate(()=>{for(const {channel,payload} of notices)for(const listener of [...this.listeners.get(channel)??[]])try{listener(payload);}catch{/* listener errors must not break delivery */}}));
  }
  /** Run work joined to the caller's transaction, or once no other chain holds the connection. */
- private async schedule<T>(handle:Handle,work:(ctx:Ctx|undefined)=>T|Promise<T>,catalog=false,site?:Site):Promise<T> {
+ private async schedule<T>(handle:Handle,work:(ctx:Ctx|undefined)=>T|Promise<T>,catalog=false,site?:Site,retryStatement=false):Promise<T> {
   if(this.closed)throw new DatabaseError('Database is closed','08003');
   let timer:NodeJS.Timeout|undefined;
   try{
@@ -362,7 +379,17 @@ export class SqliteDatabase {
    for(;;){
     const store=this.als.getStore();
     if(store?.active&&store===this.current)return work(store);
-    if(!this.held||catalog)return work(undefined);
+    if(!this.held||catalog){
+     try{return work(undefined);}
+     catch(error){
+      if(!retryStatement||this.held||this.raw.isTransaction||!retryableBusy(error))throw error;
+      if(!this.limits.busyTimeoutMs)throw error;
+      // Keep ownership across retries so a local transaction cannot interleave and close() drains the write.
+      this.held=true;this.hold(site??capture());
+      try{return await this.retryStandalone(()=>work(undefined),error);}
+      finally{this.unhold();this.release();}
+     }
+    }
     timer??=this.waiting('statement',site??capture());
     await new Promise<void>(resolve=>this.idleWaiters.push(resolve));
     if(this.closed)throw new DatabaseError('Database is closed','08003');
@@ -373,6 +400,17 @@ export class SqliteDatabase {
    if(errcode!==undefined&&this.busyDue()){if(!site)await macrotask();this.warnBusy(errcode,site??capture());}
    throw error;
   }finally{clearTimeout(timer);}
+ }
+
+ private async retryStandalone<T>(work:()=>T|Promise<T>,error:unknown):Promise<T>{
+  const deadline=performance.now()+this.limits.busyTimeoutMs;
+  for(;;){
+   const remaining=deadline-performance.now();
+   if(remaining<=0)throw error;
+   await delay(Math.min(remaining,busyBackoffMs));
+   try{return work();}
+   catch(next){if(this.raw.isTransaction||!retryableBusy(next))throw next;error=next;}
+  }
  }
 
  translate(text:string,qmark:boolean):Translation {
@@ -392,7 +430,7 @@ export class SqliteDatabase {
     return this.transaction(work);
    }
    case 'advisory':return this.schedule(query.handle,ctx=>this.advisory(tr.advisory!,values,qmark,query,ctx),false,query.site);
-   default:return this.schedule(query.handle,ctx=>this.statement(tr,values,query.mode,ctx),tr.catalog,query.site);
+   default:return this.schedule(query.handle,ctx=>this.statement(tr,values,query.mode,ctx),tr.catalog,query.site,true);
   }
  }
  private bind(parts:Part[],values:readonly unknown[]):{sql:string;params:(null|number|bigint|string|Uint8Array)[]} {
@@ -418,6 +456,7 @@ export class SqliteDatabase {
  private statement(tr:Translation,values:readonly unknown[],mode:Mode,ctx:Ctx|undefined) {
   const {sql,params}=this.bind(tr.parts,values);
   this.clock=ctx?ctx.now:this.tick();this.collected=[];
+  let busy=false;
   try{
    let entry:Entry;try{entry=this.entry(sql);}catch(error){throw mapError(error,sql);}
    const command=/^\s*(?:WITH\b[\s\S]*?\)\s*)?([A-Za-z]+)/.exec(sql)?.[1]?.toUpperCase()??'';
@@ -434,9 +473,9 @@ export class SqliteDatabase {
    for(const row of rows)for(let i=0;i<row.length;i++)row[i]=decoders[i]!(row[i]);
    const out=mode==='values'?rows:rows.map(row=>{const o:Row={};entry.columns.forEach((c,i)=>{o[c.name]=row[i];});return o;});
    return rowList(out,out.length,command);
-  }finally{
+  }catch(error){busy=retryableBusy(error);throw error;}finally{
    this.clock='';const notices=this.collected;this.collected=[];
-   if(notices.length){if(ctx)ctx.notices.push(...notices);else this.deliver(notices);}
+   if(!busy&&notices.length){if(ctx)ctx.notices.push(...notices);else this.deliver(notices);}
   }
  }
  private decoders(entry:Entry,hints:Map<string,Hint>):((v:unknown)=>unknown)[] {
