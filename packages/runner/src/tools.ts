@@ -1,6 +1,5 @@
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
 import {AppError,type ToolDescriptor} from '@agent-os/contracts';
 import {LocalMemory} from './local-memory.ts';
@@ -17,17 +16,16 @@ export class RunTools{
  private checkActive():void{
   if(this.signal.aborted||this.store.value.active.state!=='running')throw new AppError('stale_execution_epoch','Run tool capability is revoked',409);
  }
+ private async waitForResult(requestId:string){
+  const request=()=>this.store.value.tools.find(tool=>tool.requestId===requestId)!;
+  await this.store.waitFor(()=>{this.checkActive();return request().state==='resolved';},this.signal);
+  this.checkActive();
+  const result=request();
+  if(result.error)throw new AppError(result.error.code,result.error.message);
+  return result.result;
+ }
  private async authorize(requestId:string):Promise<void>{
-  for(;;){
-   this.checkActive();
-   const authorization=this.store.value.tools.find(tool=>tool.requestId===requestId)!;
-   if(authorization.state==='resolved'){
-    if(authorization.error)throw new AppError(authorization.error.code,authorization.error.message);
-    if(!z.object({authorized:z.literal(true)}).safeParse(authorization.result).success)throw new AppError('forbidden','Control did not authorize local tool',403);
-    return;
-   }
-   await delay(50,undefined,{signal:this.signal});
-  }
+  if(!z.object({authorized:z.literal(true)}).safeParse(await this.waitForResult(requestId)).success)throw new AppError('forbidden','Control did not authorize local tool',403);
  }
  async invoke(name:string,args:unknown):Promise<unknown>{
   this.checkActive();
@@ -71,12 +69,7 @@ export class RunTools{
    }
   }
   // Remote side effects are never retried here. Control must persist requestId before invocation.
-  for(;;){
-   this.checkActive();
-   const request=this.store.value.tools.find(tool=>tool.requestId===requestId)!;
-   if(request.state==='resolved'){if(request.error)throw new AppError(request.error.code,request.error.message);return request.result;}
-   await delay(50,undefined,{signal:this.signal});
-  }
+  return this.waitForResult(requestId);
  }
  private execute(executable:{path:string;args:string[]},args:unknown):Promise<unknown>{const {promise,resolve,reject}=Promise.withResolvers<unknown>();const child=spawn(executable.path,executable.args,{cwd:'/sandbox/work',shell:false,env:{PATH:'/usr/local/bin:/usr/bin:/bin',HOME:'/sandbox/work/state/home',LANG:'C.UTF-8'},stdio:['pipe','pipe','pipe'],signal:this.signal});const chunks:Buffer[]=[];let bytes=0,stderr='';child.stdout.on('data',(chunk:Buffer)=>{bytes+=chunk.length;if(bytes>1024*1024){child.kill('SIGTERM');reject(new AppError('capacity_exceeded','Tool stdout exceeds 1 MiB'));}else chunks.push(chunk);});child.stderr.on('data',(chunk:Buffer)=>{if(stderr.length<65536)stderr+=chunk.toString();});const timer=setTimeout(()=>child.kill('SIGTERM'),60000);child.once('error',reject);child.once('close',(code,signal)=>{clearTimeout(timer);if(code!==0)return reject(new AppError('tool_failed','Registered tool failed',422,false,{exitCode:code,signal,stderr}));try{resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));}catch{reject(new AppError('invalid_tool_result','Registered tool did not return JSON'));}});child.stdin.end(JSON.stringify(args));return promise;}
 }

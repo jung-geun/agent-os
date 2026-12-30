@@ -27,11 +27,11 @@ mod ws;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 #[cfg(target_os = "macos")]
 #[repr(C)]
@@ -53,11 +53,19 @@ struct SigAction {
 extern "C" {
     fn sigaction(signal: i32, action: *const SigAction, old: *mut SigAction) -> i32;
     fn getuid() -> u32;
+    fn write(fd: i32, data: *const std::ffi::c_void, len: usize) -> isize;
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
+static STOP_WAKE_FD: AtomicI32 = AtomicI32::new(-1);
 extern "C" fn on_stop(_signal: i32) {
     STOP.store(true, Ordering::SeqCst);
+    let fd = STOP_WAKE_FD.load(Ordering::SeqCst);
+    if fd >= 0 {
+        // write(2) is async-signal-safe; the nonblocking socket cannot stall a handler.
+        let byte = [1u8];
+        unsafe { write(fd, byte.as_ptr().cast(), byte.len()); }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -127,6 +135,14 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let (mut stop_reader, stop_writer) = match UnixStream::pair() {
+        Ok(pair) => pair,
+        Err(error) => { eprintln!("Cannot create shutdown wake socket: {error}"); bridge.close(); std::process::exit(1); }
+    };
+    if let Err(error) = stop_writer.set_nonblocking(true) {
+        eprintln!("Cannot configure shutdown wake socket: {error}"); bridge.close(); std::process::exit(1);
+    }
+    STOP_WAKE_FD.store(stop_writer.as_raw_fd(), Ordering::SeqCst);
     #[cfg(target_os = "macos")]
     let action = SigAction { handler: on_stop as *const () as usize, mask: 0, flags: 0 };
     #[cfg(target_os = "linux")]
@@ -137,8 +153,17 @@ fn main() {
     }
     println!("AgentOS host bridge ready");
     let _ = std::io::stdout().flush();
+    let mut byte = [0u8; 1];
     while !STOP.load(Ordering::SeqCst) {
-        thread::sleep(Duration::from_millis(50));
+        match stop_reader.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => {},
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {},
+            Err(error) => { eprintln!("Shutdown wake socket failed: {error}"); break; }
+        }
     }
     bridge.close();
+    // Disable notification before dropping the writer; no further descriptors are opened.
+    STOP_WAKE_FD.store(-1, Ordering::SeqCst);
+    drop(stop_writer);
 }

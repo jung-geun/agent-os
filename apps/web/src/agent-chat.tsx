@@ -25,6 +25,7 @@ import {buildRunTree,contextUsage,foldQuietWakes,isBusy,sessionTitle,type Consol
 import {ComposerControls} from './agent-chat-status.tsx';
 import {HarnessPicker,useHarness,type HarnessState} from './agent-chat-harness.tsx';
 import {Recommendations,StartHead,withRecommendation} from './agent-chat-start.tsx';
+import {StartPicker} from './agent-chat-start-picker.tsx';
 import {cliConfirmCode,type ChatHarnessChoice} from '@agent-os/contracts/chat-start';
 import {BackgroundChip,rowBackground,useSessionBackground,type BackgroundView} from './agent-chat-background.tsx';
 import {useRunUsage} from './agent-chat-run-status.tsx';
@@ -191,7 +192,7 @@ function AgentChat(){
  const [notice,setNotice]=useState(''),[picked,setPicked]=useState<string|null|undefined>(undefined),[sourceRun,setSourceRun]=useState<string|null>(null),[listOpen,setListOpen]=useState(false),[draft,setDraft]=useState(''),[actionError,setActionError]=useState(''),[dashboard,setDashboard]=useState(false);
  const sidebar=sessions.data?.sidebar,[startingProject,setStartingProject]=useState<string|null>(null),projectKeys=useRef(new Map<string,string>()),startLock=useRef(false),selectionVersion=useRef(0);
  const [projectStartError,setProjectStartError]=useState<{projectId:string;message:string}|null>(null);
- const [openedProject,setOpenedProject]=useState<{sessionId:string;project:ChatProject}|null>(null);
+ const [openedProject,setOpenedProject]=useState<{sessionId:string;project:ChatProject}|null>(null),[startGit,setStartGit]=useState(false);
  const mainCall=useMainVoice(),location=useLocation();
  // The standalone chat must keep a call alive while its composer remounts for the main conversation.
  const localCall=useVoiceCall({onSession:id=>{setAdopted(id);setPicked(id);setDashboard(false);setArchiveView(false);void refreshConversation(cache,id,'send');}});
@@ -274,7 +275,7 @@ function AgentChat(){
   }
   open(next);setDraft('');setNotice(text);
  }
- async function startProject(project:ChatProject,text=''){
+ async function startProject(project:ChatProject,text='',keepDraft=false){
   if(startLock.current)return;
   startLock.current=true;setStartingProject(project.id);setProjectStartError(null);
   const version=selectionVersion.current,key=projectKeys.current.get(project.id)??crypto.randomUUID();
@@ -282,7 +283,7 @@ function AgentChat(){
   try{
    const made=ProjectSessionOpened.parse(await api(`/api/projects/${encodeURIComponent(project.id)}/sidebar/sessions`,{key}));
    projectKeys.current.delete(project.id);
-   if(selectionVersion.current===version){open(made.session.sessionId);setOpenedProject({sessionId:made.session.sessionId,project});setDraft('');setNotice(text);}
+   if(selectionVersion.current===version){setAdopted(made.session.sessionId);open(made.session.sessionId);setOpenedProject({sessionId:made.session.sessionId,project});if(!keepDraft)setDraft('');setNotice(text);}
    void cache.invalidateQueries({queryKey:['native-agent','sessions']});
   }catch(reason){setProjectStartError({projectId:project.id,message:messageOf(reason)});}
   finally{startLock.current=false;setStartingProject(null);}
@@ -352,6 +353,7 @@ function AgentChat(){
    sidebar={archiveView?undefined:sidebar} onStartProject={(project,text)=>void startProject(project,text)} startingProject={startingProject} projectStartError={projectStartError}
    onNewProject={text=>{setNotice(text);void cache.invalidateQueries({queryKey:['projects']});}} repoId={side.view==='repo'?repoId:null} onPickRepo={pickRepo} onOpenSession={openSession}/>
   {importing&&<ImportDialog onClose={()=>setImporting(false)} onImported={id=>{setImporting(false);setArchiveView(false);if(id)openSession(id);}}/>}
+  {startGit&&<RemoteProjectDialog onClose={()=>setStartGit(false)} onOpen={(project,text)=>{setStartGit(false);void cache.invalidateQueries({queryKey:['native-agent','sessions']});void startProject(project,text,true);}}/>}
   {dashboard&&<section className="chat-main" aria-label="대시보드"><AgentDashboard onOpen={open} onClose={()=>setDashboard(false)}/></section>}
   <section className="chat-main" aria-label="에이전트 대화" hidden={dashboard||undefined}>
    <ChatHeader title={title?(subsession&&subRole&&subRole!=='main'?roleNames[subRole]+' · '+subAgentTitle(title,roots[0]?.run.prompt):title):sessionId?'세션':'새 세션'} state={current?.lastState} background={work?.counts??null} channel={(current??loaded)?.channel==='discord'?{origin:(current??loaded)?.origin}:null}
@@ -374,8 +376,9 @@ function AgentChat(){
    {sessionId&&known&&!subsession&&<NeonPlanStrip sessionId={sessionId}/>}
    {!known?null:subsession
     ?<p className="chat-readonly">하위 세션은 상위 세션의 에이전트가 맡긴 작업 기록이라 직접 지시할 수 없습니다. <button type="button" className="chat-link-button" onClick={()=>open(parentSessionId)}>상위 세션에서 지시하기</button></p>
-    :<>{sessionId&&<NextInputSuggestions sessionId={sessionId} busy={busy} draft={draft} onPick={text=>{setDraft(text);(document.querySelector('textarea[aria-label="에이전트에게 보낼 지시"]') as HTMLTextAreaElement|null)?.focus();}}/>}<Composer localCall={localCall} sessionId={sessionId} projectName={currentProject?.name} focusProject={openedProject?.sessionId===sessionId} busy={busy} blocked={blocker!==null} draft={draft} onDraft={setDraft} sender={sender} waiting={waiting!==null} onNew={title=>void startNew(title)} onModelPicker={()=>modelPicker.current?.()??false} onLiveSession={sent} harness={harness} waitingAny={questionCount>0}
+    :<>{sessionId&&<NextInputSuggestions sessionId={sessionId} busy={busy} draft={draft} onPick={text=>{setDraft(text);(document.querySelector('textarea[aria-label="에이전트에게 보낼 지시"]') as HTMLTextAreaElement|null)?.focus();}}/>}<Composer localCall={localCall} preparing={startingProject!==null} sessionId={sessionId} projectName={currentProject?.name} focusProject={openedProject?.sessionId===sessionId} busy={busy} blocked={blocker!==null||startingProject!==null} draft={draft} onDraft={setDraft} sender={sender} waiting={waiting!==null} onNew={title=>void startNew(title)} onModelPicker={()=>modelPicker.current?.()??false} onLiveSession={sent} harness={harness} waitingAny={questionCount>0}
       controls={<ComposerControls ownModel={!harness.cli} harnessSlot={start||harness.shown?<HarnessPicker state={harness}/>:null} status={status.data} session={sessionId?{sessionId,connectionId:(current??loaded)?.connectionId??null,model:(current??loaded)?.model??null}:null} usage={contextUsage(history)} run={runUsage} working={busy} opener={modelPicker} contextOpen={side.view==='context'} onContext={()=>side.toggle('context')} modeSlot={modeSlot} subsSlot={subsSlot}/>}/></>}
+   {start&&sessionId===null&&<StartPicker projects={sidebar?.projects??[]} recent={items} busy={startingProject!==null||sender.sending} error={projectStartError?.message??''} onProject={project=>void startProject(project,'',true)} onRecent={openSession} onGit={()=>setStartGit(true)}/>}
    {start&&<Recommendations nowMs={now} onOpen={openSession} onDraft={text=>{const earlier=filled.current;filled.current=text;setDraft(before=>withRecommendation(before,earlier,text));focusComposer();}}/>}
    </div>
   </section>
@@ -691,14 +694,14 @@ export function SideAnswerCard({card,onClose}:{card:SideCard;onClose:()=>void}){
  </section>;
 }
 
-function Composer({localCall,harness,waitingAny,sessionId,projectName,focusProject,busy,blocked,draft,onDraft,sender,waiting,controls,onNew,onModelPicker,onLiveSession}:{localCall:VoiceCall;/** Who gets a normal message. */harness:HarnessState;/** A question of this conversation waits for an answer: what is typed goes to the agent that asked. */waitingAny:boolean;sessionId:string|null;projectName:string|undefined;focusProject:boolean;busy:boolean;blocked:boolean;draft:string;onDraft:Dispatch<SetStateAction<string>>;sender:Sender;waiting:boolean;controls:ReactNode;/** `/new [title]`: opens a new conversation. */onNew:(title:string)=>void;/** Opens the model picker; false when it cannot (then `/model` is answered as text). */onModelPicker?:()=>boolean;/** The live voice mode started this conversation. */onLiveSession?:(sessionId:string)=>void}){
+function Composer({localCall,preparing,harness,waitingAny,sessionId,projectName,focusProject,busy,blocked,draft,onDraft,sender,waiting,controls,onNew,onModelPicker,onLiveSession}:{localCall:VoiceCall;preparing:boolean;/** Who gets a normal message. */harness:HarnessState;/** A question of this conversation waits for an answer: what is typed goes to the agent that asked. */waitingAny:boolean;sessionId:string|null;projectName:string|undefined;focusProject:boolean;busy:boolean;blocked:boolean;draft:string;onDraft:Dispatch<SetStateAction<string>>;sender:Sender;waiting:boolean;controls:ReactNode;/** `/new [title]`: opens a new conversation. */onNew:(title:string)=>void;/** Opens the model picker; false when it cannot (then `/model` is answered as text). */onModelPicker?:()=>boolean;/** The live voice mode started this conversation. */onLiveSession?:(sessionId:string)=>void}){
  const {sending,error,uncertain,notice,confirm}=sender,field=useRef<HTMLTextAreaElement>(null),picker=useRef<HTMLInputElement>(null),list=useId(),cache=useQueryClient(),pictures=useAttachments(),formRef=useRef<HTMLFormElement>(null),dropZone=useDropZone(formRef,pictures.add),recorder=useRecorder(file=>pictures.add([file]));
  useEffect(()=>{if(focusProject)field.current?.focus();},[sessionId,focusProject]);
  // The voice call of an empty composer (voice-call.tsx): a conversation it starts opens here like a typed first message.
  const sharedCall=useMainVoice(),call=sharedCall??localCall;
  // A new conversation starts without the attachments picked for another one.
- const clearPictures=pictures.clear;
- useEffect(()=>clearPictures(),[sessionId]);
+ const clearPictures=pictures.clear,attachmentSession=useRef(sessionId);
+ useEffect(()=>{if(!(attachmentSession.current===null&&focusProject))clearPictures();attachmentSession.current=sessionId;},[sessionId]);
  const [active,setActive]=useState(0),[dismissed,setDismissed]=useState(''),side=useSideAsk(sessionId);
  // One line when empty; it grows with what is typed up to `composerMaxHeight`, then scrolls inside.
  useLayoutEffect(()=>{const el=field.current;if(el){el.style.height='0px';el.style.height=Math.min(el.scrollHeight,composerMaxHeight)+'px';}},[draft]);
@@ -750,6 +753,7 @@ function Composer({localCall,harness,waitingAny,sessionId,projectName,focusProje
  }
  function submit(event?:FormEvent,mode?:NativeQueueMode){
   event?.preventDefault();
+  if(preparing)return;
   const message=draft.trim();
   // `/model` alone opens the model picker (a form) instead of answering with a list; `/model <name>` still sets it directly.
   const parsed=route==='side'?parseNativeCommand(message):null;
@@ -773,7 +777,7 @@ function Composer({localCall,harness,waitingAny,sessionId,projectName,focusProje
   if(event.key==='Enter'&&!event.shiftKey&&!event.nativeEvent.isComposing){event.preventDefault();submit(undefined,event.altKey&&queueable?otherMode:undefined);}
  }
  const optionId=(name:string)=>list+'-'+name;
- return <form ref={formRef} className="chat-composer" onSubmit={submit}>
+ return <form ref={formRef} className="chat-composer" onSubmit={submit} inert={preparing||undefined}>
   {dropZone}
   {projectName&&<p className="chat-composer-project" title={projectName} role="status">프로젝트 · {projectName}</p>}
   {side.card&&<SideAnswerCard card={side.card} onClose={()=>{side.close();field.current?.focus();}}/>}
