@@ -1000,6 +1000,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['HEAD','/mcp/agent','deny'],
  ['GET','/.well-known/oauth-protected-resource/mcp/agent','deny'],
  ['GET','/.well-known/oauth-authorization-server/mcp/agent/oauth','deny'],
+ ['GET','/.well-known/oauth-protected-resource/mcp/agent/oauth','deny'],
  ['GET','/mcp/agent/oauth/authorize','deny'],
  ['POST','/mcp/agent/oauth/authorize','deny'],
  ['POST','/mcp/agent/oauth/register','deny'],

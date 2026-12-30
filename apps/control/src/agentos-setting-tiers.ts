@@ -44,6 +44,7 @@ register(ownerApproval,`
  safety.autoMode safety.toolRules tools.disabled activity.excludePrivateBrowsing
  activity.collect.apps activity.collect.windowTitles activity.collect.idle activity.collect.browserDomains activity.exclude.apps activity.exclude.domains activity.exclude.titles
  hooks.enabled hooks.allowRequestSessionKey hooks.allowedSessionKeyPrefixes hooks.deliveryTargets hooks.toolAccess hooks.perMinute hooks.mappings
+ mcp.taskOAuth
  host.approvalPolicy metrics.otlp.endpoint metrics.prometheus.enabled metrics.prometheus.ports models.accountOptions remote.publicOrigin
  safety.guestChatOnly safety.outputGuard safety.readOnlyCommands safety.taintConfirm safety.trustedSites safety.roles.member safety.roles.guest
  update.auto update.channel upgrade.autoRelease

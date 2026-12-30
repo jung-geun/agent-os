@@ -1,6 +1,6 @@
 import {createContext,useContext,useState,type FormEvent} from 'react';
 import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
-import {a2aConnectExamples,externalAgentScopeLabels,checkMcpConnection,mcpCheckCommand,mcpConnectionUrl,mcpConnectExamples,mcpDefaultEnv,mcpEnvHint,mcpEnvNameOk,mcpProxyHint,type McpConnectionResult,mcpDefaultModes,mcpLimits,type ExternalAgentConnection,type ExternalAgentKind,type ExternalAgentScope,type ExternalAgentTestResult,type McpClientCreated,type McpClientView,type McpMode,type McpStatus,type McpTrust} from '@agent-os/contracts/mcp-agent';
+import {a2aConnectExamples,externalAgentScopeLabels,checkMcpConnection,mcpCheckCommand,mcpConnectionUrl,mcpConnectExamples,mcpOAuthExamples,mcpDefaultEnv,mcpEnvHint,mcpEnvNameOk,mcpProxyHint,type McpConnectionResult,mcpDefaultModes,mcpLimits,type ExternalAgentConnection,type ExternalAgentKind,type ExternalAgentScope,type ExternalAgentTestResult,type McpClientCreated,type McpClientView,type McpMode,type McpStatus,type McpTrust} from '@agent-os/contracts/mcp-agent';
 import {api} from './api.ts';
 import './api-tokens.css';
 import './external-agents-settings.css';
@@ -203,6 +203,30 @@ function ConnectionTest({connection}:{connection:ExternalAgentConnection|null}){
  </div>;
 }
 
+/** OAuth sign-in for MCP clients: the setting `mcp.taskOAuth`, saved through the same owner route as 설정 → AgentOS 설정. */
+function OAuth({oauth,mcpEnabled}:{oauth:NonNullable<McpStatus['oauth']>;mcpEnabled:boolean}){
+ const {busy,error,notice,run}=useAction();
+ const toggle=()=>{
+  const value=!oauth.enabled;
+  if(value&&!window.confirm('MCP OAuth 로그인을 켭니다.\n\n외부 MCP 클라이언트가 토큰 복사 없이 접근 권한을 요청할 수 있게 됩니다. 권한은 소유자가 동의 화면에서 승인해야 생깁니다. 계속할까요?'))return;
+  void run(()=>api('/api/agentos-settings/mcp.taskOAuth',{value,...value?{confirm:true}:{}},'PUT'),()=>value?'OAuth 로그인을 켰습니다. 재시작 없이 바로 적용됩니다.':'OAuth 로그인을 껐습니다. aos_mcp_ 받은 접근도 꺼져 있는 동안에는 쓸 수 없습니다.');
+ };
+ return <>
+  <h4>OAuth 로그인</h4>
+  <Messages error={error} notice={notice}/>
+  <label className="api-token-check"><input type="checkbox" role="switch" checked={oauth.enabled} disabled={busy||oauth.forced} onChange={toggle}/><span>MCP OAuth 로그인 허용 {oauth.enabled?'(켜짐)':'(꺼짐)'}</span></label>
+  {oauth.forced&&<p className="external-agent-note">환경 변수 <code>AGENTOS_MCP_AGENT_OAUTH=1</code>로 켜져 있어 여기서는 끌 수 없습니다.</p>}
+  <p className="external-agent-note">토큰을 복사하는 대신 클라이언트가 로그인을 요청하고 소유자가 브라우저에서 승인합니다. 접근은 1시간 뒤 만료되고 아래 토큰 목록에서 폐기할 수 있습니다. 접속 범위는 넓어지지 않습니다.</p>
+  {oauth.enabled&&<details className="external-agent-more"><summary>OAuth로 연결하는 방법</summary>
+   {!mcpEnabled&&<p role="alert">MCP 연결이 꺼져 있습니다. 위에서 먼저 켜세요.</p>}
+   <p className="external-agent-note">OAuth는 <code>{oauth.url}</code> 주소에서만 됩니다. 클라이언트와 승인하는 브라우저가 이 주소에 접속할 수 있어야 하며, 브라우저에 소유자로 로그인해 있어야 합니다.</p>
+   <div className="external-agent-examples">{mcpOAuthExamples(oauth.url).map(item=><div key={item.client} className="api-token-example">
+    <div className="api-token-example-head"><h4>{item.client}</h4><Copy text={item.text} label={item.client+' OAuth 연결 방법 복사'}/></div><p className="external-agent-note">{item.note}</p><pre className="api-token-code"><code>{item.text}</code></pre>
+   </div>)}</div>
+  </details>}
+ </>;
+}
+
 const intro:Record<ExternalAgentKind,string>={mcp:'Claude Code·Codex처럼 MCP를 쓰는 에이전트가 도구로 작업을 맡기고 결과를 확인합니다.',a2a:'A2A(Agent2Agent) 1.0을 쓰는 에이전트가 에이전트 카드를 읽고 작업을 맡깁니다.'};
 function ConnectionSection(){
  const {kind,label,base}=useContext(KindContext),query=useQuery(externalAgentQuery(kind));
@@ -222,6 +246,7 @@ function ConnectionSection(){
   <Messages error={error} notice={notice}/>
   <label className="api-token-check"><input type="checkbox" role="switch" checked={status.enabled} disabled={busy} onChange={()=>void toggle()}/><span>{label} 연결 허용 {status.enabled?'(켜짐)':'(꺼짐)'} · 마지막 사용 {whenShort(lastUsed)}</span></label>
   {status.connection&&<Access connection={status.connection}/>}
+  {status.oauth&&<OAuth oauth={status.oauth} mcpEnabled={status.enabled}/>}
   <h4>연결 시험</h4>
   <ConnectionTest connection={status.connection??null}/>
   <h4>{label} 토큰</h4>

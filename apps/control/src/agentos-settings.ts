@@ -131,6 +131,8 @@ export interface AgentOSSettingsDeps {
  remote?:PublicOriginStore|undefined;
  /** Cloud accounts' agent VM management (remote-vm-settings.ts): `remoteVm.<account id>.agentManage`. */
  remoteVms?:RemoteVmSettingsSource|undefined;
+ /** OAuth sign-in on the external agent MCP endpoint (external-agent-access.ts): `mcp.taskOAuth`. */
+ mcpOAuth?:Pick<import('./external-agent-access.ts').ExternalAgentAccess,'oauthEnabled'|'oauthForced'|'setOAuth'>|undefined;
  /** Sources of the settings that were web-only (settings-everywhere.ts, W11): limits, tools, host policy, activity, CLI agents, env. */
  everywhere?:EverywhereDeps|undefined;
  /** 먼저 쓰기 and 5시간 창 미리 열기 (quota-control.ts): `models.accountFirst`, `models.windowOpen`, `models.windowOpenHours`. */
@@ -443,6 +445,12 @@ export class AgentOSSettings {
   // guest-safety (docs/guest-safety.md §6): owner-only; opening a guest door needs confirm:true.
   list.push(...withDefaults(safetySettingRows,this.deps.store,['safety.taintConfirm','safety.outputGuard','safety.trustedSites','safety.roles.member','safety.roles.guest'],()=>safetySettingRows(emptySettings,new SafetyRuntime())));
   list.push(...everywhereSettingRows(this.deps.everywhere));
+  const mcpOAuth=this.deps.mcpOAuth;
+  if(mcpOAuth)list.push({key:'mcp.taskOAuth',group:'외부 에이전트',description:'외부 에이전트 MCP(/mcp/agent)의 OAuth 로그인. 켜면 MCP 클라이언트가 토큰 복사 없이 소유자 동의 화면으로 연결을 요청할 수 있습니다. 재시작 없이 적용됩니다. AGENTOS_MCP_AGENT_OAUTH=1이면 항상 켜집니다.',values:'true | false (기본 false)',who:'manager',
+   defaultValue:()=>false,read:async()=>mcpOAuth.oauthEnabled(),parse:bool,
+   permit:value=>value===false&&mcpOAuth.oauthForced()?'AGENTOS_MCP_AGENT_OAUTH=1 환경 변수로 켜져 있어 설정에서는 끌 수 없습니다. 환경 변수를 지우고 다시 시작하세요.':null,
+   risk:value=>value===true?'외부 MCP 클라이언트가 OAuth로 새 접근 권한을 요청할 수 있게 됩니다(승인은 소유자가 동의 화면에서 합니다). MCP 연결과 접속 범위 설정은 그대로입니다.':null,
+   write:async value=>{await mcpOAuth.setOAuth(value as boolean);}});
   if(automations)for(const item of automations.list().items)list.push({
    key:'automation.'+item.id+'.enabled',group:'자동화',description:'자동화 "'+item.name+'" ('+item.action.type+') 켜기/끄기.',values:'true | false',who:'manager',
    read:async()=>automations.list().items.find(entry=>entry.id===item.id)?.enabled??null,parse:bool,

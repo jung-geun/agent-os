@@ -29,6 +29,9 @@ import {permissionModeFile} from '../../apps/control/src/native-permission-mode.
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel,toolNamesOf,toolResults,userTexts,type Turn} from './native-model.ts';
 
+import {settingTier} from '../../apps/control/src/agentos-setting-tiers.ts';
+import type {AgentOSSettings} from '../../apps/control/src/agentos-settings.ts';
+
 /*
  * AgentOS as an MCP server for external agents (apps/control/src/mcp-agent.ts, docs/mcp-server.md): a real Fastify server and socket,
  * real SQLite, the real native agent driven by the scripted model, and the official MCP clients (v2 @modelcontextprotocol/client and
@@ -59,23 +62,25 @@ describe('AgentOS MCP server for external agents',()=>{
 
  let principals:AgentPrincipalService;
  let tokenClock=0;
+ // AGENTOS_MCP_AGENT_OAUTH: forced on for the older tests; the setting's own tests turn it off.
+ let oauthForced=true,settings:AgentOSSettings;
  let access:ExternalAgentAccess;
  const publicOrigin='https://mcp.example.invalid';
  const tailnetOrigin='https://fixture.tail.test.ts.net';
  beforeEach(async()=>{
-  tokenClock=0;
+  tokenClock=0;oauthForced=true;
   safety.reset();signedIn=true;gate=undefined;audits.length=0;model.requests.length=0;
   f=await integrationFixture();
   const workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});
   outside=await mkdtemp(join(tmpdir(),'mcp-agent-outside-'));
   agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async()=>{},failover:{retries:0}});
   await agent.start();await agent.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
-  access=new ExternalAgentAccess({store:f.store,origins:async()=>({local:base,tailnet:tailnetOrigin,public:[publicOrigin]}),audit:async(type,payload)=>{audits.push({type,payload});}});
-  clients=new McpClientService({access,oauthResource:publicOrigin+'/mcp/agent',now:()=>Date.now()+tokenClock,store:f.store,audit:async(type,payload)=>{audits.push({type,payload});}});
+  access=new ExternalAgentAccess({get oauthForced(){return oauthForced;},store:f.store,origins:async()=>({local:base,tailnet:tailnetOrigin,public:[publicOrigin]}),audit:async(type,payload)=>{audits.push({type,payload});}});
+  clients=new McpClientService({access,oauthEnabled:()=>access.oauthEnabled(),oauthResource:publicOrigin+'/mcp/agent',now:()=>Date.now()+tokenClock,store:f.store,audit:async(type,payload)=>{audits.push({type,payload});}});
   await clients.load();
   await access.start({enabled:()=>clients.olderEnabled(),setEnabled:value=>clients.setOlderEnabled(value),exposure:async()=>({allowTailnet:true,allowExternal:false})});
   agent.mcpRoster=clients.roster();
-  installAgentOSSettings(agent,{agent,store:f.store,audit:async()=>{}});
+  settings=installAgentOSSettings(agent,{agent,mcpOAuth:access,store:f.store,audit:async()=>{}});
   let current:McpAgentTasks|undefined;
   tasks=current=new McpAgentTasks({agent,clients,changed:mcpTaskChanged(()=>current),projects:{list:async()=>({items:[
    {id:'own',slug:'own',name:'own',workDir:workspace,state:'active'},{id:'other',slug:'other',name:'other',workDir:outside,state:'active'},
@@ -562,5 +567,47 @@ describe('AgentOS MCP server for external agents',()=>{
   const result=await legacy.callTool({name:'agentos_task_create',arguments:{instruction:'legacy hello',wait:true,timeoutSec:30}});
   expect(JSON.parse((result.content as {text:string}[])[0]!.text)).toMatchObject({state:'succeeded',answer:'done: legacy hello'});
   expect(await stat(allowed).then(()=>true)).toBe(true);
+ },60_000);
+
+ it('tarsus-task-oauth: the setting is off by default, turns OAuth on and off without a restart, and is kept',async()=>{
+  oauthForced=false;
+  await openOAuth();
+  const set=(value:boolean,confirm?:boolean)=>settings.ownerSet({key:'mcp.taskOAuth',value,reason:'fake',confirm});
+  const off=async()=>{for(const response of [await fakeHttp(oauthMeta),await fakeHttp(publicOrigin+'/.well-known/oauth-protected-resource/mcp/agent/oauth'),await register(),await fakeHttp(issuer+'/token',{method:'POST'})])expect(response.status).toBe(404);
+   // The static-token description stays and names no authorization server.
+   expect(await (await fakeHttp(publicOrigin+'/.well-known/oauth-protected-resource/mcp/agent')).json()).not.toHaveProperty('authorization_servers');};
+  await off();
+  expect((await ownerCall('GET','/api/mcp-agent')).json.oauth).toEqual({enabled:false,forced:false,url:resource});
+  // Widening: the owner confirms; chat requests need the owner's approval card.
+  await expect(set(true)).rejects.toMatchObject({code:'confirmation_required'});
+  await off();
+  expect(settingTier('mcp.taskOAuth')).toEqual({tier:'approval',ownerOnly:true});
+  await set(true,true);
+  expect((await fakeHttp(oauthMeta)).status).toBe(200);
+  // A client that rediscovers from the issuer before revoking stays on the task authorization server.
+  expect(await (await fakeHttp(publicOrigin+'/.well-known/oauth-protected-resource/mcp/agent/oauth')).json()).toMatchObject({resource:issuer,authorization_servers:[issuer]});
+  const sdk=fakeProvider('agent:read');
+  expect(await sdk.auth()).toBe('REDIRECT');
+  const page=await fakeHttp(sdk.login(),{headers:browser});
+  const approve=await protocolPost('/authorize',{flow:approval(await page.text()),decision:'read'},{...browser,origin:publicOrigin});
+  const code=new URL(approve.headers.get('location')!).searchParams.get('code')!;
+  expect(await sdk.auth(code)).toBe('AUTHORIZED');
+  const use=()=>fakeHttp(resource,{method:'POST',headers:{'content-type':'application/json',accept:'application/json, text/event-stream',authorization:'Bearer '+sdk.tokens().access_token},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'tarsus-task-oauth',version:'1'}}})});
+  expect((await use()).status).toBe(200);
+  // A second approval is left waiting while the owner switches OAuth off.
+  const waiting=fakeProvider('agent:read');await waiting.auth();
+  const waitingFlow=approval(await (await fakeHttp(waiting.login(),{headers:browser})).text());
+  await set(false);
+  await off();
+  const refused=await use();
+  expect(refused.status).toBe(401);expect(refused.headers.get('www-authenticate')).not.toContain('scope=');
+  await set(true,true);
+  expect((await protocolPost('/authorize',{flow:waitingFlow,decision:'read'},{...browser,origin:publicOrigin})).status).toBe(403);
+  // Saved: a new process reads it. Forced on by the environment, the setting cannot switch it off.
+  const reread=await new ExternalAgentAccess({store:f.store}).start({enabled:async()=>false,setEnabled:async()=>{},exposure:async()=>({allowTailnet:false,allowExternal:false})});
+  expect(reread.oauthEnabled()).toBe(true);
+  oauthForced=true;
+  await expect(set(false)).rejects.toMatchObject({code:'forbidden'});
+  expect((await ownerCall('GET','/api/mcp-agent')).json.oauth).toEqual({enabled:true,forced:true,url:resource});
  },60_000);
 });
