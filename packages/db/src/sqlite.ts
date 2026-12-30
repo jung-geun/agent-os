@@ -277,11 +277,12 @@ export class SqliteDatabase {
   const site=capture();
   await this.acquire(site);
   this.hold(site);
-  const ctx:Ctx={active:true,now:this.tick(),notices:[],locks:new Set(),sp:0};
   try{await this.retryBoundary(begin);}catch(error){this.unhold();this.release();throw this.fail(error,begin,site);}
+  const ctx:Ctx={active:true,now:this.tick(),notices:[],locks:new Set(),sp:0};
   this.current=ctx;let committed=false;
   try{
    const result=await this.als.run(ctx,()=>fn(this.sql({ctx,owner:this.root.owner}) as TransactionSql));
+   ctx.active=false; // Late queries must not join once COMMIT has started.
    try{await this.retryBoundary('COMMIT');}catch(error){throw this.fail(error,'COMMIT',site);}
    committed=true;return result;
   }finally{
@@ -384,7 +385,7 @@ export class SqliteDatabase {
       if(!retryStatement||this.held||this.raw.isTransaction||!retryableBusy(error))throw error;
       if(!this.limits.busyTimeoutMs)throw error;
       // Keep ownership across retries so a local transaction cannot interleave and close() drains the write.
-      site??=capture();this.held=true;this.hold(site);
+      this.held=true;this.hold(site??capture());
       try{return await this.retryStandalone(()=>work(undefined),error);}
       finally{this.unhold();this.release();}
      }
