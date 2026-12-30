@@ -394,12 +394,17 @@ export class DurableJobs {
   remote?.addEventListener('abort',()=>{if(!released&&!cancelled)void stopRunner(pid,key,remove).catch(error=>this.host.onError(error));},{once:true});
   job.done=(async()=>{
    await this.journal(job,row,'재시작 뒤 실행 중인 프로세스를 이어받았습니다.');
-   for(let looks=1;;looks++){
-    await new Promise<void>(resolve=>{const timer=setTimeout(resolve,this.options.pollMs??jobLimits.pollMs);timer.unref?.();wake=()=>{clearTimeout(timer);resolve();};});
+   const initialPoll=this.options.pollMs??jobLimits.pollMs;
+   let interval=initialPoll,nextIdentityCheck=performance.now()+20*initialPoll;
+   while(!released&&!cancelled){
+    await new Promise<void>(resolve=>{const timer=setTimeout(resolve,interval);timer.unref?.();wake=()=>{clearTimeout(timer);resolve();};});
     if(released||cancelled)return;
     let exit=await readExit(dir);
-    // The pid alone is cheap to ask; the token is read now and then, so a reused pid ends the watch too.
-    const alive=!exit&&(looks%20?pidExists(pid):await runnerState(pid,key)!==false);
+    // Keep the PID identity check on its original wall-clock cadence as polling backs off.
+    const now=performance.now(),verify=now>=nextIdentityCheck;
+    if(verify)nextIdentityCheck=now+20*initialPoll;
+    const alive=!exit&&(verify?await runnerState(pid,key)!==false:pidExists(pid));
+    if(this.options.pollMs===undefined)interval=Math.min(interval*2,2000);
     if(!exit&&!alive)exit=await readExit(dir);
     if(released||cancelled)return;
     // Stopped from here (the connection was switched off): that is how it ended, not an interruption.

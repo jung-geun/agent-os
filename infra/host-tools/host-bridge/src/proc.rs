@@ -59,8 +59,12 @@ pub fn stop_group(pgid: i32) -> Result<bool, String> {
 
 fn wait_until_gone(pgid: i32, limit: Duration) {
     let until = Instant::now() + limit;
-    while group_alive(pgid) && Instant::now() < until {
-        thread::sleep(Duration::from_millis(50));
+    let mut interval = Duration::from_millis(50);
+    while group_alive(pgid) {
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() { break; }
+        thread::sleep(interval.min(remaining));
+        interval = (interval * 2).min(Duration::from_millis(250));
     }
 }
 
