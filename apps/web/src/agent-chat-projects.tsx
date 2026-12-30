@@ -18,9 +18,11 @@ function readFolded():Set<string>{
  try{const value:unknown=JSON.parse(localStorage.getItem(foldKey)??'[]');return new Set(Array.isArray(value)?value.filter((id):id is string=>typeof id==='string'):[]);}catch{return new Set();}
 }
 
-export function ProjectSection({projects,members,active,renderRow,onNew,onRemote,onStart,onOpen,starting,startError}:{startError:{projectId:string;message:string}|null;projects:ChatProject[];
+export function ProjectSection({projects,members,active,renderRow,onNew,onRemote,onStart,onOpen,onChanged,starting,startError}:{startError:{projectId:string;message:string}|null;projects:ChatProject[];
  members:ReadonlyMap<string,NativeSessionSummary[]>;active:ReadonlySet<string>;renderRow:(item:NativeSessionSummary,orchestrator?:boolean)=>ReactNode;
- onNew:()=>void;onRemote:()=>void;onStart:(project:ChatProject)=>void;onOpen:(sessionId:string)=>void;starting:string|null}){
+ onNew:()=>void;onRemote:()=>void;onStart:(project:ChatProject)=>void;onOpen:(sessionId:string)=>void;onChanged:()=>void;starting:string|null}){
+ const [dragging,setDragging]=useState<string|null>(null),[orderError,setOrderError]=useState(''),[ordering,setOrdering]=useState(false);
+ const reorder=async(projectId:string,beforeId:string)=>{if(ordering||projectId===beforeId)return;setOrdering(true);setOrderError('');try{await api('/api/projects/sidebar/order',{projectId,beforeId},'PUT');onChanged();}catch(error){setOrderError(messageOf(error));}finally{setOrdering(false);}};
  const heading=useId(),[folded,setFolded]=useState(readFolded),[limits,setLimits]=useState<Record<string,number>>({}),[uploadTo,setUploadTo]=useState<ChatProject|null>(null);
  const fold=(id:string,open:boolean)=>setFolded(before=>{
   if(open===!before.has(id))return before;
@@ -31,13 +33,18 @@ export function ProjectSection({projects,members,active,renderRow,onNew,onRemote
  return <li className="chat-projects"><section aria-labelledby={heading}>
   <header><h3 id={heading}>프로젝트</h3><div className="chat-project-header-actions"><button type="button" className="chat-project-new" aria-label="저장소에서 시작하기" onClick={onRemote}>저장소에서 시작하기</button><button type="button" className="chat-project-new" onClick={onNew}>＋ 새 프로젝트</button></div></header>
   {!projects.length&&<p className="chat-project-empty">프로젝트는 하나의 이어지는 대화입니다. 프로젝트 이름을 누르면 본 대화가 열리고, 그 아래에서 작업 대화를 나눌 수 있습니다.</p>}
+  {orderError&&<p className="session-menu-error" role="alert">{orderError}</p>}
   <ul className="chat-project-list">
    {groupProjects(projects).map(group=><li className="chat-project-category" key={group.key}>
     {group.label&&<h4 title={group.label}>{group.label}</h4>}
     <ul className="chat-project-list" aria-label={group.label??undefined}>{group.projects.map(project=>{
     const list=(members.get(project.id)??[]).filter(item=>item.id!==project.orchestratorSessionId),open=!folded.has(project.id),limit=limits[project.id]??step,listId=heading+'-'+project.id;
-    return <li className="chat-project" key={project.id}>
+    const index=projects.findIndex(item=>item.id===project.id);
+    return <li className="chat-project" key={project.id} onDragOver={event=>{if(dragging&&dragging!==project.id)event.preventDefault();}} onDrop={event=>{event.preventDefault();if(dragging)void reorder(dragging,project.id);setDragging(null);}}>
      <div className="chat-project-head">
+      <button type="button" className="chat-project-drag" draggable={!ordering} aria-label={`${project.name} 순서 변경`} title="끌어서 순서 변경; 위/아래 화살표로 이동" disabled={ordering}
+       onDragStart={event=>{setDragging(project.id);event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',project.id);}} onDragEnd={()=>setDragging(null)}
+       onKeyDown={event=>{if(event.key==='ArrowUp'&&index>0){event.preventDefault();void reorder(project.id,projects[index-1]!.id);}else if(event.key==='ArrowDown'&&index<projects.length-1){event.preventDefault();void reorder(projects[index+1]!.id,project.id);}}}>⋮⋮</button>
       <button className="chat-project-fold" type="button" aria-expanded={open} aria-controls={listId} onClick={()=>fold(project.id,!open)}
        onKeyDown={event=>{if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();fold(project.id,event.key==='ArrowRight');}}}>
        <FoldChevron/><span className="chat-sr">{project.name} 작업 대화 접기/펼치기</span></button>

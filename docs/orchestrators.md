@@ -594,3 +594,7 @@ send only approved instructions in a separate, normal turn to the current
 tool-capable orchestrator. The API does not enqueue work, append the draft to a
 session, execute output, or change any execution permissions. Planner failure does
 not affect normal turns.
+
+### 사이드바의 프로젝트 대화
+
+프로젝트 이름을 누르면 프로젝트 본 대화가 열립니다. 화살표로 그 아래의 작업 대화를 접거나 펼치고, ＋로 새 작업 대화를 시작합니다. 기존 대화와 메신저 연결은 그대로 남습니다. 프로젝트 순서는 왼쪽의 순서 변경 손잡이를 끌어 바꾸거나, 손잡이에 초점을 둔 뒤 위·아래 화살표로 옮길 수 있습니다. 순서는 서버에 저장됩니다.

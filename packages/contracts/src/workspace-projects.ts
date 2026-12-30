@@ -192,6 +192,7 @@ export const ProjectSidebar=z.object({
  suggestions:z.record(z.uuid(),z.uuid()).optional(),
 });
 export type ProjectSidebar=z.infer<typeof ProjectSidebar>;
+export const ProjectSidebarReorder=z.object({projectId:z.uuid(),beforeId:z.uuid()}).strict();
 export const ProjectSidebarMove=z.object({projectId:z.uuid().nullable()}).strict();
 
 export const ProjectSidebarResolve=z.object({name:z.string().trim().min(1).max(80),cwd:z.union([WorkspacePath,z.string().max(workspaceProjectLimits.rootMax).regex(/^~(?:\/[^\0-\x1f]*)?$/)])}).strict();

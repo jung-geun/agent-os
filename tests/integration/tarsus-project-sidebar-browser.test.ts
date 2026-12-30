@@ -95,11 +95,12 @@ describe.skipIf(!chrome)('tarsus-project sidebar in Chrome',()=>{
   try{
    await expect.poll(()=>fold(page).getAttribute('aria-expanded')).toBe('true');
    expect(await inside(page).locator(':scope > li').count()).toBeGreaterThan(0);
-   expect(await inside(page).getByRole('img',{name:'프로젝트 오케스트레이터'}).count()).toBe(1);
-   expect(await fold(page).getByRole('img',{name:/작업 중이거나 답/}).count()).toBe(1);
+   expect(await inside(page).getByRole('img',{name:'프로젝트 오케스트레이터'}).count()).toBe(0);
+   expect(await page.getByRole('button',{name:group1.name,exact:true}).count()).toBe(1);
+   expect(await page.locator('.chat-project-head').filter({hasText:group1.name}).getByRole('img',{name:/작업 중이거나 답/}).count()).toBe(1);
    expect(await inside(page).locator('.chat-subsessions .chat-row').count()).toBe(1);
    expect(await inside(page).locator(':scope > li > .chat-row .chat-thread-title').allTextContents()).toEqual([
-    '2026.12 릴리스 준비와 마이그레이션 롤백 경로 검토','프로젝트 · '+group1.name,'tarsus-이전 대화 1','tarsus-이전 대화 2','tarsus-이전 대화 3']);
+    '2026.12 릴리스 준비와 마이그레이션 롤백 경로 검토','tarsus-이전 대화 1','tarsus-이전 대화 2','tarsus-이전 대화 3','tarsus-이전 대화 4']);
    expect(await page.getByText('tarsus-이전 대화 5',{exact:true}).count()).toBe(0);
    await page.getByRole('button',{name:`${group1.name} 더 보기`}).click();await assertOne(page,'tarsus-이전 대화 5');
    const shown=await titles(page);expect(new Set(shown).size).toBe(shown.length);

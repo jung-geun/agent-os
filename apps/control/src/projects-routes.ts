@@ -43,6 +43,7 @@ export function registerProjectRoutes(app:FastifyInstance,{projects,auth,discord
   if(principal.delegated||currentAgentAuthority())throw denied();
  };
  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/projects'))reply.header('cache-control','no-store');return payload;});
+ if(sidebar)app.put('/api/projects/sidebar/order',async request=>{await only(request,true);return sidebar.reorder(request.body);});
  if(sidebar)app.put('/api/projects/sidebar/sessions/:sessionId',async request=>{
   await only(request,true);return sidebar.move(SessionId.parse(request.params).sessionId,request.body);
  });

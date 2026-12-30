@@ -453,7 +453,7 @@ function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,
   <ul>
    {loading&&<li className="chat-muted chat-list-note">불러오는 중…</li>}
    {sidebar&&<ProjectSection projects={sidebar.projects} members={members} active={active} renderRow={renderRow} starting={startingProject} startError={projectStartError}
-    onNew={()=>setProjectDialog({kind:'new'})} onRemote={()=>setProjectDialog({kind:'remote'})} onStart={onStartProject} onOpen={onPick}/>}
+    onNew={()=>setProjectDialog({kind:'new'})} onRemote={()=>setProjectDialog({kind:'remote'})} onStart={onStartProject} onOpen={onPick} onChanged={onChanged}/>}
    {!loading&&(archiveView?!mains.length:!items.length)&&<li className="chat-muted chat-list-note">{archiveView?'보관한 대화가 없습니다.':'아직 세션이 없습니다. 아래에 지시를 보내면 세션이 만들어집니다.'}</li>}
    {!archiveView&&sidebar&&mains.length>0&&<li className="chat-project-category"><h3>개별 대화와 자동화</h3></li>}
    {mains.map(item=>renderRow(item))}
