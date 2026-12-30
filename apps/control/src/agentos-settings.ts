@@ -65,6 +65,7 @@ import {interimSettingRows} from './interim-messages.ts';
 import {llmRedactionSettingRows} from './llm-redaction.ts';
 import {channelMirrorSettingRows} from './native-channel-mirror.ts';
 import {forumSettingRows} from './discord-forum.ts';
+import {childThreadSettingRows} from './discord-child-threads.ts';
 import {bindExecSandboxStore,execSandboxSettingRows} from './native-exec-sandbox.ts';
 import {bindComputerSpeedStore,computerSpeedSettingRows} from './computer-batch.ts';
 import {remoteVmSettingRows,type RemoteVmSettingsSource} from './remote-vm-settings.ts';
@@ -361,6 +362,7 @@ export class AgentOSSettings {
    ...withDefaults(llmRedactionSettingRows,this.deps.store),
    ...withDefaults(channelMirrorSettingRows,this.deps.store),
    ...withDefaults(forumSettingRows,this.deps.store),
+   ...withDefaults(childThreadSettingRows,this.deps.store),
    ...withDefaults(execSandboxSettingRows,this.deps.store,['agent.execSandbox','agent.execSandboxNetwork']),
    ...withDefaults(computerSpeedSettingRows,this.deps.store),
    ...withDefaults(packageUpdateSettingRows,this.deps.store,['update.auto','update.periodicCheck']),diskScanSetting(this.deps.store,this.deps.diskScanDiagnostics),

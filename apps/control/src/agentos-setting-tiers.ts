@@ -14,7 +14,7 @@ register({tier:'free'},`
  agent.fallbacks agent.effort turns.turns web.search.provider web.search.order web.search.disabled web.search.failover agent.askWaitMinutes agent.compactAt agent.compactFormat agent.compactKeepTurns agent.compactRetryOnOverflow
  agent.chatAnswersQuestions agent.interimMessages agent.maxQueuedPerSession agent.outputStyle agent.queueMode agent.suggestions
  agent.toolOutputLimitKb computer.actionSpeed computer.overlay.color computer.overlay.textBackground computer.overlay.enabled computer.overlay.ttlSeconds
- discord.botProfile discord.catchUp discord.forumTags slack.catchUp telegram.keepHistory
+ discord.botProfile discord.catchUp discord.childThreadArchiveMinutes discord.forumTags slack.catchUp telegram.keepHistory
  voice.name ui.wallpaper
  activity.focusMinMinutes activity.idleThresholdSec activity.intervalSec activity.retentionDays
  metrics.history.intervalSec metrics.history.retention metrics.prometheus.scrapeIntervalSec

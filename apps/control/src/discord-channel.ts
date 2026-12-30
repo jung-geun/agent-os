@@ -36,7 +36,7 @@ import {balanceFences,discordTables,formatTable,tableLinks} from './discord-tabl
 import {sendAnswer,tableAnswer,type AnswerImage,type AnswerPart,type AnswerSender} from './discord-answer.ts';
 import type {TableRenderer} from './discord-table-image.ts';
 import {readInterimSettings} from './interim-messages.ts';
-import {suppressNotifications,activeChildren,activityIcons,childLine,clip,InterimBatcher,InterimReplies,isInterimReply,Lane,LiveMessage,oneLine,renderHead,renderLive,roleNames,RunFold,stateLine,statusSubtext,threadName,type ChildLink,type DiscordPoster,type InterimReply} from './discord-live.ts';
+import {suppressNotifications,activeChildren,activityIcons,clip,InterimBatcher,InterimReplies,isInterimReply,Lane,LiveMessage,oneLine,renderHead,renderLive,roleNames,RunFold,stateLine,statusSubtext,threadName,type ChildLink,type DiscordPoster,type InterimReply} from './discord-live.ts';
 import {clipTitle,taskTitle} from './native-title.ts';
 import {automatedSender,loopNotice,managerProblem,savedManagers,mergedNotice,ReplyBudget,SerialQueue,settingsProblem} from './channel-common.ts';
 import {pairedMessage,pairingFullMessage,pairingMessage,parsePairingCommand,runPairingCommand,type ChannelPairing} from './channel-pairing.ts';
@@ -51,6 +51,7 @@ import {ChatCatchUpLog,ChatFailures,parseRetryCommand,readChatHistorySettings,re
 import {looksLikeSessionId} from '@agent-os/contracts/native-resume';
 import {DiscordTaskForums,handoverIntro,lookUpProjectChannel,listProjectChannels,type DiscordProjectHost,type DiscordRest,type ProjectChannelLink} from './discord-projects.ts';
 import {DiscordPlaceNames} from './chat-place-names.ts';
+import {childAnswerLimit,childThreadKey,ChildThreadReconciler,ChildThreadRecords,type ChildThreadHost,type ChildThreadTiming} from './discord-child-threads.ts';
 import {appliedTags,baseTitle,boardNote,ChannelFactsCache,ChannelFacts,childIntro,DiscordBoards,forumTypes,isStop,knownPostOf,missingTags,placeOf,postName,readForumSettings,RenameBudget,sameTags,statusTag,worktreeKey,worktreeLine,WorktreeNote,boardTagNames,type BoardPost,type BoardTag,type Place,type PostState} from './discord-forum.ts';
 
 const configFile='native-discord.json',tokenFile='native-discord-token',greetedFile='native-discord-greeted.json';
@@ -125,8 +126,6 @@ export const invitePermissions=String(
 );
 const inviteUrl=(botId:string)=>'https://discord.com/oauth2/authorize?client_id='+botId+'&scope=bot&permissions='+invitePermissions;
 const Created=z.object({id:Snowflake});
-/** Where the answer stops in a child's thread; the whole record stays in the AgentOS conversation. */
-const childAnswerLimit=8000;
 const threadNote='이 쓰레드는 하위 에이전트의 진행 기록입니다. 새 지시는 원래 채널에서 봇을 멘션해 보내 주세요.';
 const GatewayUrl=z.object({url:z.url()});
 const Frame=z.object({op:z.number().int(),s:z.number().int().nonnegative().nullish(),t:z.string().nullish(),d:z.unknown()});
@@ -268,6 +267,10 @@ export class DiscordChannelService {
  #automationTrials:(()=>void)|undefined;
  #unclosedAsks:(()=>void)|undefined;
  #unansweredAsks:(()=>void)|undefined;
+ /** Which thread, post or DM message shows which child, and what keeps them matching the runs (discord-child-threads.ts). */
+ readonly #childRecords:ChildThreadRecords;
+ readonly #childThreads:ChildThreadReconciler;
+ #unchild:(()=>void)|undefined;
  /** Stops listening for conversation titles (see #titlePost). */
  #untitled:(()=>void)|undefined;
  /** A forum post's or thread's conversation title (the web's), the name AgentOS gave the post last, the posts that refused a rename, and who waits for a title. */
@@ -315,11 +318,13 @@ export class DiscordChannelService {
   * `threadTitleWaitMs`: how long a child's thread waits for the model's first title before it is created (default 4 s).
   * `renameWindowMs`: the sliding window in which a thread is renamed at most twice (Discord's limit; default ten minutes).
   */
- constructor(readonly store:PrivateStore,readonly agent:NativeChannelGateway,readonly options:{/** Draws the tables of final answers as images (discord-table-image.ts, given by main.ts); without it they are sent as text. */tables?:TableRenderer;/** Speech-to-text and spoken answers (native-voice.ts). */voice?:NativeVoice;/** Channel, category and server names as Discord has them now (chat-place-names.ts), shared with the session list; one of its own when left out. */places?:DiscordPlaceNames;/** After a channel, category or server was renamed and the allowed channels' labels follow (main.ts tells the web). */onNamesChanged?:(ids:ReadonlySet<string>)=>void;fetch?:typeof fetch;WebSocket?:typeof WebSocket;apiBase?:string;onError?:(error:unknown)=>void;now?:()=>number;editGapMs?:number;requestDeadlineMs?:number;finishGraceMs?:number;liveTickMs?:number;reactionGapMs?:number;titleWaitMs?:number;threadTitleWaitMs?:number;renameWindowMs?:number;/** How often open polls and surveys are checked for their closing time (default 5 s). */formTickMs?:number;/** How often the typing indicator is sent while an agent works (default 8 s; Discord shows it for 10 s). */typingEveryMs?:number;/** The least time between two moves of a live status message to the bottom of its channel (default 20 s). */moveGapMs?:number;/** Pairing codes for strangers who write in a DM, approved with /pairing (channel-pairing.ts). */pairing?:ChannelPairing;/** Generation mode (control-generation.ts): the service stays stopped until start() — only the leader generation connects, and a settings save meanwhile only saves. */startStopped?:boolean;/** Ceiling of automatic answers per channel (default 8 per 60 s). */replyLimit?:{limit:number;ms:number};/** Voice channel calls (`/voice join`), on when `voice` is given; false switches them off. */voiceCalls?:false|VoiceCallOptions;/** The owner's voice-call layer (voice-calls.ts): consent, engines, limits. */voiceSessions?:VoiceSessionGate}={}){
+ constructor(readonly store:PrivateStore,readonly agent:NativeChannelGateway,readonly options:{/** Draws the tables of final answers as images (discord-table-image.ts, given by main.ts); without it they are sent as text. */tables?:TableRenderer;/** Speech-to-text and spoken answers (native-voice.ts). */voice?:NativeVoice;/** Channel, category and server names as Discord has them now (chat-place-names.ts), shared with the session list; one of its own when left out. */places?:DiscordPlaceNames;/** After a channel, category or server was renamed and the allowed channels' labels follow (main.ts tells the web). */onNamesChanged?:(ids:ReadonlySet<string>)=>void;fetch?:typeof fetch;WebSocket?:typeof WebSocket;apiBase?:string;onError?:(error:unknown)=>void;now?:()=>number;editGapMs?:number;requestDeadlineMs?:number;finishGraceMs?:number;liveTickMs?:number;reactionGapMs?:number;titleWaitMs?:number;threadTitleWaitMs?:number;renameWindowMs?:number;/** How often open polls and surveys are checked for their closing time (default 5 s). */formTickMs?:number;/** How often the typing indicator is sent while an agent works (default 8 s; Discord shows it for 10 s). */typingEveryMs?:number;/** The least time between two moves of a live status message to the bottom of its channel (default 20 s). */moveGapMs?:number;/** Pairing codes for strangers who write in a DM, approved with /pairing (channel-pairing.ts). */pairing?:ChannelPairing;/** Generation mode (control-generation.ts): the service stays stopped until start() — only the leader generation connects, and a settings save meanwhile only saves. */startStopped?:boolean;/** Ceiling of automatic answers per channel (default 8 per 60 s). */replyLimit?:{limit:number;ms:number};/** Voice channel calls (`/voice join`), on when `voice` is given; false switches them off. */voiceCalls?:false|VoiceCallOptions;/** The owner's voice-call layer (voice-calls.ts): consent, engines, limits. */voiceSessions?:VoiceSessionGate;/** Timing of child threads' reconciliation; `detachedFollowMs`: how long children still working after their parent ended are followed live (default 6 h). */childThreads?:ChildThreadTiming&{detachedFollowMs?:number}}={}){
   this.#budget=new ReplyBudget(options.replyLimit?.limit,options.replyLimit?.ms);
   this.failures=new ChatFailures(store,'native-discord-failures.json',options.now);this.#seen=new ChatCatchUpLog(store,'native-discord-seen.json',options.now);
   this.calls=options.voice&&options.voiceCalls!==false?this.#voiceCalls(options.voice,options.voiceCalls||{}):undefined;
   this.#boards=new DiscordBoards(store,{onError:message=>this.#report(message)});
+  this.#childRecords=new ChildThreadRecords(store,{onError:message=>this.#report(message)});
+  this.#childThreads=new ChildThreadReconciler(this.#childHost(),options.childThreads);
   this.#postRenames=new RenameBudget(options.renameWindowMs??600_000,2,options.now??Date.now);
   this.#facts=new ChannelFactsCache(async id=>{
    const connection=this.#connection;
@@ -666,6 +671,8 @@ export class DiscordChannelService {
   this.#automationTrials?.();this.#automationTrials=undefined;
   this.#unasked?.();this.#unasked=undefined;this.#unclosedAsks?.();this.#unclosedAsks=undefined;this.#unansweredAsks?.();this.#unansweredAsks=undefined;
   this.#untitled?.();this.#untitled=undefined;
+  this.#unchild?.();this.#unchild=undefined;
+  this.#childThreads.stop();
   for(const stop of this.#projectWatch.values())stop();
   this.#projectWatch.clear();
   const forms=this.#formsValue;this.#formsValue=undefined;
@@ -676,7 +683,7 @@ export class DiscordChannelService {
   this.#botName=this.#error=null;
   await this.#serial.idle();
   await this.users.flush();
-  await Promise.all([this.failures.flush(),this.#seen.flush(),this.#boards.flush()]);
+  await Promise.all([this.failures.flush(),this.#seen.flush(),this.#boards.flush(),this.#childRecords.flush()]);
  }
 
  #directory:DiscordUsers|undefined;
@@ -736,6 +743,11 @@ export class DiscordChannelService {
   this.#greeted=new Set(z.array(z.string()).max(200).catch([]).parse(await this.store.get(greetedFile).then(text=>text===undefined?[]:JSON.parse(text) as unknown,()=>[])));
   // Child agents' posts of forums (never fails: an unreadable record starts empty).
   await this.#boards.load();
+  await this.#childRecords.load();
+  // Child posts recorded before child threads were: reconciled like any other.
+  for(const board of this.#boards.all())if(!this.#childRecords.get(board.post))this.#childRecords.put({channel:board.post,thread:true,parentChannel:board.parentChannel,guildId:board.guildId,sessionId:board.childSessionId,runId:board.childRunId,title:board.title,forum:board.kind==='forum'?board.board:null,worktree:!!board.worktree,message:null,after:null,named:null,assumed:null,shown:null,endedAt:null,archived:false});
+  // A message in a child's thread of a text channel is not a new conversation, also after a restart.
+  for(const [,entry] of this.#childRecords.all())if(entry.thread&&!entry.forum&&!this.#boards.get(entry.channel))this.#threads.add(entry.channel);
   this.#loaded=true;
  }
 
@@ -773,6 +785,7 @@ export class DiscordChannelService {
   // Known to the output guard, so the token is masked wherever it would leave (docs/guest-safety.md §5.2).
   safety.registerSecrets([this.#token]);
   this.#connection=connection;
+  this.#unchild??=this.agent.onChildRun?.(item=>this.#childThreads.changed(item.sessionId));
   this.#deliveryWake=this.agent.delivery?.wake('discord',connection.controller.signal,()=>this.#state==='ready',async (route,signal)=>{await this.#durableDiscord(connection,route,undefined,signal);});
   void this.#connect(connection);
   // The first message needs only the REST API, so a gateway that cannot connect does not hold it back.
@@ -891,6 +904,7 @@ export class DiscordChannelService {
       this.#botId=ready.user.id;
       this.#state='ready';
       this.#refollowReady(connection);
+      this.#childThreads.start(connection.controller.signal);
       this.#deliveryWake?.();
       void this.#sendProjectReports();
       connection.attempts=0;
@@ -906,6 +920,7 @@ export class DiscordChannelService {
      }else if(op===0&&t==='RESUMED'&&connection.session){
       this.#state='ready';
       this.#refollowReady(connection);
+      this.#childThreads.start(connection.controller.signal);
       this.#deliveryWake?.();
       void this.#sendProjectReports();
       connection.attempts=0;
@@ -1100,6 +1115,30 @@ export class DiscordChannelService {
   const issued=await pairing.request({platform:'discord',userId:author.id,name,username:author.username??null,place:'DM'});
   const content=issued===null?pairingFullMessage:issued.fresh?pairingMessage('discord',issued.code,pairing.minutes):null;
   if(content)await this.#lane(connection,message.channel_id).run(async()=>{const response=await this.#rest(connection,`/channels/${message.channel_id}/messages`,{content,allowed_mentions:{parse:[]}});await response.body?.cancel();});
+ }
+
+ /** What the child-thread reconciler needs of this connection. */
+ #childHost():ChildThreadHost{
+  const current=()=>{const connection=this.#connection;if(!connection||this.#state!=='ready')throw new Error('Discord에 연결되어 있지 않습니다.');return connection;};
+  return {
+   store:this.store,agent:this.agent,records:this.#childRecords,
+   request:async(method,path,body)=>{
+    const connection=current(),renamed=method==='PATCH'?/^\/channels\/(\d+)$/.exec(path)?.[1]:undefined,name=(body as {name?:unknown}|undefined)?.name;
+    // Its own rename, not the owner's (#threadRenamed).
+    if(renamed&&typeof name==='string')this.#postNamed.set(renamed,name);
+    return this.#rest(connection,path,body,connection.controller.signal,method==='POST'?undefined:method,'return');
+   },
+   lane:(channelId,task)=>this.#lane(current(),channelId).run(task),
+   tags:async(entry,state)=>{
+    if(!entry.forum)return null;
+    const connection=current(),facts=await this.#facts.facts(entry.channel);
+    return this.#boardTags(connection,entry.forum,['child',...entry.worktree?['worktree' as const]:[],statusTag(state)],facts?.applied_tags??[]);
+   },
+   botId:()=>this.#botId,
+   guilds:()=>[...new Set([...this.#config.allowedChannels.map(rule=>rule.guildId),...(this.#projects?.links()??[]).flatMap(link=>link.guildId?[link.guildId]:[])])],
+   redact:text=>{const connection=this.#connection;return connection?this.#mask(connection,text):text;},
+   report:message=>this.#report(message),
+  };
  }
 
  /** A 429 is waited out and retried (up to three times), unless `rateLimited` is 'return': then the 429 response is returned as it is. */
@@ -2337,6 +2376,9 @@ export class DiscordChannelService {
     return;
    }
    await this.#boards.update(channel_id,{childRunId:result.runId});
+   const recorded=this.#childRecords.get(channel_id);
+   // Continued: open again (Discord takes a thread out of the archive when someone writes in it).
+   if(result.mode==='resumed'&&recorded&&recorded.runId!==result.runId)this.#childRecords.update(channel_id,{runId:result.runId,shown:null,endedAt:null,archived:false,named:null,message:null,after:recorded.message??recorded.after});
    if(result.mode==='steered'){this.#react(connection,channel_id,id,reactionIcons.succeeded);return;}
    // Back under its parent run, which this channel follows: that run's view shows it in this post (its child view finds the post).
    if(result.attached&&result.parentRunId&&this.#followed.has(result.parentRunId)){
@@ -2731,8 +2773,11 @@ export class DiscordChannelService {
   const {signal}=connection.controller;
   this.#followed.add(runId);
   this.#latest.set(runId,messageId);
+  this.#childThreads.hold(runId);
   const deferred=new DeferredWake(wakeLine,text=>reply(text,true));
   let delivered=false,viewId=()=>null as string|null;
+  /** Set once the run ended normally: what is followed after this view. */
+  let followChildren:(()=>void)|undefined;
   try{
   // Where the conversation sits (discord-forum.ts): a forum post shows its state in its title and tags, and children of a forum post
   // or of a text channel's thread get sibling posts or threads, since Discord has no thread inside a thread.
@@ -2776,6 +2821,10 @@ export class DiscordChannelService {
    interims:InterimReplies;interimWork:Promise<void>;interimText:string|null;
    /** Stops the typing indicator in its thread (while it works). */
    stopTyping?:(()=>void)|undefined;
+   /** Its record (discord-child-threads.ts); `delivered`: its end was shown before this view (the run is followed again). */
+   record?:string|undefined;delivered?:boolean;released?:boolean;
+   /** Settles when its run ends (`ended`). */
+   done:Promise<void>;ended:()=>void;
    /** Its own post of the forum (or sibling thread of the text channel) the conversation sits in (discord-forum.ts), with the tags put on it. */
    board?:(Place&{kind:'forum'|'thread'})|undefined;appliedTags?:string[]|undefined;
    /** Its model (from its start) and worktree (`run.worktree`), and the worktree state already shown in its post. */
@@ -2821,6 +2870,7 @@ export class DiscordChannelService {
     await response.body?.cancel();
     if(!response.ok)throw new Error('HTTP '+response.status);
     child.named=name;child.renames.push(Date.now());
+    if(child.record)this.#childRecords.update(child.record,{named:name});
     if(tags)child.appliedTags=tags;
     return 'ok';
    }catch(error){
@@ -2848,6 +2898,7 @@ export class DiscordChannelService {
   const retitled=(child:Child,title:string,final:boolean)=>{
    const changed=title!==child.title;
    child.title=title;child.modelTitled=true;child.titled?.();
+   if(changed&&child.record)this.#childRecords.update(child.record,{title:clip(title,200)});
    if(changed&&child.board&&child.threadId)void this.#boards.update(child.threadId,{title:clip(title,200)});
    if(changed){refresh();ended?.();}
    if(final){child.finalTitle=true;child.wake?.();return;}
@@ -2881,26 +2932,43 @@ export class DiscordChannelService {
     }).catch(()=>undefined);
    })().catch(()=>undefined);
   };
+  /** A live view of a child, its message recorded so its end can be shown in it later. */
+  const childMessage=(child:Child)=>new LiveMessage(poster,lane(child.channelId),child.channelId,{redact,report,posted:id=>{if(child.record)this.#childRecords.update(child.record,{message:id});}});
+  /** This view is done with a child (after its final rename): the reconciler takes it from here. */
+  const letGo=(child:Child)=>{
+   if(child.released)return;
+   child.released=true;
+   void Promise.resolve(child.finalizing).then(()=>child.message?.flush()).catch(()=>undefined).finally(()=>this.#childThreads.release(child.fold.runId));
+  };
+  /** The parent run's answer is out: children still working are detached from it. */
+  let over=false;
   const openChild=(event:NativeEvent):Child=>{
    const at=[(spawn:{role:string})=>spawn.role===event.role,(spawn:{role:string})=>!spawn.role,()=>true].map(test=>spawns.findIndex(test)).find(index=>index>=0)??-1,task=at>=0?spawns.splice(at,1)[0]!.task:'';
    const title=early.get(event.runId)??(task.trim()?taskTitle(task):undefined);
-   const child:Child={fold:new RunFold(event.runId,event.role),index:children.size+1,threadId:null,channelId,ready:Promise.resolve(),...title?{title}:{},named:null,renames:[],renaming:Promise.resolve(),modelTitled:early.has(event.runId),finalTitle:false,renameReported:false,interims:new InterimReplies(),interimWork:Promise.resolve(),interimText:null};
+   let ended!:()=>void;
+   const done=new Promise<void>(resolve=>{ended=resolve;});
+   // While this view draws it, the reconciler leaves it alone.
+   this.#childThreads.hold(event.runId);
+   const child:Child={done,ended,fold:new RunFold(event.runId,event.role),index:children.size+1,threadId:null,channelId,ready:Promise.resolve(),...title?{title}:{},named:null,renames:[],renaming:Promise.resolve(),modelTitled:early.has(event.runId),finalTitle:false,renameReported:false,interims:new InterimReplies(),interimWork:Promise.resolve(),interimText:null};
    children.set(event.runId,child);
    child.ready=(async()=>{
     const where=await childPlace;
     const board=where.kind==='forum'||where.kind==='thread'?where:undefined;
     /** The first message of the child's view is already posted (a forum post is created with it), or the post is the child's from before. */
     let introduced=false,resumed=false;
-    // A child that continues its sub-session (resumed from its post or with resume_agent) keeps the post it had.
+    // A child that continues its sub-session (resumed from its post or with resume_agent) keeps the post or thread it had.
     const known=guild&&board?this.#boards.bySession(event.sessionId):undefined;
-    if(known){
+    await this.#childRecords.load();
+    const recorded=known?this.#childRecords.get(known.post):this.#childRecords.bySession(event.sessionId,channelId);
+    if(!known&&!board&&recorded?.thread){
+     child.threadId=child.channelId=recorded.channel;child.named=recorded.named;resumed=true;
+     if(!child.title&&recorded.title){child.title=recorded.title;refresh();}
+     this.#threads.add(recorded.channel);
+    }else if(known){
      child.threadId=child.channelId=known.post;child.board=board;resumed=true;
      // Its title from before, until its sub-session's title arrives.
      if(!child.title&&known.title){child.title=known.title;refresh();}
      void this.#boards.update(known.post,{childRunId:event.runId,parentRunId:runId,parentChannel:channelId});
-     if(!child.fold.terminal)child.stopTyping=this.#typing(connection,'child:'+event.runId,known.post);
-     refresh();
-     renameRunning(child);
     }else if(guild&&!threadsRefused){
      // The title the model writes as a child starts usually follows within a few seconds: waited for briefly, so the thread
      // starts with a real name instead of spending a rename on it.
@@ -2944,14 +3012,31 @@ export class DiscordChannelService {
        :'Discord 쓰레드를 만들지 못해 하위 에이전트 진행을 채널에 바로 표시합니다. 봇에 "공개 스레드 만들기"와 "스레드에서 메시지 보내기" 권한이 있는지 확인하세요.');
      }
     }
+    // The same run followed again (a reconnect, a replay): no second introduction, and its message goes on.
+    const again=!!recorded&&recorded.runId===event.runId&&recorded.channel===child.channelId&&recorded.message!==null;
+    const earlier=recorded&&recorded.channel===child.channelId?recorded:undefined;
+    child.delivered=again&&recorded!.shown===event.runId;
+    child.named??=earlier?.named??null;
+    const entry={channel:child.channelId,thread:!!child.threadId,parentChannel:channelId,guildId:guildId??null,sessionId:event.sessionId,runId:event.runId,title:clip(child.title??earlier?.title??'',200),forum:child.board?.kind==='forum'?child.board.board:null,worktree:!!child.worktree||!!earlier?.worktree,
+     message:again?earlier!.message:null,after:again?earlier!.after:earlier?.message??earlier?.after??null,named:child.named,assumed:null,shown:child.delivered?event.runId:null,endedAt:child.delivered?earlier!.endedAt:null,archived:child.delivered&&earlier!.archived};
+    child.record=childThreadKey(entry);
+    this.#childRecords.put(entry);
+    if(resumed&&!child.delivered){
+     if(earlier?.archived){const response=await this.#rest(connection,`/channels/${child.channelId}`,{archived:false},signal,'PATCH','return').catch(()=>null);await response?.body?.cancel();}
+     if(!child.fold.terminal)child.stopTyping=this.#typing(connection,'child:'+event.runId,child.channelId);
+     refresh();
+     renameRunning(child);
+    }
+    if(child.delivered){refresh();return;}
     const childLane=lane(child.channelId);
     const quoted=task?'\n'+clip(task.trim(),300).split('\n').map(line=>'> '+line).join('\n'):'';
     const start=resumed?'↩️ **'+roleNames[event.role]+'** 이어서 실행'+quoted
      :child.board&&child.threadId?childIntro({index:child.index,role:event.role,task,parentChannel:channelId,model:child.model,worktree:child.worktree})
      :activityIcons.child+' **'+roleNames[event.role]+'** #'+child.index+' 시작'+quoted;
     if(child.board&&!introduced&&child.worktree)child.worktreeShown=worktreeKey(child.worktree);
-    if(!introduced)await childLane.run(()=>poster.send(child.channelId,{content:redact(start),allowed_mentions:{parse:[]},flags:suppressNotifications})).catch(()=>report('Discord에 하위 에이전트 시작을 알리지 못했습니다.'));
-    child.message=new LiveMessage(poster,childLane,child.channelId,{redact,report});
+    if(!introduced&&!again)await childLane.run(()=>poster.send(child.channelId,{content:redact(start),allowed_mentions:{parse:[]},flags:suppressNotifications})).catch(()=>report('Discord에 하위 에이전트 시작을 알리지 못했습니다.'));
+    child.message=childMessage(child);
+    if(entry.message)child.message.id=entry.message;
     refreshChild(child);
    })().catch(()=>{report('Discord에 하위 에이전트 진행을 준비하지 못했습니다.');});
    return child;
@@ -2961,7 +3046,7 @@ export class DiscordChannelService {
    child.interimWork=child.interimWork.then(async()=>{
     await child.ready;
     const info=child.worktree;
-    if(!info||!child.board||!child.threadId||signal.aborted||child.worktreeShown===worktreeKey(info))return;
+    if(!info||!child.board||!child.threadId||child.delivered||signal.aborted||child.worktreeShown===worktreeKey(info))return;
     child.worktreeShown=worktreeKey(info);
     void this.#boards.update(child.threadId,{worktree:true});
     await lane(child.channelId).run(()=>poster.send(child.channelId,{content:redact(worktreeLine(info)),allowed_mentions:{parse:[]},flags:suppressNotifications}));
@@ -3055,13 +3140,13 @@ export class DiscordChannelService {
   const postChildInterim=(child:Child,interim:InterimReply)=>{
    child.interimWork=child.interimWork.then(async()=>{
     await child.ready;
-    if(!child.threadId||signal.aborted)return;
+    if(!child.threadId||child.delivered||signal.aborted)return;
     await sendChunks(child.channelId,interim.text);
     child.interimText=interim.text.trim();
     const old=child.message;
     if(!old)return;
     // Its live view continues below the reply (a finished child's result is posted there by `finish`).
-    child.message=new LiveMessage(poster,lane(child.channelId),child.channelId,{redact,report});
+    child.message=childMessage(child);
     refreshChild(child);
     await child.message.flush();
     if(old.id===null||old.failed||await removeMessage(child.channelId,old.id))return;
@@ -3069,10 +3154,13 @@ export class DiscordChannelService {
     await old.flush();
    }).catch(()=>{report('Discord 쓰레드에 하위 에이전트의 중간 답변을 올리지 못했습니다.');});
   };
+  // After the main status is finalized, only follow child events: late main events must not redraw it as running.
+  let mainClosed=false;
   const listener=(event:NativeEvent)=>{
    if(event.runId===runId){
-    // The conversation's own title (also from before this view started: the replay): shown on the post or thread.
+    // Titles may arrive after completion even though the finished progress view must not be redrawn.
     if(event.type==='session.titled'&&typeof event.payload.title==='string')this.#titlePost(channelId,event.payload.title);
+    if(mainClosed)return;
     mainSessionId=event.sessionId;
     main.apply(event);
     if(!deferred.visible&&(((event.type==='message.delta'||event.type==='message.final')&&typeof event.payload.text==='string'&&event.payload.text.trim())||(event.type==='run.question'&&event.payload.state==='asked')))void reveal();
@@ -3109,7 +3197,11 @@ export class DiscordChannelService {
    if(interim&&(!interim.interim||interim.steers.length||isInterimReply(interim.text)))postChildInterim(child,interim);
    refreshChild(child);
    if(event.type==='run.started'||event.type==='run.finished')refresh();
-   if(event.type==='run.finished')finalize(child);
+   if(event.type==='run.finished'){
+    finalize(child);child.ended();
+    // A detached child that ended: the reconciler puts its result in its thread, and the parent's status drops its line.
+    if(over){letGo(child);ended?.();}
+   }
   };
   /**
    * An owner message steered into this run while it works: the live status moves under it, so the progress is shown below the
@@ -3152,11 +3244,26 @@ export class DiscordChannelService {
    clearInterval(ticker);
    movesStopped=true;clearTimeout(moveTimer);stopMainTyping();
    for(const child of links())child.stopTyping?.();
-   if(!followed)stopWatching(unwatch);
-   // Followed a little longer when it ended normally: a child's title written from its answer arrives after the run, and its thread is renamed with it.
-   else if(unwatch)void Promise.race([Promise.all(links().map(child=>child.finalizing)),delay(titleWait+20_000,undefined,{signal,ref:false})]).catch(()=>undefined).finally(()=>stopWatching(unwatch));
+   if(!followed){stopWatching(unwatch);for(const child of links())letGo(child);}
   }
+  mainClosed=true;
   if(!main.terminal||main.state!==result.state){main.state=result.state;main.tools.clear();main.pending='';}
+  // A move triggered just before completion may still be creating the current view. Finish it before posting the answer or testing its id.
+  await mainMessage.flush();
+  /**
+   * Followed on after it ended normally: children still working are shown until they end, and a child's title written from its
+   * answer arrives after the run, so its thread is renamed with it. A restart meanwhile is the reconciler's to finish.
+   */
+  followChildren=()=>{
+   over=true;
+   for(const child of links())if(child.fold.terminal)letGo(child);
+   const working=links().filter(child=>!child.fold.terminal);
+   const cap=this.options.childThreads?.detachedFollowMs??21_600_000;
+   void (async()=>{
+    if(working.length)await Promise.race([Promise.all(working.map(child=>child.done)),delay(cap,undefined,{signal,ref:false})]);
+    await Promise.race([Promise.all(links().map(child=>child.finalizing)),delay(titleWait+20_000,undefined,{signal,ref:false})]);
+   })().catch(()=>undefined).finally(()=>{if(unwatch)stopWatching(unwatch);for(const child of links())letGo(child);});
+  };
   if(isQuietCompletion(result)){
    if(deferred.visible)await mainMessage.flush();
    if(mainMessage.id)await this.agent.delivery?.view(runId,channelId,mainMessage.id,guildId).catch(()=>{});
@@ -3237,7 +3344,9 @@ export class DiscordChannelService {
     // Nothing new posted because the answer is the intermediate reply already above: the status points up at it.
     const above=repeated&&answerId===null,shownId=above?lastInterim?.id??null:answerId;
     const link=shownId?' · [답변 보기](https://discord.com/channels/'+(guildId??'@me')+'/'+channelId+'/'+shownId+')':'';
-    const status=()=>stateLine(main)+(main.todos.length?' · 할 일 '+done+'/'+main.todos.length:'')+(result.state==='succeeded'?above?' · 답변은 위 ↑':' · 답변은 아래 ↓':'')+link+(main.notice?'\n'+main.notice:'')+(activeChildren(links()).length?'\n'+activeChildren(links()).map(childLine).join('\n'):'')+(statusSubtext(main,statusSource.context())?'\n'+statusSubtext(main,statusSource.context()):'');
+    // No claim of "working" that would stay after a restart: the thread's name carries the child's state.
+    const detachedLines=()=>activeChildren(links()).map(child=>'\n'+activityIcons.thread+' '+(child.threadId?'<#'+child.threadId+'>':'#'+child.index+(child.title?' '+child.title:''))+' · 분리 실행').join('');
+    const status=()=>stateLine(main)+(main.todos.length?' · 할 일 '+done+'/'+main.todos.length:'')+(result.state==='succeeded'?above?' · 답변은 위 ↑':' · 답변은 아래 ↓':'')+link+(main.notice?'\n'+main.notice:'')+detachedLines()+(statusSubtext(main,statusSource.context())?'\n'+statusSubtext(main,statusSource.context()):'');
     mainMessage.set(status());
     for(const id of previous)void mainLane.run(taskSignal=>poster.edit(channelId,id,{content:stateLine(main)+link,allowed_mentions:{parse:[]}},taskSignal)).catch(()=>{});
     ended=()=>mainMessage.set(status());
@@ -3246,23 +3355,31 @@ export class DiscordChannelService {
    // The question goes in a message of its own right below the answer, in the same lane so it never overtakes it.
    if(asked&&!durable?.tracked)await lane(channelId).run(()=>this.#postAsk(connection,poster,{channelId,guild,guildId,runId,question:asked,fallback:result.question??asked.question}));
    for(const child of links()){
-    if(!child.message)continue;
+    // A child still working (detached) keeps its live view: its end is shown when it comes.
+    if(!child.message||!child.fold.terminal)continue;
     const fold=child.fold,last=fold.lastText.trim();
     // A result already posted in the thread as an intermediate reply is not repeated.
     const text=fold.state==='succeeded'?last&&last===child.interimText?'-# 결과는 위 메시지에 있습니다 ↑':clip(last,childAnswerLimit)||'답변을 남기지 않았습니다.':failure(fold.state,fold.errorMessage);
-    try{await finish(child.message,[renderHead(fold),'-# '+stateLine(fold),statusSubtext(fold,statusSource.context())].filter(Boolean).join('\n\n'),text,child.channelId);}
-    catch{report('Discord에 하위 에이전트 결과를 올리지 못했습니다.');}
+    try{
+     if(await finish(child.message,[renderHead(fold),'-# '+stateLine(fold),statusSubtext(fold,statusSource.context())].filter(Boolean).join('\n\n'),text,child.channelId)&&child.record)
+      this.#childRecords.update(child.record,{shown:fold.runId,endedAt:Date.now(),message:child.message.id});
+    }catch{report('Discord에 하위 에이전트 결과를 올리지 못했습니다.');}
    }
+   // A child's own post followed as this conversation (continued from there): its end is shown now.
+   const own=this.#childRecords.get(channelId);
+   if(own?.sessionId&&own.sessionId===mainSessionId)this.#childRecords.update(channelId,{runId,shown:runId,endedAt:Date.now(),message:mainMessage.id,archived:false});
   }finally{
    this.#runReaction(connection,runId,finalReaction[result.state]);
   }
   }finally{
+   followChildren?.();
    if(signal.aborted&&!this.#closed&&!delivered){
     const id=viewId();
     this.#refollow.set(runId,{channelId,messageId:this.#latest.get(runId)??messageId,guild,guildId,notifyFinal,retryable,wakeLine:deferred.visible&&wakeLine!==undefined?null:wakeLine,previous:id?[...previous,id]:previous});
    }
    this.#followed.delete(runId);this.#latest.delete(runId);this.#relive.delete(runId);this.#below.delete(runId);
    this.#runs.delete(runId);
+   this.#childThreads.release(runId);
    for(const [key,value] of this.#lanes)if(!value.busy)this.#lanes.delete(key);
    if(this.#connection&&this.#connection!==connection)this.#refollowReady(this.#connection);
   }

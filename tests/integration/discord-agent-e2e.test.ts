@@ -161,6 +161,12 @@ describe('Discord live replies from the real agent',()=>{
   expect(discord.in(CHANNEL)[0]!.content).not.toContain('코딩 에이전트');
   expect(discord.in(CHANNEL)[1]!.content).toBe('최종 보고입니다');
   expect(occurrences('최종 보고입니다')).toBe(1);
+  // What keeps a thread's state after its view is gone (discord-child-threads.ts), read from the real records.
+  const status=await agent.childStatus({sessionId:sub.id});
+  expect(status).toMatchObject({state:'succeeded',finalText:'자식 결과입니다',title:'조사 결과 정리'});
+  expect(await agent.findChild({task:'조사 작업',at:Date.now()})).toEqual({sessionId:sub.id,working:false});
+  expect(await agent.findChild({task:'조사 작업',at:Date.now()-86_400_000})).toEqual({sessionId:null,working:false});
+  await expect.poll(async()=>JSON.parse(await store.get('native-discord-child-threads.json')??'{}').entries,{timeout:5_000}).toMatchObject([{channel:thread.id,thread:true,sessionId:sub.id,runId:status!.runId,shown:status!.runId}]);
   expect(problems).toEqual([]);
  },60_000);
 

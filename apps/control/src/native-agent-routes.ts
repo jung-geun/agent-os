@@ -160,6 +160,7 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.post('/api/native-agent/sessions/:id/child-message',{bodyLimit:64*1024},async(request,reply)=>{await owner(request,true);return reply.code(202).send(await agent.ownerChildMessage(Id.parse(request.params).id,request.body));});
  app.get('/api/native-agent/sessions/:id/task-graphs',async request=>{await owner(request);return agent.taskGraphs(Id.parse(request.params).id);});
  app.get('/api/native-agent/sessions/:id/task-boards',async request=>{await owner(request);return agent.taskBoards(Id.parse(request.params).id);});
+ app.get('/api/native-agent/execution-hosts',async request=>{await owner(request);return agent.executionHosts();});
  app.post('/api/native-agent/sessions',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.createSession(request.body));});
  app.get('/api/native-agent/sessions/:id',async request=>{
   await owner(request);
