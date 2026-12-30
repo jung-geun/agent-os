@@ -1,3 +1,4 @@
+import {pipelineAnswerChannel,recordPipelineDecision} from './dev-pipeline.ts';
 import {createHash,randomBytes} from 'node:crypto';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
@@ -38,6 +39,7 @@ export const autoModeRules={
  messages:20,messageChars:2000,instructionChars:4000,cache:50,cacheRuns:50,/** How long an approval of "최근 차단" waits for its retry. */approvalMs:30*60_000,
 } as const;
 
+type Judged={judgement:Judgement;outcome:Outcome;model:string|null}|{problem:string};
 type AutoModeEvent='safety.auto_mode'|'safety.permission_denied';
 export interface AutoRun {id:string;sessionId:string}
 export interface OwnerWords {text:string;/** The owner typed exactly this (web, TUI, CLI): only such a message can clear a soft block. */typed:boolean}
@@ -184,7 +186,7 @@ export class AutoMode {
  /** Set by whoever wants every refusal with its real input (the lifecycle hooks' PermissionDenied, later). Never holds a call back. */
  onDenied:((event:PermissionDeniedEvent)=>unknown)|undefined;
  readonly #counts=new Map<string,{row:number;total:number;paused:boolean}>();
- readonly #cache=new Map<string,Map<string,Promise<{judgement:Judgement;outcome:Outcome}|{problem:string}>>>();
+ readonly #cache=new Map<string,Map<string,Promise<Judged>>>();
  readonly #approved=new Map<string,{id:string;until:number}>();
  readonly #states=new Map<string,'approved'|'used'>();
  readonly #drafts=new Map<string,string[]>();
@@ -272,10 +274,11 @@ export class AutoMode {
   const judged=await this.#judge(input,hash,settings);
   if(input.signal.aborted||!await input.current()||JSON.stringify(settings)!==JSON.stringify(await this.settings())){await this.#note(input,'changed');return card;}
   if('problem' in judged){await this.#note(input,judged.problem);return card;}
-  const {judgement,outcome}=judged;
+  const {judgement,outcome,model}=judged;
+  const attribution={classifierModel:model,section:outcome.section,matchedRule:outcome.rule};
   if(outcome.allow){
    count.row=0;
-   await this.#emit(input,'safety.auto_mode',{state:'allowed',by:outcome.section,...outcome.rule?{rule:outcome.rule}:{}});
+   await this.#emit(input,'safety.auto_mode',{state:'allowed',by:outcome.section,...outcome.rule?{rule:outcome.rule}:{},...attribution});
    return {kind:'allow'};
   }
   count.row++;count.total++;
@@ -288,11 +291,11 @@ export class AutoMode {
   }
   const label=autoModeBlockedLabel({section:outcome.section,rule:outcome.rule});
   if(input.unattended){
-   await this.#emit(input,'safety.auto_mode',{state:'blocked',by:outcome.section,reason});
+   await this.#emit(input,'safety.auto_mode',{state:'blocked',by:outcome.section,reason,...attribution});
    return {kind:'block',reason:'Blocked by full mode safety review ['+label+']: '+reason+' The call was not run. Do not bypass it; continue with a safer action or tell the requester.'};
   }
   const id='ab-'+randomBytes(6).toString('hex');
-  await this.#emit(input,'safety.permission_denied',{id,conversation,call:input.call,section:outcome.section,rule:outcome.rule,reason,hash});
+  await this.#emit(input,'safety.permission_denied',{id,conversation,call:input.call,rule:outcome.rule,reason,hash,...attribution});
   try{void Promise.resolve(this.onDenied?.({hook_event_name:'PermissionDenied',session_id:input.run.sessionId,run_id:input.run.id,permission_mode:'auto',tool_name:input.tool,tool_input:input.args,tool_use_id:input.toolCallId,reason:'['+label+'] '+reason})).catch(error=>this.host.onError?.(error));}
   catch(error){this.host.onError?.(error);}
   return {kind:'block',reason:'Blocked by auto mode ['+label+']: '+reason+' The call was not run. Do not run it another way or split it up to get around this. Go on with what does not need it, or tell the owner what you wanted to do and on which target; they can approve this exact call under 최근 차단 ('+id+', /permissions blocked).'};
@@ -303,28 +306,29 @@ export class AutoMode {
  /** Journals why a card is shown after all. */
  #note(input:ReviewInput,why:string){return this.#emit(input,'safety.auto_mode',{state:input.unattended?'blocked':'card',why});}
 
- async #judge(input:ReviewInput,hash:string,settings:AutoModeSettings):Promise<{judgement:Judgement;outcome:Outcome}|{problem:string}>{
+ async #judge(input:ReviewInput,hash:string,settings:AutoModeSettings):Promise<Judged>{
   if(!settings.enabled)return {problem:'off'};
   const lists=effectiveAutoMode(settings),[words,instructions]=await Promise.all([this.ownerWords(input.conversation),this.host.instructions()]);
   const hide=(text:string)=>hideSecrets(text,this.host.knownSecrets()).text;
   const said=words.map(item=>({...item,text:hide(item.text)}));
   const system=hide(judgeSystem(lists)),content=judgeContent({call:{...input.call,input:hide(input.call.input)},why:hide(input.why),words:said,instructions:hide(clipMiddle(instructions,autoModeRules.instructionChars).text)});
   // The same call under the same rules and the same words of the owner, in one run: judged once.
-  const runs=this.#cache,known=runs.get(input.run.id)??new Map<string,Promise<{judgement:Judgement;outcome:Outcome}|{problem:string}>>();
+  const runs=this.#cache,known=runs.get(input.run.id)??new Map<string,Promise<Judged>>();
   if(!runs.has(input.run.id)){runs.set(input.run.id,known);if(runs.size>autoModeRules.cacheRuns)runs.delete(runs.keys().next().value!);}
   const key=createHash('sha256').update(hash+'\n'+system+'\n'+content).digest('hex'),earlier=known.get(key);
   if(earlier)return earlier;
-  const asked=this.#ask(input,system,content).then(judgement=>{
-   if('problem' in judgement)return judgement;
+  const asked=this.#ask(input,system,content).then(result=>{
+   if('problem' in result)return result;
+   const {judgement,model}=result;
    const outcome=decide(judgement,lists,said);
-   return outcome?{judgement,outcome}:{problem:'invalid'};
+   return outcome?{judgement,outcome,model}:{problem:'invalid'};
   });
   known.set(key,asked);if(known.size>autoModeRules.cache)known.delete(known.keys().next().value!);
   const result=await asked.catch((error:unknown)=>{known.delete(key);throw error;});
   if('problem' in result)known.delete(key);
   return result;
  }
- async #ask(input:ReviewInput,system:string,content:string):Promise<Judgement|{problem:string}>{
+ async #ask(input:ReviewInput,system:string,content:string):Promise<{judgement:Judgement;model:string|null}|{problem:string}>{
   if(input.signal.aborted)return {problem:'aborted'};
   const model=classifierModel(await this.host.account(input.conversation));
   if(input.signal.aborted)return {problem:'aborted'};
@@ -340,7 +344,8 @@ export class AutoMode {
    const reply=await Promise.race([this.host.ask(input.run,model.candidate,system,content,{maxTokens:autoModeRules.output,signal}).catch((error:unknown)=>({text:'',model:null,cost:0,problem:String(error)})),late]);
    if(!('text' in reply))return reply;
    if(!reply.text)return {problem:'no-answer'};
-   return parseJudgement(reply.text)??{problem:'invalid'};
+   const judgement=parseJudgement(reply.text);
+   return judgement?{judgement,model:reply.model}:{problem:'invalid'};
   }finally{clearTimeout(timer);}
  }
 
@@ -381,7 +386,7 @@ export class AutoMode {
   * decides as ever.
   */
  async approve(id:string,by:string):Promise<AutoModeBlocked>{
-  const [row]=await this.host.db.sql`SELECT payload FROM native_events WHERE type='safety.permission_denied' AND json_extract(payload,'$.id')=${id} LIMIT 1`;
+  const [row]=await this.host.db.sql`SELECT payload,run_id,session_id FROM native_events WHERE type='safety.permission_denied' AND json_extract(payload,'$.id')=${id} LIMIT 1`;
   const item=(await this.blocked()).find(entry=>entry.id===id);
   if(!row||!item)throw new AppError('not_found','최근 차단 목록에 없는 항목입니다.',404);
   if(!(await this.settings()).enabled)throw new AppError('conflict','자동 모드 분류기가 꺼져 있습니다. 에이전트에게 다시 시키면 확인 카드가 뜹니다.',409);
@@ -390,6 +395,9 @@ export class AutoMode {
   if(this.#approved.size>200)this.#approved.delete(this.#approved.keys().next().value!);
   this.#states.set(id,'approved');
   await this.host.audit('auto_mode.approved',{id,by,sessionId:item.sessionId,tool:item.tool});
+  await recordPipelineDecision(this.host.db.sql,{id:'auto-mode-approval:'+id,sessionId:String(row.session_id),runId:String(row.run_id),
+   actor:{kind:'human',role:'owner',channel:pipelineAnswerChannel()},question:item.tool+' 도구 호출을 다시 허용할까요?',
+   options:['한 번 허용','거절'],answer:'한 번 허용'},this.host.knownSecrets()).catch(error=>this.host.onError?.(error));
   await this.host.retry(item.sessionId,'[AgentOS] 자동 모드가 막은 '+item.tool+' 호출('+id+') 하나를 소유자가 승인했습니다. 아직 필요하면 같은 도구와 같은 입력으로 한 번 다시 호출하세요. 입력을 바꾸면 이 승인은 적용되지 않습니다.','auto-mode-retry:'+id+':'+randomBytes(4).toString('hex'));
   return {...item,state:'approved'};
  }

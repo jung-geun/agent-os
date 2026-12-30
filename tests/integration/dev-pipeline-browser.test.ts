@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -17,18 +18,27 @@ beforeAll(async()=>{
 afterAll(async()=>{await browser?.close();await server?.close();});
 async function open(width:number,{denied=false,mobile=false}:{denied?:boolean;mobile?:boolean}={}){
  const page=await browser.newPage({viewport:{width,height:880},reducedMotion:'reduce',colorScheme:mobile?'dark':'light',hasTouch:mobile,timezoneId:'Asia/Seoul'});
- const requests:URLSearchParams[]=[],errors:string[]=[];
+ const requests:URLSearchParams[]=[],forks:{method:string;body:unknown}[]=[],errors:string[]=[],ticket=randomUUID();
  page.on('pageerror',error=>errors.push(error.message));
  await page.route(url=>url.pathname==='/audit.html',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></html>'}));
  await page.route('**/api/**',route=>{
   const url=new URL(route.request().url());
+  if(url.pathname==='/api/owner/session')return route.fulfill({json:{csrfToken:'test'}});
+  const point=/^\/api\/dev-pipeline\/events\/(decision|pr.merged)\/fork$/.exec(url.pathname)?.[1];
+  if(point){
+   const method=route.request().method(),body=route.request().postDataJSON();forks.push({method,body});
+   if(method==='POST')return route.fulfill({json:{sessionId:pipelineSession,runs:1,messages:1,git:null,gitWarning:null,gitFailed:false}});
+   return route.fulfill({json:{eventId:point,at:'2026-01-20T00:00:00Z',notRestored:['보낸 메시지·배포·외부 효과는 되돌리지 않습니다.'],
+    point:point==='decision'?{ready:true,sessionId:pipelineSession,runs:1,git:null,gitReason:'대화만 분기합니다.',token:ticket}:
+      {ready:false,reason:'원본 대화가 삭제되었습니다.'}}});
+  }
   if(url.pathname!=='/api/dev-pipeline')return route.fulfill({status:404,json:{}});
   requests.push(url.searchParams);
   if(denied)return route.fulfill({status:403,json:{error:{message:'no access'}}});
   return route.fulfill({json:pipelineFixture(url.searchParams)});
  });
  await page.goto(base+`/audit.html?path=/dev-pipeline&width=${width}&height=880${mobile?'&mobile=1':''}`);
- return {page,requests,errors};
+ return {page,requests,forks,errors,ticket};
 }
 
 it('uses real horizontal spacing, opens a decision with attribution and filters by repo, PR, agent and period',async()=>{
@@ -39,7 +49,7 @@ it('uses real horizontal spacing, opens a decision with attribution and filters 
   expect(boxes[6]!-boxes[5]!).toBeGreaterThan(5*(boxes[5]!-boxes[4]!));
   const decision=page.getByRole('button',{name:/결정$/});await decision.focus();await page.keyboard.press('Enter');
   const shown=page.getByRole('list',{name:'선택한 이벤트'});
-  await shown.getByText('주체: release-manager · 관리자 · discord').waitFor();
+  await shown.getByText('주체: 사용자 · release-manager · 관리자 · discord').waitFor();
   await shown.getByText('선택지: 스테이징에서 검증 · 검증하지 않음').waitFor();
   await shown.getByRole('link',{name:'대화 열기'}).click();
   expect(await page.evaluate(()=>(window as unknown as {__openedApps:string[][]}).__openedApps)).toContainEqual(['task-console','/task-console?session='+pipelineSession]);
@@ -75,3 +85,27 @@ it('distinguishes denied access from an empty period',async()=>{
  try{await page.getByRole('alert').filter({hasText:'볼 권한이 없습니다'}).waitFor();expect(await page.getByRole('form').count()).toBe(0);}
  finally{await page.close();}
 },30_000);
+
+it('tarsus: previews before creating, supports cancel, and explains a refused point',async()=>{
+ const {page,forks,errors,ticket}=await open(1120);
+ try{
+  await page.getByRole('button',{name:/결정$/}).click();
+  await page.getByRole('button',{name:'이 지점으로 가기'}).click();
+  await page.getByText('보낸 메시지·배포·외부 효과는 되돌리지 않습니다.').waitFor();
+  expect(forks.map(item=>item.method)).toEqual(['GET']);
+  await page.getByRole('button',{name:'취소',exact:true}).click();
+  expect(forks.map(item=>item.method)).toEqual(['GET']);
+  await page.getByRole('button',{name:'이 지점으로 가기'}).click();
+  await page.getByRole('button',{name:'확인하고 새 분기 만들기'}).click();
+  await page.getByRole('link',{name:'새 대화 열기'}).waitFor();
+  expect(forks.map(item=>item.method)).toEqual(['GET','GET','POST']);
+  expect(forks[2]?.body).toEqual({confirm:true,token:ticket});
+  await page.getByRole('button',{name:/병합$/}).click();
+  await page.getByText('주체: 알 수 없음').waitFor();
+  await page.getByText('선택: PR 병합').waitFor();
+  await page.getByRole('button',{name:'이 지점으로 가기'}).click();
+  await page.getByText(/원본 대화가 삭제되었습니다/).waitFor();
+  expect(await page.getByRole('button',{name:'확인하고 새 분기 만들기'}).count()).toBe(0);
+  expect(errors).toEqual([]);
+ }finally{await page.close();}
+},50_000);

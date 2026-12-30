@@ -1,4 +1,5 @@
 import {withPipelineAnswerChannel} from './dev-pipeline.ts';
+import type {DevPipelineForks} from './dev-pipeline-fork.ts';
 import {registerDevPipelineCli} from './dev-pipeline-routes.ts';
 import {continuePipeline,listPipeline} from './native-task-pipeline.ts';
 import {registerMeetCliRoutes} from './meet-cli-routes.ts';
@@ -79,6 +80,7 @@ const After=z.object({after:z.coerce.number().int().nonnegative().default(0)});
 const Message=z.object({message:z.string().trim().max(32000),idempotencyKey:z.string().min(1).max(200),queueMode:z.enum(['steer','followUp']).optional()}).strict();
 
 export interface CliRouteDeps {
+ pipelineForks?:DevPipelineForks;
  diskScanStatus?:()=>Promise<NonNullable<CliOverview['diskScan']>>;
  /** `agentos kube` (kubernetes-routes.ts); the owner CLI token only. */
  kubernetes?:KubernetesService|undefined;
@@ -172,7 +174,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
  registerCliComposerRoutes(app,{local,agent:deps.agent,models:deps.models});
  // Its panel of sub-agents and background jobs (← ←).
  registerCliTaskRoutes(app,{local,agent:deps.agent});
- registerDevPipelineCli(app,deps.agent.db,local);
+ registerDevPipelineCli(app,deps.agent.db,local,deps.pipelineForks);
  if(deps.workspaces)registerCliWorkspaceRoutes(app,{local,...deps.workspaces});
  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/cli/'))reply.header('cache-control','no-store');return payload;});
 

@@ -10,7 +10,7 @@ import {GitSourceService} from '../../apps/control/src/git-sources.ts';
 import {RemoteWatch,discoverRemotes} from '../../apps/control/src/remote-watch.ts';
 import {subscribe,type AutomationBusEvent} from '../../apps/control/src/automation-events.ts';
 
-const head='a'.repeat(40),remoteText='untrusted remote title';
+const mergeSha='b'.repeat(40),head='a'.repeat(40),remoteText='untrusted remote title';
 const cleanups:(()=>Promise<unknown>|void)[]=[];
 afterEach(async()=>{for(const close of cleanups.splice(0).reverse())await close();});
 const memory=()=>{
@@ -31,10 +31,16 @@ async function fixture(provider:'github'|'gitlab'){
   if(mode==='limited'){res.writeHead(429,{'retry-after':'300'}).end(remoteText);return;}
   const request=(number:number)=>({number,iid:number,title:remoteText,head:{sha:head},sha:head,
    state:mode==='done'?(number===1?(github?'closed':'merged'):'closed'):(github?'open':'opened'),merged:mode==='done'&&number===1,
+   ...mode==='done'?(number===1?{merged_at:new Date(now).toISOString(),merge_commit_sha:mergeSha,merged_by:{login:'maintainer'}}:
+    {closed_at:new Date(now).toISOString()}):{},
    mergeable:mode==='conflict-unknown'?null:mode!=='changed',has_conflicts:mode==='changed',detailed_merge_status:mode==='conflict-unknown'?'checking':'mergeable'});
   let body:unknown;
   if(path===requestPath)body=(mode==='initial'?[1]:[2,1]).map(request);
   else if(path===requestPath+'/1'||path===requestPath+'/2')body=request(Number(path.at(-1)));
+  else if(path==='/issues/2/events'||path===requestPath+'/2/resource_state_events')body=[
+   {event:'closed',state:'closed',created_at:new Date(now-1000).toISOString(),actor:{login:'old-closer'},user:{username:'old-closer'}},
+   {event:'closed',state:'closed',created_at:new Date(now).toISOString(),actor:{login:'actual-closer'},user:{username:'actual-closer'}},
+  ];
   else if(path.endsWith('/reviews'))body=mode==='initial'?[]:[{user:{id:123},state:'APPROVED',body:remoteText}];
   else if(path.endsWith('/approvals'))body={approved_by:mode==='initial'?[]:[{user:{id:123}}]};
   else if(path.endsWith('/check-runs'))body={check_runs:[{id:7,app:{id:3},name:remoteText,conclusion:mode==='initial'?'success':'failure'}]};
@@ -73,13 +79,18 @@ it.each(['github','gitlab'] as const)('%s polls read-only, emits transitions, an
  expect(f.wake.mock.calls[0]).toEqual(['originating-session',expect.any(String),expect.stringContaining('CI가 실패했습니다')]);
  const recorded=f.events.length;
  f.advance();f.mode('conflict-unknown');await watch.poll();
- f.advance();f.mode('changed');await watch.close();watch=await f.start();await watch.poll();
+ const polls:PipelinePoll[]=[];
+ f.advance();f.mode('changed');await watch.close();watch=await f.start(async poll=>{polls.push(poll);});await watch.poll();
  expect(f.events).toHaveLength(recorded);
  expect(f.wake).toHaveBeenCalledTimes(1);
  f.advance();f.mode('done');await watch.poll();
  expect(f.events.slice(recorded).map(item=>item.event).sort()).toEqual(['git.remote.closed','git.remote.merged']);
  expect(f.wake).toHaveBeenCalledTimes(2);
  expect(f.wake.mock.calls[1]?.[2]).toContain('병합되었습니다');
+ expect(polls.at(-1)?.items.map(item=>item.now)).toEqual(expect.arrayContaining([
+  expect.objectContaining({number:1,state:'merged',mergedSha,merger:{name:'maintainer'}}),
+  expect.objectContaining({number:2,state:'closed',closer:{name:'actual-closer'}}),
+ ]));
  expect(f.requests.every(req=>req.method==='GET'&&req.authenticated)).toBe(true);
  const serialized=JSON.stringify([f.events,[...f.store.state.values()],f.wake.mock.calls]);
  expect(serialized).not.toContain(remoteText);expect(serialized).not.toContain(f.authValue);

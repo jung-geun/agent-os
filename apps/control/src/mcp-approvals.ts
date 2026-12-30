@@ -1,3 +1,4 @@
+import type {PipelineActor} from '@agent-os/contracts/dev-pipeline';
 import {meetApprovalServer,meetApprovalTool} from './meet-calendar.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import {z} from 'zod';
@@ -60,6 +61,7 @@ export interface McpApprovalRequest {
 export interface McpApprovalView extends Omit<McpApprovalRecord,'argsHash'|'rendered'|'consumed'>{}
 interface Store {get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>}
 export interface McpApprovalOptions {
+ decision?:(input:{id:string;runId:string;sessionId:string;server:string;tool:string;answer:string;actor:PipelineActor;at:string})=>Promise<void>;
  audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;
  onError?:(error:unknown)=>void;
  now?:()=>number;
@@ -167,6 +169,11 @@ export class McpApprovals {
   const mode=extra.mode??(status==='expired'||status==='cancelled'?status:status==='denied'?'deny':'approve-once');
   record.status=status;
   record.decision={mode,by,at:new Date(this.#now()).toISOString(),...extra.reason?{reason:extra.reason}:{}};
+  if(by&&(status==='approved'||status==='denied')){
+   const actor:PipelineActor=by.kind==='owner'?{kind:'human',role:'owner',channel:'web'}:{kind:'human',role:'manager',channel:by.kind,name:by.userId??null};
+   const answer=status==='denied'?'거절':mode==='approve-always-this-tool'?'이 세션 동안 허용':'한 번 허용';
+   await this.options.decision?.({id,runId:record.runId,sessionId:record.sessionId,server:record.server,tool:record.tool,answer,actor,at:record.decision.at}).catch(error=>this.#report(error));
+  }
   const waiter=this.#waiters.get(id);
   this.#waiters.delete(id);
   if(waiter){
@@ -188,6 +195,8 @@ export class McpApprovals {
   const key=McpApprovals.grantKey(input.server,input.tool);
   if(!input.singleUse&&this.#grants.get(input.sessionId)?.has(key)){
    this.#audit('mcp_approval.auto_approved',{runId:input.runId,sessionId:input.sessionId,server:input.server,tool:input.tool,reason:'session grant'});
+   await this.options.decision?.({id:randomUUID(),runId:input.runId,sessionId:input.sessionId,server:input.server,tool:input.tool,answer:'허용',
+    actor:{kind:'rule',name:'MCP 세션 허용 규칙'},at:new Date(this.#now()).toISOString()}).catch(error=>this.#report(error));
    return {approved:true,via:'session'};
   }
   if(input.signal?.aborted)return {approved:false,reason:'cancelled'};
