@@ -7,6 +7,7 @@ import {z} from 'zod';
 import {AppError,type ModelSpec,type ModelStreamRequest} from '@agent-os/contracts';
 import type {NativeRequester} from '@agent-os/contracts/native-agent';
 import {ProjectDiscordView} from '@agent-os/contracts/projects';
+import {ChannelDelivery} from '../../apps/control/src/channel-delivery.ts';
 import {DiscordChannelService} from '../../apps/control/src/discord-channel.ts';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {ProjectDiscordLinks} from '../../apps/control/src/project-discord.ts';
@@ -27,7 +28,7 @@ const sonnet:z.infer<typeof ModelSpec>={...nativeSpec,id:'claude-sonnet-4-5',nam
 const opus:z.infer<typeof ModelSpec>={...nativeSpec,id:'claude-opus-4-5',name:'Claude Opus 4.5'};
 const owner={requester:{kind:'owner'} as NativeRequester,role:'owner' as const};
 const manager={requester:{kind:'discord',userId:OWNER,manager:true} as NativeRequester,role:'manager' as const};
-const until=async(check:()=>boolean|Promise<boolean>,what:string)=>{for(let attempt=0;attempt<500;attempt++){if(await check()){return;}await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
+const until=async(check:()=>boolean|Promise<boolean>,what:string)=>{for(let attempt=0;attempt<800;attempt++){if(await check()){return;}await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
 const settle=(ms=250)=>new Promise(resolve=>setTimeout(resolve,ms));
 const isChild=(request:ModelStreamRequest)=>/(coding|task) agent started by AgentOS/.test(systemPromptOf(request));
 const onUser=(request:ModelStreamRequest)=>(request.context as {messages:{role:string}[]}).messages.at(-1)?.role==='user';
@@ -53,6 +54,8 @@ describe('tarsus: a Discord channel as the main conversation of a project',()=>{
   handler=undefined;
   const model=scriptedModel(request=>handler?.(request)??{text:(inOrchestrator(request)?'본 대화: ':'일반: ')+(userTexts(request).at(-1)??'').slice(-24)},[sonnet,opus]);
   agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async()=>{},projectWakeMs:100});
+  // As main.ts wires it: the outbox that posts answers no live view did.
+  agent.delivery=new ChannelDelivery(f.db);
   await agent.start();
   await agent.updateConfig({enabled:true,connectionId,model:sonnet.id,restrictToWorkspace:false});
   discord=new FakeDiscord();await discord.listen();
@@ -112,7 +115,7 @@ describe('tarsus: a Discord channel as the main conversation of a project',()=>{
   // As if it had ended a while ago: the delivery outbox looks a day back.
   await f.db.sql`UPDATE native_runs SET finished_at=${new Date(Date.now()-3600_000).toISOString()} WHERE session_id=${project.sessionId}`;
   await links.link(project.id,MAIN,owner);
-  agent.delivery?.notify();
+  agent.delivery!.notify();
   say(MAIN,'나도 시킬래',MEMBER);say(MAIN,'모르는 사람',STRANGER);
   await until(()=>said(MAIN).some(text=>text.includes('🔒')),'the member refused');
   say(MAIN,'로그인 고쳐줘');
@@ -129,7 +132,7 @@ describe('tarsus: a Discord channel as the main conversation of a project',()=>{
   await projects.assign(project.id,{message:'결제 API 정리'},{sessionId:main,runId:randomUUID(),on:{kind:'owner'}});
   await until(()=>said(MAIN).some(text=>text.includes('메인 대화의 하달로 시작된 작업')),'the hand-over');
   await settle(6_500);
-  agent.delivery?.notify();await settle(500);
+  agent.delivery!.notify();await settle(500);
   expect(said(MAIN).some(text=>text.includes('연결 전에 한 일'))).toBe(false);
   expect(said(MAIN).filter(text=>text.startsWith('본 대화:')&&text.includes('로그인 고쳐줘'))).toHaveLength(1);
   expect(said(SIBLING)).toEqual([]);expect(discord.createdChannels).toEqual([]);
@@ -153,6 +156,7 @@ describe('tarsus: a Discord channel as the main conversation of a project',()=>{
   await links.link(project.id,SIBLING,owner);
   expect(await place(before)).toMatchObject({external_ref:MAIN});
   expect(await place(project.sessionId)).toMatchObject({external_ref:SIBLING});
+  await idle();
   say(MAIN,'다시 여기서');
   await until(async()=>!!await sessionOf('다시 여기서'),'the old conversation');
   expect(await sessionOf('다시 여기서')).toBe(before);
