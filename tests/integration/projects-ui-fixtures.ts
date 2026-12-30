@@ -1,5 +1,5 @@
 // Busy-install answers of the 프로젝트 app (projects.tsx) for ui-window-audit: long names and paths, every state and a long status.
-import {ProjectDetail,ProjectList} from '@agent-os/contracts/projects';
+import {ProjectDetail,ProjectDiscordView,ProjectList} from '@agent-os/contracts/projects';
 
 const at=(minutesAgo:number)=>new Date(Date.parse('2026-12-09T09:30:00.000Z')-minutesAgo*60_000).toISOString();
 const id=(n:number)=>'5'+String(n).padStart(7,'0')+'-0000-4000-8000-'+String(n).padStart(12,'0');
@@ -54,3 +54,10 @@ const event=(n:number,actor:typeof owner|typeof workerA|typeof workerB|typeof or
 export const projectTodoDetail={todo:todoItems[0],history:[event(1,workerB,'added',null,'open'),event(2,workerB,'claimed','open','claimed'),event(3,workerB,'state','claimed','in_progress'),
  event(4,workerB,'state','in_progress','blocked','스테이징 DB 읽기 권한이 없어 통합 테스트 2개를 돌릴 수 없습니다. 관리자에게 읽기 전용 계정을 요청해야 합니다.'),event(5,owner,'comment','blocked','blocked','내일 오전에 계정을 만들어 줄게요.')]};
 export const sessionTodoBoard={project:projectRef,items:todoItems,counts};
+
+// The Discord panel of a project card (project-discord.tsx): two servers, long names, channels that cannot be chosen.
+export const projectDiscordView=ProjectDiscordView.parse({discord:projectList.items[0]!.discord,connected:false,state:'본 대화 채널 없음',problem:null,conversations:[],channels:[
+ {guildId:'3131313131313131313',guildName:'회사 개발 서버',id:'1449000000000000011',name:'결제-모듈-개편-장기-프로젝트-논의',category:'프로젝트',usable:true,requireMention:false,projectName:null},
+ {guildId:'3131313131313131313',guildName:'회사 개발 서버',id:'1449000000000000012',name:'일반',category:null,usable:false,requireMention:true,projectName:null},
+ {guildId:'3131313131313131314',guildName:'개인 서버',id:'1449000000000000013',name:'docs',category:null,usable:true,requireMention:true,projectName:'문서 사이트'},
+]});

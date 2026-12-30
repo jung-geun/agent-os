@@ -41,6 +41,8 @@ import {agentVaultHandles} from './plugins/agent-vault/deps.ts';
 import {AgentVaultUpdateRequest} from '@agent-os/contracts/agent-vault-update';
 import {ProjectTodoFilter} from '@agent-os/contracts/project-todos';
 import type {ProjectService} from './projects.ts';
+import type {ProjectDiscordLinks} from './project-discord.ts';
+import {ProjectDiscordLink,ProjectDiscordThread} from '@agent-os/contracts/projects';
 import {serveExec,type NativeExecService} from './native-exec.ts';
 import {registerAutoModeRoutes} from './auto-mode-routes.ts';
 import {registerSecurityCliRoutes,type SecurityServices} from './security-routes.ts';
@@ -97,6 +99,8 @@ export interface CliRouteDeps {
  mcpCallbackOrigin?:string|undefined;
  /** `agentos project` (scripts/agentos-cli/project.ts): the projects and their TODO boards, as the owner. */
  projects?:Pick<ProjectService,'list'|'todos'>&Partial<Pick<ProjectService,'runSettings'|'setRunSettings'>>|undefined;
+ /** `agentos project discord`: which Discord channel is a project's main conversation. */
+ projectDiscord?:Pick<ProjectDiscordLinks,'view'|'link'|'openThread'>|undefined;
  /** The workspace project spine (workspace-projects.ts): which project a folder is, a project's conversations and channels. */
  workspaces?:Pick<CliWorkspaceDeps,'workspaces'|'hostId'>|undefined;
  /** `agentos exec` (native-exec.ts): one non-interactive run as the owner. */
@@ -289,6 +293,11 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
  app.get('/api/cli/projects',async request=>{local(request);return projectsOf().list();});
  app.get('/api/cli/projects/:id/run-settings',async request=>{local(request);const projects=projectsOf();if(!projects.runSettings)throw new AppError('not_found','프로젝트 설정이 없습니다.',404);return projects.runSettings(ProjectRef.parse(request.params).id);});
  app.put('/api/cli/projects/:id/run-settings',async request=>{local(request);const projects=projectsOf();if(!projects.setRunSettings)throw new AppError('not_found','프로젝트 설정이 없습니다.',404);return projects.setRunSettings(ProjectRef.parse(request.params).id,request.body);});
+ const cliOwner={requester:{kind:'owner' as const},role:'owner' as const};
+ const linksOf=()=>{if(!deps.projectDiscord)throw new AppError('not_found','이 Control에는 Discord 연동이 없습니다.',404);return deps.projectDiscord;};
+ app.get('/api/cli/projects/:id/discord',async request=>{local(request);return linksOf().view(ProjectRef.parse(request.params).id);});
+ app.post('/api/cli/projects/:id/discord',async request=>{local(request);const result=await linksOf().link(ProjectRef.parse(request.params).id,ProjectDiscordLink.parse(request.body).channel,cliOwner);return {project:result.project,message:result.text};});
+ app.post('/api/cli/projects/:id/discord/thread',async request=>{local(request);return linksOf().openThread(ProjectRef.parse(request.params).id,ProjectDiscordThread.parse(request.body).sessionId,cliOwner);});
  app.get('/api/cli/projects/:id/todos',async request=>{local(request);return projectsOf().todos.list(ProjectRef.parse(request.params).id,z.object({filter:ProjectTodoFilter.optional()}).parse(request.query??{}).filter??'open');});
  app.post('/api/cli/projects/:id/todos',async(request,reply)=>{local(request);return reply.code(201).send(await projectsOf().todos.ownerAdd(ProjectRef.parse(request.params).id,request.body,'소유자 (CLI)'));});
  app.get('/api/cli/projects/:id/todos/:todo',async request=>{local(request);const {id,todo}=TodoRef.parse(request.params);return projectsOf().todos.detail(id,todo);});

@@ -106,7 +106,7 @@ export class MessengerProjects implements MessengerDiscovery {
  /** Leave the old project with its conversation and runs; only release its live channel routing key. */
  private async detachDiscordSession(sql:Sql,channelId:string){
   await sql`UPDATE native_sessions SET external_ref=${channelId+'#category-left:'+randomUUID()}
-   WHERE channel='discord' AND external_ref=${channelId} AND id IN (SELECT session_id FROM project_sessions WHERE messenger_managed=1)`;
+   WHERE channel='discord' AND external_ref=${channelId} AND id IN (SELECT session_id FROM project_sessions WHERE messenger_managed=1 AND messenger_key IS NOT NULL)`;
  }
 
  optOut(key:string,value:boolean){return discoveryWrites.run(()=>this.setOptOut(key,value));}

@@ -1,14 +1,14 @@
 import {useId,type ReactNode} from 'react';
-import type {ProjectSummary} from '@agent-os/contracts/projects';
+import {projectDiscordState,type ProjectSummary} from '@agent-os/contracts/projects';
 import {ago,checkLabel,costLabel,runLabel,stateLabel,statusLine} from './projects-model.ts';
 
 const forumProblems={denied:'봇에 채널 관리 권한이 없어 작업 포럼 없음',unsupported:'커뮤니티 서버가 아니라 작업 포럼 없음',deleted:'작업 포럼이 삭제됨'} as const;
-/** The Discord place of a project as one line: its channel, and its task forum or why there is none. */
+/** The Discord place of a project as one line: its main channel, that it has none, or an older link and its task forum. */
 export function discordLine(item:Pick<ProjectSummary,'discord'>):string{
  const link=item.discord;
- if(!link)return '연결 안 됨';
- if(link.categoryId)return '카테고리 '+link.categoryId;
- return '기존 채널 '+link.legacyChannelId+' · '+(link.forumId?'작업 포럼 '+link.forumId:link.forumProblem?forumProblems[link.forumProblem]:'작업 포럼 확인 중');
+ const {state}=projectDiscordState(link);
+ if(!link?.legacyChannelId)return state;
+ return state+' · '+(link.forumId?'작업 포럼 '+link.forumId:link.forumProblem?forumProblems[link.forumProblem]:'작업 포럼 확인 중');
 }
 
 export function ProjectCardView({item,expanded=false,now,configuration,connection,children}:{item:ProjectSummary;expanded?:boolean;now?:number;configuration?:ReactNode;connection?:ReactNode;children?:ReactNode}){

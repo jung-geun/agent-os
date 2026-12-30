@@ -778,6 +778,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/projects/messenger/undo','deny'],
  ['POST','/api/projects/messenger/link','deny'],
  ['PUT','/api/projects/messenger/channel','deny'],
+ ['PUT','/api/projects/sidebar/order','deny'],
  ['PUT','/api/projects/sidebar/sessions/:sessionId','deny'],
  ['POST','/api/projects/sidebar/resolve','deny'],
  // Folders sent from the owner's computer (project-import-routes.ts): the owner's own session only.
@@ -792,7 +793,9 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/projects/session/:sessionId','deny'],
  ['GET','/api/projects/:id','deny'],
  ['POST','/api/projects/:id/state','deny'],
+ ['GET','/api/projects/:id/discord','deny'],
  ['POST','/api/projects/:id/discord','deny'],
+ ['POST','/api/projects/:id/discord/thread','deny'],
  ['POST','/api/projects/:id/check','deny'],
  ['POST','/api/projects/:id/report-route','deny'],
  // Project TODOs (project-todos.ts): the owner's board in the web; agents use their project_todo tool.
@@ -909,6 +912,9 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['GET','/api/cli/projects','deny'],
  ['GET','/api/cli/projects/:id/run-settings','deny'],
  ['PUT','/api/cli/projects/:id/run-settings','deny'],
+ ['GET','/api/cli/projects/:id/discord','deny'],
+ ['POST','/api/cli/projects/:id/discord','deny'],
+ ['POST','/api/cli/projects/:id/discord/thread','deny'],
  ['GET','/api/cli/projects/:id/todos','deny'],
  ['POST','/api/cli/projects/:id/todos','deny'],
  ['GET','/api/cli/projects/:id/todos/:todo','deny'],

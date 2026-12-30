@@ -1,11 +1,16 @@
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
-import type {ProjectAccess,ProjectDiscordForumProblem,ProjectState} from '@agent-os/contracts/projects';
+import type {ProjectAccess,ProjectDiscordChoice,ProjectDiscordForumProblem,ProjectState} from '@agent-os/contracts/projects';
 import {boardTagNames,createdTags,forumTypes} from './discord-forum.ts';
 import {clip,oneLine} from './discord-live.ts';
 
 /*
- * Projects in Discord (docs/orchestrators.md §11 D4, step O5). A project talks in one Discord text channel: its conversation is bound
+ * Projects in Discord (docs/orchestrators.md §14). The owner chooses one existing channel as a project's main conversation (`main`):
+ * messages there reach the orchestrator under the ordinary channel, user and mention rules plus the project's access; its answers,
+ * questions and completion lines come back there; its workers get threads of the channel, and a public thread people open in it is a
+ * task conversation of the project. Nothing is created for it but threads.
+ *
+ * Links made before that keep what they had (step O5): a project talks in one Discord text channel: its conversation is bound
  * to that channel (project-discord.ts), so a message there goes to the project's task orchestrator and its answers, intermediate
  * replies and questions come back there. Its workers ("서브 에이전트") and the work handed to it get posts in the forum
  * "<channel>-task" of the same category: found by that name, else created by the bot with the channel's own permission overwrites
@@ -18,12 +23,20 @@ import {clip,oneLine} from './discord-live.ts';
 /** A project linked to a Discord text channel, as the Discord side needs it. */
 export interface ProjectChannelLink {
  projectId:string;slug:string;name:string;sessionId:string;state:ProjectState;access:ProjectAccess;
- guildId:string;channelId:string|null;categoryId?:string|null;forumId:string|null;forumProblem:ProjectDiscordForumProblem|null;
+ guildId:string;channelId:string|null;/** The owner chose channelId as the main conversation. */main?:boolean;/** Threads the owner opened for task conversations of the web. */threads?:readonly string[];categoryId?:string|null;forumId:string|null;forumProblem:ProjectDiscordForumProblem|null;
 }
-/** Resolve a real category, never a text channel or a thread. */
+/** What the project side asks of Discord. Nothing here creates, renames or deletes a channel. */
 export interface ProjectChannelResolver {
- resolve(categoryId:string):Promise<{guildId:string;categoryId:string;name:string}>;
+ /** A text channel the bot answers in under the Discord settings; an AppError the owner can act on otherwise. */
+ resolve(channelId:string):Promise<{guildId:string;channelId:string;name:string;requireMention:boolean}>;
+ /** The text channels the bot can see, for the owner to choose from. */
+ channels():Promise<Omit<ProjectDiscordChoice,'projectName'>[]>;
+ announce(channelId:string,text:string):Promise<void>;
+ openThread(channelId:string,name:string):Promise<string>;
+ /** There are completion lines to send (pendingReports). */
+ reports():void;
 }
+export interface ProjectReport {id:string;channelId:string;body:string}
 /** The project side (project-discord.ts ProjectDiscordLinks) as the Discord channel uses it. */
 export interface DiscordProjectHost {
  /** The linked projects (kept in memory, synchronous). */
@@ -39,12 +52,19 @@ export interface DiscordProjectHost {
  refusal(link:ProjectChannelLink,user:{userId:string;manager:boolean}):string|null;
  /** The message a run of the project's conversation started with (a hand-over's text), or null. */
  runText(runId:string):Promise<string|null>;
+ /** A main channel was renamed in Discord (shown by name on the web). */
+ renamed?(projectId:string,channelId:string,name:string):Promise<void>;
+ /** Completion lines of workers for the main channel that Discord has not taken yet, and that it took one. */
+ pendingReports?():Promise<ProjectReport[]>;
+ reportSent?(id:string):Promise<void>;
  /** The Discord side, for linking channels. */
  attach(discord:ProjectChannelResolver):void;
 }
 
 export type DiscordRest=(method:'GET'|'POST'|'PATCH',path:string,body?:object)=>Promise<{status:number;body:unknown}>;
 const Snowflake=z.string().regex(/^\d{5,25}$/);
+/** Text and announcement channels. */
+const mainChannelTypes=new Set([0,5]);
 const Overwrite=z.object({id:Snowflake,type:z.union([z.number().int(),z.string()]),allow:z.string().regex(/^\d{1,25}$/),deny:z.string().regex(/^\d{1,25}$/)});
 type Overwrite=z.infer<typeof Overwrite>;
 const TextChannel=z.object({id:Snowflake,type:z.number().int(),guild_id:Snowflake.nullish(),name:z.string().max(200).nullish(),parent_id:Snowflake.nullish(),permission_overwrites:z.array(Overwrite).max(500).optional()}).loose();
@@ -105,13 +125,37 @@ export function handoverIntro(input:{text:string;channelId:string}){
  return {title:clip(oneLine('하달'+(id?' #'+id:'')+' · '+(task.split('\n')[0]??'')),90),intro:clip('📥 **메인 대화의 하달**'+(id?' #'+id:'')+' · 프로젝트 채널 <#'+input.channelId+'>\n'+quoted+'\n-# 이 게시물에 쓰면 프로젝트 대화로 전달되고 답은 이 게시물에 옵니다.',1900)};
 }
 
-/** Text channels a project can be linked to; checked when it is linked (and only then). */
-export async function lookUpProjectCategory(rest:DiscordRest,categoryId:string){
- const response=await rest('GET','/channels/'+categoryId);
- const category=TextChannel.safeParse(response.body);
- if(response.status>=300||!category.success||category.data.id!==categoryId||!category.data.guild_id||category.data.type!==4)
-  throw new AppError('invalid_input','봇이 볼 수 있는 Discord 서버 카테고리 ID를 입력하세요.',422);
- return {guildId:category.data.guild_id,categoryId,name:category.data.name??categoryId};
+/** The channel a project's main conversation may talk in; checked when the owner chooses it. */
+export async function lookUpProjectChannel(rest:DiscordRest,channelId:string,rule:(guildId:string)=>{requireMention:boolean}|null){
+ const response=await rest('GET','/channels/'+channelId);
+ const channel=TextChannel.safeParse(response.body);
+ if(response.status>=300||!channel.success||channel.data.id!==channelId||!channel.data.guild_id)throw new AppError('invalid_input','봇이 볼 수 있는 Discord 서버 채널을 고르세요.',422);
+ if(!mainChannelTypes.has(channel.data.type))throw new AppError('invalid_input','본 대화는 서버의 텍스트 채널에만 연결합니다(카테고리·포럼·음성 채널·스레드는 고를 수 없습니다).',422);
+ const allowed=rule(channel.data.guild_id);
+ if(!allowed)throw new AppError('invalid_input','이 채널은 Discord 설정의 허용 채널에 없습니다. 설정에서 채널을 허용한 뒤 다시 고르세요.',422);
+ return {guildId:channel.data.guild_id,channelId,name:channel.data.name??channelId,requireMention:allowed.requireMention};
+}
+/** Every text channel of the servers the bot is in, by server and category. */
+export async function listProjectChannels(rest:DiscordRest,rule:(guildId:string,channelId:string)=>{requireMention:boolean}|null):Promise<Omit<ProjectDiscordChoice,'projectName'>[]>{
+ const guilds=z.array(z.object({id:Snowflake,name:z.string().nullish()}).loose()).safeParse((await rest('GET','/users/@me/guilds')).body);
+ if(!guilds.success)throw new AppError('conflict','Discord에서 서버 목록을 읽지 못했습니다. 잠시 뒤 다시 시도하세요.',409);
+ const found:Omit<ProjectDiscordChoice,'projectName'>[]=[];
+ for(const guild of guilds.data.slice(0,20)){
+  const listed=GuildChannels.safeParse((await rest('GET','/guilds/'+guild.id+'/channels')).body);
+  if(!listed.success)continue;
+  const names=new Map(listed.data.filter(item=>item.type===4).map(item=>[item.id,item.name??item.id]));
+  for(const item of listed.data)if(mainChannelTypes.has(item.type)){
+   const allowed=rule(guild.id,item.id);
+   found.push({guildId:guild.id,guildName:guild.name??null,id:item.id,name:item.name??item.id,category:item.parent_id?names.get(item.parent_id)??null:null,usable:!!allowed,requireMention:allowed?.requireMention??true});
+  }
+ }
+ return found;
+}
+const reportWords:Record<string,string>={succeeded:'✅ **작업 완료**',failed:'❌ **작업 실패**',cancelled:'⏹️ **작업 취소**',interrupted:'⏸️ **작업 중단**'};
+/** One worker's end in the main channel: what it was, the start of its result, and where to read the rest. */
+export function workerReportLine(item:{title:string;state:string;finalText:string|null;errorMessage:string|null},url:string|null){
+ const said=oneLine(item.finalText?.trim()||(item.errorMessage?'오류: '+item.errorMessage:''));
+ return (reportWords[item.state]??'ℹ️ **작업 '+item.state+'**')+' · '+clip(oneLine(item.title),120)+(said?'\n> '+clip(said,400):'')+(url?'\n[작업 대화 열기]('+url+')':'\n-# 전체 내용은 웹의 프로젝트 대화에서 볼 수 있습니다.');
 }
 
 /**
@@ -136,13 +180,15 @@ export class DiscordTaskForums {
  async #ensure(projectId:string){
   const {host,rest,post}=this.deps;
   const link=this.#link(projectId);
-  if(!link?.channelId||link.categoryId||!host.taskForums())return;
+  if(!link?.channelId||link.categoryId||!link.main&&!host.taskForums())return;
   const channelId=link.channelId;
   const got=await rest('GET','/channels/'+channelId);
   if(got.status===404){await this.#gone(link);return;}
   const channel=TextChannel.safeParse(got.body);
   if(got.status>=300||!channel.success)return;
   if(channel.data.name)this.#names.set(channelId,channel.data.name);
+  // A main channel gets no forum: its workers use its own threads.
+  if(link.main){if(channel.data.name)await host.renamed?.(projectId,channelId,channel.data.name);return;}
   if(link.forumId){
    const forum=await rest('GET','/channels/'+link.forumId);
    const facts=TextChannel.safeParse(forum.body);
@@ -187,6 +233,7 @@ export class DiscordTaskForums {
   const link=this.deps.host.links().find(item=>!item.categoryId&&item.channelId===channelId),before=this.#names.get(channelId);
   if(!link||!after)return;
   this.#names.set(channelId,after);
+  if(link.main){await this.deps.host.renamed?.(link.projectId,channelId,after);return;}
   if(!link.forumId||!before||before===after)return;
   const forum=await this.deps.rest('GET','/channels/'+link.forumId);
   const facts=TextChannel.safeParse(forum.body);

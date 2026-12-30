@@ -21,7 +21,7 @@ const Snowflake=z.string().regex(/^\d{5,25}$/);
 export const ForumTag=z.object({id:Snowflake,name:z.string().max(100)}).loose();
 export type ForumTag=z.infer<typeof ForumTag>;
 /** What matters of a channel or thread here (GET /channels/{id}, the gateway's THREAD_CREATE/UPDATE, a PATCH answer). */
-export const ChannelFacts=z.object({id:Snowflake,type:z.number().int(),guild_id:Snowflake.nullish(),parent_id:Snowflake.nullish(),name:z.string().max(200).nullish(),applied_tags:z.array(Snowflake).max(20).optional(),available_tags:z.array(ForumTag).max(30).optional(),flags:z.number().int().optional()}).loose();
+export const ChannelFacts=z.object({id:Snowflake,type:z.number().int(),guild_id:Snowflake.nullish(),parent_id:Snowflake.nullish(),/** Who opened a thread. */owner_id:Snowflake.nullish(),name:z.string().max(200).nullish(),applied_tags:z.array(Snowflake).max(20).optional(),available_tags:z.array(ForumTag).max(30).optional(),flags:z.number().int().optional()}).loose();
 export type ChannelFacts=z.infer<typeof ChannelFacts>;
 
 /**

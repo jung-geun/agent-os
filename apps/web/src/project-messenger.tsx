@@ -31,7 +31,7 @@ export function ProjectMessenger({projects}:{projects:readonly {id:string;name:s
   <summary>메신저 채널{preview?' · 이전 확인 필요':''}</summary>
   {error&&<p role="alert">{error}</p>}
   {open&&channels.error&&<p role="alert">{errorText(channels.error)}</p>}
-  {preview&&<p>Discord는 카테고리 전체를 한 프로젝트로 연결합니다. 첫 연결에는 소유자의 확인이 필요하며 대화 허용 규칙은 바뀌지 않습니다.</p>}
+  {preview&&<p>여기서는 채널 대화의 기록을 어느 프로젝트에 모아 볼지만 정합니다(Discord는 카테고리 단위). 본 대화는 채널로 옮겨지지 않습니다. 본 대화 채널은 각 프로젝트 카드의 <strong>Discord 본 대화 채널</strong>에서 고르세요.</p>}
   {preview&&preview.items.length>0&&<section aria-label="채널 이전 미리보기">
    <h3>채널 이전 미리보기</h3><p>기록은 그대로 두고 웹 목록에서만 위치를 바꿉니다.</p>
    <ul>{preview.items.map(item=><li key={item.key}><strong>{item.platform==='discord'?item.name:item.category+' / '+item.name}</strong>{' — '}{item.action==='conflict'?item.conflict:item.projectName+(item.action==='create'?' 만들기':'에 연결')}{item.workDir&&<p>작업 폴더: {item.workDir}</p>}

@@ -42,10 +42,28 @@ export const ProjectWorkDir=z.string().trim().min(1).max(4096).refine(value=>/^(
 export const DiscordSnowflake=z.string().regex(/^\d{5,25}$/,'Discord ID는 5~25자리 숫자입니다.');
 export const ProjectDiscordForumProblem=z.enum(['denied','unsupported','deleted']);
 export type ProjectDiscordForumProblem=z.infer<typeof ProjectDiscordForumProblem>;
-export const ProjectDiscord=z.object({guildId:DiscordSnowflake,categoryId:DiscordSnowflake.nullable(),legacyChannelId:DiscordSnowflake.nullable(),forumId:DiscordSnowflake.nullable(),forumProblem:ProjectDiscordForumProblem.nullable()});
+export const ProjectDiscord=z.object({guildId:DiscordSnowflake,categoryId:DiscordSnowflake.nullable(),legacyChannelId:DiscordSnowflake.nullable(),forumId:DiscordSnowflake.nullable(),forumProblem:ProjectDiscordForumProblem.nullable(),
+ /** The channel the owner chose as the project's main conversation (both directions); null with an older link or a category link. */
+ mainChannel:z.object({id:DiscordSnowflake,name:z.string().max(200).nullable()}).nullable().default(null)});
 export type ProjectDiscord=z.infer<typeof ProjectDiscord>;
-/** Existing Discord category ID, or `none` to unlink. */
-export const ProjectDiscordCategoryInput=z.union([DiscordSnowflake,z.literal('none')]);
+/** The Discord channel that becomes the project's main conversation, or `none` to unlink. */
+export const ProjectDiscordChannelInput=z.union([DiscordSnowflake,z.literal('none')]);
+/** A channel the owner can choose. `usable`: the Discord settings let the bot answer there; `projectName`: another project has it. */
+export const ProjectDiscordChoice=z.object({guildId:DiscordSnowflake,guildName:z.string().nullable(),id:DiscordSnowflake,name:z.string(),category:z.string().nullable(),
+ usable:z.boolean(),requireMention:z.boolean(),projectName:z.string().nullable()});
+export type ProjectDiscordChoice=z.infer<typeof ProjectDiscordChoice>;
+/** What the web and the CLI show and choose from (GET /api/projects/:id/discord). `problem`: why the channels cannot be listed now. */
+export const ProjectDiscordView=z.object({discord:ProjectDiscord.nullable(),connected:z.boolean(),state:z.string(),problem:z.string().nullable(),channels:z.array(ProjectDiscordChoice),
+ /** Task conversations of the web; with a main channel the owner may open one as a thread of it. */
+ conversations:z.array(z.object({id:z.uuid(),title:z.string(),threadId:DiscordSnowflake.nullable()}))});
+export type ProjectDiscordView=z.infer<typeof ProjectDiscordView>;
+/** The project's Discord connection in words, the same on the web and the CLI. */
+export function projectDiscordState(link:ProjectDiscord|null):{connected:boolean;state:string}{
+ if(!link)return {connected:false,state:'연결 안 됨 · 본 대화를 메신저에서 볼 수 없습니다'};
+ if(link.mainChannel)return {connected:true,state:'본 대화 채널 #'+(link.mainChannel.name??link.mainChannel.id)};
+ if(link.categoryId)return {connected:false,state:'본 대화 채널 없음 · 이전 카테고리 연결 '+link.categoryId+'(메시지만 받음)'};
+ return {connected:true,state:'이전 방식의 채널 연결 '+link.legacyChannelId};
+}
 
 /**
  * Cost of the project conversation and its sub-agents (model.usage records), in USD; shown only, never capped (D5). The totals are
@@ -143,17 +161,16 @@ export const ProjectCreate=z.object({
  access:ProjectAccess.optional(),
  workerTier:ProjectTier.optional(),
  maxWorkers:z.number().int().min(1).max(projectLimits.maxWorkers).optional(),
- /** Links an existing Discord category right after creation. */
- discordCategory:ProjectDiscordCategoryInput.optional(),
- discordCategoryConfirm:z.boolean().optional(),
 }).strict();
 export type ProjectCreate=z.infer<typeof ProjectCreate>;
 /** The web console can let AgentOS allocate a working directory. The explicit-path contract remains for existing integrations. */
 export const ManagedProjectCreate=ProjectCreate.omit({workDir:true});
 export const WebProjectCreate=ManagedProjectCreate.extend({workDir:ProjectWorkDir.optional()});
 export const ProjectStateChange=z.object({state:ProjectState,reason:z.string().trim().max(500).optional()}).strict();
-/** Linking or unlinking a project's Discord category (web: POST /api/projects/:id/discord; tool: project update). */
-export const ProjectDiscordLink=z.object({category:ProjectDiscordCategoryInput,confirm:z.boolean().optional()}).strict();
+/** The owner chooses or unlinks a project's main Discord channel (POST /api/projects/:id/discord, /api/cli/projects/:id/discord). */
+export const ProjectDiscordLink=z.object({channel:ProjectDiscordChannelInput}).strict();
+/** The owner opens a task conversation of the web as a thread of the main channel. */
+export const ProjectDiscordThread=z.object({sessionId:z.uuid()}).strict();
 
 /** A slug from a name: ASCII letters and digits kept, the rest a hyphen; `project` when nothing is left. */
 export function slugFrom(name:string):string{
@@ -172,7 +189,7 @@ export const ProjectToolInput=z.object({
  charter:z.string().max(projectLimits.charterMax).optional().describe('create: goal, scope, definition of done, what not to do'),
  workDir:ProjectWorkDir.optional(),
  reason:z.string().trim().min(1).max(500).optional(),
- discordCategory:ProjectDiscordCategoryInput.optional().describe('create/update: Discord category id or none'),
+ discordChannel:z.literal('none').optional().describe('update: none unlinks its Discord channel (only the owner chooses one, in the web or CLI)'),
  checkMinutes:ProjectCheckMinutes.nullable().optional().describe('update: periodic check interval in minutes (0 off, null default)'),
  reportRoute:ReportRoute.nullable().optional().describe('update: default report route of its automations and notices: discord:<guildId>/<channelId>[/<threadId>], telegram:<chatId>, slack:<channelId>, or null (managers\' DM)'),
 }).strict();

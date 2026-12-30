@@ -128,6 +128,7 @@ export const optionalTools:Readonly<Record<string,string>>={
  artifact_read:'read an artifact\'s files',
  artifact_list:'search the artifact library',
  project:'list, create, assign work to, pause projects',
+ project_conversations:'this project\'s other conversations (main and task): list, search, read · 같은 프로젝트의 다른 대화',
  project_todo:'this project\'s shared TODO board: list, add, claim, update, done, comment',
  mcp_resources:'list and read resources of MCP servers',
  // OpenClaw parity (native-tools-openclaw/): off until the owner turns them on (agent.toolProfile / agent.toolsAllow), then loaded here.

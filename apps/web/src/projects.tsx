@@ -6,13 +6,14 @@ import {useId,useState,type FormEvent} from 'react';
 import {useNavigate} from 'react-router';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {ProjectDetail,ProjectList,projectLimits,type ProjectSummary,type ProjectUsageLine} from '@agent-os/contracts/projects';
-import {api,ApiError} from './api.ts';
+import {api} from './api.ts';
 import {MacSearchField,MacSourceList,MacTable,MacWindow,MacEmptyState,type MacColumn} from './mac-app/index.ts';
 import {DesktopIcon} from './desktop-icons.tsx';
 import {requestChatSession} from './agent-chat-open.ts';
 import {useWebDesktop} from './web-desktop-context.tsx';
 import {ProjectTodoBoard} from './project-todos.tsx';
 import {ProjectGit} from './project-git.tsx';
+import {ProjectDiscordPanel} from './project-discord.tsx';
 import {ago,checkChoices,checkLabel,intervalLabel,outcomeLabel,tokensLabel,usd} from './projects-model.ts';
 import {ProjectCardView} from './project-card-view.tsx';
 import './projects.css';
@@ -23,7 +24,7 @@ import {errorText} from './format.ts';
  * owner decision D5), a button that opens each project's orchestrator conversation in the agent chat, pause/resume/archive, and a
  * form to create one. Server: apps/control/src/projects-routes.ts (owner only). The main agent creates and hands work to projects with
  * its project tool; a project's conversation is an ordinary agent chat conversation.
- * Step O5: each card shows and changes the project's Discord text channel (its "<channel>-task" forum is found or made by the bot).
+ * Each card shows whether the main conversation talks in a Discord channel and lets the owner choose it (project-discord.tsx).
  * Steps O3/O4: each card shows the cost today / this month / in total (API-equivalent, the API-key part apart) and its periodic check;
  * "비용·점검" opens the detail (GET /api/projects/:id): cost by window, model and conversation (orchestrator and workers), and the
  * project's own check interval (POST /api/projects/:id/check).
@@ -84,7 +85,7 @@ function ProjectCard({item,onNotice,onError,onTodos}:{item:ProjectSummary;onNoti
  };
  return <ProjectCardView item={item} expanded={details}
   configuration={item.state!=='archived'&&<><ProjectRunSettingsPanel projectId={item.id}/><ProjectGit projectId={item.id} name={item.name}/></>}
-  connection={item.state!=='archived'&&<DiscordLink item={item} onNotice={onNotice} onError={onError}/>}>
+  connection={item.state!=='archived'&&<ProjectDiscordPanel item={item} onNotice={onNotice} onError={onError}/>}>
   <div className="projects-actions">
    <button type="button" onClick={open}>대화 열기</button>
    <button type="button" className="secondary" aria-expanded={details} aria-controls={panel} onClick={()=>setDetails(value=>!value)}>{details?'상세 닫기':'비용·점검'}</button>
@@ -95,29 +96,6 @@ function ProjectCard({item,onNotice,onError,onTodos}:{item:ProjectSummary;onNoti
   </div>
   {details&&<ProjectDetails id={panel} item={item} onNotice={onNotice} onError={onError}/>}
  </ProjectCardView>;
-}
-
-/** Links the project to a Discord category, or unlinks it. */
-function DiscordLink({item,onNotice,onError}:{item:ProjectSummary;onNotice:(text:string)=>void;onError:(text:string)=>void}){
- const cache=useQueryClient(),[busy,setBusy]=useState(false),[channel,setChannel]=useState(''),id=useId();
- const send=async(value:string,confirm=false)=>{
-  setBusy(true);
-  try{const result=await api<{message:string}>('/api/projects/'+item.id+'/discord',{category:value,confirm});onNotice(result.message);setChannel('');await cache.invalidateQueries({queryKey:projectsKey});}
-  catch(error){
-   const message=errorText(error);
-   if(!confirm&&value!=='none'&&error instanceof ApiError&&error.code==='confirmation_required'&&window.confirm('첫 카테고리 연결을 승인할까요? 기존 허용 규칙은 그대로이며, 새 채널도 카테고리에 속하면 같은 프로젝트로 연결됩니다.'))await send(value,true);
-   else onError(message);
-  }finally{setBusy(false);}
- };
- return <details className="projects-discord">
-  <summary>Discord 카테고리 {item.discord?'바꾸기':'연결'}</summary>
-  <p className="muted">카테고리 안에서 기존 Discord 허용 규칙을 통과한 메시지가 이 프로젝트로 갑니다. 카테고리 밖으로 이동한 채널은 연결이 해제됩니다.</p>
-  <div className="projects-actions">
-   <label htmlFor={id}>카테고리 ID<input id={id} value={channel} inputMode="numeric" pattern="[0-9]{5,25}" onChange={event=>setChannel(event.target.value.trim())} placeholder="예: 1234567890"/></label>
-   <button type="button" disabled={busy||!/^\d{5,25}$/.test(channel)} onClick={()=>void send(channel)}>연결</button>
-   {item.discord&&<button type="button" className="danger" disabled={busy} onClick={()=>void send('none')}>연결 해제</button>}
-  </div>
- </details>;
 }
 
 function CreateForm({onDone,onError}:{onDone:(name:string)=>void;onError:(text:string)=>void}){

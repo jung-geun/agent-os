@@ -1,6 +1,6 @@
 import {readFile} from 'node:fs/promises';
 import {z} from 'zod';
-import {ProjectList,ProjectRunSettings,ProjectRunSettingsView} from '@agent-os/contracts/projects';
+import {ProjectDiscordView,ProjectList,ProjectRunSettings,ProjectRunSettingsView,projectDiscordState} from '@agent-os/contracts/projects';
 import {ProjectTodo,ProjectTodoDetail,ProjectTodoList,projectTodoPriorityLabels,projectTodoStateLabels,type ProjectTodoActor} from '@agent-os/contracts/project-todos';
 import type {CliIo} from '../agentos.ts';
 import {ControlClient} from './client.ts';
@@ -13,7 +13,7 @@ import {projectSessions,sessionLines,startupWorkspace} from './workspace-project
  *   list · todo PROJECT [list] [--filter open|all|closed|blocked…] · todo PROJECT show N · todo PROJECT add 제목 [--detail 설명] [--priority low|normal|high]
  *   todo PROJECT done N [결과] · todo PROJECT cancel N [이유] · todo PROJECT reopen N · todo PROJECT assign N none|orchestrator|owner|<대화 ID> · todo PROJECT comment N 내용
  */
-const usage='사용법: agentos project list [--json] | project here [--no-create] [--json] | project sessions PROJECT [--json] | project todo PROJECT [list] [--filter open|all|closed|blocked] [--json] | todo PROJECT show N | todo PROJECT add 제목 [--detail 설명] [--priority low|normal|high]'
+const usage='사용법: agentos project list [--json] | project here [--no-create] [--json] | project sessions PROJECT [--json] | project discord PROJECT [CHANNEL_ID|none] [--json] | project discord PROJECT thread SESSION_ID | project todo PROJECT [list] [--filter open|all|closed|blocked] [--json] | todo PROJECT show N | todo PROJECT add 제목 [--detail 설명] [--priority low|normal|high]'
  +' | todo PROJECT done N [결과] | todo PROJECT cancel N [이유] | todo PROJECT reopen N | todo PROJECT assign N none|orchestrator|owner|<대화 ID> | todo PROJECT comment N 내용';
 const who=(actor:ProjectTodoActor|null)=>!actor?'-':actor.kind==='orchestrator'?'오케스트레이터':actor.kind==='owner'?actor.label:actor.label.slice(0,40);
 export function todoLines(items:readonly ProjectTodo[]):string[]{
@@ -31,7 +31,7 @@ export async function projectCommand(argv:readonly string[],{home,io}:{home:stri
  if(area==='list'||area==='ls'){
   if(rest.length){io.err(usage);return 2;}
   const list=await client.call('GET','/api/cli/projects',ProjectList);
-  print(list.items,list.items.length?list.items.map(item=>[item.slug,item.name,'['+item.state+']','TODO '+item.openTodos+'건 열림'].join('  ')):['프로젝트가 없습니다.']);
+  print(list.items,list.items.length?list.items.map(item=>[item.slug,item.name,'['+item.state+']','TODO '+item.openTodos+'건 열림','Discord: '+projectDiscordState(item.discord).state].join('  ')):['프로젝트가 없습니다.']);
   return 0;
  }
  // `project here`: the project of the current folder and its conversations from here (the workspace spine, workspace-project.ts).
@@ -49,6 +49,27 @@ export async function projectCommand(argv:readonly string[],{home,io}:{home:stri
   const path='/api/cli/projects/'+encodeURIComponent(rest[0]!)+'/run-settings';
   const saved=rest[1]?await client.call('PUT',path,ProjectRunSettingsView,ProjectRunSettings.parse(JSON.parse(await readFile(rest[1],'utf8')))):await client.call('GET',path,ProjectRunSettingsView);
   io.out(JSON.stringify(saved,null,2));return 0;
+ }
+ // `project discord`: which Discord channel is the project's main conversation (docs/orchestrators.md §14).
+ if(area==='discord'){
+  const [project,action,session]=rest;
+  if(!project||rest.length>3||(action==='thread')!==(typeof session==='string')){io.err('사용법: agentos project discord PROJECT [CHANNEL_ID|none] | agentos project discord PROJECT thread SESSION_ID');return 2;}
+  const path='/api/cli/projects/'+encodeURIComponent(project)+'/discord';
+  if(action==='thread'){
+   const opened=await client.call('POST',path+'/thread',z.object({threadId:z.string(),created:z.boolean()}),{sessionId:session});
+   print(opened,[(opened.created?'Discord 스레드로 열었습니다: ':'이미 열려 있는 스레드입니다: ')+opened.threadId]);
+   return 0;
+  }
+  if(action){
+   const changed=await client.call('POST',path,z.object({message:z.string()}).loose(),{channel:action});
+   print(changed,[changed.message]);
+   return 0;
+  }
+  const view=await client.call('GET',path,ProjectDiscordView);
+  print(view,[(view.connected?'연결됨: ':'연결 안 됨: ')+view.state,...view.problem?['⚠️ '+view.problem]:[],
+   ...view.channels.length?['고를 수 있는 채널 (agentos project discord '+project+' CHANNEL_ID):',...view.channels.map(item=>'  '+item.id+'  #'+item.name+'  '+(item.guildName??item.guildId)+(item.category?' / '+item.category:'')+(item.projectName?'  [프로젝트 "'+item.projectName+'"에서 사용 중]':!item.usable?'  [Discord 설정에서 허용 필요]':item.requireMention?'  [멘션 필요]':''))]:[],
+   ...view.conversations.length?['작업 대화 (agentos project discord '+project+' thread SESSION_ID):',...view.conversations.map(item=>'  '+item.id+'  '+item.title+(item.threadId?'  → 스레드 '+item.threadId:''))]:[]]);
+  return 0;
  }
  if(area==='sessions'){
   if(rest.length!==1){io.err(usage);return 2;}
