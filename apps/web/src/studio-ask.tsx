@@ -8,7 +8,7 @@ import {requestChatSession} from './agent-chat-open.ts';
 import {buildRunTree,type RunView} from './task-console-model.ts';
 import {useWebDesktop} from './web-desktop-context.tsx';
 import {Outline,type Picked} from './studio-pick.tsx';
-import {readConversation,readStudioQuestion,rememberConversation,studioQuestion,studioQuestionChars} from './studio-model.ts';
+import {readConversation,readStudioQuestion,rememberConversation,studioCellRange,studioQuestion,studioQuestionChars} from './studio-model.ts';
 
 /*
  * Asking about an artifact (docs/artifacts.md): a side conversation with the owner's agent, through the chat's own routes. A question is
@@ -78,8 +78,9 @@ function QuestionForm({label,busy,error,autoFocus,onSend,onCancel,onAgain}:{labe
  * The box beside a picked part. While it is open the content underneath cannot be pointed at or scrolled, so the outline stays on what
  * was picked and a later message of the artifact cannot swap the selection under a question being typed.
  */
-export function QuestionBox({picked,conversation,onClose,onAgain,onSent}:{picked:Picked;conversation:Conversation;onClose:()=>void;onAgain:()=>void;onSent:()=>void}){
+export function QuestionBox({picked,conversation,onClose,onAgain,onSent,allowCellRange=false}:{picked:Picked;conversation:Conversation;onClose:()=>void;onAgain:()=>void;onSent:()=>void;allowCellRange?:boolean}){
  const box=useRef<HTMLDivElement>(null),title=useId(),[place,setPlace]=useState<{left:number;top:number}|null>(null),{rect,selection}=picked;
+ const hasRange=allowCellRange&&selection.tag==='cell',[range,setRange]=useState(()=>hasRange?selection.selector.slice(selection.selector.lastIndexOf('!')+1):''),chosen=hasRange?studioCellRange(selection,range):selection,rangeId=useId();
  useLayoutEffect(()=>{
   const element=box.current,stage=element?.parentElement;
   if(!element||!stage)return;
@@ -99,8 +100,11 @@ export function QuestionBox({picked,conversation,onClose,onAgain,onSent}:{picked
   <div ref={box} className="studio-ask-box" role="dialog" aria-labelledby={title} data-docked={place?undefined:''} style={place??undefined} onKeyDown={event=>{if(event.key==='Escape'&&!event.nativeEvent.isComposing){event.preventDefault();event.stopPropagation();onClose();}}}>
    <strong id={title}>이 부분에 대해 질문</strong>
    <blockquote><code>{'<'+selection.tag+'>'}</code> {selection.text||'(글자 없음)'}</blockquote>
+   {hasRange&&<div><label htmlFor={rangeId}>셀 범위 (같은 시트)</label><input id={rangeId} value={range} maxLength={32} onChange={event=>setRange(event.target.value)} placeholder="A1:B5"/>
+    <p className="muted studio-note">선택한 칸에 테두리가 표시됩니다. 범위는 주소로 지정하며 각 셀의 내용은 에이전트가 해당 버전에서 읽습니다 (최대 50,000칸).</p>
+    {!chosen&&<p role="alert" className="error">올바른 셀 또는 범위를 입력하세요 (예: A1:B5, 최대 50,000칸).</p>}</div>}
    <p className="muted studio-note">아티팩트가 알려 준 내용입니다. 신뢰할 수 없는 인용으로 표시해 질문과 함께 보냅니다.</p>
-   <QuestionForm label="질문" autoFocus busy={conversation.sending} error={conversation.error} onCancel={onClose} onAgain={onAgain} onSend={async question=>{const sent=await conversation.send(question,selection);if(sent)onSent();return sent;}}/>
+   <QuestionForm label="질문" autoFocus busy={conversation.sending} error={conversation.error} onCancel={onClose} onAgain={onAgain} onSend={async question=>{if(!chosen)return false;const sent=await conversation.send(question,chosen);if(sent)onSent();return sent;}}/>
   </div>
  </div>;
 }

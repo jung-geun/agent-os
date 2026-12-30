@@ -1,5 +1,6 @@
 import {isHtmlPath,isStructuredKind,studioBytes,studioDefaultEntry,studioFrameable,studioHasFrame,studioLimits,studioQuestionHead,studioQuoteLabels,studioSelectionBytes,StudioSelection,type StudioArtifact,type StudioKind,type StudioListFilter,type StudioVersionContent} from '@agent-os/contracts/studio';
 import {writeZip} from './studio-zip.ts';
+import {cellAt,columnName} from './studio-sheet.ts';
 
 /*
  * What the artifact windows (studio-library.tsx, studio-viewer.tsx; docs/artifacts.md) decide without drawing: names, how a version is
@@ -62,6 +63,18 @@ export function fitSelection(value:{text:string;tag:string;selector:string}):Stu
  const selection={text:value.text.replace(/\s+/g,' ').trim().slice(0,studioSelectionBytes),tag:value.tag.slice(0,64),selector:value.selector.slice(0,512)};
  while(studioBytes(JSON.stringify(selection))>studioSelectionBytes&&selection.text)selection.text=selection.text.slice(0,Math.floor(selection.text.length*.9));
  return StudioSelection.parse(selection);
+}
+/** Turn an owner-entered A1 range into a selection in the picked cell's sheet. Values are read by the agent, not guessed from the visible page. */
+export function studioCellRange(selection:StudioSelection,range:string):StudioSelection|null{
+ if(selection.tag!=='cell')return null;
+ const separator=selection.selector.lastIndexOf('!');if(separator<0)return null;
+ const match=/^\s*([A-Za-z]{1,3}[1-9]\d{0,6})(?::([A-Za-z]{1,3}[1-9]\d{0,6}))?\s*$/.exec(range);if(!match)return null;
+ const first=cellAt(match[1]!),last=cellAt(match[2]??match[1]!);if(!first||!last||first.column>=16_384||last.column>=16_384||first.row>=1_048_576||last.row>=1_048_576)return null;
+ const top=Math.min(first.row,last.row),bottom=Math.max(first.row,last.row),left=Math.min(first.column,last.column),right=Math.max(first.column,last.column);
+ if((bottom-top+1)*(right-left+1)>50_000)return null;
+ const start=columnName(left)+(top+1),end=columnName(right)+(bottom+1),address=start===end?start:start+':'+end,sheet=selection.selector.slice(0,separator);
+ if(address===selection.selector.slice(separator+1).toUpperCase())return selection;
+ return fitSelection({tag:'cell-range',selector:sheet+'!'+address,text:'선택한 범위: '+address+' (각 셀의 내용은 해당 아티팩트 버전에서 확인)'});
 }
 export const studioQuestionChars=8_000;
 const questionMark='소유자의 질문:';

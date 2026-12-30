@@ -78,5 +78,7 @@ it('a file becomes an artifact body: Markdown a document with raw HTML as text, 
  expect(document).toMatchObject({title:'메모',kind:'document',note:'메모.md에서 가져옴'});
  expect(StudioDocument.parse(JSON.parse(document.content)).blocks.map(block=>block.text)).toEqual(['# 제목','<script>1</script>','- a\n- b']);
  expect(await importedArtifact(file('표.tsv','a\tb'))).toMatchObject({kind:'spreadsheet',entry:'spreadsheet.json'});
+ const office=await importedArtifact(new File([xlsx('<sheetData/>')],'표.xlsx'));
+ expect(office.title).toBe('표 (가져옴)');
  await expect(importedArtifact(file('x.exe','MZ'))).rejects.toThrow(/파일만/);await expect(importedArtifact(file('x.md','a\u0000b'))).rejects.toThrow(/텍스트/);
 });

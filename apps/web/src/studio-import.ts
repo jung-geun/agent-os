@@ -90,7 +90,7 @@ function serialDate(serial:number,kind:'date'|'time',from1904:boolean):string|nu
 const resolvePart=(target:string)=>{const parts:string[]=target.startsWith('/')?[]:['xl'];for(const part of target.replace(/^\//,'').split('/')){if(part==='..')parts.pop();else if(part&&part!=='.')parts.push(part);}return parts.join('/');};
 
 export async function importXlsx(bytes:Uint8Array):Promise<Imported>{
- const zip=openZip(bytes,zipLimits),decoder=new TextDecoder('utf-8',{fatal:true}),notes:string[]=[];
+ const zip=openZip(bytes,zipLimits),decoder=new TextDecoder('utf-8',{fatal:true}),notes:string[]=['원본은 변경하지 않습니다. 일부 셀 서식과 수식만 가져옵니다. 매크로·외부 연결·그림·차트 등은 보존되지 않으며 내보낸 파일은 원본과 다를 수 있습니다.'];
  const part=async(name:string)=>{if(!zip.has(name))return null;const data=await zip.read(name);try{return decoder.decode(data);}catch{return refuse(name+'의 글자 인코딩을 읽을 수 없습니다.');}};
  const workbook=await part('xl/workbook.xml')??refuse('XLSX 통합 문서가 아닙니다. (예전 .xls 파일은 .xlsx로 저장한 뒤 가져오세요.)');
  const targets=new Map<string,string>();
