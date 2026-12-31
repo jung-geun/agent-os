@@ -38,5 +38,7 @@
 .chat-now-facts div{display:grid;grid-template-columns:72px minmax(0,1fr);gap:10px;align-items:baseline}
 .chat-now-facts dt{color:light-dark(#4a5866,#b2bbc5);font-size:12.5px}
 .chat-now-facts dd{margin:0;min-width:0;color:light-dark(#1d2a38,#e3e8ee);font-variant-numeric:tabular-nums}
+/* The composer's row keeps two lines in a narrow window: the chip gives up its dot, never its name or count. */
+@container app-window (max-width:479px){.chat-now-chip{gap:4px;padding:0 8px}.chat-now-chip .chat-now-dot{display:none}}
 @container side-panel (max-width:359px){.chat-now-actions .chat-now-stop{margin-left:0}}
 @media(pointer:coarse){.chat-now-chip{height:32px}.chat-now-actions button,.chat-now-scope button{height:36px}.chat-now-links .chat-link-button{min-height:36px}}
