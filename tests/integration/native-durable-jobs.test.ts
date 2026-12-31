@@ -526,17 +526,16 @@ describe('durable background jobs',()=>{
  }
  const audits=async()=>(await f.db.sql`SELECT payload FROM events WHERE type='native_agent.exec' ORDER BY seq`).map(row=>json(row.payload));
 
- it('a re-run gets the real secret value back, and neither its record nor its audit line holds it',async()=>{
+ it('tarsus-test: refuses a state-changing replay and never puts its secret into the job record or audit',async()=>{
   await lostWithSecret();
-  const before=(await audits()).length;
+  const before=await audits();
   const next=await control();await next.resumeAfterRestart('restart');
   await until(async()=>(await only()).deliveredAt,'the delivery');
-  expect(await only()).toMatchObject({state:'succeeded',reruns:1});
-  expect((await only()).result).toMatch(new RegExp('\\s'+fakeValue.length+'\\s'));
+  expect(await only()).toMatchObject({state:'interrupted',reruns:0});
+  expect(await lines('ran.log')).toBe(1);
   expect(await record()).not.toContain(fakeValue);
-  const added=(await audits()).slice(before);
-  expect(added).toHaveLength(1);
-  expect(added[0]).not.toContain(fakeValue);
+  expect(before.join()).not.toContain(fakeValue);
+  expect(await audits()).toEqual(before);
  },90_000);
 
  it('does not run a command with a hidden value again once the values cannot be put back',async()=>{

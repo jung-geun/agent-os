@@ -384,9 +384,9 @@ export class DurableJobs {
  private async gone(row:JobRow,job:BackgroundJob,allowed:boolean,cut=''){
   // Its container does not end with the local processes: not left running, least of all beside a second run.
   if(row.spec.remove)await removeLeftover(row.spec.remove);
+  if(row.spec.confirmed)return this.interrupted(row,job,'확인 카드를 거쳐 실행한 호출은 그 답으로 다시 실행하지 않습니다.');
   const safe=row.tool==='exec'?(row.spec.queued===true||row.onRestart==='rerun'&&!!recoveryCommand(String(row.args.command??'')))&&!row.spec.host&&!!row.spec.root:rerunTools.has(row.tool);
   if(!safe)return this.interrupted(row,job,cut);
-  if(row.spec.confirmed)return this.interrupted(row,job,'확인 카드를 거쳐 실행한 호출은 그 답으로 다시 실행하지 않습니다.');
   if(!allowed)return this.interrupted(row,job,'이 요청자의 작업은 자동으로 다시 실행하지 않습니다.');
   if(!row.spec.exact)return this.interrupted(row,job,'저장된 인자로 원래 호출을 되살릴 수 없어 다시 실행하지 않았습니다.');
   if(!row.spec.queued&&row.reruns>=jobLimits.reruns)return this.interrupted(row,job,'이미 '+row.reruns+'번 다시 실행해 더 하지 않습니다.');
