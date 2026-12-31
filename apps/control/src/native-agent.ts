@@ -5180,9 +5180,9 @@ export class NativeAgentService implements NativeChannelGateway {
   * the run read untrusted content (docs/guest-safety.md §4.2). Only the approve choice approves; no answer in time refuses; 중단
   * (aborted) refuses and the caller cancels the run.
   */
- private async confirmTaint(run:ActiveRun,text:string,tool:string,toolCallId:string,mode?:PermissionMode,offer?:ConfirmOffer|null,call?:NativeQuestionCall|null,args?:unknown,signal?:AbortSignal):Promise<{state:'approved'|'refused'|'aborted'|'timeout'|'held';always?:ToolRuleScope;reason?:string;by?:string}>{
+ private async confirmTaint(run:ActiveRun,text:string,tool:string,toolCallId:string,mode?:PermissionMode,offer?:ConfirmOffer|null,call?:NativeQuestionCall|null,args?:unknown,signal?:AbortSignal,fullConsent?:boolean):Promise<{state:'approved'|'refused'|'aborted'|'timeout'|'held';always?:ToolRuleScope;reason?:string;by?:string}>{
   const root=this.rootRun(run);
-  if(['owner','manager'].includes(this.runRole(run))&&(await this.permissionMode(run.sessionId)).mode==='full')return {state:'refused',reason:fullRefused('This action requires explicit approval.')};
+  if(!fullConsent&&['owner','manager'].includes(this.runRole(run))&&(await this.permissionMode(run.sessionId)).mode==='full')return {state:'refused',reason:fullRefused('This action requires explicit approval.')};
   // A user message is read before a card is waited for (the owner: input goes in at once, not after a card someone may not be looking
   // at). With the call's input (`args`), a message arriving while the card waits puts the call on hold: it ends unrun, telling the
   // model to read the message and call again if still needed, and the card stays open. The same call again (same tool, input and
@@ -6849,7 +6849,17 @@ export class NativeAgentService implements NativeChannelGateway {
     }
     const call=callDetail(name,args,safety.knownSecrets());
     const checked=await fullReview(name,input,{root:sandbox?context.devHosts!.sandbox!.root:context.root,protectedRoots:context.protectedRoots,remote:!!sandbox||!!remote,readSecret:taint.readSecret,redacted:call.redacted===true||call.input.includes('⟪secret:')});
-    if(checked.kind==='block')return stop(checked.reason);
+    if(checked.kind==='block'){
+     // The owner may allow one shell call the check would not clear; sub-agents, secrets and forced git updates stay refused.
+     if(!checked.ask||name!=='exec'||run.role!=='main'||!trusted||taint.readSecret||call.redacted===true||call.input.includes('\u27easecret:'))return stop(checked.reason);
+     const answer=await this.confirmTaint(run,'전체 권한 안전 검사: '+checked.reason+'\n이 호출을 한 번만 허용할지 확인합니다.',name,toolCall.id,undefined,null,call,args,signal,true);
+     if(answer.state==='held')return {block:true,reason:answer.reason??heldCallNote};
+     if(answer.state==='aborted'){this.abortFromCard(run,answer.by);return {block:true,reason:'The requester chose abort on the card: this call was not run and the run is cancelled.'};}
+     if(answer.state!=='approved')return stop(checked.reason+(answer.reason?' Their answer: "'+answer.reason+'"':''));
+     if(this.runRole(run)!==role||this.heldRuns.has(run.id))return stop('The requester changed while the card waited.');
+     approvedCalls.add(toolCall.id);fullCalls.add(toolCall.id);
+     return undefined;
+    }
     if(checked.kind==='review'){
      if(verdict!=='allow')return stop('This action needs confirmation after reading untrusted content.');
      // Do not consume a retry approval from auto mode, or use classifier approvals for a different role/mode.

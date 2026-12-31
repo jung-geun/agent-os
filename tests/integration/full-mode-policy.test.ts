@@ -8,6 +8,19 @@ describe('full mode deterministic safety policy',()=>{
  it.each(['git status','pnpm test','npm run build','tsc --noEmit','mkdir -p local','cd sub && pnpm test'])('allows routine %s without the classifier',async command=>{
   expect(await exec(command)).toEqual({kind:'routine'});
  });
+ it.each(['gh pr view 78 --json state,mergeable','gh pr checks 80 --repo owner/name','gh release view v1.0.0','git fetch -q origin','git fetch origin dev'])('allows the lookup %s',async command=>{
+  expect(await exec(command)).toEqual({kind:'routine'});
+ });
+ it.each(['gh pr merge 1','gh pr view 1 --web','gh api repos/o/n','gh issue create --title x','gh release download v1','gh pr view 1 --json','GH_HOST=x gh pr view 1','git fetch evil','git fetch origin dev:main','git fetch --upload-pack=x origin','git fetch -f origin','git pull'])('still blocks %s',async command=>{
+  expect(await exec(command)).toMatchObject({kind:'block'});
+ });
+ it('offers a card for publishing but never for a forced git update or a protected path',async()=>{
+  expect(await exec('gh pr merge 1')).toMatchObject({kind:'block',ask:true});
+  for(const command of ['git push --force origin dev','git push origin :main','git reset --hard','echo x > .claude/settings.json'])expect(await exec(command)).not.toHaveProperty('ask',true);
+ });
+ it('does not treat a lookup as routine after a secret was read',async()=>{
+  expect(await fullReview('exec',{command:'gh pr view 1'},{...scope,readSecret:true})).toMatchObject({kind:'block'});
+ });
  it.each(['cp a b','git add file.txt','git commit -m update'])('requires review for %s',async command=>{
   expect(await exec(command)).toEqual({kind:'review'});
  });
