@@ -1,3 +1,4 @@
+import {FailureRecovery,classifyFailure,failureFacts,failureRecoveryLimits,recoveryCommand,waitForFailureRetry,type FailureFacts} from './failure-recovery.ts';
 import {approvalFile,ApprovalLedger,defaultApprovalCwd,isOwnerReviewed,makeApproval,proposedHash,refusalHash,revisionHash,type ApprovalOrigin,type StoredApproval} from './automation-approval.ts';
 import {AutomationApprovalDecision,type AutomationApprovalOperation,type AutomationApprovalResult} from '@agent-os/contracts/automation-approval';
 import {AutomationContextSource,AutomationDelivery} from '@agent-os/contracts/automation';
@@ -43,7 +44,7 @@ export interface AutomationAgent {
  scopedAutomationRun?(runId:string,sessionId:string,automationId:string,entryId:string):Promise<boolean>;
  /** Starts a quota retry at once on exactly `binding`, or throws why it cannot start now; it is never queued (NativeAgentService.startQuotaRetry). */
  startQuotaRetry?(sessionId:string,input:{message:string;idempotencyKey:string},automationId:string,binding:{connectionId:string;model:string}):Promise<{runId:string}>;
- completion(runId:string,signal?:AbortSignal):Promise<{state:string;finalText:string|null;errorMessage:string|null;quiet?:boolean}>;
+ completion(runId:string,signal?:AbortSignal):Promise<{state:string;finalText:string|null;errorMessage:string|null;quiet?:boolean;errorCode?:string|null}>;
  /** Pins a conversation to the action's model and returns the updated session. */
  setSessionModel?(sessionId:string,input:{connectionId:string;model:string}):Promise<unknown>;
  /** The light-tier model of the default model's family (background-model.ts): where an action without a model of its own runs. */
@@ -53,6 +54,7 @@ export type AutomationUpgradeItem=UpgradeEventSource&{createdAt?:string;decidedA
 export interface MonitorSample {cpu:number;memory:number;/** Percent of the root disk that is free. */diskFree:number;memoryUsedGb?:number;memoryTotalGb?:number;diskFreeGb?:number;diskTotalGb?:number}
 export interface AutomationOptions {
  deferredStore?:DeferredStore|undefined;
+ recovery?:FailureRecovery|undefined;
  store:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
  /** The running install's root: built-ins use its scripts. */
  liveRoot:string;
@@ -105,7 +107,8 @@ const Stored=z.array(Automation);
  */
 const StoredReports=z.record(z.string(),z.object({report:z.string().max(100).optional(),reportLabel:z.string().max(200).optional(),projectId:z.string().max(80).optional()}).strict());
 const reportKeys=['report','reportLabel','projectId'] as const;
-const withoutReport=(item:Automation)=>{const copy={...item} as Record<string,unknown>;for(const key of reportKeys)delete copy[key];delete copy.retryAfterQuotaReset;delete copy.forwardTo;delete copy.contextSource;if(item.forwardTo||item.contextSource)copy.enabled=false;return copy;};
+const withoutReport=(item:Automation)=>{const copy={...item} as Record<string,unknown>;for(const key of reportKeys)delete copy[key];delete copy.retryAfterQuotaReset;delete copy.retryOnFailure;delete copy.forwardTo;delete copy.contextSource;if(item.forwardTo||item.contextSource)copy.enabled=false;return copy;};
+const RecoveryHistory=AutomationHistoryEntry.pick({failure:true,recovery:true,diagnosis:true});
 const HistoryFile=z.object({history:z.record(z.string(),z.array(AutomationHistoryEntry)),sessions:z.record(z.string(),z.string())});
 const tail=(text:string,max:number=automationLimits.excerptChars)=>text.length>max?'…'+text.slice(-(max-1)):text;
 const head=(text:string,max:number=automationLimits.excerptChars)=>text.length>max?text.slice(0,max-1)+'…':text;
@@ -170,7 +173,7 @@ export function emailBlock(data:Record<string,unknown>){
 }
 /** How the run's own output went to its report route: shown there as it went (`followed`), or why it could not (`broken`). Never stored. */
 type RouteRun={followed?:boolean;broken?:string};
-type Outcome={quiet?:boolean;resetAt?:string;status:'ok'|'failed'|'skipped';detail?:AutomationRunDetail;excerpt:string;runId?:string;sessionId?:string;exitCode?:number;route?:RouteRun};
+type Outcome={failureFacts?:FailureFacts;quiet?:boolean;resetAt?:string;status:'ok'|'failed'|'skipped';detail?:AutomationRunDetail;excerpt:string;runId?:string;sessionId?:string;exitCode?:number;route?:RouteRun};
 /** The connection and model an automation's agent action names itself. */
 const bindingOf=(item:Automation)=>'connectionId' in item.action&&item.action.connectionId&&item.action.model?{connectionId:item.action.connectionId,model:item.action.model}:null;
 const sameBinding=(a:{connectionId:string;model:string}|null,b:{connectionId:string;model:string})=>a?.connectionId===b.connectionId&&a.model===b.model;
@@ -210,10 +213,12 @@ export class AutomationService {
  private timers:NodeJS.Timeout[]=[];
  private unsubscribe:(()=>void)|undefined;
  private closed=false;
+ private readonly recovery:FailureRecovery;
+ private readonly retrying=new Map<string,AbortController>();
  private checkedAt=0;
  private polling=false;
  readonly timezone:string;
- constructor(readonly options:AutomationOptions){this.timezone=options.timezone??defaultTimezone();}
+ constructor(readonly options:AutomationOptions){this.timezone=options.timezone??defaultTimezone();this.recovery=options.recovery??new FailureRecovery(undefined,()=>+this.now());}
  /** The same path the automations use for their result lines: the given Discord channel, else the allowed users' DMs. */
  async notifyOwner(text:string,target?:{channelId?:string}):Promise<void>{await this.options.notify?.(text,target);}
  /** Report routes and projects are wired after the engine starts (main.ts): Discord and the projects come later. */
@@ -409,7 +414,7 @@ export class AutomationService {
   try{await this.edits.catch(()=>undefined);await this.reloadLeaderState();this.writerReady=true;}finally{this.takingOver=false;}
  }
  /** Drain in-flight definition writes before the generation releases its scheduler lease. */
- async releaseWriter(){this.writerReady=false;await this.edits.catch(()=>undefined);await this.writing.catch(()=>undefined);}
+ async releaseWriter(){this.writerReady=false;for(const controller of this.retrying.values())controller.abort();await this.edits.catch(()=>undefined);await this.writing.catch(()=>undefined);}
  private async reloadLeaderState(){
   this.items=await this.readItems();
   await this.createBuiltins();
@@ -461,13 +466,14 @@ export class AutomationService {
   const text=await this.options.store.get(files.history).catch(()=>undefined);
   if(!text)return {history:{},sessions:{}};
   let raw:unknown;try{raw=JSON.parse(text);}catch(error){this.options.onError?.(error);return {history:{},sessions:{}};}
-  const value=(raw&&typeof raw==='object'?raw:{}) as {history?:unknown;sessions?:unknown;deliveries?:unknown};
+  const value=(raw&&typeof raw==='object'?raw:{}) as {history?:unknown;sessions?:unknown;deliveries?:unknown;recovery?:unknown};
   const sessions=z.record(z.string(),z.string()).safeParse(value.sessions);
   const deliveries=z.record(z.string(),AutomationDelivery).safeParse(value.deliveries);
+  const recovery=z.record(z.string(),z.unknown()).safeParse(value.recovery).data;
   const history:Record<string,AutomationHistoryEntry[]>={};
   if(value.history&&typeof value.history==='object')for(const [id,list] of Object.entries(value.history as Record<string,unknown>)){
    if(!Array.isArray(list))continue;
-   history[id]=list.flatMap(entry=>{const parsed=AutomationHistoryEntry.safeParse(entry);if(!parsed.success)return [];const delivery=deliveries.data?.[parsed.data.id];return [{...parsed.data,...delivery?{delivery:delivery==='pending'?'undelivered':delivery}:{}}];});
+   history[id]=list.flatMap(entry=>{const parsed=AutomationHistoryEntry.safeParse(entry);if(!parsed.success)return [];const delivery=deliveries.data?.[parsed.data.id];const metadata=RecoveryHistory.safeParse(recovery?.[parsed.data.id]).data;return [{...parsed.data,...metadata,...delivery?{delivery:delivery==='pending'?'undelivered':delivery}:{}}];});
   }
   return {history,sessions:sessions.success?sessions.data:{}};
  }
@@ -485,19 +491,22 @@ export class AutomationService {
   const scopes=await this.read('automation-content-scopes.json',z.record(z.string(),z.object({forwardTo:ForwardDestination.optional(),contextSource:AutomationContextSource.optional(),enabled:z.boolean().optional()})),{});
   const items=await this.read(files.automations,Stored,[]),reports=await this.read(files.reports,StoredReports,{});
   const retry=await this.read('automation-quota-retry.json',z.array(z.uuid()),[]);
-  return items.map(item=>Automation.parse({...item,...reports[item.id],...scopes[item.id],...retry.includes(item.id)?{retryAfterQuotaReset:true}:{}}));
+  const recovery=await this.read('automation-failure-retry.json',z.record(z.string(),z.string()),{});
+  return items.map(item=>Automation.parse({...item,...reports[item.id],...scopes[item.id],...retry.includes(item.id)?{retryAfterQuotaReset:true}:{},...recovery[item.id]===item.updatedAt?{retryOnFailure:true}:{}}));
  }
  private saveItems(){
   void this.persist('automation-content-scopes.json',()=>Object.fromEntries(this.items.filter(item=>item.forwardTo||item.contextSource).map(({id,forwardTo,contextSource,enabled})=>[id,{forwardTo,contextSource,enabled}])));
   const reports=Object.fromEntries(this.items.filter(item=>item.report||item.projectId).map(item=>[item.id,{...item.report?{report:item.report}:{},...item.reportLabel?{reportLabel:item.reportLabel}:{},...item.projectId?{projectId:item.projectId}:{}}]));
   void this.persist(files.reports,()=>reports);
   void this.persist('automation-quota-retry.json',()=>this.items.filter(item=>item.retryAfterQuotaReset).map(item=>item.id));
+  void this.persist('automation-failure-retry.json',()=>Object.fromEntries(this.items.filter(item=>item.retryOnFailure).map(item=>[item.id,item.updatedAt])));
   return this.persist(files.automations,()=>this.items.map(withoutReport));
  }
  private saveHistory(){return this.persist(files.history,()=>{
   const deliveries:Record<string,string>={};
-  const history=Object.fromEntries(Object.entries(this.history).map(([id,rows])=>[id,rows.map(({delivery,...row})=>{if(delivery)deliveries[row.id]=delivery;return row;})]));
-  return {history,sessions:this.sessions,...Object.keys(deliveries).length?{deliveries}:{}};
+  const recovery:Record<string,z.infer<typeof RecoveryHistory>>={};
+  const history=Object.fromEntries(Object.entries(this.history).map(([id,rows])=>[id,rows.map(({delivery,failure,recovery:attempt,diagnosis,...row})=>{if(delivery)deliveries[row.id]=delivery;if(failure||attempt||diagnosis)recovery[row.id]={failure,recovery:attempt,diagnosis};return row;})]));
+  return {history,sessions:this.sessions,...Object.keys(recovery).length?{recovery}:{},...Object.keys(deliveries).length?{deliveries}:{}};
  });}
  async destinationList(){return await this.options.destinations?.list()??[];}
  private readonly contextRuns=new Map<string,{item:Automation;sessionId:string;entryId:string}>();
@@ -657,6 +666,7 @@ export class AutomationService {
  });}
  private async prepareCreate(input:unknown,createdBy:'owner'|'agent'){
   const value=AutomationInput.parse(input);
+  if(createdBy==='agent'&&value.retryOnFailure!==undefined)throw new AppError('forbidden','복구 재시도는 소유자만 설정할 수 있습니다.',403);
   const now=this.now().toISOString();
   const password=this.takeMailPassword(value.trigger,createdBy);
   const trigger=this.withHookId(value.trigger);
@@ -693,7 +703,10 @@ export class AutomationService {
  }
  private async prepareUpdate(id:string,input:unknown,by:'owner'|'agent'){
   const current=this.find(id),patch=AutomationPatch.parse(input??{});
-  if(by==='agent')this.requireAgentEdit(current);
+  if(by==='agent'){
+   this.requireAgentEdit(current);
+   if(patch.retryOnFailure!==undefined||current.retryOnFailure)throw new AppError('forbidden','복구 재시도가 켜진 정의는 소유자만 바꿀 수 있습니다.',403);
+  }
   const {notify,report,projectId,forwardTo,contextSource,...rest}=patch;
   if(by==='agent'&&(contextSource!==undefined||current.contextSource))throw new AppError('forbidden','Only the console owner can manage a context-enabled automation.',403);
   const password=rest.trigger?this.takeMailPassword(rest.trigger,by):undefined;
@@ -723,6 +736,7 @@ export class AutomationService {
    if(password){this.mailSecrets[newMail.mailId]=password;mailChanged=true;}
    if(!oldMail||oldMail.host!==newMail.host||oldMail.user!==newMail.user||oldMail.folder!==newMail.folder||password||(!current.enabled&&merged.enabled)){delete this.mailState[newMail.mailId];this.mailRuntime.delete(newMail.mailId);mailChanged=true;}
   }
+  this.retrying.get(id)?.abort();
   this.items=this.items.map(item=>item.id===id?merged:item);this.schedule(merged);this.matchingSince.delete(id);
   await this.dropDeferred(id);await this.saveItems();if(secret||dropped)await this.saveSecrets();if(mailChanged)await this.saveMail();
   return {...this.view(merged),...secret?{secret}:{}};
@@ -739,6 +753,7 @@ export class AutomationService {
   const {report:_report,reportLabel:_label,projectId:_project,...kept}=current;
   const merged=Automation.parse({...kept,...await this.reportFields(report,input.projectId,current),updatedAt:this.nextRevision(current)});
   this.assertWriter();
+  this.retrying.get(id)?.abort();
   this.items=this.items.map(item=>item.id===id?merged:item);
   await this.dropDeferred(id);await this.saveItems();
   return this.view(merged);
@@ -754,7 +769,7 @@ export class AutomationService {
  }
  async remove(id:string){return this.edit(()=>this.removeItem(id));}
  private async removeItem(id:string){
-  const gone=this.find(id);this.items=this.items.filter(item=>item.id!==id);this.next.delete(id);this.occurrence.delete(id);
+  const gone=this.find(id);this.retrying.get(id)?.abort();this.items=this.items.filter(item=>item.id!==id);this.next.delete(id);this.occurrence.delete(id);
   await this.dropDeferred(id);
   delete this.history[id];delete this.sessions[id];
   const hookId=gone.trigger.type==='webhook'?gone.trigger.hookId:undefined;
@@ -1006,8 +1021,8 @@ export class AutomationService {
   return {id:event?.event==='webhook'&&typeof event.data.deliveryId==='string'?event.data.deliveryId:randomUUID(),automationId:item.id,startedAt:now,endedAt:status==='running'?null:now,status,excerpt,reason,depth,...detail?{detail}:{},...event?{event:event.event}:{},...scheduledFor?{scheduledFor}:{}};
  }
  /** Starts one run of an automation, subject to the rate limit and its overlap rule. Returns its history entry (null: dropped). */
- async fire(item:Automation,reason:AutomationHistoryEntry['reason'],event?:AutomationBusEvent,opts:{depth?:number;scheduledFor?:string;deferred?:Deferred;trial?:()=>boolean}={}):Promise<AutomationHistoryEntry|null>{
-  if(!opts.deferred&&reason!=='manual'){
+ async fire(item:Automation,reason:AutomationHistoryEntry['reason'],event?:AutomationBusEvent,opts:{depth?:number;scheduledFor?:string;deferred?:Deferred;trial?:()=>boolean;recovery?:NonNullable<AutomationHistoryEntry['recovery']>}={}):Promise<AutomationHistoryEntry|null>{
+  if(!opts.deferred&&!opts.recovery&&reason!=='manual'){
    this.occurrence.set(item.id,(this.occurrence.get(item.id)??0)+1);
    if(item.retryAfterQuotaReset||this.deferred.has(item.id))await this.dropDeferred(item.id);
   }
@@ -1015,16 +1030,29 @@ export class AutomationService {
   const depth=opts.depth??1,now=this.now().getTime();
   const recent=(this.recent.get(item.id)??[]).filter(at=>now-at<3600_000);this.recent.set(item.id,recent);
   const hourly=reason==='webhook'?automationLimits.webhookPerHour:automationLimits.perHour;
-  if(reason!=='manual'&&recent.length>=hourly){
+  if((reason!=='manual'||opts.recovery)&&recent.length>=hourly){
    const noted=this.rateNoted.get(item.id);
+   if(opts.recovery){const entry={...this.entry(item,reason,'skipped','자동화 실행 한도에 도달했습니다.',undefined,'rate_limited',depth,opts.scheduledFor),recovery:opts.recovery};this.record(entry);return entry;}
    if(noted===undefined||now-noted>=3600_000){this.rateNoted.set(item.id,now);const entry=this.entry(item,reason,'skipped','한 시간에 '+hourly+'번을 넘어 이번 시간의 나머지 실행을 건너뜁니다.',event,'rate_limited',depth,opts.scheduledFor);this.record(entry);return entry;}
    return null;
   }
   const busy=(this.active.get(item.id)??0)>0;
-  if(busy&&item.overlap==='skip'){const entry=this.entry(item,reason,'skipped','이전 실행이 아직 진행 중이라 건너뛰었습니다.',event,'overlap',depth,opts.scheduledFor);this.record(entry);return entry;}
-  if(busy&&(this.queued.get(item.id)??0)>=automationLimits.maxQueued){const entry=this.entry(item,reason,'skipped','대기 중인 실행이 너무 많아 건너뛰었습니다.',event,'queue_full',depth,opts.scheduledFor);this.record(entry);return entry;}
+  if(busy&&(opts.recovery||item.overlap==='skip')){
+   const detail=opts.recovery?'queue_full':'overlap';
+   const entry={...this.entry(item,reason,'skipped','이전 실행이 아직 진행 중이라 건너뛰었습니다.',event,detail,depth,opts.scheduledFor),...opts.recovery?{recovery:opts.recovery}:{}};
+   this.record(entry);
+   if(opts.recovery)this.recordFailure(item,entry,{detail},opts.trial!==undefined,true);
+   return entry;
+  }
+  if(busy&&(this.queued.get(item.id)??0)>=automationLimits.maxQueued){
+   const entry=this.entry(item,reason,'skipped','대기 중인 실행이 너무 많아 건너뛰었습니다.',event,'queue_full',depth,opts.scheduledFor);
+   this.record(entry);
+   this.recordFailure(item,entry,{detail:'queue_full'},opts.trial!==undefined,true);
+   return entry;
+  }
   recent.push(now);
   const entry=this.entry(item,reason,'running',busy?'이전 실행이 끝나기를 기다리는 중':'대기 중',event,undefined,depth,opts.scheduledFor);
+  if(opts.recovery)entry.recovery=opts.recovery;
   if(opts.deferred){entry.id=opts.deferred.id;entry.excerpt='한도 초기화 후 재시도 대기 중';}
   this.record(entry);
   this.active.set(item.id,(this.active.get(item.id)??0)+1);
@@ -1040,17 +1068,26 @@ export class AutomationService {
      this.record({...entry,status:'skipped',detail:'cancelled',excerpt:'콘텐츠 범위가 바뀌어 예약된 실행을 취소했습니다.',endedAt:this.now().toISOString(),...item.forwardTo?{delivery:'undelivered' as const}:{}});
      return;
     }
-    const {route,resetAt,quiet,...result}=await (opts.deferred&&(current!==item||this.occurrence.get(item.id)!==occurrence)?Promise.resolve<Outcome>({status:'failed',detail:'cancelled',excerpt:'자동화가 변경되었거나 정규 실행이 먼저 도착해 재시도하지 않았습니다.'}):this.execute(latest,entry,{event,depth},opts.deferred)).catch((error:unknown):Outcome=>({status:'failed',detail:'error',excerpt:error instanceof Error?error.message:'실행하지 못했습니다.'}));
+    if(opts.recovery&&(!this.canRecover(item)||current!==item)){
+     this.record({...entry,status:'skipped',detail:'cancelled',excerpt:'정의 또는 자동화 담당이 바뀌어 재시도하지 않았습니다.',endedAt:this.now().toISOString()});return;
+    }
+    const {route,resetAt,quiet,failureFacts:facts,...result}=await (opts.deferred&&(current!==item||this.occurrence.get(item.id)!==occurrence)?Promise.resolve<Outcome>({status:'failed',detail:'cancelled',excerpt:'자동화가 변경되었거나 정규 실행이 먼저 도착해 재시도하지 않았습니다.'}):this.execute(latest,entry,{event,depth},opts.deferred)).catch((error:unknown):Outcome=>({status:'failed',detail:'error',excerpt:error instanceof Error?error.message:'실행하지 못했습니다.',failureFacts:failureFacts(error)}));
     if(!event?.untrusted&&!opts.trial&&!opts.deferred&&resetAt&&latest===item&&this.occurrence.get(item.id)===occurrence)await this.defer(item,entry,resetAt,latest.forwardTo||latest.contextSource?maskDestinationText(result.excerpt):result.excerpt,occurrence,event).catch(error=>this.options.onError?.(error));
     const excerpt=result.excerpt||'(출력 없음)';
     const done:AutomationHistoryEntry={...entry,...result,excerpt:head((opts.deferred?'한도 초기화 후 재시도 · ':'')+(latest.forwardTo||latest.contextSource?maskDestinationText(excerpt):excerpt)),endedAt:this.now().toISOString()};
+    const failure=done.status==='failed'&&!resetAt?this.recordFailure(latest,done,{detail:done.detail,exitCode:done.exitCode,text:excerpt,...facts},!!opts.trial,!opts.deferred&&!event?.untrusted&&!quiet):null;
+    const recovered=done.status==='ok'&&!opts.trial&&this.recovery.recovered(this.failureKey(latest),false);
+    if(recovered)this.retrying.get(latest.id)?.abort();
+    if(recovered&&!latest.forwardTo&&!latest.contextSource&&!quiet){
+     await this.notifyOwner(`✅ 자동화 "${maskDestinationText(latest.name)}" 복구됨 · 실행 기록을 확인하세요.`).catch(()=>undefined);
+    }
     if(latest.forwardTo){
      if(quiet)this.record(done);else if(!resetAt||opts.deferred)await this.forwardResult(latest,done);else this.record(done);
     }else{
      this.record(done);
      // If strict mode was selected during this legacy run, don't leak the old result or redirect it.
      const current=this.items.find(row=>row.id===latest.id);
-     if(!quiet&&!latest.contextSource&&!current?.forwardTo&&!current?.contextSource)await this.announce(latest,done,event,route);
+     if(!quiet&&!recovered&&(!failure||failure.first&&failure.kind!=='auth_expired')&&!latest.contextSource&&!current?.forwardTo&&!current?.contextSource)await this.announce(latest,done,event,route);
     }
    }finally{this.release();this.active.set(item.id,Math.max(0,(this.active.get(item.id)??1)-1));}
   });
@@ -1058,6 +1095,41 @@ export class AutomationService {
   const tracked=work.catch(error=>this.options.onError?.(error)).finally(()=>{this.inflight.delete(tracked);if(this.chains.get(item.id)===work)this.chains.delete(item.id);});
   this.inflight.add(tracked);
   return entry;
+ }
+ private failureKey(item:Automation){return 'automation:'+item.id+':'+item.updatedAt;}
+ private canRecover(item:Automation){
+  return !this.closed&&this.writerReady&&!this.takingOver&&isLeaderProcess()&&this.items.find(row=>row.id===item.id)===item&&item.enabled&&item.retryOnFailure===true&&
+   !item.forwardTo&&!item.contextSource&&item.action.type==='command'&&!Object.keys(item.action.env??{}).length&&!!recoveryCommand(item.action.command);
+ }
+ private recordFailure(item:Automation,entry:AutomationHistoryEntry,facts:FailureFacts,trial:boolean,retry:boolean){
+  const failure=classifyFailure(facts);
+  if(!failure)return null;
+  entry.failure=failure.kind;
+  if(trial||item.forwardTo||item.contextSource)return null;
+  if(failure.kind==='approval_refused'||failure.kind==='auth_expired')this.retrying.get(item.id)?.abort();
+  const key=this.failureKey(item),attempt=entry.recovery?.attempt??0;
+  const first=this.recovery.observe(key,{source:'automation',kind:failure.kind,attempt,exitCode:entry.exitCode,text:maskDestinationText(facts.text??'').slice(-1500)},text=>{
+   const row=this.history[item.id]?.find(row=>row.id===entry.id);
+   if(!this.closed&&isLeaderProcess()&&row)this.record({...row,diagnosis:maskDestinationText(text).slice(0,2000)});
+  },failure.kind==='auth_expired'||entry.detail==='queue_full'&&item.notify?.when!=='success'&&!!item.notify);
+  if(retry&&failure.transient&&attempt<failureRecoveryLimits.delaysMs.length&&this.canRecover(item))this.queueRecovery(item,entry,attempt);
+  return {...failure,first};
+ }
+ private queueRecovery(item:Automation,entry:AutomationHistoryEntry,attempt:number){
+  if(this.retrying.has(item.id))return;
+  const controller=new AbortController();this.retrying.set(item.id,controller);this.controllers.add(controller);
+  const ordinary=entry.scheduledFor&&item.trigger.type==='cron'?nextCronRun(parseCron(item.trigger.expr),new Date(entry.scheduledFor),item.trigger.timezone):null;
+  const work=waitForFailureRetry(attempt,controller.signal).then(async()=>{
+   this.retrying.delete(item.id);
+   if(controller.signal.aborted||!this.canRecover(item)||ordinary&&ordinary<=this.now())return;
+   // No event payload is replayed: eligible commands are literal, with no event-derived environment.
+   await this.fire(item,entry.reason,undefined,{depth:entry.depth??1,...entry.scheduledFor?{scheduledFor:entry.scheduledFor}:{},recovery:{originalId:entry.recovery?.originalId??entry.id,attempt:attempt+1}});
+  }).catch(error=>{if(!controller.signal.aborted)this.options.onError?.(error);}).finally(()=>{
+   if(this.retrying.get(item.id)===controller)this.retrying.delete(item.id);
+   this.controllers.delete(controller);
+  });
+  // Don't hold a run slot (or block idle) while waiting for backoff.
+  void work;
  }
  private async forwardResult(item:Automation,done:AutomationHistoryEntry){
   const destination=item.forwardTo!;
@@ -1130,7 +1202,7 @@ export class AutomationService {
   if(this.closed)return {status:'failed',detail:'cancelled',excerpt:'AgentOS가 종료되어 실행하지 않았습니다.'};
   const action=item.action;
   switch(action.type){
-   case 'command':return this.runCommand(action,item,context.event);
+   case 'command':return this.runCommand(action,item,context.event,!!entry.recovery);
    case 'webhook':return this.runWebhook(action,item,entry,context.event);
    case 'notify':{
     if(item.forwardTo||this.items.find(row=>row.id===item.id)?.forwardTo)return {status:'ok',excerpt:head(maskDestinationText(this.render(action.message,item,context.event)),1800)};
@@ -1225,7 +1297,7 @@ export class AutomationService {
    const output=outcome.finalText??outcome.errorMessage??outcome.state;
    const text=head(origin.contentScoped?maskDestinationText(output):output);
    if(outcome.state==='succeeded')return {status:'ok',excerpt:text,runId:accepted.runId,sessionId,...outcome.quiet?{quiet:true}:{},...route?{route}:{}};
-   return {status:'failed',detail:outcome.state==='cancelled'||outcome.state==='interrupted'?'cancelled':'error',excerpt:text,runId:accepted.runId,sessionId,...route?{route}:{}};
+   return {status:'failed',detail:outcome.state==='cancelled'||outcome.state==='interrupted'?'cancelled':'error',excerpt:text,runId:accepted.runId,sessionId,failureFacts:{code:outcome.errorCode,text:outcome.errorMessage??text},...route?{route}:{}};
   }catch{return {status:'failed',detail:this.closed?'cancelled':'timeout',excerpt:'에이전트 실행 결과를 기다리지 못했습니다.',runId:accepted.runId,sessionId,...route?{route}:{}};}
   finally{this.contextRuns.delete(accepted.runId);clearTimeout(timer);this.controllers.delete(controller);}
  }
@@ -1257,10 +1329,10 @@ export class AutomationService {
     body:JSON.stringify({automation:{id:item.id,name:item.name},event:event?{type:event.event,data:event.data,at:event.at}:null,reason:entry.reason,at:this.now().toISOString()}),
    });
    const text=head(await response.text().catch(()=>''),1500);
-   return response.ok?{status:'ok',excerpt:'HTTP '+response.status+(text?'\n'+text:'')}:{status:'failed',detail:'error',excerpt:'HTTP '+response.status+(text?'\n'+text:'')};
+   return response.ok?{status:'ok',excerpt:'HTTP '+response.status+(text?'\n'+text:'')}:{status:'failed',detail:'error',failureFacts:{httpStatus:response.status,text},excerpt:'HTTP '+response.status+(text?'\n'+text:'')};
   }catch(error){
    const timedOut=controller.signal.aborted&&!this.closed;
-   return {status:'failed',detail:this.closed?'cancelled':timedOut?'timeout':'error',excerpt:timedOut?action.timeoutSec+'초 안에 응답이 없어 멈췄습니다.':'웹훅 호출 실패: '+(error instanceof Error?error.message:'알 수 없는 오류')};
+   return {status:'failed',detail:this.closed?'cancelled':timedOut?'timeout':'error',failureFacts:failureFacts(error),excerpt:timedOut?action.timeoutSec+'초 안에 응답이 없어 멈췄습니다.':'웹훅 호출 실패: '+(error instanceof Error?error.message:'알 수 없는 오류')};
   }finally{clearTimeout(timer);this.controllers.delete(controller);}
  }
 
@@ -1279,7 +1351,7 @@ export class AutomationService {
  }
  /** Why a command may not run now (main.ts: it reaches an SSH connection that is switched off); asked at every run. */
  refuseCommand:((command:string)=>Promise<string|null>)|undefined=undefined;
- private async runCommand(action:Extract<AutomationAction,{type:'command'}>,item:Automation,event?:AutomationBusEvent):Promise<Outcome>{
+ private async runCommand(action:Extract<AutomationAction,{type:'command'}>,item:Automation,event?:AutomationBusEvent,retry=false):Promise<Outcome>{
   const refused=await this.refuseCommand?.(action.command);
   const env:Record<string,string>={PATH:process.env.PATH||'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',HOME:process.env.HOME||homedir(),LANG:process.env.LANG||'en_US.UTF-8',AGENTOS_LIVE_ROOT:this.options.liveRoot,AGENTOS_AUTOMATION_ID:item.id,AGENTOS_AUTOMATION_NAME:item.name,AGENTOS_EVENT:event?eventJson(event):''};
   for(const name of ['USER','LOGNAME','TMPDIR','SSH_AUTH_SOCK','SHELL'])if(process.env[name])env[name]=process.env[name]!;
@@ -1290,19 +1362,22 @@ export class AutomationService {
    let timer:ReturnType<typeof setTimeout>|undefined;
    const done=(outcome:Outcome)=>{if(finished)return;finished=true;if(timer)clearTimeout(timer);this.controllers.delete(controller);resolve(outcome);};
    const cwd=this.commandCwd(action,item);
-   if(refused){done({status:'failed',detail:'error',excerpt:refused});return;}
+   if(refused){done({status:'failed',detail:'error',failureFacts:{detail:'approval_refused'},excerpt:refused});return;}
    if(cwd.missing){done({status:'failed',detail:'error',excerpt:'작업 폴더가 없습니다: '+cwd.missing+' (자동화 편집에서 폴더를 고치세요)'});return;}
-   const child=spawn('/bin/bash',['-c',action.command],{cwd:cwd.path,env,detached:true,stdio:['ignore','pipe','pipe']});
+   const safe=this.canRecover(item)?recoveryCommand(action.command):null;
+   if(retry&&!safe){done({status:'skipped',detail:'cancelled',excerpt:'읽기 전용 조건이 바뀌어 재시도하지 않았습니다.'});return;}
+   const child=spawn(safe?.file??'/bin/bash',safe?.args??['-c',action.command],{cwd:cwd.path,env,detached:true,stdio:['ignore','pipe','pipe']});
    const killGroup=()=>{try{if(child.pid)process.kill(-child.pid,'SIGKILL');}catch{try{child.kill('SIGKILL');}catch{/* gone */}}};
    timer=setTimeout(()=>{timedOut=true;killGroup();},action.timeoutSec*1000);
    controller.signal.addEventListener('abort',killGroup,{once:true});
    const collect=(chunk:Buffer)=>{output+=chunk.toString('utf8');if(output.length>64_000)output=output.slice(-32_000);};
    child.stdout.on('data',collect);child.stderr.on('data',collect);
-   child.on('error',error=>done({status:'failed',detail:'error',excerpt:'명령을 시작하지 못했습니다: '+error.message}));
+   child.on('error',error=>done({status:'failed',detail:'error',excerpt:'명령을 시작하지 못했습니다: '+error.message,failureFacts:failureFacts(error)}));
    child.on('close',(code,signal)=>{
     const text=tail(output.trim());
     if(controller.signal.aborted)return done({status:'failed',detail:'cancelled',excerpt:'AgentOS가 종료되어 명령을 멈췄습니다.\n'+text});
     if(timedOut)return done({status:'failed',detail:'timeout',excerpt:action.timeoutSec+'초 안에 끝나지 않아 멈췄습니다.\n'+text});
+    if(code===126||code===127)return done({status:'failed',detail:'exit_code',exitCode:code,excerpt:text,failureFacts:{detail:'error',exitCode:null}});
     if(code===0)return done({status:'ok',excerpt:text});
     done({status:'failed',detail:'exit_code',...code===null?{}:{exitCode:code},excerpt:(code===null?'신호 '+(signal??'?')+'로 종료':'종료 코드 '+code)+'\n'+text});
    });

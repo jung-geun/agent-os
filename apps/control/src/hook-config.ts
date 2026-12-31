@@ -38,7 +38,7 @@ export interface HookHandler {
  timeoutSec:number;source:HookSourceKind;file:string;disabled:boolean;
  /** The id versions before 0.1.52 gave it, when it differs. */
  priorId?:string;
- args?:string[];condition?:string;background?:'async'|'rewake';statusMessage?:string;onFailure?:'block';
+ retryOnFailure?:true;args?:string[];condition?:string;background?:'async'|'rewake';statusMessage?:string;onFailure?:'block';
  url?:string;headers?:Record<string,string>;allowedEnvVars?:string[];
  server?:string;tool?:string;input?:Record<string,unknown>;
  prompt?:string;model?:string;continueOnBlock?:boolean;
@@ -98,7 +98,7 @@ export function readHookHandler(event:HookEvent,raw:unknown):Fields|{problem:str
   if(raw.args!==void 0&&!strings(raw.args))return {problem:'command (args는 문자열 배열)'};
   if(raw.args===void 0&&raw.shell!==void 0&&raw.shell!=='bash')return {problem:'command (shell '+String(raw.shell)+')'};
   const background=event==='Interrupt'?null:raw.asyncRewake===true?'rewake' as const:raw.async===true?'async' as const:null;
-  return {...common,command,...strings(raw.args)?{args:raw.args}:{},...background?{background}:{}};
+  return {...common,command,...raw.retryOnFailure===true&&background==='async'?{retryOnFailure:true as const}:{},...strings(raw.args)?{args:raw.args}:{},...background?{background}:{}};
  }
  if(type==='http'){
   const address=text('url');

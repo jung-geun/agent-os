@@ -131,6 +131,7 @@ export function AutomationEditor({destinations,draft,setDraft,busy,problem,origi
     <label className="automation-wide">명령 (bash)<input required className="mono" maxLength={4000} value={draft.command} onChange={event=>change({command:event.target.value})}/><small>사건 정보는 환경 변수 <code>AGENTOS_EVENT</code>(JSON)로 전달됩니다.</small></label>
     <label>작업 폴더 (선택)<input className="mono" value={draft.cwd} placeholder="홈 폴더" onChange={event=>change({cwd:event.target.value})}/></label>
     <label>제한 시간 (초)<input type="number" min={1} max={1800} required value={draft.timeoutSec} onChange={event=>change({timeoutSec:event.target.value})}/></label>
+    <label className="automation-check automation-wide"><input type="checkbox" checked={draft.retryOnFailure} onChange={event=>change({retryOnFailure:event.target.checked})}/>일시적 실패 시 읽기 전용 명령만 재시도</label>
    </>}
    {draft.action==='webhook'&&<>
     <label className="automation-wide">주소 (URL)<input required type="url" className="mono" maxLength={2000} value={draft.url} placeholder="https://" onChange={event=>change({url:event.target.value})}/></label>

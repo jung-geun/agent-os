@@ -197,55 +197,43 @@ describe('durable background jobs',()=>{
   expect(await lines('ran.log')).toBe(1);
  },90_000);
 
- it('runs a lost command again only when the call opted in, and at most '+jobLimits.reruns+' times',async()=>{
+ it('tarsus-test: does not replay lost state-changing commands even if marked onRestart',async()=>{
   const first=await separate('exec','echo ran >> ran.log; sleep 40',{onRestart:'rerun'});
-  await until(()=>lines('ran.log'),'the command');
-  await first.kill();await reboot();
-  // Each Control that takes it over is killed too, and the computer with it.
-  for(let attempt=1;attempt<=jobLimits.reruns;attempt++){
-   const next=await separate('recover');
-   await until(async()=>await lines('ran.log')===attempt+1,'run '+(attempt+1));
-   await until(async()=>(await only()).spec.pid,'its process to be recorded');
-   await next.kill();await reboot();
-   expect(await only()).toMatchObject({state:'running',reruns:attempt});
-  }
-  const service=await control();await service.recoverJobs();
-  const jobId=(await only()).jobId;
-  const [notice]=await until(async()=>{const all=await notices(first.sessionId,jobId);return all.length?all:undefined;},'the notice');
-  expect(notice).toContain('이미 '+jobLimits.reruns+'번 다시 실행');
-  const row=await only();
-  expect(row).toMatchObject({state:'interrupted',reruns:jobLimits.reruns});
-  expect(row.history).toHaveLength(jobLimits.reruns);
-  expect(await lines('ran.log')).toBe(jobLimits.reruns+1);
- },180_000);
-
- it('an opted-in command that runs again delivers its result once',async()=>{
-  const first=await separate('exec','echo ran >> ran.log; if [ $(grep -c ran ran.log) = 1 ]; then sleep 40; fi; echo second-time',{onRestart:'rerun'});
   await until(()=>lines('ran.log'),'the command');
   await first.kill();await reboot();
   const service=await control();await service.recoverJobs();
   const jobId=(await only()).jobId;
   await until(async()=>(await notices(first.sessionId,jobId)).length,'the notice');
-  await sleep(1000);
-  expect(await notices(first.sessionId,jobId)).toHaveLength(1);
-  expect(await only()).toMatchObject({state:'succeeded',reruns:1});
-  expect((await only()).result).toContain('second-time');
-  expect(await lines('ran.log')).toBe(2);
-  expect((await events(service,first.sessionId)).at(-1)).toMatchObject({state:'succeeded',recovered:true,reruns:1});
- },90_000);
-
- it('does not run an opted-in command again when the permission mode would now ask',async()=>{
-  const first=await separate('exec','echo ran >> ran.log; sleep 40',{onRestart:'rerun'});
-  await until(()=>lines('ran.log'),'the command');
-  await first.kill();await reboot();
-  const service=await control();
-  await service.setSessionPermissionMode(first.sessionId,{mode:'manual'});
-  await service.recoverJobs();
-  const jobId=(await only()).jobId;
-  const [notice]=await until(async()=>{const all=await notices(first.sessionId,jobId);return all.length?all:undefined;},'the notice');
-  expect(notice).toContain('권한 모드');
   expect(await only()).toMatchObject({state:'interrupted',reruns:0});
   expect(await lines('ran.log')).toBe(1);
+ },90_000);
+
+ it('tarsus-test: a lost read-only job shares the existing durable retry budget',async()=>{
+  const run=vi.fn(async()=>({content:[{type:'text' as const,text:'read-only'}],details:null}));
+  const jobs=new DurableJobs(bare({prepare:async()=>run}),{sweepMs:3_600_000});
+  const spec={exact:true,role:'main',parentId:null,root:workspace};
+  await put('r:allowed',{onRestart:'rerun',requester:'{"kind":"owner"}',spec});
+  await put('r:exhausted',{onRestart:'rerun',requester:'{"kind":"owner"}',spec});
+  await f.db.sql`UPDATE native_background_jobs SET reruns=${jobLimits.reruns} WHERE id='r:exhausted'`;
+  try{
+   await jobs.recover();
+   await until(async()=>await column('r:allowed','state')==='succeeded','the recheck');
+   expect(run).toHaveBeenCalledTimes(1);
+   expect(await column('r:allowed','reruns')).toBe(1);
+   expect(await column('r:exhausted','state')).toBe('interrupted');
+   expect(await column('r:exhausted','reruns')).toBe(jobLimits.reruns);
+  }finally{await jobs.close();}
+ },60_000);
+
+ it('tarsus-test: a lost read-only command cannot bypass the current permission mode',async()=>{
+  await put('r:manual',{onRestart:'rerun',requester:'{"kind":"owner"}',spec:{exact:true,role:'main',parentId:null,root:workspace}});
+  const [row]=await f.db.sql`SELECT session_id FROM native_background_jobs WHERE id='r:manual'`;
+  const service=await control(),sessionId=String(row!.session_id);
+  await service.setSessionPermissionMode(sessionId,{mode:'manual'});await service.recoverJobs();
+  const jobId=(await only()).jobId;
+  const [notice]=await until(async()=>{const all=await notices(sessionId,jobId);return all.length?all:undefined;},'the notice');
+  expect(notice).toContain('권한 모드');
+  expect(await only()).toMatchObject({state:'interrupted',reruns:0});
  },90_000);
 
  it('a reused pid is neither adopted nor signalled',async()=>{
@@ -802,7 +790,7 @@ describe('durable background jobs',()=>{
   expect(await lines('ran.log')).toBe(1);
  },90_000);
 
- it('runs an opted-in command again after an orderly shutdown',async()=>{
+ it('tarsus-test: orderly shutdown does not replay a state-changing command',async()=>{
   const first=await separate('exec','echo ran >> ran.log; if [ $(grep -c ran ran.log) = 1 ]; then sleep 40; fi; echo second-time',{onRestart:'rerun'});
   await until(()=>lines('ran.log'),'the command');
   await first.kill();
@@ -812,9 +800,9 @@ describe('durable background jobs',()=>{
   const service=await control();await service.recoverJobs();
   const jobId=(await only()).jobId;
   await until(async()=>(await notices(first.sessionId,jobId)).length,'the notice');
-  expect(await only()).toMatchObject({state:'succeeded',reruns:1});
-  expect((await only()).result).toContain('second-time');
-  expect(await lines('ran.log')).toBe(2);
+  expect(await only()).toMatchObject({state:'interrupted',reruns:0});
+  expect((await only()).result).toContain('재시작으로 중단');
+  expect(await lines('ran.log')).toBe(1);
  },90_000);
 
  it('does not run an opted-in command again beside a part of it that ignored the signal',async()=>{

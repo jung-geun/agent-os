@@ -1,3 +1,4 @@
+import {classifyFailure,failureFacts,failureRecoveryLimits,waitForFailureRetry,type FailureFacts} from './failure-recovery.ts';
 import {cloudCommand,oneCloudReminder} from './cloud-resource-reminder.ts';
 import {hostProfile} from './machine-profile.ts';
 import {delayRefusal,shortWait,type ForegroundPolicy} from './native-foreground.ts';
@@ -327,6 +328,8 @@ export const AskWaitInput=z.object({id:z.string().min(3).max(20).optional(),ids:
 
 export type JobState='running'|'succeeded'|'failed'|'cancelled';
 export interface BackgroundJob {
+ failure?:import('@agent-os/contracts/automation').AutomationFailureKind;
+ diagnosis?:string;
  detached?:boolean;waits?:number;id:string;tool:string;toolCallId:string;label:string;state:JobState;startedAt:number;finishedAt?:number;
  /** The whole result text, once finished. */text?:string;
  /** Whether the result was read by jobs wait (or the job was cancelled). */delivered:boolean;
@@ -344,7 +347,9 @@ export interface JobRecorder {
  link(keep:boolean):ExecLink;
  /** Before the work starts (a handed-off command: as it becomes a job). */
  open(job:BackgroundJob,args:Record<string,unknown>,link?:ExecLink):Promise<void>;
- ended(job:BackgroundJob):void;
+ /** Fences an automatic failure retry in the existing leased record. */
+ retry?(job:BackgroundJob,attempt:number,facts:FailureFacts):Promise<false|true|((signal:AbortSignal)=>Promise<AgentToolResult<unknown>>)>;
+ ended(job:BackgroundJob,facts?:FailureFacts):void;
  /** Its result went into the conversation. */
  read(job:BackgroundJob):void;
  /** The run is being stopped for a restart: jobs are left running, or for the next Control to run or report. */
@@ -470,7 +475,7 @@ export class BackgroundJobs {
    await record.open(job,args,link);
    signal.throwIfAborted();
    return link?execLink.run(link,run):execLink.exit(run);
-  }:()=>execLink.exit(run),signal,feed);
+  }:()=>execLink.exit(run),signal,feed,!!record?.retry&&!feed);
   return job;
  }
  #feed(job:BackgroundJob,input:MonitorInput):MonitorFeed{
@@ -490,24 +495,41 @@ export class BackgroundJobs {
   return job;
  }
  /** Waits for a job's call and records how it ended: its result goes into the run unless a `jobs wait` call takes it. */
- #follow(job:BackgroundJob,call:()=>Promise<AgentToolResult<unknown>>,signal:AbortSignal,feed?:MonitorFeed){
+ #follow(job:BackgroundJob,call:()=>Promise<AgentToolResult<unknown>>,signal:AbortSignal,feed?:MonitorFeed,mayRetry=false){
   job.done=(async()=>{
-   let text:string,failed=false;
-   try{
-    const result=await call();
-    text=textOf(result)||'(빈 결과)';failed=result.isError===true;
-    if(feed){
-     // Its time being up is how a monitor normally ends.
-     const deadline=(result.details as {timedOut?:unknown}|null)?.timedOut===true,left=signal.aborted?'':await feed.finish();
-     if(deadline)failed=false;
-     job.note=monitorEnd(feed.view,deadline?'deadline':'exit',feed.timeoutMs/60_000)+(left?'\n'+left:'');
-    }
-   }catch(error){text=error instanceof Error?error.message:String(error);failed=true;}
+   let text='',failed=false,facts:FailureFacts|undefined,replay:((signal:AbortSignal)=>Promise<AgentToolResult<unknown>>)|undefined;
+   for(let attempt=0;;attempt++){
+    try{
+     const result=await (replay?execLink.exit(()=>replay!(signal)):call());
+     text=textOf(result)||'(빈 결과)';failed=result.isError===true;
+     const details=result.details as {timedOut?:unknown;exitCode?:unknown;errorCode?:unknown;status?:unknown}|null|undefined;
+     if(job.tool==='exec'&&!feed&&(details?.timedOut===true||typeof details?.exitCode==='number'&&details.exitCode!==0))failed=true;
+     facts={text,code:typeof details?.errorCode==='string'?details.errorCode:undefined,httpStatus:typeof details?.status==='number'?details.status:undefined,
+      exitCode:typeof details?.exitCode==='number'?details.exitCode:undefined,detail:details?.timedOut===true?'timeout':undefined};
+     if(feed){
+      // Its time being up is how a monitor normally ends.
+      const deadline=details?.timedOut===true,left=signal.aborted?'':await feed.finish();
+      if(deadline)failed=false;
+      job.note=monitorEnd(feed.view,deadline?'deadline':'exit',feed.timeoutMs/60_000)+(left?'\n'+left:'');
+     }
+    }catch(error){facts=failureFacts(error);text=error instanceof Error?error.message:String(error);failed=true;}
+    if(!failed||!mayRetry||!facts||!classifyFailure(facts)?.transient||attempt>=failureRecoveryLimits.delaysMs.length||signal.aborted||job.released||this.host.record?.exiting())break;
+    // The store decides eligibility before any delay, then fences the actual attempt after it.
+    if(!await this.host.record?.retry?.(job,0,facts).catch(()=>false))break;
+    job.note='일시적 실패 · 재시도 '+(attempt+1)+' 대기 중';this.host.changed(job);
+    try{await waitForFailureRetry(attempt,signal);}catch{break;}
+    if(job.state!=='running'||job.released||signal.aborted)break;
+    const prepared=await this.host.record?.retry?.(job,attempt+1,facts).catch(()=>false);
+    if(typeof prepared!=='function'||signal.aborted||job.released||job.state!=='running')break;
+    replay=prepared;
+    job.note='복구 재시도 '+(attempt+1);this.host.changed(job);
+   }
    if(job.state!=='running'||job.released)return;
    // A restart cut it off: not an outcome. Its record stays running and the next Control takes it from there.
    if(failed&&(signal.aborted||this.host.record?.exiting())&&this.host.record?.releasing()){job.released=true;this.host.record.release(job);return;}
    job.state=signal.aborted?'cancelled':failed?'failed':'succeeded';job.finishedAt=Date.now();job.text=text;
-   this.host.record?.ended(job);
+   if(job.state==='failed'){const kind=classifyFailure(facts??{text})?.kind;if(kind)job.failure=kind;}
+   this.host.record?.ended(job,facts);
    this.host.changed(job);
    if(job.state==='cancelled'||this.#waiting.has(job.id))return;
    this.host.deliver(job,this.#completionNotice(job));

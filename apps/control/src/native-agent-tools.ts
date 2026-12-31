@@ -332,7 +332,7 @@ async function execCommandWith(context:NativeToolContext,input:{command:string;c
 
 const ExecInput=z.object({command:z.string().min(1).max(20000),cwd:z.string().min(1).max(4096).optional(),timeoutMs:z.number().int().min(1000).max(900_000).optional(),host:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/).optional(),
  // Read by the job record (native-durable-jobs.ts), not by the command.
- onRestart:z.enum(['report','rerun']).optional().describe('Background job killed by a restart: "rerun" runs it again (idempotent local commands only); default "report".')}).strict();
+ onRestart:z.enum(['report','rerun']).optional().describe('Background job killed by a restart: "rerun" runs it again (only fixed read-only local commands); default "report".')}).strict();
 /** What the model is shown: without development computers exec keeps its earlier schema (the cached prompt prefix stays the same). */
 const ExecShown=ExecInput.omit({host:true});
 /** A sandbox conversation's command runs in its own remote shell, which no restart can re-run. */

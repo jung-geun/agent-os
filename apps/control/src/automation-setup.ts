@@ -1,3 +1,4 @@
+import {recoveryNoticeText} from './failure-recovery.ts';
 import {deferredStore} from './automation-deferred.ts';
 import type {FastifyInstance} from 'fastify';
 import type {AuthService} from './auth.ts';
@@ -25,7 +26,8 @@ export async function startAutomations({app,auth,store,liveRoot,agent,upgrade,ap
    try{await bridge.send(await bridge.openDm(user),body);}catch{/* skipped silently */}
   }
  };
- const automations=new AutomationService({store,deferredStore:deferredStore(agent.db),liveRoot,agent,agentWorkspace:agent.options.workspaceRoot,defaultAgentModel:async()=>(await agent.status()).config.model,notify,publicUrl,destinations,...checkContext?{checkContext}:{},reports,upgrades:()=>upgrade.list(),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Automation engine reported a problem')});
+ agent.failureRecovery.notify=notice=>notify(recoveryNoticeText(notice));
+ const automations=new AutomationService({store,recovery:agent.failureRecovery,deferredStore:deferredStore(agent.db),liveRoot,agent,agentWorkspace:agent.options.workspaceRoot,defaultAgentModel:async()=>(await agent.status()).config.model,notify,publicUrl,destinations,...checkContext?{checkContext}:{},reports,upgrades:()=>upgrade.list(),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Automation engine reported a problem')});
  await automations.start();
  agent.automationApprovals=automations;
  // Per run (main runs only): the tool checks who the run works for before it sets a report route.
