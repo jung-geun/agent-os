@@ -12,7 +12,7 @@ const table:Row[]=[
  ['read_file','read','A','AA','AA','A'],['list_dir','read','A','AA','AA','A'],['read_pdf','read','A','AA','AA','A'],['read_document','read','A','AA','AA','A'],['housekeeping','read','A','AA','AA','A'],['pane','write','A','CC','CC','H'],
  ['web_search','read','A','AA','AA','A'],['web_fetch','read','A','AA','AA','A'],['memory_search','read','A','AA','AA','A'],
  ['session_search','read','A','AA','AA','A'],['vault_read','read','A','AA','AA','A'],['skill_read','read','A','AA','AA','A'],
- ['chat_history','read','A','AA','AA','A'],['activity','read','A','AA','AA','A'],['todo_write','read','A','AA','AA','A'],
+ ['chat_history','read','A','AA','AA','A'],['project_conversations','read','A','AA','AA','A'],['activity','read','A','AA','AA','A'],['todo_write','read','A','AA','AA','A'],
  ['ask_user','read','A','AA','AA','A'],['ask_wait','read','A','AA','AA','A'],['exit_plan_mode','read','A','AA','AA','A'],['context_compact','read','A','AA','AA','A'],
  ['jobs','read','A','AA','AA','A'],['tool_search','read','A','AA','AA','A'],['enable_tools','read','A','AA','AA','A'],['mcp_tool_search','read','A','AA','AA','A'],['list_agents','read','A','AA','AA','A'],['wait_agent','read','A','AA','AA','A'],
  ['automation_list','read','A','AA','AA','A'],['agentos_status','read','A','AA','AA','A'],['kubernetes','read','A','AA','AA','A'],['screen_overlay','read','A','AA','AA','A'],['dev_hosts','read','A','AA','AA','A'],['git_sources','read','A','AA','AA','A'],

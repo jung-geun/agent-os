@@ -167,7 +167,7 @@ test('agent VM management as an agentos_settings row: a Discord manager may ask 
   const key='remoteVm.'+account.id+'.agentManage';
   const cards:{key:string;diff:string;ownerOnly:boolean}[]=[],call={toolCallId:'tarsus-vm'};let approve=false;
   const manager:NativeRunContext={...x.ctx({kind:'discord',userId:OWNER,manager:true}),approveSetting:async card=>{cards.push(card);return approve;}};
-  assert.match(await settings.list(manager),new RegExp(key.replace(/\./g,'\\.')+' = \\{"enabled":false'));
+  assert.ok((await settings.list(manager)).includes(key+' = {"enabled":false'));
   assert.match(await settings.get(key),/os-lab/);
   // Switching on is a billing risk: the model's confirm:true is no approval, without a card nothing changes, and a refused card changes nothing.
   const on={key,value:'{"enabled":true,"maxVms":2,"allowedSizes":["f1"],"autoDeleteHours":24}',reason:'alex 요청',confirm:true};
