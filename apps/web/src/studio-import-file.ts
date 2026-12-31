@@ -2,7 +2,8 @@ import type {StudioKind} from '@agent-os/contracts/studio';
 import {importMarkdown,writeDocument} from './studio-document.ts';
 import {fileText,importSheetFile} from './studio-import.ts';
 import {ImportProblem,zipLimits} from './studio-zip.ts';
-import {importDocx,importPptx} from './studio-import-office.ts';
+import {importDocx} from './studio-import-docx.ts';
+import {importPptx} from './studio-import-office.ts';
 
 /** The body of POST /api/studio/artifacts for a picked file; Office imports are independent, lossy artifacts (docs/office-artifacts.md). */
 export async function importedArtifact(file:File):Promise<{title:string;kind:StudioKind;entry:string;content:string;note:string;notes:string[]}>{

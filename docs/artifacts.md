@@ -67,7 +67,7 @@ A viewer of a shared link never reaches the owner's agent or tools and cannot as
 - PDF is the browser's print dialog (`studio-print.tsx`): it has the Korean fonts and keeps text selectable; a writer of our own would have to ship whole fonts.
 - Imports (`studio-import.ts`): CSV/TSV/Markdown up to 4 MB, XLSX up to 10 MB. The archive may have 2,000 entries, 30 MB per entry, 60 MB in all and a ratio of 200; sizes are counted while inflating. Paths leaving the archive, overlapping,
   repeated or encrypted entries, ZIP64, DOCTYPE and entities are refused. The result must fit a version (50,000 cells, 2 MB); more is refused, never cut off. Macros, pictures, charts and external links of an XLSX are not read.
-- DOCX/PPTX text import and its fidelity limits: [Office 아티팩트 (1단계)](office-artifacts.md).
+- DOCX import (headings, quotes, lists, tables, bold and italic: `studio-import-docx.ts`), PPTX text import and their fidelity limits: [Office 아티팩트](office-artifacts.md).
 - Provenance: `artifact_read` and any message that carries an artifact's title or a quoted part (`quotesStudioContent`, judged by the server from the text itself) mark the run as having read untrusted content (`run-taint.ts`).
 
 ## Sharing (step 5)
