@@ -632,6 +632,8 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['DELETE','/api/agent-routines/:id','deny'],
  ['GET','/api/native-agent/tasks','deny'],
  ['POST','/api/native-agent/tasks/continue','deny'],
+ ['GET','/api/dev-pipeline','deny'],
+ ['GET','/api/cli/dev-pipeline','deny'],
  ['GET','/api/cli/task-pipeline','deny'],
  ['POST','/api/cli/task-pipeline/continue','deny'],
  ['GET','/api/native-agent','deny'],

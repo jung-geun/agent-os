@@ -1,3 +1,4 @@
+import {listDevPipeline} from '../../apps/control/src/dev-pipeline.ts';
 import {execFileSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {mkdir,readFile,realpath,writeFile} from 'node:fs/promises';
@@ -85,6 +86,13 @@ describe('spawn_agent worktree isolation',()=>{
   expect(events.map(event=>event.payload.state)).toEqual(['active','finished']);
   expect(events[1]!.payload).toMatchObject({branch:record!.branch,files:1});
   expect(String(events[1]!.payload.patch)).toContain('+'+mine.trim());
+  const {lanes}=await listDevPipeline(f.db,{}),lane=lanes.find(item=>item.sessionId===isolated.sessionId);
+  expect(lane).toMatchObject({title:expect.stringContaining('write same.txt'),agent:'코딩 에이전트',model:nativeSpec.id});
+  expect(lane?.events).toEqual(expect.arrayContaining([
+   expect.objectContaining({kind:'assigned',runId:isolated.id,actor:{kind:'agent',runId:accepted.runId,model:nativeSpec.id}}),
+   expect.objectContaining({kind:'commit',sha:record!.commits[0]!.sha}),
+  ]));
+  expect(JSON.stringify(lane)).not.toContain(repo);
  },40000);
 
  it('keeps every child in the main tree with isolation "none"',async()=>{

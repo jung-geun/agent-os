@@ -3,6 +3,7 @@ import {readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {AppError} from '@agent-os/contracts';
 import type {RemoteWatchList} from '@agent-os/contracts/remote-watch';
+import type {PipelinePoll} from './dev-pipeline-remote.ts';
 import type {RepositoryApi} from './git-sources.ts';
 import {publish} from './automation-events.ts';
 import {gitGuardFlags,runGit} from './git-repos.ts';
@@ -19,7 +20,7 @@ interface Options {
  store:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
  discover:()=>Promise<string[]>;api:(remote:string)=>Promise<RepositoryApi|null>;leader:()=>boolean;
  wake:(sessionId:string,key:string,text:string)=>Promise<unknown>;
- emit?:typeof publish;now?:()=>number;onError?:()=>void;
+ emit?:typeof publish;now?:()=>number;onError?:()=>void;timeline?:(poll:PipelinePoll)=>Promise<void>;
 }
 const repoOf=(api:Pick<RepositoryApi,'api'|'host'|'repo'>):Repo=>{
  const provider=api.api==='gitlab'?'gitlab':'github',host=api.host,repository=api.repo.toLowerCase();
@@ -84,12 +85,12 @@ export class RemoteWatch {
   return this;
  }
  async close(){clearInterval(this.timer);this.abort.abort();await this.checking?.catch(()=>{});await this.writes;}
- private update<T>(change:(draft:State)=>T):Promise<T>{
+ private update<T>(change:(draft:State)=>T|Promise<T>):Promise<T>{
   const next=this.writes.then(async()=>{
    this.abort.signal.throwIfAborted();
    if(!this.options.leader())throw new AppError('remote_watch_inactive','현재 Control에서는 Git 원격 감시를 갱신할 수 없습니다.',503);
    await this.load(); // Another generation may have written before this one acquired exclusive admission.
-   const draft=structuredClone(this.state),result=change(draft);
+   const draft=structuredClone(this.state),result=await change(draft);
    await this.options.store.set(file,JSON.stringify(draft));this.state=draft;
    return result;
   });
@@ -147,17 +148,22 @@ export class RemoteWatch {
     });continue;
    }
    if(this.abort.signal.aborted||!this.options.leader())break;
-   const pending=await this.update(draft=>{
+   const pending=await this.update(async draft=>{
     // A concurrent toggle wins over an in-flight poll. Other repository writes are harmless.
     if(draft.repos[id]?.revision!==persisted?.revision)return [];
     const snapshot={...before.snapshot},events:Change[]=[];
     for(const item of seen){
      const old=snapshot[item.number];
      if(before.snapshot)events.push(...changes(old,item));
-     snapshot[item.number]={...item,approved:item.approved??old?.approved??null,conflict:item.conflict??old?.conflict??null,
+     // Actor names are used during this poll only. The checkpoint needs review identity, never a remote actor login.
+     const {opener:_opener,merger:_merger,closer:_closer,review,...facts}=item;
+     snapshot[item.number]={...facts,...review?{review:{id:review.id,...review.at?{at:review.at}:{}}}:{},approved:item.approved??old?.approved??null,conflict:item.conflict??old?.conflict??null,
       checks:item.checks===null?(item.head===old?.head?old?.checks??null:null):item.head===old?.head?{...old.checks,...item.checks}:item.checks};
     }
-    const checked=this.now();draft.repos[id]={...before,snapshot,checked,next:checked+interval,failures:0,error:null};
+    const checked=this.now();
+    if(before.snapshot&&this.options.timeline)await this.options.timeline({repo:repoOfView(before),revision:before.revision,previousCheck:before.checked,checked,
+     items:seen.map(item=>{const prev=before.snapshot![item.number],owner=draft.origins[id+'/'+item.number];return {now:item,...prev?{before:prev}:{},...owner?{sessionId:owner}:{}};})});
+    draft.repos[id]={...before,snapshot,checked,next:checked+interval,failures:0,error:null};
     if((draft.limits[api.host]??0)<=checked)delete draft.limits[api.host];
     return events.map(event=>({...event,sessionId:draft.origins[id+'/'+event.number]}));
    });

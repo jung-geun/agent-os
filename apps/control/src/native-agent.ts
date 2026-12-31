@@ -144,6 +144,8 @@ import {looksLikeSessionId,NativeResumeRequest} from '@agent-os/contracts/native
 import {ChildEngine,type CliAgentId} from '@agent-os/contracts/cli-agents';
 import {cliConfirmCode,type ChatCliTask} from '@agent-os/contracts/chat-start';
 import {prepareCliChild,runCliChild,type CliAgentRunner} from './cli-agents.ts';
+import {appendPipeline,observeWorktreePipeline,pipelineAnswerChannel,pipelineId,pipelineText,recordPipelineDecision,worktreePipelineRepo} from './dev-pipeline.ts';
+import type {PipelineActor} from '@agent-os/contracts/dev-pipeline';
 import {NativeWorktrees,worktreeInfo,worktreePrompt,worktreeReport,type WorktreeRecord} from './native-worktree.ts';
 import {readWorktreePool,worktreeTool} from './native-worktree-tool.ts';
 import {ToolRules,rulesListText,shellTools} from './tool-permission-store.ts';
@@ -931,6 +933,8 @@ export class NativeAgentService implements NativeChannelGateway {
    // AgentOS's own words around another model's text: never read as an answer to a card, nor for @mentions of MCP resources.
    enqueue:(sessionId,message,key,requester)=>this.enqueue(sessionId,message,key,[],'AgentOS',undefined,true,requester,false,'followUp'),
    askToPlan:(sessionId,message,key,requester)=>this.enqueue(sessionId,message,key,[],'AgentOS',undefined,true,requester,false,'followUp'),
+   decision:async({sessionId,planId,runId,requester,answer})=>recordPipelineDecision(this.db.sql,{id:'neon:'+planId,sessionId,runId,
+    actor:await this.pipelineActor(requester),question:'이 Neon 계획을 실행할까요?',options:['실행','버리기'],answer},safety.knownSecrets()),
    audit:(type,payload)=>this.options.audit(type,payload),
    closed:()=>this.closed||!this.accepting,
    onError:error=>this.options.onError?.(error),
@@ -1932,6 +1936,11 @@ export class NativeAgentService implements NativeChannelGateway {
   return this.journal.add(async()=>{
    const sessions=await this.containingSessions(run.sessionId);
    const [row]=await this.db.sql`INSERT INTO native_events(session_id,run_id,type,payload) VALUES(${run.sessionId},${run.id},${type},${this.db.sql.json(payload)}) RETURNING seq,created_at`;
+   if(type==='safety.taint_confirm'&&payload.state==='auto'&&typeof payload.tool==='string'){
+    const label=payload.by==='rule'?'소유자 권한 규칙':payload.by==='hook'?'권한 확인 훅':'읽기 전용 확인';
+    await recordPipelineDecision(this.db.sql,{id:'tool:'+String(row!.seq),sessionId:run.sessionId,runId:run.id,at:iso(row!.created_at),
+     actor:{kind:'rule',name:label},question:payload.tool+' 도구 호출을 허용할까요?',options:['허용','거절'],answer:'허용'},safety.knownSecrets()).catch(error=>this.options.onError?.(error));
+   }
    return ()=>{const event=NativeEvent.parse({seq:Number(row!.seq),sessionId:run.sessionId,runId:run.id,parentRunId:run.parentId,role:run.role,type,payload,at:iso(row!.created_at)});
    afterCommit?.();
    // A sub-session's steps are also part of its main session's live view.
@@ -2387,6 +2396,25 @@ export class NativeAgentService implements NativeChannelGateway {
   }finally{pending.delete(delivery.promise);delivery.resolve();}
  }
 
+ private async pipelineActor(requester:NativeRequester|null):Promise<PipelineActor>{
+  if(!requester)return {kind:'unknown'};
+  if(requester.kind==='orchestrator'){
+   const [row]=await this.db.sql`SELECT model FROM native_runs WHERE id=${requester.runId}`;
+   return {kind:'agent',runId:requester.runId,model:row?.model?pipelineText(String(row.model),safety.knownSecrets(),120):null};
+  }
+  if(requester.kind==='automation')return {kind:'rule',name:'자동화'};
+  if(requester.kind==='mcp')return {kind:'unknown'};
+  if(requester.kind==='owner')return {kind:'human',role:'owner',channel:pipelineAnswerChannel()};
+  const role=this.requesterRole(requester);
+  return {kind:'human',role:role==='owner'||role==='manager'||role==='member'?role:'unknown',channel:requester.kind,name:pipelineText(requester.userId,safety.knownSecrets(),100)||null};
+ }
+ private async pipelineDecision(home:{id:string;sessionId:string},id:string,question:AsyncAsk['question'],answer:string,requester:NativeRequester|null){
+  try{
+   const options=question.kind==='survey'?question.fields?.map(field=>field.label):question.options?.map(option=>option.label);
+   await recordPipelineDecision(this.db.sql,{id,sessionId:home.sessionId,runId:home.id,actor:await this.pipelineActor(requester),question:question.question,
+    ...options?{options}:{},answer},safety.knownSecrets());
+  }catch(error){this.options.onError?.(error);}
+ }
  /**
   * A message that answers an open question (ask_user, a confirmation card) of the conversation, by the "질문: …" line the answer cards and
   * typed answers carry. Into a working run (`into`) it goes as "[AgentOS] 질문 <id>에 답이 왔습니다", or to the ask_user / ask_wait call
@@ -2411,6 +2439,7 @@ export class NativeAgentService implements NativeChannelGateway {
   // A typed message names no one in it: who answered is who sent it.
   const chosen=answerSummary(message),by=ask.answeredBy=answererName(via?'':message,requester,sender);
   await this.emit(asker,'run.question',{askId:ask.id,state:'answered',delivered:into?'run':'next',...into?{intoRunId:into}:{},answer:chosen,answeredBy:by,...via?{via}:{}}).catch(error=>this.options.onError?.(error));
+  await this.pipelineDecision(asker,ask.id,ask.question,chosen,requester);
   this.tellAskAnswered({askId:ask.id,runId:asker.id,sessionId:ask.sessionId,answer:chosen,by,...via?{via}:{}});
   if(via)return {text:chatAnswerNote(ask,message,ask.runId===into),taken,note:chatNextNote(ask)};
   return {text:answerNote(ask,message,ask.runId===into),taken,note:'\n\n[AgentOS] 이 메시지는 질문 '+ask.id+'(이전 실행에서 보낸 질문: "'+preview(ask.question.question.replace(/\s+/g,' '),200)+'")에 대한 답입니다. 그 질문을 보낸 뒤 하던 일을 확인하고 이 답에 따라 이어서 진행하세요.'};
@@ -2436,6 +2465,7 @@ export class NativeAgentService implements NativeChannelGateway {
    taken=this.questions.answer(ask,verdict.answer,'chat')||taken;
    const shown=preview(verdict.kind==='partial'?partialShown(verdict):ask.question.kind==='survey'?verdict.got:verdict.answer,200);
    await this.emit(home,'run.question',{askId:ask.id,state:'answered',delivered:into?'run':'next',...into?{intoRunId:into}:{},answer:shown,answeredBy:by,via:'chat'}).catch(error=>this.options.onError?.(error));
+   await this.pipelineDecision(home,ask.id,ask.question,shown,requester);
    this.tellAskAnswered({askId:ask.id,runId:home.id,sessionId:ask.sessionId,answer:shown,by,via:'chat'});
   }
   return {text:chatBatchNote(verdicts,still,message,into),taken,note:chatBatchNote(verdicts,still,message,null)};
@@ -5303,6 +5333,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(!result.waiting){
    const by=answererName('',requester);
    await this.emit(home,'run.question',{askId:id,state:'answered',delivered:'next',answer:result.message,answeredBy:by}).catch(error=>this.options.onError?.(error));
+   await this.pipelineDecision(home,id,approvalQuestion(card),result.message,requester);
    this.tellAskAnswered({askId:id,runId:home.id,sessionId:home.sessionId,answer:result.message,by});
    await this.notifyConversation(origin.sessionId,'[AgentOS] 자동화 승인 '+card.name+' ('+id+'): '+result.message,{key:'automation-approval:'+id,wake:false,requester}).catch(error=>this.options.onError?.(error));
   }
@@ -5448,6 +5479,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const taken=this.questions.answer(ask,message);ask.answerKey=key;
   const chosen=answerSummary(message),by=ask.answeredBy=answererName(message,requester,sender);
   await this.emit(home,'run.question',{askId:ask.id,state:'answered',delivered:'run',intoRunId:askerId,answer:chosen,answeredBy:by}).catch(error=>this.options.onError?.(error));
+  await this.pipelineDecision(home,ask.id,ask.question,chosen,requester);
   this.tellAskAnswered({askId:ask.id,runId:home.id,sessionId:ask.sessionId,answer:chosen,by});
   // Its call was put on hold (a user message came first): nothing waits for it now, so the run is told.
   if(!taken&&ask.held)this.lateCardAnswer(ask);
@@ -5721,7 +5753,7 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /** Gives back worktree folders that had to stay until now, and repairs what a crash left (main.ts calls it now and then). */
  async sweepWorktrees(low=false):Promise<void>{
-  await this.worktrees.sweep({low,idle:record=>this.worktreeIdle(record),before:async record=>{
+  await this.worktrees.sweep({low,idle:record=>this.worktreeIdle(record),observe:record=>observeWorktreePipeline(this.db,record).catch(error=>this.options.onError?.(error)),before:async record=>{
    const refused=await this.hooks.worktree('WorktreeRemove',{...this.sessionHooks(record.parentSessionId,false),projectDir:this.options.workspaceRoot},{worktree_path:record.dir});
    if(refused)throw new AppError('conflict','A WorktreeRemove hook of the owner refused it, so the worktree stays: '+refused,409);
   }});
@@ -5811,6 +5843,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private readonly repoClaims=new Map<string,{parentId:string;repo:string}>();
  /** Tells the conversation's view about a child's worktree (`run.worktree`); never fails the caller. */
  private async worktreeChanged(record:WorktreeRecord,withDiff=false){
+  if(withDiff)await observeWorktreePipeline(this.db,record).catch(error=>this.options.onError?.(error));
   const diff=withDiff?await this.worktrees.diff(record,true,48*1024).catch(()=>undefined):undefined;
   const [row]=await this.runRows.identity(record.runIds.at(-1)??record.id);
   if(!row)return;
@@ -5991,10 +6024,15 @@ export class NativeAgentService implements NativeChannelGateway {
     const prompt=(cwd?'Working directory: '+cwd+'\n'+hostLine+'\n'+input.task:hostLine?hostLine+'\n'+input.task:input.task)+(start?start.context(sessionNonce(sessionId)):'')+(placed.record?worktreePrompt(placed.record,input.cwd!):'')+(choice.escalation?.mode==='progressive'?failureHint:''),now=new Date().toISOString();
     // The child is recorded in a sub-session of its own, created with its run so neither exists without the other.
     await start?.recheck();
+    const taskName=start?.title??taskTitle(input.task),taskModel=cli?.label??choice.binding?.model??null;
+    const known=safety.knownSecrets(),pipelineRepo=placed.record?.mode==='git'?await worktreePipelineRepo(placed.record.repo):null;
+    const who=await this.pipelineActor({kind:'orchestrator',sessionId:parent.sessionId,runId:parent.id,on:{kind:'owner'}});
     await this.db.tx(async sql=>{
      await start?.stands(sql);
      await sql`INSERT INTO native_sessions(id,title,channel,parent_session_id,agent_profile,execution_host,execution_host_fingerprint) VALUES(${sessionId},${start?.title??taskTitle(input.task)},'console',${parent.sessionId},${profile?JSON.stringify(profile):null},${pin?.alias??null},${pin?.fingerprint??null})`;
      await sql`INSERT INTO native_runs(owner_generation,id,session_id,parent_run_id,role,prompt,prompt_hash,state,model,started_at) VALUES(${this.options.generation?.id??null},${id},${sessionId},${parent.id},${input.role},${prompt},${createHash('sha256').update(prompt).digest('hex')},'running',${cli?.label??choice.binding?.model??null},${now})`;
+     await appendPipeline(sql,{id:pipelineId('assigned',id),kind:'assigned',at:now,sessionId,runId:id,repo:pipelineRepo&&pipelineText(pipelineRepo,known,350)===pipelineRepo?pipelineRepo:null,
+      details:{title:pipelineText(taskName,known),agent:pipelineText(definition?.name??(input.role==='coding'?'코딩 에이전트':'작업 에이전트'),known,120),model:taskModel?pipelineText(taskModel,known,120):null,actor:who}});
      if(!cli&&['owner','manager'].includes(this.runRole(parent)))await this.boards.register(sql,{sessionId,runId:id,parentSessionId:parent.sessionId,parentRunId:parent.id,...start?{graphId:start.graphId}:{}});
      await sql`UPDATE native_sessions SET updated_at=${now} WHERE id=${parent.sessionId}`;
     });

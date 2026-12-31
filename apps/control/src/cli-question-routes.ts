@@ -1,3 +1,4 @@
+import {withPipelineAnswerChannel} from './dev-pipeline.ts';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import type {NativeQuestionQueueService} from './native-question-queue.ts';
 
@@ -18,7 +19,7 @@ export interface CliQuestionDeps {
 export function registerCliQuestionRoutes(app:FastifyInstance,deps:CliQuestionDeps){
  app.post('/api/cli/questions/answer',async(request,reply)=>{
   deps.local(request);
-  const results=await deps.questions.answer(request.body);
+  const results=await withPipelineAnswerChannel('cli',()=>deps.questions.answer(request.body));
   // As the web route: every item refused as too late (409) makes the whole request 409; otherwise 200 with a result per item.
   if(results.length&&results.every(item=>!item.ok&&item.status===409))reply.code(409);
   return {results};
