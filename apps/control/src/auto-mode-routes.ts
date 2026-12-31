@@ -2,6 +2,7 @@ import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {autoModeByLabel,autoModeDefaults} from '@agent-os/contracts/auto-mode';
+import {withPipelineAnswerChannel} from './dev-pipeline.ts';
 import type {AutoMode} from './auto-mode.ts';
 
 /*
@@ -23,5 +24,5 @@ export function registerAutoModeRoutes(app:FastifyInstance,base:'/api/auto-mode'
   return auto.draft(cwd??deps.cwd());
  });
  app.post(base+'/setup/:id/accept',async request=>{await guard(request,true);const {id}=z.object({id:z.string().regex(/^ad-[0-9a-f]{12}$/)}).parse(request.params);await auto.acceptDraft(id,by);return auto.view();});
- app.post(base+'/blocked/:id/approve',async request=>{await guard(request,true);const {id}=z.object({id:z.string().regex(/^ab-[0-9a-f]{12}$/)}).parse(request.params);return auto.approve(id,by);});
+ app.post(base+'/blocked/:id/approve',async request=>{await guard(request,true);const {id}=z.object({id:z.string().regex(/^ab-[0-9a-f]{12}$/)}).parse(request.params);return withPipelineAnswerChannel(base==='/api/auto-mode'?'web':'cli',()=>auto.approve(id,by));});
 }

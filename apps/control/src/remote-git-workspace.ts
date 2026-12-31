@@ -54,7 +54,7 @@ export interface RemoteGitWorkspaceOptions {
  projects:RemoteGitProjects;
  audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;
  cloneTimeoutMs?:number;
- requestCreated?:(host:string,repository:string,provider:RemoteGitProvider,number:number,sessionId:string)=>Promise<void>;
+ requestCreated?:(host:string,repository:string,provider:RemoteGitProvider,number:number,sessionId:string,head:string)=>Promise<void>;
 }
 /** The projects as this service needs them, from the database and the two project services. */
 export function remoteGitProjects(db:Database,projects:{settings():{enabled:boolean}},workspaces:{resolveWeb(input:unknown):Promise<WorkspaceResolution>;connectGit?(id:string,previousDir:string,previousSource:string|null,input:{cwd:string;source:string;repo:string}):Promise<void>}):RemoteGitProjects{
@@ -536,7 +536,7 @@ export class RemoteGitWorkspaces{
    try{
     const made=await source.client.createRequest({...ref,title,body});
     // Only creation here proves the origin; an already-open or raced request does not.
-    await this.options.requestCreated?.(source.view.host,repository,source.provider,made.number,now.sessionId).catch(()=>this.audit('git.remote.origin_save_failed',{projectId:id,number:made.number}));
+    await this.options.requestCreated?.(source.view.host,repository,source.provider,made.number,now.sessionId,head).catch(()=>this.audit('git.remote.origin_save_failed',{projectId:id,number:made.number}));
     return {...made,created:true};
    }
    catch(error){

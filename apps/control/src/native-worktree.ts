@@ -80,6 +80,8 @@ export interface WorktreeRecord {
  rev?:number;
  /** Made with the worktree tool for a branch, not for a child agent: its branch is never deleted, nothing is committed for it. */
  kind?:'manual';
+ /** Created for a timeline-forked conversation (never automatically merged or deleted). */
+ timeline?:true;
  /** The process that is making it: a record that still says so after that process died is undone. */
  making?:number;
  /** Where the files came from. */
@@ -298,6 +300,12 @@ export interface WorktreeOpen {
  branch:string;base?:string;
  context:WorktreeScope;
 }
+export type TimelineGitTarget={repo:string;gitDir:string;sha:string};
+const localGit={GIT_NO_LAZY_FETCH:'1',GIT_ALLOW_PROTOCOL:'',GIT_NO_REPLACE_OBJECTS:'1'};
+const exactGit=['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-c','submodule.recurse=false','-c','core.sparseCheckout=false','-c','checkout.workers=1'];
+const exactCommit=async(cwd:string,sha:string)=>/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(sha)&&
+ (await git([...exactGit,'rev-parse','--verify','-q','--end-of-options',sha+'^{commit}'],cwd,localGit)).stdout.trim()===sha;
+
 export interface WorktreeOptions {
  home:string;file?:string;
  /** Folders per repository, the owner's setting. */
@@ -441,6 +449,57 @@ export class NativeWorktrees {
    return {record,known:false};
   });
  }
+ /** Path and objects must both be local, and belong to the registry's original repository. */
+ async timelineTarget(context:WorktreeScope,repoPath:string,sha:string,commonDir?:string):Promise<TimelineGitTarget|null>{
+  const repo=await this.repository(context,repoPath).catch(()=>null);
+  if(!repo||repo.top!==repoPath||commonDir&&repo.commonDir!==commonDir||!await exactCommit(repo.top,sha))return null;
+  return {repo:repo.top,gitDir:repo.commonDir,sha};
+ }
+
+ /** A clean, new history branch: never a snapshot, never reuse an existing branch, never run checkout hooks/filters. */
+ async openTimeline(context:WorktreeScope,target:TimelineGitTarget,parentSessionId:string){
+  const root=await this.rootFor(context);
+  return withRepoLock(target.gitDir,async()=>{
+   if(!await this.timelineTarget(context,target.repo,target.sha,target.gitDir))throw new AppError('invalid_point','기준 커밋 또는 저장소가 변경되었습니다.',409);
+   if(await midOperation(target.gitDir))throw new AppError('conflict','저장소에서 다른 Git 작업이 진행 중입니다.',409);
+   const id=randomUUID(),branch='agentos/timeline-'+id,dir=await this.checked(context,join(root,dirName(basename(target.repo)),id),'워크트리');
+   if(inside(target.repo,dir)||inside(dir,target.repo)||await exists(dir))throw new AppError('conflict','새 워크트리 경로를 사용할 수 없습니다.',409);
+   const now=new Date().toISOString();
+   await mkdir(dirname(dir),{recursive:true});
+   const record:WorktreeRecord={id,runIds:[id],sessionId:id,parentSessionId,parentRunId:id,role:'main',title:branch,kind:'manual',timeline:true,mode:'git',
+    repo:target.repo,gitDir:target.gitDir,dir,cwd:dir,branch,base:target.sha,head:target.sha,snapshot:false,nodeModules:[],state:'active',createdAt:now,
+    finishedAt:null,mergedAt:null,removedAt:null,commits:[],stat:null};
+   this.making.add(id);
+   try{
+    await this.registry.update(id,records=>{records.push({...record,making:process.pid});});
+    try{
+     await gitOk([...exactGit,'worktree','add','--quiet','--no-checkout','--no-track','-b',branch,'--',dir,target.sha],target.repo,localGit);
+     await this.timelineCwd(context,record); // Never populate another checkout, even with an unusual core.worktree setting.
+     // Read the effective configuration of the NEW tree (conditional includes may differ by gitdir).
+     const config=await git([...exactGit,'config','--includes','-z','--name-only','--get-regexp','^filter\\..*\\.(clean|smudge|process|required)$'],dir,localGit);
+     const keys=config.stdout.split('\0').filter(Boolean);
+     if(![0,1].includes(config.code)||keys.some(key=>!/^filter\.[A-Za-z0-9_.-]+\.(clean|smudge|process|required)$/.test(key)))
+      throw new AppError('worktree_failed','Git 필터를 안전하게 비활성화할 수 없습니다.',409);
+     const flags=keys.flatMap(key=>['-c',key+'='+(key.endsWith('.required')?'false':'')]);
+     await gitOk([...exactGit,...flags,'read-tree','-m','-u',target.sha],dir,localGit);
+     await this.save(id,current=>{delete current.making;current.made='checkout';});
+    }catch(error){await this.undo(record).catch(()=>undefined);throw error;}
+   }finally{this.making.delete(id);}
+   return {branch,path:dir,sha:target.sha};
+  });
+ }
+
+ async timelineForConversation(sessionId:string):Promise<WorktreeRecord|null>{
+  return (await this.registry.all()).find(record=>record.timeline&&record.parentSessionId===sessionId)??null;
+ }
+
+ async timelineCwd(context:WorktreeScope,record:WorktreeRecord){
+  const repo=await this.repository(context,record.dir).catch(()=>null);
+  if(!repo||repo.top!==record.dir||repo.commonDir!==record.gitDir||(await git([...exactGit,'symbolic-ref','-q','HEAD'],repo.top,localGit)).stdout.trim()!=='refs/heads/'+record.branch)
+   throw new AppError('invalid_point','타임라인 작업트리가 없거나 선택한 브랜치가 아닙니다. 원본 폴더에서 대신 실행하지 않습니다.',409);
+  return repo.top;
+ }
+
  /** Makes a record active, and its folder again at the same path when it was given back. The caller holds the repository's lock. */
  private async revive(record:WorktreeRecord,runId?:string):Promise<WorktreeRecord>{
   if(record.making)await this.clearHalfMade(record);

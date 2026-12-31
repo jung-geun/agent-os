@@ -265,7 +265,11 @@ describe('Neon plans in a conversation',()=>{
   const both=await withPipelineAnswerChannel('web',()=>Promise.allSettled([service.neon.run(id,action,{kind:'owner'}),service.neon.run(id,action,{kind:'owner'})]));
   expect(both.map(item=>item.status).sort()).toEqual(['fulfilled','rejected']);
   const decisions=(await listDevPipeline(f.db,{})).lanes.find(lane=>lane.sessionId===id)?.events.filter(event=>event.kind==='decision');
-  expect(decisions).toMatchObject([{actor:{kind:'human',role:'owner',channel:'web'},question:'이 Neon 계획을 실행할까요?',options:['실행','버리기'],answer:'실행'}]);
+  expect(decisions).toEqual(expect.arrayContaining([
+   expect.objectContaining({actor:expect.objectContaining({kind:'agent',model:neonModelId}),question:'Neon 계획: 목표',answer:expect.stringMatching(/^계획 제안/)}),
+   expect.objectContaining({actor:{kind:'human',role:'owner',channel:'web'},question:'Neon 계획: 목표',options:['실행','버리기'],answer:expect.stringMatching(/^실행/)}),
+  ]));
+  expect(decisions?.filter(event=>event.actor?.kind==='human')).toHaveLength(1);
   expect(JSON.stringify(decisions)).not.toContain('/etc/passwd');
   await until(async()=>(await events(id,'run.question')).length>0,'the confirmation card');
   const sent=lastUser(model.requests[0]!);

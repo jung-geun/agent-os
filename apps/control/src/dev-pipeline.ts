@@ -10,7 +10,7 @@ import {redactSecretPatterns} from './secret-patterns.ts';
 import type {WorktreeRecord} from './native-worktree.ts';
 
 const day=86_400_000,limit=1500;
-const shaPattern=/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
+export const pipelineShaPattern=/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 export const pipelineId=(...parts:unknown[])=>createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 export function pipelineText(value:string,known:readonly string[],max=160):string{
  // Mask before clipping, so a partially cut key never slips past the matcher. Strip direction-changing and terminal controls.
@@ -51,7 +51,7 @@ export async function worktreePipelineRepo(repo:string):Promise<string>{
 
 /** Observe only the first-parent trajectory from the known base, not the ancestry of other merged branches. */
 export async function observeWorktreePipeline(db:Database,record:WorktreeRecord,now=new Date().toISOString()){
- if(record.kind==='manual'||record.mode!=='git'||!record.branch||!shaPattern.test(record.base))return;
+ if(record.kind==='manual'||record.mode!=='git'||!record.branch||!pipelineShaPattern.test(record.base))return;
  // The enrollment records the moment collection starts and keeps repo identity stable across origin changes.
  const [assigned]=await db.sql`SELECT repo,observed_at FROM dev_pipeline_events WHERE session_id=${record.sessionId} AND kind='assigned' ORDER BY at LIMIT 1`;
  if(!assigned||typeof assigned.repo!=='string')return;
@@ -61,7 +61,7 @@ export async function observeWorktreePipeline(db:Database,record:WorktreeRecord,
  if(output.code!==0)return;
  const facts=output.stdout.trim().split('\n').flatMap(line=>{
   const [sha,stamp]=line.split('\t');const ms=Date.parse(stamp??'');
-  if(!sha||!shaPattern.test(sha)||!Number.isFinite(ms))return [];
+  if(!sha||!pipelineShaPattern.test(sha)||!Number.isFinite(ms))return [];
   const at=new Date(ms).toISOString();
   return at.slice(0,19)>=String(assigned.observed_at).slice(0,19)&&at<=now?[{sha,at}]:[];
  });
@@ -75,9 +75,28 @@ export async function observeWorktreePipeline(db:Database,record:WorktreeRecord,
 
 function details(row:Row):PipelineDetails{return (typeof row.details==='string'?JSON.parse(row.details):row.details) as PipelineDetails;}
 function event(row:Row):PipelineEvent{
- return {...details(row),id:String(row.id),kind:row.kind as PipelineKind,at:String(row.at),observedAt:String(row.observed_at),sessionId:row.session_id==null?null:String(row.session_id),runId:row.run_id==null?null:String(row.run_id),repo:row.repo==null?null:String(row.repo),request:row.request==null?null:Number(row.request),sha:row.sha==null?null:String(row.sha)};
+ const facts=details(row),kind=row.kind as PipelineKind;
+ return {...facts,...!facts.actor&&['decision','pr.approved','pr.merged','pr.closed'].includes(kind)?{actor:{kind:'unknown'}}:{},id:String(row.id),kind:row.kind as PipelineKind,at:String(row.at),observedAt:String(row.observed_at),sessionId:row.session_id==null?null:String(row.session_id),runId:row.run_id==null?null:String(row.run_id),repo:row.repo==null?null:String(row.repo),request:row.request==null?null:Number(row.request),sha:row.sha==null?null:String(row.sha)};
 }
 const prKey=({repo,request}:{repo:unknown;request:unknown})=>JSON.stringify([repo,request]);
+/** Resolve a single event without relying on a client-supplied lane or a truncated list. Same association priority as listing. */
+export async function readPipelineEvent(db:Database,id:string):Promise<PipelineEvent>{
+ return db.readSnapshot(async sql=>{
+  const [row]=await sql`SELECT * FROM dev_pipeline_events WHERE id=${id} AND kind<>'internal.pr-bound'`;
+  if(!row)throw new AppError('not_found','타임라인 이벤트를 찾을 수 없습니다.',404);
+  const selected=event(row);
+  if(!selected.request)return selected;
+  const links=await sql`SELECT DISTINCT p.session_id AS bound,c.session_id AS matched,p.kind,p.details FROM dev_pipeline_events p
+   LEFT JOIN dev_pipeline_events c ON c.repo=p.repo AND c.sha=p.sha AND c.kind='commit'
+   WHERE p.repo=${selected.repo} AND p.request=${selected.request}`;
+  const bound=new Set(links.flatMap(link=>link.bound?[String(link.bound)]:[]));
+  const matches=bound.size?bound:new Set(links.flatMap(link=>link.matched?[String(link.matched)]:[]));
+  const opening=selected.kind==='pr.opened'?links.find(link=>link.kind==='internal.pr-bound'):undefined;
+  const pointSha=opening?details(opening).pointSha:undefined;
+  return {...selected,...pointSha?{pointSha}:{},sessionId:matches.size===1?[...matches][0]!:null};
+ });
+}
+
 export async function listDevPipeline(db:Database,raw:unknown,now=Date.now()):Promise<PipelineView>{
  const query=PipelineQuery.parse(raw);
  const until=query.until??new Date(now+1).toISOString(),since=query.since??new Date(Date.parse(until)-7*day).toISOString();

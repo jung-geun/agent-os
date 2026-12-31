@@ -933,8 +933,13 @@ export class NativeAgentService implements NativeChannelGateway {
    // AgentOS's own words around another model's text: never read as an answer to a card, nor for @mentions of MCP resources.
    enqueue:(sessionId,message,key,requester)=>this.enqueue(sessionId,message,key,[],'AgentOS',undefined,true,requester,false,'followUp'),
    askToPlan:(sessionId,message,key,requester)=>this.enqueue(sessionId,message,key,[],'AgentOS',undefined,true,requester,false,'followUp'),
-   decision:async({sessionId,planId,runId,requester,answer})=>recordPipelineDecision(this.db.sql,{id:'neon:'+planId,sessionId,runId,
-    actor:await this.pipelineActor(requester),question:'이 Neon 계획을 실행할까요?',options:['실행','버리기'],answer},safety.knownSecrets()),
+   decision:async({sessionId,planId,revision,runId,requester,goal,steps,model,answer})=>{
+    const known=safety.knownSecrets();
+    await recordPipelineDecision(this.db.sql,{id:['neon',planId,revision,answer].join(':'),sessionId,runId,
+     actor:model?{kind:'agent',name:'Neon 계획 에이전트',runId:null,model:pipelineText(model,known,120)}:await this.pipelineActor(requester),
+     question:'Neon 계획: '+goal,...answer==='실행'||answer==='버리기'?{options:['실행','버리기']}:{},
+     answer:answer+(steps?.length?' · '+steps.length+'단계: '+steps.join(' → '):'')},known);
+   },
    audit:(type,payload)=>this.options.audit(type,payload),
    closed:()=>this.closed||!this.accepting,
    onError:error=>this.options.onError?.(error),
@@ -1936,10 +1941,17 @@ export class NativeAgentService implements NativeChannelGateway {
   return this.journal.add(async()=>{
    const sessions=await this.containingSessions(run.sessionId);
    const [row]=await this.db.sql`INSERT INTO native_events(session_id,run_id,type,payload) VALUES(${run.sessionId},${run.id},${type},${this.db.sql.json(payload)}) RETURNING seq,created_at`;
-   if(type==='safety.taint_confirm'&&payload.state==='auto'&&typeof payload.tool==='string'){
-    const label=payload.by==='rule'?'소유자 권한 규칙':payload.by==='hook'?'권한 확인 훅':'읽기 전용 확인';
-    await recordPipelineDecision(this.db.sql,{id:'tool:'+String(row!.seq),sessionId:run.sessionId,runId:run.id,at:iso(row!.created_at),
-     actor:{kind:'rule',name:label},question:payload.tool+' 도구 호출을 허용할까요?',options:['허용','거절'],answer:'허용'},safety.knownSecrets()).catch(error=>this.options.onError?.(error));
+   if(typeof payload.tool==='string'){
+    let actor:PipelineActor|undefined,answer:string|undefined;
+    if(type==='safety.taint_confirm'&&payload.state==='auto'){
+     actor={kind:'rule',name:payload.by==='rule'?'소유자 권한 규칙':payload.by==='hook'?'권한 확인 훅':'읽기 전용 확인'};answer='허용';
+    }else if(type==='safety.permission_denied'||type==='safety.auto_mode'&&payload.by&&payload.by!=='owner-approval'&&(payload.state==='allowed'||payload.state==='blocked')){
+     const known=safety.knownSecrets(),rule=typeof payload.matchedRule==='string'?pipelineText(payload.matchedRule,known,100):null;
+     actor=rule?{kind:'rule',name:'자동 모드 · '+rule}:{kind:'agent',name:'자동 모드 분류기',runId:run.id,model:typeof payload.classifierModel==='string'?pipelineText(payload.classifierModel,known,120):null};
+     answer=payload.state==='allowed'?'허용':'거절';
+    }
+    if(actor&&answer)await recordPipelineDecision(this.db.sql,{id:'tool:'+String(row!.seq),sessionId:run.sessionId,runId:run.id,at:row!.created_at instanceof Date?row!.created_at.toISOString():iso(row!.created_at),
+     actor,question:payload.tool+' 도구 호출을 허용할까요?',options:['허용','거절'],answer},safety.knownSecrets()).catch(error=>this.options.onError?.(error));
    }
    return ()=>{const event=NativeEvent.parse({seq:Number(row!.seq),sessionId:run.sessionId,runId:run.id,parentRunId:run.parentId,role:run.role,type,payload,at:iso(row!.created_at)});
    afterCommit?.();
@@ -2399,8 +2411,9 @@ export class NativeAgentService implements NativeChannelGateway {
  private async pipelineActor(requester:NativeRequester|null):Promise<PipelineActor>{
   if(!requester)return {kind:'unknown'};
   if(requester.kind==='orchestrator'){
-   const [row]=await this.db.sql`SELECT model FROM native_runs WHERE id=${requester.runId}`;
-   return {kind:'agent',runId:requester.runId,model:row?.model?pipelineText(String(row.model),safety.knownSecrets(),120):null};
+   const [row]=await this.db.sql`SELECT model FROM native_runs WHERE id=${requester.runId} AND session_id=${requester.sessionId}`;
+   const known=safety.knownSecrets(),active=this.active.get(requester.runId),model=active?.binding?.model??row?.model;
+   return {kind:'agent',runId:requester.runId,model:model?pipelineText(String(model),known,120):null};
   }
   if(requester.kind==='automation')return {kind:'rule',name:'자동화'};
   if(requester.kind==='mcp')return {kind:'unknown'};
@@ -5641,7 +5654,7 @@ export class NativeAgentService implements NativeChannelGateway {
    db:this.db,workspaceRoot:this.options.workspaceRoot,
    loadTranscript:sessionId=>this.loadTranscript(sessionId),saveTranscript:(sessionId,messages)=>this.saveTranscript(sessionId,messages),sessionFile:sessionId=>this.sessionFile(sessionId),
    held:<T,>(sessionId:string,except:string|null|void,change:()=>Promise<T>)=>this.withSessionHeld<T>(sessionId,except??void 0,change),
-   copyRedaction:(from,to)=>this.redaction().copy(from,to),
+   copyRedaction:async(from,to)=>this.redaction().copy(await this.mainSession(from),to),
    attachments:this.attachments,audit:(type,payload)=>this.options.audit(type,payload),onError:error=>this.options.onError?.(error),
   });
  }
@@ -5668,6 +5681,29 @@ export class NativeAgentService implements NativeChannelGateway {
   this.branchesOpen();
   const forked=await this.branches.fork(sessionId,input);
   return {...forked,session:await this.getSession(forked.sessionId)};
+ }
+ async timelinePoint(sessionId:string,at:string,runId:string|null){
+  this.branchesOpen();
+  return this.branches.timelinePoint(sessionId,at,runId);
+ }
+ async forkTimeline(sessionId:string,at:string,runId:string|null){
+  this.branchesOpen();
+  return this.branches.forkTimeline(sessionId,at,runId);
+ }
+ async timelineGitTarget(sessionId:string,repo:string,sha:string){
+  const context=this.toolContext(),record=await this.worktrees.get(sessionId);
+  if(record?.mode==='git'&&record.sessionId===sessionId&&await worktreePipelineRepo(record.repo)===repo)
+   return this.worktrees.timelineTarget(context,record.repo,sha,record.gitDir);
+  if(record)return null;
+  const project=await this.projectRunDefaults?.(sessionId);
+  if(!project?.workDir||project.environment&&project.environment.kind!=='local')return null;
+  const found=await this.worktrees.repository(context,project.workDir).catch(()=>null);
+  if(!found||await worktreePipelineRepo(found.top)!==repo)return null;
+  return this.worktrees.timelineTarget(context,found.top,sha,found.commonDir);
+ }
+ async openTimelineWorktree(target:import('./native-worktree.ts').TimelineGitTarget,sessionId:string){
+  this.branchesOpen();
+  return this.worktrees.openTimeline(this.toolContext(),target,sessionId);
  }
  /** Rewinds the conversation (and/or the files the agent changed) to before `runId`; refused while work is in flight. */
  async rewindSession(sessionId:string,input:unknown){
@@ -5760,7 +5796,7 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /** How long nobody has worked in a worktree: null while a run of any Control may be, or is about to be again. */
  private async worktreeIdle(record:WorktreeRecord):Promise<number|null>{
-  if(record.runIds.some(id=>this.active.has(id)))return null;
+  if(record.timeline||record.runIds.some(id=>this.active.has(id)))return null;
   const manual=record.kind==='manual',session=manual?record.parentSessionId:record.sessionId;
   if(manual&&this.busyConversations().has(session))return null;
   const sessions=JSON.stringify([session,...manual?(await this.db.sql`SELECT id FROM native_sessions WHERE parent_session_id=${session}`).map(row=>String(row.id)):[]]);
@@ -6029,10 +6065,10 @@ export class NativeAgentService implements NativeChannelGateway {
     const who=await this.pipelineActor({kind:'orchestrator',sessionId:parent.sessionId,runId:parent.id,on:{kind:'owner'}});
     await this.db.tx(async sql=>{
      await start?.stands(sql);
-     await sql`INSERT INTO native_sessions(id,title,channel,parent_session_id,agent_profile,execution_host,execution_host_fingerprint) VALUES(${sessionId},${start?.title??taskTitle(input.task)},'console',${parent.sessionId},${profile?JSON.stringify(profile):null},${pin?.alias??null},${pin?.fingerprint??null})`;
-     await sql`INSERT INTO native_runs(owner_generation,id,session_id,parent_run_id,role,prompt,prompt_hash,state,model,started_at) VALUES(${this.options.generation?.id??null},${id},${sessionId},${parent.id},${input.role},${prompt},${createHash('sha256').update(prompt).digest('hex')},'running',${cli?.label??choice.binding?.model??null},${now})`;
+     await sql`INSERT INTO native_sessions(id,title,channel,parent_session_id,agent_profile,execution_host,execution_host_fingerprint,created_at) VALUES(${sessionId},${start?.title??taskTitle(input.task)},'console',${parent.sessionId},${profile?JSON.stringify(profile):null},${pin?.alias??null},${pin?.fingerprint??null},${now})`;
+     await sql`INSERT INTO native_runs(owner_generation,id,session_id,parent_run_id,role,prompt,prompt_hash,state,model,started_at,created_at) VALUES(${this.options.generation?.id??null},${id},${sessionId},${parent.id},${input.role},${prompt},${createHash('sha256').update(prompt).digest('hex')},'running',${cli?.label??choice.binding?.model??null},${now},${now})`;
      await appendPipeline(sql,{id:pipelineId('assigned',id),kind:'assigned',at:now,sessionId,runId:id,repo:pipelineRepo&&pipelineText(pipelineRepo,known,350)===pipelineRepo?pipelineRepo:null,
-      details:{title:pipelineText(taskName,known),agent:pipelineText(definition?.name??(input.role==='coding'?'코딩 에이전트':'작업 에이전트'),known,120),model:taskModel?pipelineText(taskModel,known,120):null,actor:who}});
+      details:{...placed.record?.mode==='git'&&placed.record.head?{pointSha:placed.record.head}:{},title:pipelineText(taskName,known),agent:pipelineText(definition?.name??(input.role==='coding'?'코딩 에이전트':'작업 에이전트'),known,120),model:taskModel?pipelineText(taskModel,known,120):null,actor:who}});
      if(!cli&&['owner','manager'].includes(this.runRole(parent)))await this.boards.register(sql,{sessionId,runId:id,parentSessionId:parent.sessionId,parentRunId:parent.id,...start?{graphId:start.graphId}:{}});
      await sql`UPDATE native_sessions SET updated_at=${now} WHERE id=${parent.sessionId}`;
     });
@@ -6469,6 +6505,10 @@ export class NativeAgentService implements NativeChannelGateway {
   if(!sandbox&&run.role==='main'&&this.runRole(run)==='owner'){
    const folder=await this.projectSessionFolder?.(run.sessionId);
    if(folder&&!run.projectCwd)run.projectCwd=await this.checkProjectSessionFolder(folder);
+   const timeline=await this.worktrees.timelineForConversation(run.sessionId);
+   if(timeline){
+    run.projectCwd=await this.worktrees.timelineCwd(this.toolContext(),timeline);
+   }
   }
   const limits=run.role==='main'?budgets.main:budgets.child,environment=this.environment(),context=this.toolContext(run);
   if(run.projectCwd)environment.workspaceRoot=run.projectCwd;

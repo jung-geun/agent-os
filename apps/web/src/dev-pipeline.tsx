@@ -1,6 +1,6 @@
 import {useId,useMemo,useState,type CSSProperties,type FormEvent} from 'react';
-import {useQuery} from '@tanstack/react-query';
-import {pipelineLabels,pipelineResults,pipelineRequestUrl,type PipelineActor,type PipelineEvent,type PipelineLane,type PipelineView} from '@agent-os/contracts/dev-pipeline';
+import {useMutation,useQuery} from '@tanstack/react-query';
+import {pipelineActorLabel,pipelineChoice,pipelineLabels,pipelineResults,pipelineRequestUrl,type PipelineForkPreview,type PipelineForkResult,type PipelineEvent,type PipelineLane,type PipelineView} from '@agent-os/contracts/dev-pipeline';
 import {api,ApiError,noAutoRetry} from './api.ts';
 import {useWebDesktop} from './web-desktop-context.tsx';
 import './dev-pipeline.css';
@@ -21,31 +21,56 @@ const axisPos=(pos:number)=>({'--pipeline-position':pos+'%'} as CSSProperties);
 const label=(event:PipelineEvent)=>pipelineLabels[event.kind]+(event.result?' · '+pipelineResults[event.result]:'');
 const symbol=(event:PipelineEvent)=>({assigned:'배',commit:'커','pr.opened':'열','pr.updated':'갱','pr.reopened':'재','pr.conflict':'!','pr.resolved':'해','pr.review_requested':'요','pr.ready':'준','pr.approved':'승','pr.merged':'병','pr.closed':'닫','pr.ci':'CI',decision:'결'}[event.kind]);
 const tone=(event:PipelineEvent)=>event.kind==='pr.conflict'||event.result==='failure'?'attention':event.kind==='pr.approved'||event.kind==='pr.merged'||event.result==='success'?'positive':event.kind==='commit'||event.kind==='assigned'?'local':'remote';
-function actorLabel(actor:PipelineActor|undefined){
- if(!actor||actor.kind==='unknown')return [actor?.name,actor?.channel,'주체 유형 알 수 없음'].filter(Boolean).join(' · ');
- if(actor.kind==='human')return [actor.name,({owner:'소유자',manager:'관리자',member:'멤버',unknown:'역할 알 수 없음'})[actor.role],actor.channel].filter(Boolean).join(' · ');
- if(actor.kind==='agent')return ['에이전트',actor.runId?.slice(0,8),actor.model].filter(Boolean).join(' · ');
- return '자동 규칙 · '+actor.name;
-}
-function ConversationLink({sessionId}:{sessionId:string}){
+function ConversationLink({sessionId,text='대화 열기'}:{sessionId:string;text?:string}){
  const desktop=useWebDesktop(),href='/task-console?session='+encodeURIComponent(sessionId);
  return <a href={href} onClick={event=>{
   if(desktop&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey){event.preventDefault();desktop.openApp('task-console',href);}
- }}>대화 열기</a>;
+ }}>{text}</a>;
+}
+function ForkPoint({eventId}:{eventId:string}){
+ const path='/api/dev-pipeline/events/'+encodeURIComponent(eventId)+'/fork',heading=useId();
+ const [preview,setPreview]=useState<PipelineForkPreview|null>(null);
+ const check=useMutation({mutationFn:()=>api<PipelineForkPreview>(path),onSuccess:setPreview});
+ const fork=useMutation({mutationFn:(token:string)=>api<PipelineForkResult>(path,{confirm:true,token}),onSettled:()=>setPreview(null)});
+ if(fork.data)return <div className="dev-pipeline-fork" role="status">
+  <strong>새 대화를 만들었습니다.</strong> <ConversationLink sessionId={fork.data.sessionId} text="새 대화 열기"/>
+  {fork.data.git&&<p>새 Git 브랜치 <code>{fork.data.git.branch}</code> · 작업트리 <code>{fork.data.git.path}</code></p>}
+  {fork.data.gitWarning&&<p>{fork.data.gitWarning}</p>}
+ </div>;
+ const point=preview?.point;
+ return <div className="dev-pipeline-fork">
+  {!preview&&<button type="button" className="secondary" disabled={check.isPending||fork.isPending} onClick={()=>{fork.reset();check.mutate();}}>이 지점으로 가기</button>}
+  {check.isPending&&<p role="status">분기할 지점을 확인하는 중…</p>}
+  {fork.isPending&&<p role="status">새 분기를 만드는 중…</p>}
+  {(check.error||fork.error)&&<p role="alert">{(check.error??fork.error)?.message}</p>}
+  {preview&&point&&<section aria-labelledby={heading}>
+   <h3 id={heading}>이 지점에서 새 대화로 분기</h3>
+   {point.ready?<>
+    <p>원본은 그대로 두고 이 시각까지의 대화 기록({point.runs}개 실행)을 복사합니다.</p>
+    {point.git?<p>새 로컬 Git 브랜치와 작업트리: {point.git.repo} · <code>{point.git.sha}</code>{point.git.source==='last-recorded'?' (이전에 마지막으로 기록된 커밋)':''}</p>:<p>{point.gitReason}</p>}
+    <p><strong>복원하지 않는 것</strong></p>
+    <ul>{preview.notRestored.map(note=><li key={note}>{note}</li>)}</ul>
+    <button type="button" disabled={fork.isPending} onClick={()=>fork.mutate(point.token)}>확인하고 새 분기 만들기</button>{' '}
+   </>:<p role="status">이 지점에서 분기할 수 없습니다. {point.reason}</p>}
+   <button type="button" className="secondary" disabled={fork.isPending} onClick={()=>setPreview(null)}>{point.ready?'취소':'닫기'}</button>
+  </section>}
+ </div>;
 }
 function EventDetails({event,lane}:{event:PipelineEvent;lane:PipelineLane}){
+ const choice=pipelineChoice(event);
  const pr=event.repo&&event.request&&event.provider?pipelineRequestUrl(event.repo,event.provider,event.request):null;
  return <li className="dev-pipeline-event-detail">
   <div><strong>{label(event)}</strong> <time dateTime={event.at}>{fullTime.format(new Date(event.at))}</time>{event.clock&&<span className="muted"> · 관측 시각</span>}</div>
   {event.sha&&<p className="muted">커밋 <code>{event.sha.slice(0,12)}</code></p>}
-  {(event.actor||event.kind==='decision')&&<p>주체: {actorLabel(event.actor)}</p>}
+  {(event.actor||choice)&&<p>주체: {pipelineActorLabel(event.actor)}</p>}
   {event.question&&<p>질문: {event.question}</p>}
   {!!event.options?.length&&<p>선택지: {event.options.join(' · ')}</p>}
-  {event.answer&&<p>선택: {event.answer}</p>}
+  {choice&&<p>선택: {choice}</p>}
   <div className="dev-pipeline-links">
    {lane.sessionId&&<ConversationLink sessionId={lane.sessionId}/>}
    {pr&&<a href={pr} target="_blank" rel="noopener noreferrer">{event.provider==='gitlab'?'MR':'PR'} #{event.request} 열기</a>}
   </div>
+  <ForkPoint eventId={event.id}/>
  </li>;
 }
 

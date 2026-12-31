@@ -13,7 +13,7 @@ const actor=(value:unknown):RemoteActor|undefined=>{
 };
 export interface RequestState {
  number:number;state:'open'|'closed'|'merged';approved:boolean|null;conflict:boolean|null;head:string|null;checks:Record<string,Check>|null;
- openedAt?:string;updatedAt?:string;mergedAt?:string;closedAt?:string;opener?:RemoteActor;merger?:RemoteActor;closer?:RemoteActor;
+ openedAt?:string;updatedAt?:string;mergedAt?:string;closedAt?:string;mergedSha?:string;opener?:RemoteActor;merger?:RemoteActor;closer?:RemoteActor;
  draft?:boolean;reviewers?:string[];review?:ReviewFact;
 }
 const list=(value:unknown)=>{if(!Array.isArray(value))throw new PollError('응답 형식 오류');return value.map(obj);};
@@ -105,16 +105,27 @@ export async function readRequests(api:RepositoryApi,reads:ConditionalReads,sign
     data.has_conflicts===false&&!['unchecked','checking','preparing','approvals_syncing'].includes(String(data.detailed_merge_status))?false:null;
    const openedAt=time(data.created_at),updatedAt=time(data.updated_at),mergedAt=time(data.merged_at),closedAt=time(data.closed_at);
    const opener=actor(github?data.user:data.author),merger=actor(github?data.merged_by:data.merge_user??data.merged_by),closer=actor(data.closed_by);
+   const mergedSha=state==='merged'?sha(data.merge_commit_sha)??(!github?sha(data.squash_commit_sha):null):null;
    const draft=typeof data.draft==='boolean'?data.draft:typeof data.work_in_progress==='boolean'?data.work_in_progress:undefined;
    const reviewers=github&&(Array.isArray(data.requested_reviewers)||Array.isArray(data.requested_teams))?
     [...new Set([...(Array.isArray(data.requested_reviewers)?data.requested_reviewers:[]).flatMap(row=>{const n=id(obj(row).id);return n?['user:'+n]:[];}),
      ...(Array.isArray(data.requested_teams)?data.requested_teams:[]).flatMap(row=>{const n=id(obj(row).id);return n?['team:'+n]:[];})])].sort():undefined;
    return {state,head:sha(github?obj(data.head).sha:data.sha),conflict,headPipeline:github?null:pipelineCheck(obj(data.head_pipeline)),
     ...openedAt?{openedAt}:{},...updatedAt?{updatedAt}:{},...mergedAt?{mergedAt}:{},...closedAt?{closedAt}:{},
-    ...opener?{opener}:{},...merger?{merger}:{},...closer?{closer}:{},...draft===undefined?{}:{draft},...reviewers?{reviewers}:{}} as const;
+    ...opener?{opener}:{},...merger?{merger}:{},...closer?{closer}:{},...mergedSha?{mergedSha}:{},...draft===undefined?{}:{draft},...reviewers?{reviewers}:{}} as const;
   });
   if(!details)continue;
   const {headPipeline,...item}=details;
+  // GitHub pull details don't expose closed_by; some GitLab versions omit it too. Consult state events only for a fresh close.
+  if(item.state==='closed'&&item.closedAt&&!item.closer&&previous[number]?.state!=='closed'){
+   const closePath=github?'/issues/'+number+'/events':path+'/resource_state_events';
+   const who=await pages(closePath,reply=>({next:next(reply),items:list(reply.body).flatMap(row=>{
+    if((github?row.event:row.state)!=='closed'||time(row.created_at)!==item.closedAt)return [];
+    const person=actor(github?row.actor:row.user);
+    return person?[person]:[];
+   })}),2,true);
+   if(who?.length===1)item.closer=who[0]!;
+  }
   let approved:boolean|null=null,checks:RequestState['checks']=null,review:ReviewFact|undefined;
   if(item.state==='open'){
    if(github){

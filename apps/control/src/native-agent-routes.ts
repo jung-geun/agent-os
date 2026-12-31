@@ -66,7 +66,7 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.get('/api/native-agent/sessions/:id/neon',async request=>agent.neon.view(await neonOf(request)));
  app.put('/api/native-agent/sessions/:id/neon',async request=>agent.neon.setEnabled(await neonOf(request,true),request.body,byOwner));
  app.post('/api/native-agent/sessions/:id/neon/plan',{bodyLimit:32*1024},async(request,reply)=>{const id=await neonOf(request,true);await agent.neon.start(id,request.body,byOwner);return reply.code(202).send(await agent.neon.view(id));});
- app.put('/api/native-agent/sessions/:id/neon/plan',{bodyLimit:256*1024},async request=>agent.neon.edit(await neonOf(request,true),request.body,byOwner));
+ app.put('/api/native-agent/sessions/:id/neon/plan',{bodyLimit:256*1024},async request=>{const id=await neonOf(request,true);return withPipelineAnswerChannel('web',()=>agent.neon.edit(id,request.body,byOwner));});
  app.post('/api/native-agent/sessions/:id/neon/plan/run',async(request,reply)=>{const id=await neonOf(request,true);return reply.code(202).send(await withPipelineAnswerChannel('web',()=>agent.neon.run(id,request.body,byOwner)));});
  app.post('/api/native-agent/sessions/:id/neon/plan/discard',async request=>{const id=await neonOf(request,true);return withPipelineAnswerChannel('web',()=>agent.neon.discard(id,request.body,byOwner));});
  // User-defined commands, prompt templates and skills for the input box's "/" list (custom-commands.ts); read-only.

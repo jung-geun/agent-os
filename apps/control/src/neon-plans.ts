@@ -40,7 +40,8 @@ export interface NeonModels {
 }
 export interface NeonHost {
  inboxChanged?:()=>void;
- decision?:(input:{sessionId:string;planId:string;runId:string|null;requester:NativeRequester;answer:'실행'|'버리기'})=>Promise<void>;
+ decision?:(input:{sessionId:string;planId:string;revision:number;runId:string|null;requester:NativeRequester|null;goal:string;steps?:string[];model?:string;
+  answer:'계획 제안'|'계획 수정'|'실행'|'버리기'})=>Promise<void>;
  store:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
  models:NeonModels;
  /** Whether this requester is the owner or a manager now. */
@@ -239,6 +240,8 @@ export class NeonPlans {
     entry.card={...entry.card,...kept,...result,durationMs:Date.now()-startedAt,tokens:answer.tokens,reply:answer.reply};
     return true;
    });
+   if(mine&&answer.kind==='plan')await this.host.decision?.({sessionId,planId:id,revision:0,runId:null,requester:null,goal:shown,
+    steps:answer.plan.nodes.map(node=>node.title),model:answer.reply?.model??neonModelId,answer:'계획 제안'}).catch(error=>this.host.onError(error));
    if(mine&&answer.kind==='failed')await this.fallback(sessionId,id,shown,requester);
   };
   void work().catch(async error=>{
@@ -266,11 +269,12 @@ export class NeonPlans {
   const parsed=NeonPlanEdit.safeParse(input);
   if(!parsed.success)throw new AppError('invalid_input','계획을 저장할 수 없습니다: '+parsed.error.issues.slice(0,3).map(issue=>(issue.path.join('.')||'plan')+' '+issue.message).join(', '),422);
   const {planId,revision,plan}=parsed.data;
-  await this.change(sessionId,entry=>{
+  const goal=await this.change(sessionId,entry=>{
    const card=this.shownCard(entry,planId,revision);
    if(card.state!=='ready')throw missing();
-   entry.card={...card,plan,revision:card.revision+1};
+   entry.card={...card,plan,revision:card.revision+1};return card.goal;
   });
+  await this.host.decision?.({sessionId,planId,revision:revision+1,runId:null,requester,goal,steps:plan.nodes.map(node=>node.title),answer:'계획 수정'}).catch(error=>this.host.onError(error));
   return this.view(sessionId);
  }
  /** Removes the card; a plan still being made is stopped. */
@@ -279,7 +283,8 @@ export class NeonPlans {
   const {planId}=NeonPlanAction.partial({revision:true}).parse(input);
   const card=await this.change(sessionId,entry=>{const found=this.shownCard(entry,planId,null);delete entry.card;return found;});
   const pending=card.pendingUsage??[];
-  if(card.state==='ready')await this.host.decision?.({sessionId,planId,runId:null,requester,answer:'버리기'}).catch(error=>this.host.onError(error));
+  await this.host.decision?.({sessionId,planId,revision:card.revision,runId:null,requester,goal:card.goal,
+   ...card.plan?{steps:card.plan.nodes.map(node=>node.title)}:{},answer:'버리기'}).catch(error=>this.host.onError(error));
   const working=this.working.get(sessionId);
   if(working?.id===planId){working.controller.abort();await working.done;}
   if(pending.length)await this.host.pendingUsage(sessionId,pending).catch(error=>this.host.onError(error));
@@ -300,7 +305,7 @@ export class NeonPlans {
   let accepted:NativeAccepted;
   try{accepted=await this.host.enqueue(sessionId,neonRunMessage(sessionId,card.id,card.goal,plan),'neon-plan:'+card.id+':'+card.revision,requester);}
   catch(error){await this.change(sessionId,entry=>{entry.card??=card;});throw error;}
-  await this.host.decision?.({sessionId,planId,runId:accepted.runId,requester,answer:'실행'}).catch(error=>this.host.onError(error));
+  await this.host.decision?.({sessionId,planId,revision,runId:accepted.runId,requester,goal:card.goal,steps:plan.nodes.map(node=>node.title),answer:'실행'}).catch(error=>this.host.onError(error));
   await this.host.audit('native_agent.neon_run',{sessionId,planId:card.id,revision:card.revision,steps:plan.nodes.length,runId:accepted.runId,by:requester.kind});
   if(card.pendingUsage?.length)await this.host.pendingUsage(sessionId,card.pendingUsage).catch(error=>this.host.onError(error));
   return {accepted,view:await this.view(sessionId)};

@@ -118,25 +118,84 @@ export class NativeBranches {
    // The context ends where the next message began; for a clone, or the last message, it is all of it.
    const next=request.runId?visible[end+1]:undefined;
    const cut=cutTranscript(await this.host.loadTranscript(sessionId),next?next.at:null);
-   const id=randomUUID(),title=clip(request.title??text(source.title)+' · 분기',200)||'분기한 대화';
-   const pairs:[string,string][]=[];
-   await this.sql.begin(async sql=>{
-    await sql`INSERT INTO native_sessions(id,title,channel,connection_id,model,permission_mode,forked_from_session_id,forked_from_run_id,execution_host,execution_host_fingerprint) VALUES(${id},${title},'console',${source.connection_id??null},${source.model??null},${source.permission_mode??null},${sessionId},${request.runId??null},${source.execution_host??null},${source.execution_host_fingerprint??null})`;
-    for(const turn of included){
-     const row=turn.row,copy=randomUUID();
-     pairs.push([String(row.id),copy]);
-     // Token totals stay with the original (statistics count each model reply once); the copy shows the messages and answers.
-     await sql`INSERT INTO native_runs(id,session_id,role,prompt,prompt_hash,state,final_text,error_code,error_message,model,total_tokens,turns,created_at,started_at,finished_at) VALUES(${copy},${id},'main',${row.prompt},${row.prompt_hash},${row.state},${row.final_text??null},${row.error_code??null},${row.error_message??null},${row.model??null},0,0,${row.created_at},${row.started_at??null},${row.finished_at??null})`;
-     await sql`INSERT INTO native_events(session_id,run_id,type,payload,created_at) SELECT ${id},${copy},type,payload,created_at FROM native_events WHERE run_id=${row.id} AND type<>'model.usage' ORDER BY seq`;
-    }
-   });
-   await this.host.saveTranscript(id,cut.messages);
-   await this.host.copyRedaction(sessionId,id).catch(error=>this.host.onError?.(error));
-   for(const [from,to] of pairs){const items=await this.host.attachments.forRun(from).catch(()=>[]);if(items.length)await this.host.attachments.bindRun(to,items).catch(error=>this.host.onError?.(error));}
-   await this.host.audit('native_agent.fork',{sessionId,forkId:id,runId:request.runId??null,runs:included.length,messages:cut.messages.length});
-   return {sessionId:id,runs:included.length,messages:cut.messages.length,summaryOnly:cut.summaryOnly};
+   return this.saveFork(source,sessionId,request.runId??null,request.title,included,cut);
   });
   return done??this.busy();
+ }
+
+ /** Timeline snapshots use the selected time, not the end of its run. Unlike normal forks, this can copy a child session. */
+ async timelinePoint(sessionId:string,at:string,runId:string|null):Promise<{turns:Turn[];anchor:string|null;contextUntil:number|null}> {
+  const [source]=await this.sql`SELECT created_at FROM native_sessions WHERE id=${sessionId}`;
+  const cutoff=ms(at);
+  if(!source)throw new AppError('not_found','원본 대화가 삭제되었거나 남아 있지 않습니다.',404);
+  if(cutoff===null)throw new AppError('invalid_point','이 이벤트 시각에는 원본 대화 기록이 없습니다.',409);
+  const rows=await this.sql`SELECT * FROM native_runs WHERE session_id=${sessionId} ORDER BY created_at,rowid`;
+  if(rows.some(row=>!row.rewound_at&&(row.state==='running'||row.state==='queued')))this.busy();
+  // Older child enrollment wrote started_at explicitly just before SQLite assigned created_at.
+  const effectiveStart=(row:Record<string,unknown>)=>Math.min(ms(row.created_at)??Infinity,ms(row.started_at)??Infinity);
+  const eligible=rows.filter(row=>effectiveStart(row)<=cutoff);
+  if(!eligible.length&&(ms(source.created_at)??Infinity)>cutoff)throw new AppError('invalid_point','이 이벤트 시각에는 원본 대화 기록이 없습니다.',409);
+  const [changed]=await this.sql`SELECT id FROM native_rewinds WHERE session_id=${sessionId} AND (julianday(created_at)>julianday(${at}) OR julianday(restored_at)>julianday(${at})) LIMIT 1`;
+  if(changed)throw new AppError('invalid_point','이 시점 뒤에 원본 대화의 가지가 바뀌어 당시 맥락을 확인할 수 없습니다.',409);
+  // A rewind after the point may have removed its model context. Don't substitute today's sibling history.
+  if(eligible.some(row=>(ms(row.rewound_at)??-Infinity)>cutoff)||runId&&!eligible.some(row=>row.id===runId&&!row.rewound_at))
+   throw new AppError('invalid_point','되감겨 숨겨졌거나 이벤트와 일치하지 않는 실행 기록입니다.',409);
+  let contextUntil:number|null=null;
+  const turns:Turn[]=eligible.filter(row=>!row.rewound_at).map(row=>{
+   const finished=ms(row.finished_at),started=ms(row.started_at),partial=finished===null||finished>cutoff;
+   const prompt=text(row.prompt),command=parseNativeCommand(prompt)!==null;
+   if(!partial&&!command&&started!==null)contextUntil=Math.max(contextUntil??0,finished);
+   return {id:String(row.id),prompt,state:partial?'interrupted':String(row.state),at:started??ms(row.created_at)??0,hidden:false,command,number:null,
+    row:partial?{...row,final_text:null,error_code:null,error_message:null,finished_at:null,started_at:started!==null&&started<=cutoff?row.started_at:null}:row};
+  });
+  return {turns,anchor:runId??turns.at(-1)?.id??null,contextUntil};
+ }
+ async forkTimeline(sessionId:string,at:string,runId:string|null){
+  const done=await this.host.held(sessionId,undefined,async()=>{
+   const {turns,anchor,contextUntil}=await this.timelinePoint(sessionId,at,runId);
+   const [source]=await this.sql`SELECT * FROM native_sessions WHERE id=${sessionId}`;
+   if(!source)throw new AppError('not_found','원본 대화가 삭제되었거나 남아 있지 않습니다.',404);
+   // Only complete model turns are safe to resume. Never reuse a compaction summary of uncertain vintage.
+   const transcript=contextUntil===null?[]:await this.host.loadTranscript(sessionId);
+   const messages=cutTranscript(transcript,contextUntil===null?0:contextUntil+1).messages.filter(message=>
+    typeof message.timestamp==='number'&&contextUntil!==null&&message.timestamp<=contextUntil&&
+    !(message.role==='user'&&Array.isArray(message.content)&&message.content.some(block=>block.type==='text'&&block.text.startsWith(summaryNote('')))));
+   // Cut can touch a partial exchange, e.g. a steering message delivered just after the selected turn. Never resume dangling calls.
+   const last=messages.findLastIndex(message=>message.role==='assistant'&&!message.content.some(block=>block.type==='toolCall'));
+   return this.saveFork(source,sessionId,anchor,'타임라인 · '+text(source.title),turns,{messages:messages.slice(0,last+1),summaryOnly:false},at);
+  });
+  return done??this.busy();
+ }
+
+ private async saveFork(source:Record<string,unknown>,sessionId:string,runId:string|null,requestedTitle:string|undefined,included:Turn[],cut:{messages:AgentMessage[];summaryOnly:boolean},at?:string){
+   const id=randomUUID(),title=clip(requestedTitle??text(source.title)+' · 분기',200)||'분기한 대화';
+   const pairs:[string,string][]=[];
+   // For a timeline snapshot, stage only the new file first; a failed save must not leave a visible half-fork.
+   if(at)await this.host.saveTranscript(id,cut.messages);
+   try{await this.sql.begin(async sql=>{
+    await sql`INSERT INTO native_sessions(id,title,channel,connection_id,model,permission_mode,forked_from_session_id,forked_from_run_id,execution_host,execution_host_fingerprint) VALUES(${id},${title},'console',${source.connection_id??null},${source.model??null},${source.permission_mode??null},${sessionId},${runId},${source.execution_host??null},${source.execution_host_fingerprint??null})`;
+    for(const turn of included){
+     const row=turn.row,copy=randomUUID();
+     if(!at||row.finished_at) pairs.push([String(row.id),copy]);
+     // Token totals stay with the original (statistics count each model reply once); the copy shows the messages and answers.
+     await sql`INSERT INTO native_runs(id,session_id,role,prompt,prompt_hash,state,final_text,error_code,error_message,model,total_tokens,turns,created_at,started_at,finished_at) VALUES(${copy},${id},'main',${row.prompt},${row.prompt_hash},${turn.state},${row.final_text??null},${row.error_code??null},${row.error_message??null},${row.model??null},0,0,${row.created_at},${row.started_at??null},${row.finished_at??null})`;
+     if(at){
+      // Historical display only. Don't recreate pending approval cards, jobs, or other actionable event state.
+      await sql`INSERT INTO native_events(session_id,run_id,type,payload,created_at)
+       SELECT ${id},${copy},type,payload,created_at FROM native_events WHERE run_id=${row.id}
+       AND julianday(created_at)<=julianday(${at}) AND type IN ('run.started','run.finished','message.interim','message.final','run.steered') ORDER BY seq`;
+     }else await sql`INSERT INTO native_events(session_id,run_id,type,payload,created_at) SELECT ${id},${copy},type,payload,created_at FROM native_events WHERE run_id=${row.id} AND type<>'model.usage' ORDER BY seq`;
+    }
+   });}catch(error){
+    if(at)await unlink(this.host.sessionFile(id)).catch(failure=>{if(failure.code!=='ENOENT')this.host.onError?.(failure);});
+    throw error;
+   }
+   if(!at)await this.host.saveTranscript(id,cut.messages);
+   await this.host.copyRedaction(sessionId,id).catch(error=>this.host.onError?.(error));
+   for(const [from,to] of pairs){const items=await this.host.attachments.forRun(from).catch(()=>[]);if(items.length)await this.host.attachments.bindRun(to,items).catch(error=>this.host.onError?.(error));}
+   const audit=this.host.audit('native_agent.fork',{sessionId,forkId:id,runId,...at?{timelineAt:at}:{},runs:included.length,messages:cut.messages.length});
+   if(at)await audit.catch(error=>this.host.onError?.(error));else await audit;
+   return {sessionId:id,runs:included.length,messages:cut.messages.length,summaryOnly:cut.summaryOnly};
  }
 
  /** Where the model context of the branch a rewind set aside is kept (beside the conversation's transcript). */

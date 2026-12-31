@@ -101,7 +101,8 @@ it('keeps reads private for the owner and local CLI, and rejects a member or del
  const {db}=await fixture(),app=Fastify();cleanups.push(()=>app.close());
  app.setErrorHandler((error,_request,reply)=>{reply.code(error instanceof AppError?error.status:500).send({error:String(error)});});
  let principal:Principal|undefined;
- registerDevPipelineRoutes(app,db,{ownerPrincipal:async()=>{if(!principal)throw new AppError('unauthorized','login',401);return principal;}});
+ const ownerPrincipal=async()=>{if(!principal)throw new AppError('unauthorized','login',401);return principal;};
+ registerDevPipelineRoutes(app,db,{ownerPrincipal,requireOwnerMutation:ownerPrincipal});
  registerDevPipelineCli(app,db,request=>authorizeCli(request,'test-only-token',1234));
  const web=()=>app.inject({method:'GET',url:'/api/dev-pipeline'});
  expect((await web()).statusCode).toBe(401);

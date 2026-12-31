@@ -23,18 +23,19 @@ export async function recordPipelinePoll(db:Database,poll:PipelinePoll,secrets:r
    events.push({id:pipelineId('remote',repository,number,kind,key??(exact?[exact,head]:[revision,previousCheck,head])),kind,at,observedAt,repo:repository,request:number,sha:head,
     ...sessionId?{sessionId}:{},details:{provider:repo.provider,...at===exact?{}:{clock:'observed'},...facts}});
   };
+  const terminal={actor:external(now.state==='merged'?now.merger:now.closer,repo,secrets),...now.state==='merged'&&now.mergedSha?{pointSha:now.mergedSha}:{}};
   if(!before){
    // An item newly entering the bounded scan is not necessarily new. Don't infer a lifecycle from an old or unknown timestamp.
    if(now.openedAt&&now.openedAt>=since&&now.openedAt<=observedAt)add('pr.opened',now.openedAt,{actor:external(now.opener,repo,secrets)},'created');
    if(now.state!=='open'){
     const at=now.state==='merged'?now.mergedAt:now.closedAt;
     if(!at||at<since||at>observedAt)continue;
-    add(now.state==='merged'?'pr.merged':'pr.closed',at,{actor:external(now.state==='merged'?now.merger:now.closer,repo,secrets)});
+    add(now.state==='merged'?'pr.merged':'pr.closed',at,terminal);
    }
   }else{
    if(now.state!==before.state){
     if(now.state==='open')add('pr.reopened',undefined,{actor:{kind:'unknown'}});
-    else add(now.state==='merged'?'pr.merged':'pr.closed',now.state==='merged'?now.mergedAt:now.closedAt,{actor:external(now.state==='merged'?now.merger:now.closer,repo,secrets)});
+    else add(now.state==='merged'?'pr.merged':'pr.closed',now.state==='merged'?now.mergedAt:now.closedAt,terminal);
    }
    if(now.state==='open'&&before.state==='open'){
     if(now.head&&before.head&&now.head!==before.head||now.updatedAt&&before.updatedAt&&now.updatedAt>before.updatedAt)add('pr.updated',now.updatedAt);
@@ -54,20 +55,20 @@ export async function recordPipelinePoll(db:Database,poll:PipelinePoll,secrets:r
    if(!before&&now.state!=='open'&&(!check.at||check.at<since||check.at>observedAt))continue;
    const old=before?.head===head?before?.checks?.[checkId]:undefined;
    if(old?.result===check.result&&(check.attempt===undefined||old.attempt===undefined||old.attempt===check.attempt))continue;
-   add('pr.ci',check.at&&check.at>=since?check.at:undefined,{result:check.result,checkKind:check.kind},[head,checkId,check.attempt??[revision,previousCheck],check.result]);
+   add('pr.ci',check.at&&check.at>=since?check.at:undefined,{result:check.result,checkKind:check.kind,...repo.provider==='github'&&head?{pointSha:head}:{}},[head,checkId,check.attempt??[revision,previousCheck],check.result]);
   }
  }
  if(events.length)await db.tx(async sql=>{for(const event of events)await appendPipeline(sql,event);});
 }
 
-export async function recordPipelineRequest(db:Database,repo:PipelineRepo,number:number,sessionId:string,secrets:readonly string[],now=new Date().toISOString()){
+export async function recordPipelineRequest(db:Database,repo:PipelineRepo,number:number,sessionId:string,secrets:readonly string[],now=new Date().toISOString(),head?:string){
  const repository=pipelineRepoKey(repo);
  if(pipelineText(repository,secrets,350)!==repository)return;
  const common={at:now,sessionId,repo:repository,request:number};
  await db.tx(async sql=>{
   // A poll may have already seen this opening. Keep independent evidence of the verified session association.
-  await appendPipeline(sql,{...common,id:pipelineId('bind',repository,number),kind:'internal.pr-bound',details:{provider:repo.provider}});
+  await appendPipeline(sql,{...common,id:pipelineId('bind',repository,number),kind:'internal.pr-bound',details:{provider:repo.provider,...head?{pointSha:head}:{}}});
   await appendPipeline(sql,{...common,id:pipelineId('remote',repository,number,'pr.opened','created'),kind:'pr.opened',
-   details:{provider:repo.provider,clock:'observed',actor:{kind:'human',role:'owner',channel:'web'}}});
+   details:{provider:repo.provider,...head?{pointSha:head}:{},clock:'observed',actor:{kind:'human',role:'owner',channel:'web'}}});
  });
 }
