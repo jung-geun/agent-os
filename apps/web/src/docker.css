@@ -195,7 +195,7 @@
 .docker-endpoint-settings>p{margin:0}
 .docker-endpoint-manager>h3:first-child{margin-top:12px}
 .docker-endpoint-manager .docker-table-scroll{max-height:none}
-.docker-endpoint-table td:last-child{width:1%}
+.docker-endpoint-table td:last-child{width:1%;max-width:none}
 .docker-endpoint-table .docker-actions{justify-content:flex-start;flex-wrap:nowrap}.docker-endpoint-table .docker-actions button{white-space:nowrap}
 .docker-endpoint-form{margin-top:12px}.docker-endpoint-check{font-weight:400}
 .docker-endpoint-form .docker-actions{justify-content:flex-start}

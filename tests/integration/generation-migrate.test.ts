@@ -7,8 +7,9 @@ import {migrateGeneration,migrationsDir,pendingMigrations} from '../../apps/cont
 
 // Regression (0.1.17 → 0.1.18 in production): a zero-downtime switch started the new release without running its migrations, and its
 // first query of a new table ("no such table: project_usage_archive") ended the generation, so the switch rolled back.
-// Breaking on purpose (triggers on existing tables): a release that brings one of these is installed with a restart.
-const restartOnly=new Set(['0089_collaboration_projects.sql']);
+// 0089 adds triggers to existing tables; 0092 pins execution to a host that older Control would ignore.
+const executionHostMigration='0092_session_execution_host.sql';
+const restartOnly=new Set(['0089_collaboration_projects.sql',executionHostMigration]);
 const homes:string[]=[];
 afterEach(async()=>{for(const home of homes.splice(0))await rm(home,{recursive:true,force:true});});
 
@@ -48,6 +49,21 @@ describe('a Control generation migrates its own database on start (zero-downtime
    expect(await migrateGeneration(db,{databasePath,privateDir,version:'9.9.9',dir})).toEqual({applied:[],snapshot:null});
    // The full release is refused while a restart-only migration is pending.
    await expect(migrateGeneration(db,{databasePath,privateDir,version:'9.9.9'})).rejects.toThrow(/0089_collaboration_projects/);
+  }finally{await db.close();}
+ });
+
+ it('requires a restart to add the execution host pin to existing sessions',async()=>{
+  const {privateDir,databasePath,db}=await olderDatabase(executionHostMigration);
+  try{
+   const pending=await pendingMigrations(db);
+   expect(pending[0]).toBe(executionHostMigration);
+   await expect(migrateGeneration(db,{databasePath,privateDir,version:'9.9.9'})).rejects.toThrow(/0092_session_execution_host\.sql.*update with a restart/);
+   expect(await pendingMigrations(db)).toEqual(pending);
+   await expect(db.sql`SELECT execution_host FROM native_sessions LIMIT 1`).rejects.toThrow(/no such column/);
+   expect(await readdir(privateDir)).not.toContain('update-backups');
+   await db.migrate(migrationsDir);
+   await expect(db.sql`SELECT execution_host FROM native_sessions LIMIT 1`).resolves.toEqual([]);
+   expect(await pendingMigrations(db)).toEqual([]);
   }finally{await db.close();}
  });
 
