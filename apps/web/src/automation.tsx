@@ -1,5 +1,6 @@
 import {AutomationApprovalCard} from './automation-approval-card.tsx';
 import {useEffect,useId,useState,type FormEvent} from 'react';
+import {useSearchParams} from 'react-router';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import type {AutomationList,AutomationView} from '@agent-os/contracts/automation';
 import {api} from './api.ts';
@@ -8,12 +9,14 @@ import {MacSourceList,MacWindow} from './mac-app/index.ts';
 import {AutomationEditor,formatAt} from './automation-editor.tsx';
 import {HistoryList,ItemHistory,StatusBadge} from './automation-history.tsx';
 import {actionText,bodyOf,draftOf,emptyDraft,notifyText,reportText,triggerText,type Draft,type TriggerKind} from './automation-model.ts';
+import {countsText,inProject,projectOptions,triggerTypeLabels,triggerTypes,typeCounts,type ProjectChoice} from './automation-brief-model.ts';
 import {IssuedSecretNotice,hookIdOf,hookUrl,type IssuedSecret} from './automation-webhook.tsx';
 import './automation.css';
 
 /*
  * 자동화: hooks (an event that matches a filter) and cron jobs (a schedule) of the native agent, served by
- * apps/control/src/automation-routes.ts. Each can be switched on and off, run now, edited, and its runs read.
+ * apps/control/src/automation-routes.ts. Each can be switched on and off, run now, edited, and its runs read. Every tab says how many it
+ * holds, an empty one where the others are, and a filter (?project=<id>) keeps to one project's.
  */
 type Tab='event'|'cron'|'webhook'|'email'|'history';
 const tabs:{key:Tab;label:string}[]=[{key:'event',label:'훅'},{key:'cron',label:'크론'},{key:'webhook',label:'웹훅'},{key:'email',label:'메일'},{key:'history',label:'실행 기록'}];
@@ -41,12 +44,16 @@ export function AutomationsPage(){
   setBusy(true);setError(null);setNotice('');
   try{await work();setNotice(done);await refresh();return true;}catch(failure){setError(failure);return false;}finally{setBusy(false);}
  };
- const all=list.data?.items??[];
+ const [params,setParams]=useSearchParams(),project:ProjectChoice=params.get('project')||'all';
+ const chooseProject=(next:string)=>setParams(before=>{const after=new URLSearchParams(before);if(next==='all')after.delete('project');else after.set('project',next);return after;},{replace:true});
+ const every=list.data?.items??[],all=every.filter(item=>inProject(item,project)),projects=projectOptions(every),counts=typeCounts(all);
+ // A project opened from its own page that has no automation yet is still named in the filter.
+ const unlisted=project!=='all'&&project!=='none'&&!projects.some(item=>item.id===project);
  const origin=list.data?.publicOrigin??window.location.origin;
  const cancelDeferred=(id:string)=>void act(()=>api('/api/automations/'+id+'/deferred',undefined,'DELETE'),'예약된 재시도를 취소했습니다.');
- const editing=all.find(item=>item.id===draft?.id);
+ const editing=every.find(item=>item.id===draft?.id);
  const items=all.filter(item=>item.trigger.type===tab);
- const names=new Map(all.map(item=>[item.id,item.name]));
+ const names=new Map(every.map(item=>[item.id,item.name]));
  const kind:TriggerKind=tab==='cron'?'cron':tab==='webhook'?'webhook':tab==='email'?'email':'event';
  const save=async(event:FormEvent)=>{
   event.preventDefault();
@@ -63,7 +70,7 @@ export function AutomationsPage(){
  };
  const changeTab=(next:Tab)=>{setTab(next);if(draft&&next!=='history'&&tabOfKind(draft.kind)!==next)setDraft(null);};
  const sidebar=<MacSourceList label="자동화 구분" selected={tab} onSelect={value=>changeTab(value as Tab)} tabs={{id:key=>base+key,panel:()=>base+'panel'}}
-  groups={[{id:'tabs',items:tabs.map(item=>({id:item.key,label:item.label}))}]}/>;
+  groups={[{id:'tabs',items:tabs.map(item=>({id:item.key,label:item.label,...item.key!=='history'&&list.data?{badge:counts[item.key]}:{}}))}]}/>;
  return <MacWindow title="자동화" subtitle={tabs.find(item=>item.key===tab)?.label} toolbar={tab!=='history'&&<button type="button" onClick={()=>{setDraft(emptyDraft(kind,timezone));setProblem('');setNotice('');}}>{newLabels[tab]}</button>} sidebar={sidebar} sidebarLabel="자동화 사이드바"><div className="automation">
   <p className="automation-intro">훅은 업그레이드·에이전트 실행·시스템 상태 같은 사건이 조건에 맞을 때, 크론은 정해진 시각에, 웹훅은 외부 서비스가 주소로 요청을 보낼 때 에이전트 작업·명령·웹훅을 자동으로 실행합니다. 자동화가 시작한 실행이 만든 사건은 한 번만 다른 훅을 깨웁니다.</p>
   <ErrorNotice error={list.error??error}/>{notice&&<p role="status" className="automation-notice">{notice}</p>}
@@ -71,12 +78,16 @@ export function AutomationsPage(){
    <h2>승인 대기 <small>{approvals.length}</small></h2>
    {approvals.map(card=><AutomationApprovalCard key={card.id} card={card}/>)}
   </section>}
+  {(projects.length>0||unlisted)&&<label className="automation-filter-select">프로젝트<select value={project} onChange={event=>chooseProject(event.target.value)}>
+   <option value="all">전체 ({every.length})</option><option value="none">프로젝트 없음 ({every.filter(item=>!item.projectId).length})</option>
+   {projects.map(item=><option key={item.id} value={item.id}>{item.name} ({item.count})</option>)}{unlisted&&<option value={project}>이 프로젝트 (0)</option>}
+  </select></label>}
   <div role="tabpanel" id={base+'panel'} aria-labelledby={base+tab}>
    {issued&&<IssuedSecretNotice issued={issued} origin={origin} onClose={()=>setIssued(null)}/>}
    {draft&&tab!=='history'&&<AutomationEditor destinations={list.data?.destinations} draft={draft} setDraft={setDraft} busy={busy} problem={problem} origin={origin} pending={editing?.deferred} onCancelDeferred={()=>{if(editing)cancelDeferred(editing.id);}} onIssued={setIssued} onCancel={()=>{setDraft(null);setProblem('');}} onSave={event=>void save(event)}/>}
    {tab==='history'?<>
      <label className="automation-filter-select">자동화<select value={filter} onChange={event=>setFilter(event.target.value)}><option value="">전체</option>{all.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-     {filter?<ItemHistory id={filter} limit={100}/>:<HistoryList entries={list.data?.history??[]} names={names} loading={list.isPending}/>}
+     {filter?<ItemHistory id={filter} limit={100}/>:<HistoryList entries={(list.data?.history??[]).filter(entry=>project==='all'||all.some(item=>item.id===entry.automationId))} names={names} loading={list.isPending}/>}
     </>
    :list.isPending?<p role="status">불러오는 중…</p>
    :items.length?<ul className="automation-list" aria-label={tab==='cron'?'크론 목록':tab==='webhook'?'웹훅 목록':tab==='email'?'메일 트리거 목록':'훅 목록'}>{items.map(item=><Row key={item.id} item={item} busy={busy} pendingApproval={approvals.some(card=>card.automationId===item.id)} open={open===item.id} timezone={timezone} origin={origin}
@@ -86,7 +97,10 @@ export function AutomationsPage(){
       onCancelDeferred={()=>cancelDeferred(item.id)}
       onHistory={()=>setOpen(open===item.id?null:item.id)}
       onDelete={()=>{if(window.confirm('"'+item.name+'" 자동화를 삭제할까요? 실행 기록도 함께 지워집니다.'))void act(()=>api('/api/automations/'+item.id,undefined,'DELETE'),'삭제했습니다.');}}/>)}</ul>
-   :<p className="empty">{emptyLabels[tab]}</p>}
+   :<div className="empty automation-empty"><p>{emptyLabels[tab]}{countsText(counts,tab)&&' 다른 종류에는 있습니다.'}</p>
+     {all.length>0&&<div className="actions">{triggerTypes.filter(type=>counts[type]>0).map(type=><button key={type} type="button" className="secondary" onClick={()=>changeTab(type)}>{triggerTypeLabels[type]} {counts[type]}개 보기</button>)}</div>}
+     {!all.length&&every.length>0&&<div className="actions"><button type="button" className="secondary" onClick={()=>chooseProject('all')}>모든 프로젝트의 자동화 {every.length}개 보기</button></div>}
+    </div>}
   </div>
  </div></MacWindow>;
 }
@@ -95,7 +109,7 @@ function Row({item,busy,pendingApproval,open,timezone,origin,onToggle,onRun,onEd
  const id=useId();
  return <li className="automation-item" data-enabled={item.enabled}>
   <div className="automation-head">
-   <h2 id={id}>{item.name}{pendingApproval&&<span className="badge automation-agent">승인 대기</span>}{item.createdBy==='builtin'&&<span className="badge automation-builtin">기본</span>}{item.createdBy==='agent'&&<span className="badge automation-agent">에이전트가 만듦</span>}</h2>
+   <h2 id={id}>{item.name}{pendingApproval&&<span className="badge automation-agent">승인 대기</span>}{item.createdBy==='builtin'&&<span className="badge automation-builtin">기본</span>}{item.createdBy==='agent'&&<span className="badge automation-agent">에이전트가 만듦</span>}{item.project&&<span className="badge" title="이 자동화가 속한 프로젝트">{item.project.name}</span>}</h2>
    <label className="automation-switch"><input type="checkbox" role="switch" checked={item.enabled} disabled={busy} aria-labelledby={id} onChange={onToggle}/><span aria-hidden="true">{item.enabled?'켜짐':'꺼짐'}</span></label>
   </div>
   <dl className="automation-facts">

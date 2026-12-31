@@ -97,7 +97,7 @@ export interface AutomationProjects {
  find(ref:string):{id:string;slug:string;name:string;report:{route:string;label:string}|null}|null;
 }
 
-const files={automations:'automations.json',history:'automation-history.json',builtins:'automation-builtins',upgrades:'automation-upgrade-states.json',cron:'automation-cron-state.json',secrets:'automation-webhook-secrets.json',mailSecrets:'automation-email-secrets.json',mailState:'automation-email-state.json',reports:'automation-report-routes.json'} as const;
+const files={automations:'automations.json',history:'automation-history.json',builtins:'automation-builtins',upgrades:'automation-upgrade-states.json',cron:'automation-cron-state.json',secrets:'automation-webhook-secrets.json',mailSecrets:'automation-email-secrets.json',mailState:'automation-email-state.json',reports:'automation-report-routes.json',origins:'automation-origins.json'} as const;
 const Stored=z.array(Automation);
 /**
  * The report fields of each automation (id → route, its name, project) live in a file of their own: automations.json keeps the shape
@@ -191,6 +191,8 @@ export class AutomationService {
  private mailSecrets:Record<string,string>={};
  private mailState:Record<string,{uidValidity?:number;lastUid?:number;lastCheckAt?:string;lastError?:string|null}>={};
  private readonly mailRuntime=new Map<string,{nextAt:number;failures:number;checking:boolean}>();
+ /** The conversation an agent made each automation in; a file of its own, as automations.json is parsed strictly by an older Control. */
+ private origins:Record<string,string>={};
  private readonly next=new Map<string,Date|null>();
  private readonly recent=new Map<string,number[]>();
  private readonly rateNoted=new Map<string,number>();
@@ -296,12 +298,12 @@ export class AutomationService {
      if(pending)return {saved:this.view(this.find(pending.card.automationId)),request:pending,created:false} as const;
      if(this.approvalLedger.refused.includes(fingerprint)){
       const existing=this.items.find(same);
-      return {saved:existing?this.view(existing):await this.insertItem(item,password),refused:true} as const;
+      return {saved:existing?this.view(existing):await this.insertItem(item,password,origin.sessionId),refused:true} as const;
      }
-     await this.insertItem(item,password);
+     await this.insertItem(item,password,origin.sessionId);
      return this.requestApproval('enable',item,candidate,origin);
     }
-    const saved=await this.insertItem(item,password);
+    const saved=await this.insertItem(item,password,origin.sessionId);
     return {saved} as const;
    }
    const {current,merged,password,patch}=await this.prepareUpdate(id,input,'agent');
@@ -374,6 +376,7 @@ export class AutomationService {
   await this.refreshDeferred();
   const history=await this.readHistory();
   this.history=history.history;this.sessions=history.sessions;
+  this.origins=await this.read(files.origins,z.record(z.string(),z.string()),{});
   for(const [id,session] of Object.entries(this.sessions))this.automationSessions.set(session,{automationId:id,depth:1});
   this.secrets=await this.read(files.secrets,z.record(z.string(),z.string()),{});
   this.mailSecrets=await this.read(files.mailSecrets,z.record(z.string(),z.string()),{});
@@ -417,6 +420,7 @@ export class AutomationService {
   await this.refreshDeferred();
   const history=await this.readHistory();
   this.history=history.history;this.sessions=history.sessions;
+  this.origins=await this.read(files.origins,z.record(z.string(),z.string()),{});
   for(const [id,session] of Object.entries(this.sessions))this.automationSessions.set(session,{automationId:id,depth:1});
   this.secrets=await this.read(files.secrets,z.record(z.string(),z.string()),{});
   this.mailSecrets=await this.read(files.mailSecrets,z.record(z.string(),z.string()),{});
@@ -559,6 +563,11 @@ export class AutomationService {
  }
  list():AutomationList{return {items:this.items.map(item=>this.view(item)),timezone:this.timezone,events:[...automationEvents],...this.options.publicUrl?{publicOrigin:this.options.publicUrl}:{}};}
  get(id:string){return this.view(this.find(id));}
+ /** The automations made in this conversation, or whose approval was asked from it (`asked`: from the journal, for those of before the record). */
+ madeIn(sessionId:string,asked:readonly string[]=[]):string[]{
+  const ids=new Set([...asked,...Object.entries(this.origins).filter(([,made])=>made===sessionId).map(([id])=>id),...this.pendingApprovals().filter(item=>item.origin.sessionId===sessionId).map(item=>item.card.automationId)]);
+  return this.items.filter(item=>ids.has(item.id)).map(item=>item.id);
+ }
  historyOf(id:string){this.find(id);return {items:[...this.history[id]??[]].reverse()};}
  recentHistory(limit=100){return {items:Object.values(this.history).flat().sort((a,b)=>b.startedAt.localeCompare(a.startedAt)).slice(0,limit)};}
  preview(input:unknown){const value=AutomationPreviewInput.parse(input??{});return cronPreview(value.expr,value.timezone??this.timezone,value.count,this.now());}
@@ -669,13 +678,14 @@ export class AutomationService {
   const item=Automation.parse({...draft,...await this.reportFields(report,projectId)});
   return {item,password};
  }
- private async insertItem(item:Automation,password?:string){
+ private async insertItem(item:Automation,password?:string,madeIn?:string){
   this.assertWriter();
   if(this.items.length>=automationLimits.maxAutomations)throw new AppError('capacity_exceeded','자동화는 '+automationLimits.maxAutomations+'개까지 만들 수 있습니다.',409);
   // The owner gets the secret of a new webhook right away (once, in this answer); a webhook the agent made has none until the owner sets one.
   const secret=item.createdBy==='owner'&&this.needsSecret(item.trigger)?this.newSecret():undefined;
   if(secret)this.secrets[(item.trigger as WebhookTrigger).hookId!]=secret;
   if(password&&item.trigger.type==='email')this.mailSecrets[item.trigger.mailId!]=password;
+  if(madeIn){this.origins[item.id]=madeIn;await this.persist(files.origins,()=>this.origins);}
   this.items.push(item);this.schedule(item);await this.saveItems();if(secret)await this.saveSecrets();if(password)await this.saveMail();
   return {...this.view(item),...secret?{secret}:{}};
  }
@@ -760,6 +770,7 @@ export class AutomationService {
   const hookId=gone.trigger.type==='webhook'?gone.trigger.hookId:undefined;
   if(hookId&&this.secrets[hookId]){delete this.secrets[hookId];await this.saveSecrets();}
   if(gone.trigger.type==='email'&&gone.trigger.mailId){delete this.mailSecrets[gone.trigger.mailId];delete this.mailState[gone.trigger.mailId];this.mailRuntime.delete(gone.trigger.mailId);await this.saveMail();}
+  if(this.origins[id]){delete this.origins[id];await this.persist(files.origins,()=>this.origins);}
   await this.saveItems();await this.saveHistory();
   return {deleted:true};
  }

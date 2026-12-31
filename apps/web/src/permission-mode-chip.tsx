@@ -82,13 +82,17 @@ export function PermissionModeMenu({current,own,isDefault,until,saving=false,err
  </>;
 }
 
+/** The mode a conversation's runs use now (null: the default of a new one); one query for the chip and the 진행 상황 panel. */
+export function usePermissionMode(sessionId:string|null){
+ return useQuery({queryKey:['native-agent','permission-mode',sessionId],queryFn:async()=>ModeView.parse(await api(sessionId?'/api/native-agent/sessions/'+sessionId+'/permission-mode':'/api/native-agent/permission-mode')),retry:false,refetchOnWindowFocus:false,
+  // A change made elsewhere with no event in this window (another window, the full-access expiry, a channel conversation not open here).
+  refetchInterval:30_000});
+}
 export function PermissionModeChip({sessionId}:{sessionId:string|null}){
  const cache=useQueryClient(),desktop=useWebDesktop(),base=useId(),menu=useRef<HTMLDivElement>(null);
  const dialog=useRef<HTMLDialogElement>(null);
  const [saving,setSaving]=useState(false),[error,setError]=useState(''),[open,setOpen]=useState(false),[duration,setDuration]=useState<string>(defaultDuration),[now,setNow]=useState(()=>Date.now());
- const view=useQuery({queryKey:['native-agent','permission-mode',sessionId],queryFn:async()=>ModeView.parse(await api(sessionId?'/api/native-agent/sessions/'+sessionId+'/permission-mode':'/api/native-agent/permission-mode')),retry:false,refetchOnWindowFocus:false,
-  // A change made elsewhere with no event in this window (another window, the full-access expiry, a channel conversation not open here).
-  refetchInterval:30_000});
+ const view=usePermissionMode(sessionId);
  const [pending,setPending]=useState<{session:string|null;mode:Mode}|null>(null);
  const current=(pending?.session===sessionId?pending.mode:null)??view.data?.mode??null,info=current?permissionModeInfo[current]:null,until=pending?.session===sessionId?undefined:view.data?.until;
  // What is left of 전체 권한, a minute at a time; once it ended the server says the conversation is back in auto.

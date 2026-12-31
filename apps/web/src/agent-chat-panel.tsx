@@ -16,6 +16,8 @@ import type {WorkTarget} from './agent-chat-work.tsx';
 import {TaskGraphs,useTaskGraphs} from './agent-chat-task-graph.tsx';
 import type {NativeBackgroundItem} from '@agent-os/contracts/native-agent';
 import {QuestionsPanel} from './agent-chat-questions.tsx';
+import {NowPanel,type SessionFacts,type useSessionActivity} from './agent-chat-now.tsx';
+import {withLiveOutput} from './agent-chat-now-model.ts';
 import {ChangesPanel} from './agent-chat-changes.tsx';
 import {RepoPanel} from './agent-chat-repos.tsx';
 import {SideSeparator} from './agent-chat-side-width.tsx';
@@ -31,16 +33,17 @@ import './agent-chat-panel.css';
 
 /**
  * The chat's right side panel shows one view at a time, titled in the panel header:
- * 출처 and 태스크 (header buttons), 컨텍스트 (the context indicator under the composer), 세션 정보 (the panel button: where this
+ * 진행 상황 (the chip in the composer's bottom row: what runs and waits now, the conversation's settings, every automation), 출처 and 태스크
+ * (header buttons), 컨텍스트 (the context indicator under the composer), 세션 정보 (the panel button: where this
  * conversation runs, how it is shown and what it changed), 변경 사항 (the diff of the files the conversation's agents changed and git; from
  * 세션 정보 → 변경 사항) and 브라우저 (opened when the agent uses the browser). AgentOS-wide settings (the agent's model defaults, messenger
  * bots, model accounts, tools) are not here: they are in 설정 (owner, 2026-12-19: the chat only chats and shows history), opened by
  * `SettingsLink`. A stored "settings" view of an older version reads as 세션 정보 (agent-chat.tsx readView). 저장소 is the row pressed in
  * the session list's 저장소 section (agent-chat-repos.tsx): a repository's or worktree's changed files, diff and commits, read only.
  */
-export type SideView='sources'|'tasks'|'questions'|'context'|'session'|'changes'|'browser'|'repo'|'work';
-export const sideViews:readonly SideView[]=['sources','tasks','questions','context','session','changes','browser','repo','work'];
-export const sideTitles:Record<SideView,string>={sources:'출처',tasks:'태스크',questions:'질문함',context:'컨텍스트',session:'세션 정보',changes:'변경 사항',browser:'브라우저',repo:'저장소',work:'백그라운드 작업'};
+export type SideView='now'|'sources'|'tasks'|'questions'|'context'|'session'|'changes'|'browser'|'repo'|'work';
+export const sideViews:readonly SideView[]=['now','sources','tasks','questions','context','session','changes','browser','repo','work'];
+export const sideTitles:Record<SideView,string>={now:'진행 상황',sources:'출처',tasks:'태스크',questions:'질문함',context:'컨텍스트',session:'세션 정보',changes:'변경 사항',browser:'브라우저',repo:'저장소',work:'백그라운드 작업'};
 /** Section colours of the context bar and list (not text: each is paired with its label). */
 const partColors:Record<NativeContextPartKey,string>={messages:'#3b6fd8',toolResults:'#2f9e63',images:'#c58a1a',summary:'#8a63d2',system:'#5b6b7c',tools:'#1f8a8a',memoryTools:'#d0568b',extraTools:'#7a8a2e',memory:'#b0602c'};
 
@@ -137,6 +140,8 @@ export interface ChatSidePanelProps {
  /** The sub-agent or background command the 백그라운드 작업 view shows, every run it may come from, and how to show another one. */
  work?:WorkTarget|null;runs?:readonly RunView[];truncated?:boolean;onOpenWork?:(target:WorkTarget)=>void;
  repoId?:string|null;onPickRepo?:(id:string)=>void;
+ /** What the conversation runs or waits for now, and what it is set to (진행 상황). */
+ activity?:ReturnType<typeof useSessionActivity>;facts?:SessionFacts;
 }
 type TaskTab='work'|'session'|'project';
 const taskTabLabels:Record<TaskTab,string>={work:'작업',session:'세션 TODO',project:'프로젝트 TODO'};
@@ -292,7 +297,8 @@ export function ChatSidePanel(props:ChatSidePanelProps){
    {view==='sources'&&<SourcesPanel key={props.sourcesKey} sources={props.sources} scoped={props.sourcesScoped} onShowAll={props.onShowAllSources}/>}
    {/* Nothing picked (a reload kept only the view): the list to pick from. */}
    {(view==='tasks'||view==='work'&&(!props.work||!sessionId))&&<TaskViews {...props}/>}
-   {view==='work'&&props.work&&sessionId&&<WorkPanel target={props.work} runs={props.runs??[]} jobs={(props.runs??[]).flatMap(item=>item.jobs??[])} sessionId={sessionId} titleOf={props.titleOf} nowMs={nowMs} truncated={!!props.truncated} onBack={()=>onShow('tasks')} onOpenSession={props.onOpenSession}/>}
+   {view==='work'&&props.work&&sessionId&&<WorkPanel target={props.work} runs={props.runs??[]} jobs={withLiveOutput((props.runs??[]).flatMap(item=>item.jobs??[]),props.activity?.data?.items??[])} sessionId={sessionId} titleOf={props.titleOf} nowMs={nowMs} truncated={!!props.truncated} onBack={()=>onShow('tasks')} onOpenSession={props.onOpenSession}/>}
+   {view==='now'&&(sessionId&&props.activity&&props.facts?<NowPanel key={sessionId} sessionId={sessionId} nowMs={nowMs} activity={props.activity} facts={props.facts} onWork={target=>props.onOpenWork?.(target)} onOpenSession={props.onOpenSession} onShow={onShow}/>:<p className="chat-muted">대화를 시작하면 진행 상황이 여기에 나옵니다.</p>)}
    {view==='questions'&&<QuestionsPanel sessionId={subsession?null:sessionId} nowMs={nowMs} onOpenSession={props.onOpenSession}/>}
    {view==='context'&&contextView}
    {view==='session'&&sessionView}

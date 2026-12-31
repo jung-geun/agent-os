@@ -12,7 +12,7 @@ import {requestHeaders} from './settings.ts';
 const Id=z.object({id:z.uuid()});
 
 /** Owner-only automation management (agent-route-policy: 'deny'). Agents manage automations through their own tools instead. */
-export function registerAutomationRoutes(app:FastifyInstance,{automations,auth,agent}:{automations:AutomationService;agent?:Pick<NativeAgentService,'decideAutomationApproval'>;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>}){
+export function registerAutomationRoutes(app:FastifyInstance,{automations,auth,agent}:{automations:AutomationService;agent?:Pick<NativeAgentService,'decideAutomationApproval'>&Partial<Pick<NativeAgentService,'automationsAskedIn'>>;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>}){
  const owner=async(request:FastifyRequest,mutation=false)=>{
   const denied=()=>new AppError('forbidden','소유자만 자동화를 관리할 수 있습니다.',403);
   if(currentAgentAuthority())throw denied();
@@ -23,8 +23,8 @@ export function registerAutomationRoutes(app:FastifyInstance,{automations,auth,a
  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/automations'))reply.header('cache-control','no-store');return payload;});
  app.get('/api/automations',async request=>{
   await owner(request);
-  const {history,destinations}=z.object({history:z.enum(['1']).optional(),destinations:z.enum(['1']).optional()}).parse(request.query??{});
-  return {...automations.list(),approvals:automations.pendingApprovals().map(item=>item.card),...history?{history:automations.recentHistory().items}:{},...destinations?{destinations:await automations.destinationList()}:{} };
+  const {history,destinations,session}=z.object({history:z.enum(['1']).optional(),destinations:z.enum(['1']).optional(),session:z.uuid().optional()}).parse(request.query??{});
+  return {...automations.list(),approvals:automations.pendingApprovals().map(item=>item.card),...history?{history:automations.recentHistory().items}:{},...destinations?{destinations:await automations.destinationList()}:{},...session?{madeHere:automations.madeIn(session,await agent?.automationsAskedIn?.(session)??[])}:{} };
  });
  app.post('/api/automations',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await automations.create(request.body,'owner'));});
  app.post('/api/automations/approvals/:id',async(request,reply)=>{

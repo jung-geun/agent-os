@@ -10,13 +10,20 @@ import {pointer,section,ui} from './tui-style.ts';
 /*
  * The panel the agent TUI opens with ← ← (or /tasks): the sub-agents and background jobs of every conversation of this AgentOS, working
  * ones first, then what ended lately; in both the open conversation's own first. Read from GET /api/cli/tasks every two seconds while it
- * is open. Enter opens an agent's session in the conversation view or shows a job's facts, x stops a working agent after a confirmation.
+ * is open. A running job shows what it waits for and the last line of its output. Enter opens an agent's session in the conversation view or
+ * shows a job's facts, x stops a working agent or job after a confirmation.
  */
 
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
 const states:Record<CliTask['state'],{word:string;tone:Tone;mark:string}>={running:{word:'작업 중',tone:'accent',mark:'●'},blocked:{word:'질문 대기',tone:'warn',mark:'●'},queued:{word:'대기',tone:'muted',mark:'○'},
  succeeded:{word:'완료',tone:'ok',mark:'✓'},failed:{word:'실패',tone:'error',mark:'✗'},cancelled:{word:'취소됨',tone:'muted',mark:'⏹'}};
 const open=(task:CliTask)=>task.state==='running'||task.state==='queued'||task.state==='blocked';
+/** Under a running job: why it does not go on, else the last line it printed. */
+export function taskNote(task:CliTask):string{
+ if(!open(task))return '';
+ const last=task.output?.split('\n').filter(line=>line.trim()).at(-1)?.trim()??'';
+ return task.waitsFor?'대기: '+task.waitsFor:last;
+}
 const kindWord=(task:CliTask)=>task.kind==='agent'?'에이전트':'작업';
 /** Working first, then ended; the open conversation's before the others'; otherwise as Control sent them (newest first). */
 export function orderTasks(items:readonly CliTask[],sessionId:string|null):CliTask[]{
@@ -76,6 +83,8 @@ export class TasksScreen implements Screen {
    const facts=[this.times(task),task.model&&width>=80?clip(task.model,24):'',width>=90?(task.sessionId===session?'이 대화':clip(task.sessionTitle,24)):''].filter(Boolean).join(ui(' · '));
    const room=Math.max(8,width-2-textWidth(head)-(facts?textWidth(facts)+2:0));
    lines.push(pointer(index===selected,paint)+head+(index===selected?paint('selected',clip(task.title,room)):clip(task.title,room))+' '.repeat(Math.max(0,room-textWidth(clip(task.title,room))))+(facts?'  '+paint('muted',facts):''));
+   const note=taskNote(task);
+   if(note)lines.push('    '+paint(task.waitsFor?'warn':'muted',clip(note,Math.max(8,width-4))));
   });
   if(!items.length)lines.push(paint('muted','하위 에이전트나 백그라운드 작업이 없습니다 (최근 24시간).'));
   const view=viewport(lines,height,this.offset,focus);
@@ -85,12 +94,19 @@ export class TasksScreen implements Screen {
  }
  private async detail(task:CliTask){
   const time=(value:string|null)=>value?new Date(value).toLocaleString('ko-KR'):'-';
-  await this.ctx.modal.message({title:'백그라운드 작업',body:[task.title,'','상태: '+states[task.state].word,'대화: '+task.sessionTitle,...task.detail?['종류: '+task.detail]:[],'시작: '+time(task.startedAt),...open(task)?['경과: '+this.times(task)]:['끝남: '+time(task.finishedAt)],'','출력은 대화에서 에이전트가 읽습니다. 여기에는 보이지 않습니다.']});
+  await this.ctx.modal.message({title:'백그라운드 작업',body:[task.title,'','상태: '+states[task.state].word,'대화: '+task.sessionTitle,...task.detail?['종류: '+task.detail]:[],'시작: '+time(task.startedAt),...open(task)?['경과: '+this.times(task)]:['끝남: '+time(task.finishedAt)],...task.waitsFor?['대기: '+task.waitsFor]:[],'',...task.output?['출력 끝부분:',...task.output.split('\n').slice(-12)]:[open(task)?'아직 출력이 없습니다.':'끝난 작업의 출력은 대화에서 에이전트가 읽습니다.']]});
  }
  private async stop(task:CliTask){
   if(!open(task)){this.ctx.notify('이미 끝난 항목입니다.','warn');return;}
   if(task.id.startsWith('terminal:')){this.ctx.notify('터미널은 여기서 멈추지 않습니다. '+(task.detail??'')+' 로 붙어서 끝내세요.','warn');return;}
-  if(task.kind!=='agent'||!task.runId){this.ctx.notify('백그라운드 작업은 여기서 멈출 수 없습니다. 대화를 멈추면(Esc) 함께 끝납니다.','warn');return;}
+  const job=/^job:([0-9a-f-]{36}):(j-[0-9a-f]{6})$/.exec(task.id);
+  if(job){
+   if(!await this.ctx.modal.confirm({title:'백그라운드 작업 멈추기',body:[task.title,'대화: '+task.sessionTitle],action:'멈추기'}))return;
+   try{const {stopped}=await (await this.ctx.client()).stopJob(task.sessionId,job[1]!,job[2]!);this.ctx.notify(stopped?ui('⏹ 백그라운드 작업을 멈췄습니다.'):'이미 끝난 작업입니다.','warn');}
+   catch(error){this.ctx.notify('멈추지 못했습니다: '+errorText(error),'error');}
+   await this.load();return;
+  }
+  if(task.kind!=='agent'||!task.runId){this.ctx.notify('이 항목은 여기서 멈출 수 없습니다. 대화를 멈추면(Esc) 함께 끝납니다.','warn');return;}
   const ok=await this.ctx.modal.confirm({title:'에이전트 멈추기',body:[task.title,'대화: '+task.sessionTitle,'','진행 중인 작업을 멈춥니다. 지금까지 바꾼 파일은 그대로 남습니다.'],action:'멈추기'});
   if(!ok)return;
   try{await (await this.ctx.client()).cancel(task.runId);this.ctx.notify(ui('⏹ 에이전트를 멈추도록 요청했습니다.'),'warn');}
