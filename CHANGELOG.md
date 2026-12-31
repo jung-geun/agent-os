@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.1.64] - 2027-01-01
 
 - **의존성 보안 갱신**: `ws`, `tar`, `glob`, `minimatch` 계열을 취약점이 고쳐진 버전으로 올렸습니다.
 
