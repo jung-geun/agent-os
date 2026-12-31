@@ -94,6 +94,20 @@ describe('tarsus failure recovery (test)',()=>{
   expect(notifications).toHaveLength(2);expect(notifications.at(-1)).toContain('복구됨');
   expect(service.historyOf(item.id).items.map(row=>row.recovery?.attempt)).toEqual([undefined,3,2,1,undefined]);
  });
+ it('retries a queue-full occurrence even after older queued work finishes',async()=>{
+  const {service}=await makeAutomation();
+  const item=await service.create(command({retryOnFailure:true,overlap:'queue'}));
+  let release!:()=>void;const busy=new Promise<void>(resolve=>{release=resolve;});
+  service.refuseCommand=async()=>{await busy;return null;};
+  const events=()=>service.handleEvent({event:'session.created',at:new Date().toISOString(),data:{}});
+  // A running entry and the five queued entries fill this item's queue.
+  for(let i=0;i<7;i++)await events();
+  const original=service.historyOf(item.id).items[0]!;
+  expect(original).toMatchObject({status:'skipped',failure:'queue_full'});expect(delays).toHaveLength(1);
+  release();await service.idle();expect(delays[0]!.signal.aborted).toBe(false);
+  delays[0]!.resolve();
+  await vi.waitFor(()=>expect(service.historyOf(item.id).items[0]).toMatchObject({status:'ok',recovery:{originalId:original.id,attempt:1}}));
+ });
  it('never replays a state-changing command even when the owner marked it',async()=>{
   const {service,notifications}=await makeAutomation();
   const item=await service.create(command({retryOnFailure:true,action:{type:'command',command:'touch tarsus-do-not-run'},notify:{when:'failure'}}));

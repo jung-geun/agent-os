@@ -1076,8 +1076,7 @@ export class AutomationService {
     const excerpt=result.excerpt||'(출력 없음)';
     const done:AutomationHistoryEntry={...entry,...result,excerpt:head((opts.deferred?'한도 초기화 후 재시도 · ':'')+(latest.forwardTo||latest.contextSource?maskDestinationText(excerpt):excerpt)),endedAt:this.now().toISOString()};
     const failure=done.status==='failed'&&!resetAt?this.recordFailure(latest,done,{detail:done.detail,exitCode:done.exitCode,text:excerpt,...facts},!!opts.trial,!opts.deferred&&!event?.untrusted&&!quiet):null;
-    const recovered=done.status==='ok'&&!opts.trial&&this.recovery.recovered(this.failureKey(latest),false);
-    if(recovered)this.retrying.get(latest.id)?.abort();
+    const recovered=done.status==='ok'&&!opts.trial&&(opts.recovery||!this.retrying.has(latest.id))&&this.recovery.recovered(this.failureKey(latest),false);
     if(recovered&&!latest.forwardTo&&!latest.contextSource&&!quiet){
      await this.notifyOwner(`✅ 자동화 "${maskDestinationText(latest.name)}" 복구됨 · 실행 기록을 확인하세요.`).catch(()=>undefined);
     }

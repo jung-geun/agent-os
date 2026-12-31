@@ -482,10 +482,7 @@ export class LifecycleHooks {
    const key='hook:'+handler.id;
    if(failure?.kind==='approval_refused'||failure?.kind==='auth_expired')this.recoveryWaiting.get(handler.id)?.controller.abort();
    if(failure)this.recovery?.observe(key,{source:'hook',kind:failure.kind,attempt,exitCode:result.exitCode??undefined,text:maskDestinationText(message)},text=>{row.diagnosis=maskDestinationText(text).slice(0,2000);});
-   else if(!result.aborted&&result.exitCode===0){
-    this.recoveryWaiting.get(handler.id)?.controller.abort();
-    this.recovery?.recovered(key);
-   }
+   else if(!result.aborted&&result.exitCode===0&&(attempt||!this.recoveryWaiting.has(handler.id)))this.recovery?.recovered(key);
   }
   this.usageObserver?.(handler.id,at,failed||outcome==='warning');
   if(this.recentRuns.length>hookLimits.recent)this.recentRuns.splice(0,this.recentRuns.length-hookLimits.recent);
