@@ -5,7 +5,7 @@ import {AppError} from '@agent-os/contracts';
 import {requireOwner} from '@agent-os/contracts/security';
 import {currentAgentAuthority} from './agent-principal.ts';
 import type {AuthService} from './auth.ts';
-import {ManagedProjectCreate,WebProjectCreate,ProjectDiscordLink} from '@agent-os/contracts/projects';
+import {ManagedProjectCreate,WebProjectCreate,ProjectDiscordLink,ProjectDiscordThread} from '@agent-os/contracts/projects';
 import {ProjectTodoFilter} from '@agent-os/contracts/project-todos';
 import type {WorkspaceProjectService} from './workspace-projects.ts';
 import type {ProjectSidebarGroups} from './project-sidebar.ts';
@@ -17,8 +17,8 @@ import {requestHeaders} from './settings.ts';
  * The web 프로젝트 app (docs/orchestrators.md §6.3, step O1): list, create, detail, pause/resume/archive. The real owner session only:
  * agent credentials are refused here (agent-route-policy.ts `deny`), the agent uses its `project` tool. A project's conversation
  * itself is the ordinary /api/native-agent/sessions/:id/* (its session id is `sessionId`).
- * Step O5: POST /api/projects/:id/discord {channel} links its Discord text channel (an id, `new`, or `none`), and a new project may name
- * one (`discordChannel`); the project is made either way and a failed link is said in `discordError`.
+ * Discord (§14): GET /api/projects/:id/discord (the connection, the channels to choose from), POST …/discord {channel} (the owner chooses
+ * the one channel that is the main conversation, or `none`), POST …/discord/thread {sessionId} (opens a task conversation as its thread).
  * Steps O3/O4: GET /api/projects/:id carries the cost by model and conversation (`usage`); POST /api/projects/:id/check {minutes}
  * sets the project's own periodic check interval (0: off, null: projects.checkMinutes).
  * Report routes: POST /api/projects/:id/report-route {route} sets the default report route of its automations and notices
@@ -43,6 +43,7 @@ export function registerProjectRoutes(app:FastifyInstance,{projects,auth,discord
   if(principal.delegated||currentAgentAuthority())throw denied();
  };
  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/projects'))reply.header('cache-control','no-store');return payload;});
+ if(sidebar)app.put('/api/projects/sidebar/order',async request=>{await only(request,true);return sidebar.reorder(request.body);});
  if(sidebar)app.put('/api/projects/sidebar/sessions/:sessionId',async request=>{
   await only(request,true);return sidebar.move(SessionId.parse(request.params).sessionId,request.body);
  });
@@ -76,13 +77,8 @@ export function registerProjectRoutes(app:FastifyInstance,{projects,auth,discord
  app.get('/api/projects',async request=>{await only(request);return projects.list();});
  app.post('/api/projects',async(request,reply)=>{
   await only(request,true);
-  const {workDir,...value}=WebProjectCreate.parse(request.body),channel=value.discordChannel;
-  const project=workDir===undefined?await projects.createManaged(value,owner):await projects.create({...value,workDir},owner);
-  if(!channel||channel==='none')return reply.code(201).send(project);
-  try{
-   if(!discord)throw new AppError('service_unavailable','Discord 연동이 없습니다.',503);
-   return reply.code(201).send((await discord.link(project.id,channel,owner)).project);
-  }catch(error){return reply.code(201).send({...project,discordError:error instanceof Error?error.message:String(error)});}
+  const {workDir,...value}=WebProjectCreate.parse(request.body);
+  return reply.code(201).send(!workDir?await projects.createManaged(value,owner):await projects.create({...value,workDir},owner));
  });
  app.get('/api/projects/:id/run-settings',async request=>{await only(request);return projects.runSettings(Id.parse(request.params).id);});
  app.put('/api/projects/:id/run-settings',async request=>{await only(request,true);return projects.setRunSettings(Id.parse(request.params).id,request.body);});
@@ -95,11 +91,16 @@ export function registerProjectRoutes(app:FastifyInstance,{projects,auth,discord
  app.get('/api/projects/:id/todos/:todo',async request=>{await only(request);const {id,todo}=TodoId.parse(request.params);return projects.todos.detail(id,todo);});
  app.post('/api/projects/:id/todos/:todo',async request=>{await only(request,true);const {id,todo}=TodoId.parse(request.params);return projects.todos.ownerChange(id,todo,request.body);});
  app.get('/api/projects/session/:sessionId/todos',async request=>{await only(request);return projects.todos.forSession(SessionId.parse(request.params).sessionId,Filter.parse(request.query??{}).filter??'open');});
+ const links=()=>{if(!discord)throw new AppError('not_found','Discord 연동이 없습니다.',404);return discord;};
+ app.get('/api/projects/:id/discord',async request=>{await only(request);return links().view(Id.parse(request.params).id);});
  app.post('/api/projects/:id/discord',async request=>{
   await only(request,true);
-  if(!discord)throw new AppError('service_unavailable','Discord 연동이 없습니다.',503);
-  const {channel}=ProjectDiscordLink.parse(request.body);
-  const result=await discord.link(Id.parse(request.params).id,channel,owner);
+  const result=await links().link(Id.parse(request.params).id,ProjectDiscordLink.parse(request.body).channel,owner);
   return {project:result.project,message:result.text};
+ });
+ app.post('/api/projects/:id/discord/thread',async(request,reply)=>{
+  await only(request,true);
+  const opened=await links().openThread(Id.parse(request.params).id,ProjectDiscordThread.parse(request.body).sessionId,owner);
+  return reply.code(opened.created?201:200).send(opened);
  });
 }

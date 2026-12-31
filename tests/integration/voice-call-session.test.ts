@@ -2,7 +2,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {afterEach,describe,expect,it} from 'vitest';
 import {percentile,type VoiceCallView} from '@agent-os/contracts/voice-call';
 import {PipelineEngine} from '../../apps/control/src/voice-call-pipeline.ts';
-import {shortResult,VoiceCallSession,type VoiceSessionOptions} from '../../apps/control/src/voice-call-session.ts';
+import {resultText,shortResult,VoiceCallSession,type VoiceSessionOptions} from '../../apps/control/src/voice-call-session.ts';
 import {FakeCallHost,FakeSpeech,FakeVoiceTransport,measure,until} from './fake-voice-call.ts';
 
 /** The coordinator with the default engine over a transport in memory: nothing here knows Discord or a provider. */
@@ -16,6 +16,11 @@ function call(ids:string[],options:Partial<VoiceSessionOptions>&{quickMs?:number
  return {transport,host,speech,session,closed};
 }
 afterEach(async()=>{for(const session of sessions.splice(0))await session.close('shutdown');});
+
+it('tarsus-quiet: voice result text omits only a deliberate quiet completion',()=>{
+ expect(resultText({state:'succeeded',quiet:true,finalText:'',question:null,errorMessage:null})).toBe('');
+ expect(resultText({state:'succeeded',quiet:false,finalText:'',question:null,errorMessage:null})).toBe('작업을 마쳤습니다.');
+});
 
 describe('one person in a call',()=>{
  it('hears nothing before consent, says who receives the audio, and answers after it',async()=>{

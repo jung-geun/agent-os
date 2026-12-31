@@ -21,7 +21,7 @@ const Snowflake=z.string().regex(/^\d{5,25}$/);
 export const ForumTag=z.object({id:Snowflake,name:z.string().max(100)}).loose();
 export type ForumTag=z.infer<typeof ForumTag>;
 /** What matters of a channel or thread here (GET /channels/{id}, the gateway's THREAD_CREATE/UPDATE, a PATCH answer). */
-export const ChannelFacts=z.object({id:Snowflake,type:z.number().int(),guild_id:Snowflake.nullish(),parent_id:Snowflake.nullish(),name:z.string().max(200).nullish(),applied_tags:z.array(Snowflake).max(20).optional(),available_tags:z.array(ForumTag).max(30).optional(),flags:z.number().int().optional()}).loose();
+export const ChannelFacts=z.object({id:Snowflake,type:z.number().int(),guild_id:Snowflake.nullish(),parent_id:Snowflake.nullish(),/** Who opened a thread. */owner_id:Snowflake.nullish(),name:z.string().max(200).nullish(),applied_tags:z.array(Snowflake).max(20).optional(),available_tags:z.array(ForumTag).max(30).optional(),flags:z.number().int().optional()}).loose();
 export type ChannelFacts=z.infer<typeof ChannelFacts>;
 
 /**
@@ -41,6 +41,7 @@ export class ChannelFactsCache {
   fresh.value=this.lookup(id).then(raw=>{
    const parsed=ChannelFacts.safeParse(raw);
    if(!parsed.success)throw new Error('unreadable channel');
+   if(this.#pending.get(id)!==fresh)return this.known(id)??null;
    this.#keep(parsed.data);
    return parsed.data;
   }).catch(()=>{fresh.until=this.#now()+(this.options.failMs??60_000);return null;});
@@ -57,6 +58,7 @@ export class ChannelFactsCache {
   this.#pending.set(merged.id,{until:this.#now()+(this.options.ttlMs??600_000),value:Promise.resolve(merged)});
   this.#trim();
  }
+ clear(){this.#pending.clear();this.#settled.clear();}
  drop(id:string){this.#pending.delete(id);this.#settled.delete(id);}
  #keep(facts:ChannelFacts){this.#settled.delete(facts.id);this.#settled.set(facts.id,facts);}
  #trim(){
@@ -92,6 +94,8 @@ export const BoardPost=z.object({
  post:Snowflake,kind:z.enum(['forum','thread']),board:Snowflake,guildId:Snowflake.nullable(),
  /** The conversation's channel (the parent post or thread) and its run that started the child. */
  parentChannel:Snowflake,parentRunId:z.uuid().nullable(),
+ /** Keep a worker bound to the project that opened its post, even after a channel move. */
+ projectId:z.uuid().optional(),
  childSessionId:z.uuid(),childRunId:z.uuid(),title:z.string().max(200).default(''),at:z.number(),
  /** The child works in a worktree (its post carries the "워크트리" tag). */
  worktree:z.boolean().optional(),
@@ -114,6 +118,7 @@ export class DiscordBoards {
   })();
  }
  get(post:string):BoardPost|undefined{return this.#items.get(post);}
+ all():BoardPost[]{return [...this.#items.values()];}
  /** The post of a child's sub-session (a resumed child keeps its post). */
  bySession(sessionId:string):BoardPost|undefined{for(const item of this.#items.values())if(item.childSessionId===sessionId)return item;return undefined;}
  get size(){return this.#items.size;}

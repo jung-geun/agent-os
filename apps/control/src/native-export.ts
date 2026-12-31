@@ -113,13 +113,14 @@ export function buildTurns({runs,events}:ExportInput):Turn[]{
    }
    case 'tool.start':{
     const name=String(payload.name),id=String(payload.toolCallId);
-    if(name==='todo_write'){const list=NativeTodoList.safeParse(payload.input);if(list.success)turn.todos=list.data.todos;break;}
+    if(name==='todo_write'){const list=NativeTodoList.safeParse(payload.input);if(list.success)turn.todos=list.data.todos.length?list.data.todos:null;break;}
     const question=name==='ask_user'?NativeQuestion.safeParse(payload.input):undefined;
     if(question?.success){turn.steps.push({kind:'say',text:questionText(question.data)});break;}
     const step:Step&{kind:'tool'}={kind:'tool',name,detail:toolDetail(name,payload.input),state:'running',summary:''};
     tools.set(id,step);turn.steps.push(step);break;
    }
    case 'tool.result':{
+    if(payload.name==='todo_write'&&payload.isError!==true&&Array.isArray(payload.todos)){const saved=NativeTodoList.shape.todos.safeParse(payload.todos.slice(0,20));if(saved.success)turn.todos=saved.data.length?saved.data:null;}
     const step=tools.get(String(payload.toolCallId));
     const state=payload.isError===true||payload.externalFailed===true?'failed':'done',body=typeof payload.summary==='string'?payload.summary:'';
     const external=externalToolReply(payload);

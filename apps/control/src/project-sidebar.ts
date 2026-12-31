@@ -1,5 +1,5 @@
 import {AppError} from '@agent-os/contracts';
-import {ProjectSidebarMove} from '@agent-os/contracts/workspace-projects';
+import {ProjectSidebarMove,ProjectSidebarReorder} from '@agent-os/contracts/workspace-projects';
 import type {Database,Sql} from '@agent-os/db';
 
 /** Display order/affiliation only. Do not use either table alias below to grant access or select a checkout. */
@@ -31,7 +31,8 @@ export async function projectCategories(db:Database){
  const rows=await db.sql`SELECT coalesce(o.project_id,d.telegram_project_id) AS project_id,d.platform,d.connector_id,d.team_id,d.category,d.category_id
   FROM project_channel_discovery d LEFT JOIN project_origins o ON o.id=d.origin_id AND o.revoked_at IS NULL
   JOIN project_channel_rollout r ON r.id=1 AND r.state='active'
-  WHERE d.present=1 AND d.opted_out=0 AND coalesce(o.project_id,d.telegram_project_id) IS NOT NULL ORDER BY d.stable_key`;
+  WHERE d.present=1 AND d.opted_out=0 AND coalesce(o.project_id,d.telegram_project_id) IS NOT NULL
+   AND (d.platform<>'discord' OR r.discord_categories_approved=0 OR d.channel_id=d.category_id) ORDER BY d.stable_key`;
  const categories=new Map<string,{category:string;categoryKey:string}>();
  for(const row of rows){
   const id=String(row.project_id);
@@ -57,8 +58,20 @@ export async function writeSidebarGroup(sql:Sql,sessionId:string,projectId:strin
 export class ProjectSidebarGroups {
  constructor(private readonly db:Database){}
  async projects(){
-  const [rows,categories]=await Promise.all([this.db.sql`SELECT id,name,session_id FROM projects WHERE state<>'archived' ORDER BY name COLLATE NOCASE,id`,projectCategories(this.db)]);
+  const [rows,categories]=await Promise.all([this.db.sql`SELECT id,name,session_id FROM projects WHERE state<>'archived' ORDER BY sidebar_order IS NULL,sidebar_order,name COLLATE NOCASE,id`,projectCategories(this.db)]);
   return rows.map(row=>({id:String(row.id),name:String(row.name),orchestratorSessionId:String(row.session_id),...categories.get(String(row.id))}));
+ }
+ async reorder(input:unknown){
+  const {projectId,beforeId,after}=ProjectSidebarReorder.parse(input);
+  await this.db.tx(async sql=>{
+   const rows=await sql`SELECT id FROM projects WHERE state<>'archived' ORDER BY sidebar_order IS NULL,sidebar_order,name COLLATE NOCASE,id`;
+   const ids=rows.map(row=>String(row.id));
+   if(!ids.includes(projectId)||!ids.includes(beforeId))throw new AppError('not_found','프로젝트를 찾을 수 없습니다.',404);
+   if(projectId===beforeId)return;
+   ids.splice(ids.indexOf(projectId),1);ids.splice(ids.indexOf(beforeId)+(after?1:0),0,projectId);
+   for(const [index,id] of ids.entries())await sql`UPDATE projects SET sidebar_order=${index} WHERE id=${id}`;
+  });
+  return {ok:true};
  }
  async move(sessionId:string,input:unknown){
   const {projectId}=ProjectSidebarMove.parse(input);

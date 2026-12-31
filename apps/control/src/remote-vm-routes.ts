@@ -23,8 +23,10 @@ export const remoteVmRoutePolicies=[
  ['PATCH','/api/remote-vm/accounts/:id','deny'],
  ['DELETE','/api/remote-vm/accounts/:id','deny'],
  ['POST','/api/remote-vm/accounts/:id/test','deny'],
+ ['POST','/api/remote-vm/accounts/:id/credential','deny'],
  ['GET','/api/remote-vm/accounts/:id/vms','deny'],
  ['GET','/api/remote-vm/accounts/:id/options','deny'],
+ ['GET','/api/remote-vm/accounts/:id/topology','deny'],
  ['POST','/api/remote-vm/accounts/:id/vms','deny'],
  ['POST','/api/remote-vm/accounts/:id/vms/:vmId/power','deny'],
  ['DELETE','/api/remote-vm/accounts/:id/vms/:vmId','deny'],
@@ -65,8 +67,10 @@ export function registerRemoteVmRoutes(app:FastifyInstance,{remoteVms,auth,autoD
  app.patch('/api/remote-vm/accounts/:id',quiet,async request=>remoteVms.updateAccount(await owner(request,true),id(request),request.body));
  app.delete('/api/remote-vm/accounts/:id',quiet,async request=>remoteVms.removeAccount(await owner(request,true),id(request),request.body));
  app.post('/api/remote-vm/accounts/:id/test',quiet,async request=>remoteVms.testAccount(await owner(request,true),id(request)));
+ app.post('/api/remote-vm/accounts/:id/credential',quiet,async request=>remoteVms.issueCredential(await owner(request,true),id(request),request.body));
  app.get('/api/remote-vm/accounts/:id/vms',quiet,async request=>remoteVms.listVms(await owner(request),id(request)));
  app.get('/api/remote-vm/accounts/:id/options',quiet,async request=>remoteVms.createOptions(await owner(request),id(request)));
+ app.get('/api/remote-vm/accounts/:id/topology',quiet,async request=>remoteVms.topology(await owner(request),id(request)));
  app.post('/api/remote-vm/accounts/:id/vms',quiet,async request=>remoteVms.createVm(await owner(request,true),id(request),request.body));
  app.post('/api/remote-vm/accounts/:id/vms/:vmId/power',quiet,async request=>{const principal=await owner(request,true),params=vm(request);return remoteVms.power(principal,params.id,params.vmId,request.body);});
  app.delete('/api/remote-vm/accounts/:id/vms/:vmId',quiet,async request=>{const principal=await owner(request,true),params=vm(request);return remoteVms.deleteVm(principal,params.id,params.vmId,request.body);});

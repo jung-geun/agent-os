@@ -107,6 +107,17 @@ it('resumes collection after a restart between pages, including writes from an o
  }finally{await other.close();}
 });
 
+it('does not count provisional CLI progress before the final reply, even across collection pages',async()=>{
+ const partial={turns:1,totalTokens:17,provisional:true,reply:model('cli',1,20)};
+ await event('run.usage',partial);
+ await event('run.usage',{turns:1,totalTokens:17,provisional:true});
+ expect(await read()).toMatchObject({total:{requests:0,tokens:0}});
+ const final=model('cli',1,30);final.tokens={input:100,cacheRead:50,output:10,total:160};
+ await event('run.usage',{turns:1,totalTokens:160,reply:final});
+ await event('run.usage',{turns:1,totalTokens:160,reply:final});
+ expect(await read()).toMatchObject({total:{requests:1,input:100,cached:50,output:10,tokens:160},models:[{label:'cli 모델',requests:1,tokens:160}]});
+});
+
 it('counts only actual inserts when two collectors overlap, a page rolls back, or collection repeats',async()=>{
  const when=at(-60_000);
  const priced={turns:1,reply:model('one',1,20),estimatedCost:0.002};
@@ -210,4 +221,4 @@ it('reads an indexed window with 500,000 journal events',async()=>{
  }
  console.info(`Dashboard benchmark: 500000 events / 25000 measurements, load ${writeMs.toFixed(1)} ms, paged collection ${collectionMs.toFixed(1)} ms; 30d read median ${measurements.toSorted((a,b)=>a-b)[4]!.toFixed(1)} ms, max ${Math.max(...measurements).toFixed(1)} ms`);
  expect(measurements.toSorted((a,b)=>a-b)[4]).toBeLessThan(50);
-},30_000);
+},120_000); // filling the journal alone takes 17 s on an idle computer

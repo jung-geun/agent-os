@@ -97,7 +97,7 @@ export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'execution',title:'서브 실행 한도',icon:'gauge',group:'에이전트',section:'에이전트',alsoIn:'AgentOS',summary:'동시 실행 · sandbox · CPU · 메모리 · 위임 한도',path:'/agent-settings/execution',component:AgentExecutionSettings,useStatus:useLimits},
  {id:'tools-skills',title:'도구·스킬·MCP 서버',icon:'tools-skills',group:'에이전트',section:'도구',summary:'도구·스킬 앱에서 MCP 서버 연결·테스트, 스킬 작성·가져오기, 에이전트 도구 켜기·끄기',path:'/tools',useStatus:useMcpServersStatus},
  {id:'tool-permissions',title:'도구 허용 규칙',icon:'wrench',group:'에이전트',section:'도구',summary:'확인 카드의 항상 허용·거절 규칙 · 범위·사용 횟수 · 검색·편집·삭제 · 신뢰 사이트',path:'/agent-settings/tool-permissions',component:ToolPermissionsSettings},
- {id:'auto-mode',title:'자동 모드 분류기',icon:'gauge',group:'에이전트',section:'도구',summary:'자동 모드의 확인 카드 일부를 작은 모델이 대신 판단 (기본 꺼짐) · 환경·허용·차단 목록 · 최근 차단 승인',path:'/agent-settings/auto-mode',component:AutoModeSettingsPage},
+ {id:'auto-mode',title:'자동 모드 분류기',icon:'gauge',group:'에이전트',section:'도구',summary:'자동 모드의 확인 카드 일부와 전체 권한의 위험 호출을 작은 모델이 판단 (기본 꺼짐) · 환경·허용·차단 목록 · 최근 차단 승인',path:'/agent-settings/auto-mode',component:AutoModeSettingsPage},
  {id:'web-search',title:'웹 검색',icon:'link',group:'에이전트',section:'도구',summary:'검색 백엔드 선택 · 답변형(Gemini·Perplexity·OpenAI·Claude) · API 키 · 테스트 검색',path:'/agent-settings/web-search',component:WebSearchSettings,useStatus:useWebSearch},
  {id:'update',title:'업데이트',icon:'refresh',group:'AgentOS',section:'시스템',summary:'새 버전 확인 · 변경 내용 · 골라서 적용 · 이전 버전으로 되돌리기 · 자동 업데이트 · 소스 설치의 업그레이드 제안 승인·기록',path:'/agent-settings/update',component:AgentUpdateSettings,useStatus:useUpdate},
  {id:'plugins',title:'플러그인',icon:'wrench',group:'AgentOS',section:'시스템',summary:'내장 플러그인 앱 목록 · 켜기·끄기 · 권한 · 개발 모드',path:'/agent-settings/plugins',component:PluginsPanel},
@@ -123,7 +123,7 @@ export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'environment',title:'실행 환경',icon:'terminal',group:'AgentOS',section:'실행 환경',summary:'호스트 플랫폼 · 데이터 루트 · 서비스 origin',path:'/agent-settings/environment',component:EnvironmentSettings,useStatus:useEnvironment},
  {id:'macos-vm',title:'컴퓨터 관리',icon:'macos-vm',group:'AgentOS',section:'실행 환경',summary:'컴퓨터 관리 앱에서 에이전트 VM 이미지·상태·할당 열기',path:'/macos-vm'},
  {id:'cloud-resources',title:'클라우드 리소스 원장',icon:'macos-vm',group:'AgentOS',section:'실행 환경',summary:'리소스의 원본·사용자·프로젝트·비용과 제거 일정',path:'/agent-settings/cloud-resources',component:ResourceLedger},
- {id:'remote-vm',title:'원격 VM',icon:'macos-vm',group:'AgentOS',section:'실행 환경',summary:'AWS·GCP·OpenStack 계정 연결 · VM 목록·만들기 · SSH 서버로 연결',path:'/agent-settings/remote-vm',component:RemoteVmSettings},
+ {id:'remote-vm',title:'원격 VM',icon:'macos-vm',group:'AgentOS',section:'실행 환경',summary:'AWS·GCP·OpenStack 계정 연결 · VM 목록·만들기 · SSH 서버로 연결 · OpenStack 네트워크 연결(포트·케이블)',path:'/agent-settings/remote-vm',component:RemoteVmSettings},
  {id:'metrics',title:'관측성',icon:'gauge',group:'AgentOS',section:'진단',summary:'Prometheus /metrics · 스크래핑 토큰 · OTLP 내보내기',path:'/agent-settings/metrics',component:MetricsSettings},
 ];
 /** Retired items: their routes stay reachable so saved windows, bookmarks and notification links redirect instead of breaking. Server APIs and data are untouched. */

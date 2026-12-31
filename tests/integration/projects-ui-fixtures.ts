@@ -1,5 +1,5 @@
 // Busy-install answers of the 프로젝트 app (projects.tsx) for ui-window-audit: long names and paths, every state and a long status.
-import {ProjectDetail,ProjectList} from '@agent-os/contracts/projects';
+import {ProjectDetail,ProjectDiscordView,ProjectList} from '@agent-os/contracts/projects';
 
 const at=(minutesAgo:number)=>new Date(Date.parse('2026-12-09T09:30:00.000Z')-minutesAgo*60_000).toISOString();
 const id=(n:number)=>'5'+String(n).padStart(7,'0')+'-0000-4000-8000-'+String(n).padStart(12,'0');
@@ -10,13 +10,13 @@ const items=[
   lastActivityAt:at(3),runState:'running',openAssignments:2,activeWorkers:3,cost:{todayUsd:4.27,monthUsd:182.4,totalUsd:182.4,tokens:12_400_000,apiKey:{todayUsd:0.62,monthUsd:11.05,totalUsd:11.05},todayTokens:310_000,monthTokens:12_400_000,requests:5120,since:at(40000)},
   // Steps O3/O4: the API-key part and the periodic check.
   check:{minutes:null,effectiveMinutes:360,lastAt:at(120),lastOutcome:'skipped-busy',nextAt:at(-240)},
-  // Step O5: linked to a Discord channel with its task forum.
-  discord:{guildId:'3131313131313131313',channelId:'1449000000000000001',forumId:'1449000000000000002',forumProblem:null}},
+  // Discord category and grandfathered channel links.
+  discord:{guildId:'3131313131313131313',categoryId:'1449000000000000001',legacyChannelId:null,forumId:'1449000000000000002',forumProblem:null}},
  {...base,id:id(2),slug:'docs-site',name:'문서 사이트',workDir:'/Users/owner/code/docs',vaultProject:'proj-docs-site',sessionId:id(12),state:'paused' as const,pausedReason:'owner' as const,statusMd:'',updatedAt:at(600),
   lastActivityAt:at(2000),runState:'succeeded',openAssignments:0,activeWorkers:0,cost:{todayUsd:0,monthUsd:3.1,totalUsd:12.75,tokens:880_000},check:{minutes:null,effectiveMinutes:0,lastAt:null,lastOutcome:null,nextAt:null}},
  {...base,id:id(3),slug:'infra-migration-to-new-cluster-2027',name:'infra migration',workDir:'/srv/infra',vaultProject:'proj-infra-migration-to-new-cluster-2027',sessionId:id(13),state:'active' as const,pausedReason:null,statusMd:'대기 중: 소유자 결정(클러스터 지역) 필요',updatedAt:at(60),
   lastActivityAt:at(60),runState:'failed',openAssignments:1,activeWorkers:0,cost:{todayUsd:0.004,monthUsd:0.9,totalUsd:0.9,tokens:51_000},check:{minutes:0,effectiveMinutes:0,lastAt:null,lastOutcome:null,nextAt:null},
-  discord:{guildId:'3131313131313131313',channelId:'1449000000000000003',forumId:null,forumProblem:'denied' as const}},
+  discord:{guildId:'3131313131313131313',categoryId:null,legacyChannelId:'1449000000000000003',forumId:null,forumProblem:'denied' as const}},
  {...base,id:id(4),slug:'old-landing',name:'예전 랜딩 페이지',workDir:'/Users/owner/code/landing',vaultProject:'proj-old-landing',sessionId:id(14),state:'archived' as const,pausedReason:null,statusMd:'완료',updatedAt:at(20000),
   lastActivityAt:at(20000),runState:'succeeded',openAssignments:0,activeWorkers:0,cost:{todayUsd:0,monthUsd:0,totalUsd:0,tokens:0}},
 ];
@@ -54,3 +54,10 @@ const event=(n:number,actor:typeof owner|typeof workerA|typeof workerB|typeof or
 export const projectTodoDetail={todo:todoItems[0],history:[event(1,workerB,'added',null,'open'),event(2,workerB,'claimed','open','claimed'),event(3,workerB,'state','claimed','in_progress'),
  event(4,workerB,'state','in_progress','blocked','스테이징 DB 읽기 권한이 없어 통합 테스트 2개를 돌릴 수 없습니다. 관리자에게 읽기 전용 계정을 요청해야 합니다.'),event(5,owner,'comment','blocked','blocked','내일 오전에 계정을 만들어 줄게요.')]};
 export const sessionTodoBoard={project:projectRef,items:todoItems,counts};
+
+// The Discord panel of a project card (project-discord.tsx): two servers, long names, channels that cannot be chosen.
+export const projectDiscordView=ProjectDiscordView.parse({discord:projectList.items[0]!.discord,connected:false,state:'본 대화 채널 없음',problem:null,conversations:[],channels:[
+ {guildId:'3131313131313131313',guildName:'회사 개발 서버',id:'1449000000000000011',name:'결제-모듈-개편-장기-프로젝트-논의',category:'프로젝트',usable:true,requireMention:false,projectName:null},
+ {guildId:'3131313131313131313',guildName:'회사 개발 서버',id:'1449000000000000012',name:'일반',category:null,usable:false,requireMention:true,projectName:null},
+ {guildId:'3131313131313131314',guildName:'개인 서버',id:'1449000000000000013',name:'docs',category:null,usable:true,requireMention:true,projectName:'문서 사이트'},
+]});

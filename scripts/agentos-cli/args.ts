@@ -1,3 +1,4 @@
+import {remoteTuiOrigin} from './tui-remote-client.ts';
 import {DashboardUsagePeriod} from '@agent-os/contracts/native-dashboard';
 import {parseArgs} from 'node:util';
 import {defaultHomeLabel} from '../../apps/control/src/config.ts';
@@ -10,7 +11,7 @@ import {execLimits} from '@agent-os/contracts/native-exec';
 export type CliCommand=
  |{kind:'help';topic?:string}
  |{kind:'version'}
- |{kind:'tui';screen:TuiScreen}
+ |{kind:'tui';screen:TuiScreen;remote?:string}
  |{kind:'doctor';fix:boolean;json:boolean}
  |{kind:'chat';message?:string;session?:string;newSession:boolean;continueLast?:boolean;json:boolean}
  |{kind:'exec';prompt:string;session?:string;continue:boolean;json:boolean;quiet:boolean;stdin:boolean;model?:string;effort?:NativeEffortSetting;mode?:PermissionMode;maxTurns?:number;cwd?:string;outputSchema?:string}
@@ -52,6 +53,7 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos tui [chat|setup|settings|status|models]
                                   TUI를 그 화면으로 엽니다 (setup: 설정 마법사 — AI 프로바이더·기본 모델·권한·메신저·웹 콘솔 주소)
                                   대화에서: ← ← 작업·에이전트 · Shift+Tab 추론 강도 · Ctrl+P 모델 등급 · Ctrl+Y 권한 모드 · F5 이어서 진행
+  agentos tui --remote <https-url> 공유 프로젝트 읽기 전용 TUI (기기 토큰 필요)
   agentos doctor [--fix] [--json] 설치 전체 점검을 출력하고, 터미널이면 고칠 항목을 골라 실행. --fix: 안전한 수정만 자동 적용
   agentos chat [메시지] [--session ID|--new|--continue] [--json]
                                   메시지 없이 터미널에서 실행하면 채팅 화면, 메시지가 있으면 보내고 답을 출력
@@ -90,11 +92,13 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos session import 파일|폴더 [--again]
                                   Claude Code(~/.claude/projects) · Codex(~/.codex/sessions) 세션 JSONL을 새 대화로 가져오기(원본은 읽기만)
   agentos project [list] [--json]  프로젝트 목록 (열린 프로젝트 TODO 수)
+  agentos project discord PROJECT [CHANNEL_ID|none]  프로젝트 본 대화를 이을 Discord 채널 보기·고르기·해제
   agentos project todo PROJECT [list] [--filter open|all|closed|blocked]
                                   프로젝트 TODO(프로젝트의 모든 대화가 함께 쓰는 할 일) 목록 · show N · add 제목 [--detail 설명] [--priority high]
   agentos project todo PROJECT done|cancel N [결과] · reopen N · assign N none|orchestrator|owner|<대화 ID> · comment N 내용
   agentos git [list] [--json]     Git 소스(GitHub·GitLab·Gitea…) 인증 목록 · add 종류 [--host 주소] [--token-stdin|--token-ref 참조|--ssh]
                                   test ID [--repo 주소] · token ID · key ID · host-keys 호스트 · pin ID 지문 · set ID · rm ID --yes
+  agentos red-team                임시 홈과 가짜 모델로 AgentOS의 권한·주입 방어를 공격해 보고 결과를 보고 (오프라인)
   agentos security scan [폴더] [--no-osv] [--json]
                                   보안 점검: 알려진 패키지 취약점과 워크플로 위험 (읽기만 함) · findings [폴더] [--all] · list · rm 폴더
   agentos quota [--json]          구독 계정별 한도 창 · 먼저 쓰기 · 5시간 창 미리 열기 상태
@@ -162,7 +166,7 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
  try{
   parsed=parseArgs({args:[...argv],allowPositionals:true,strict:true,options:{
    home:{type:'string'},help:{type:'boolean',short:'h'},version:{type:'boolean'},json:{type:'boolean'},fix:{type:'boolean'},
-   session:{type:'string'},new:{type:'boolean'},follow:{type:'boolean',short:'f'},lines:{type:'string',short:'n'},errors:{type:'boolean'},
+   remote:{type:'string'},session:{type:'string'},new:{type:'boolean'},follow:{type:'boolean',short:'f'},lines:{type:'string',short:'n'},errors:{type:'boolean'},
    confirm:{type:'boolean'},yes:{type:'boolean'},reason:{type:'string'},'stop-active':{type:'boolean'},all:{type:'boolean'},
    'dry-run':{type:'boolean'},area:{type:'string',multiple:true},
    graceful:{type:'boolean'},'no-resume':{type:'boolean'},wait:{type:'string'},source:{type:'string'},by:{type:'string'},id:{type:'string'},
@@ -186,7 +190,12 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
  switch(action){
   case 'help':return {command:{kind:'help',...rest[0]?{topic:rest[0]}:{}},home};
   case 'tui':{
-   only([],'tui');const screen=rest[0]??'chat';
+   only(['remote'],'tui');const screen=rest[0]??'chat';
+   if(values.remote!==undefined){
+    if(rest.length||!tty)throw new UsageError('터미널에서 화면 이름 없이 agentos tui --remote <https-url>을 사용하세요.');
+    try{return {command:{kind:'tui',screen:'chat',remote:remoteTuiOrigin(values.remote)},home};}
+    catch(error){throw new UsageError((error as Error).message);}
+   }
    if(movedScreens[screen])throw new UsageError(movedScreens[screen]);
    if(!(tuiScreens as readonly string[]).includes(screen))throw new UsageError('알 수 없는 화면: '+screen+' ('+tuiScreens.join(', ')+')');
    if(!tty)throw new UsageError('TUI는 터미널에서만 열 수 있습니다. 파이프 입력이나 한 번 묻고 끝내기는 agentos exec "지시" (또는 agentos -p "지시")를 쓰세요.');

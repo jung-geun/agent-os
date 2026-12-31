@@ -17,6 +17,7 @@ import {ControlClient,ControlError} from '../../scripts/agentos-cli/client.ts';
 import {todoLines} from '../../scripts/agentos-cli/project.ts';
 import {ProjectTodo,ProjectTodoDetail,ProjectTodoList} from '@agent-os/contracts/project-todos';
 import {z} from 'zod';
+import {ProjectDiscordView} from '@agent-os/contracts/projects';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 
 /*
@@ -136,6 +137,16 @@ describe('agentos CLI routes on Control',()=>{
   expect((await client.call('GET','/api/cli/projects/cli-board/todos?filter=all',ProjectTodoList)).items).toHaveLength(1);
   expect((await client.call('GET','/api/cli/projects/cli-board/todos/1',ProjectTodoDetail)).history.map(entry=>entry.action)).toEqual(['added','done']);
   await expect(client.call('GET','/api/cli/projects/missing/todos',ProjectTodoList)).rejects.toMatchObject({status:404});
+ },60_000);
+ it('shows a project without a main Discord channel as not connected and reads the channel choice (agentos project discord)',async()=>{
+  const session=randomUUID(),project=randomUUID(),path='/api/cli/projects/cli-discord/discord';
+  await f.db.sql`INSERT INTO native_sessions(id,title,channel) VALUES(${session},'프로젝트 · CLI','console')`;
+  await f.db.sql`INSERT INTO projects(id,slug,name,work_dir,vault_project,session_id) VALUES(${project},'cli-discord','CLI discord','/tmp','proj-cli-discord',${session})`;
+  await f.db.sql`UPDATE native_sessions SET project_id=${project} WHERE id=${session}`;
+  expect(await client.call('GET',path,ProjectDiscordView)).toMatchObject({discord:null,connected:false,state:expect.stringContaining('연결 안 됨'),problem:expect.any(String),channels:[],conversations:[]});
+  await expect(client.call('POST',path,z.unknown(),{category:'4040404040'})).rejects.toMatchObject({status:422});
+  await expect(client.call('POST',path+'/thread',z.unknown(),{sessionId:session})).rejects.toMatchObject({status:409});
+  expect(await client.call('POST',path,z.object({message:z.string()}).loose(),{channel:'none'})).toMatchObject({message:expect.stringContaining('해제')});
  },60_000);
  it('serves the overview, sessions, a snapshot and the event stream to the CLI',async()=>{
   const overview=await client.overview();

@@ -6,6 +6,10 @@
 
 📖 完整文档(韩文): **https://jung-geun.github.io/agent-os/**
 
+## 开发与验证环境
+
+本系统在**基础款 M1 Mac mini(8GB 内存)** 上开发、测试和运行。运行中的系统本身就是验证系统:在最小的 Apple Silicon 配置上实际使用,检验内存与 CPU 占用、更新和恢复。这不代表性能保证。
+
 ## 系统要求
 
 - Apple Silicon macOS 14+(或 Linux arm64/x64 — Linux 原生版)
@@ -137,3 +141,7 @@ pnpm agent-os install-cli   # 创建 ~/.local/bin/agentos 链接
 ---
 
 译自韩文原文 [README.md](README.md)。原文基准日期: 2026-12-17。
+
+## 许可证
+
+[MIT](LICENSE)。随附的第三方库和商标遵循其各自的许可与权利。

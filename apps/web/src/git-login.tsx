@@ -80,15 +80,17 @@ export function HostKeyFix({source,initial,onChanged}:{source:GitSourceView;init
  </div>;
 }
 
+/** The source a login saved, and whether every step after that went well. */
+export type LoginSaved=(source:GitSourceView|null,clean:boolean)=>void;
 /** One login while Control runs it, then what came of it. */
-export function LoginProgress({id,onSaved,onClose,onRetry}:{id:string;onSaved:()=>void;onClose:()=>void;onRetry:()=>void}){
+export function LoginProgress({id,onSaved,onClose,onRetry}:{id:string;onSaved:LoginSaved;onClose:()=>void;onRetry:()=>void}){
  const action=useAction(),saved=useRef(false);
  const query=useQuery({queryKey:['git-logins',id],queryFn:()=>api<GitLoginView>('/api/git-logins/'+id),retry:false,refetchOnWindowFocus:false,refetchInterval:({state})=>!state.error&&state.data&&gitLoginRunning(state.data)?1500:false});
- const view=query.data,done=view?.state==='done';
- useEffect(()=>{if(done&&!saved.current){saved.current=true;onSaved();}},[done,onSaved]);
+ const view=query.data,done=view?.state==='done',troubled=!!done&&view.steps.some(step=>step.state==='failed'||step.state==='action');
+ useEffect(()=>{if(done&&!saved.current){saved.current=true;onSaved(view.source,!troubled);}},[done,view,troubled,onSaved]);
  if(query.error)return <div className="gts-card"><p className="error" role="alert">{errorText(query.error)}</p><div className="gts-actions"><button type="button" className="secondary" onClick={onRetry}>처음으로</button></div></div>;
  if(!view)return <p className="muted" role="status">불러오는 중…</p>;
- const running=gitLoginRunning(view),troubled=done&&view.steps.some(step=>step.state==='failed'||step.state==='action'),source=view.source;
+ const running=gitLoginRunning(view),source=view.source;
  const byHand=done&&source?.ssh?.publicKey&&view.steps.some(step=>step.id==='upload'&&(step.state==='skipped'||step.state==='failed'));
  return <section className="gts-card" aria-label="Git 로그인 진행">
   <h3>{running?(view.device?'브라우저에서 코드를 입력하세요':'설정하는 중…'):done?(troubled?'저장했습니다 · 확인할 것이 남았습니다':'연결했습니다'):view.state==='cancelled'?'취소했습니다':'로그인하지 못했습니다'}</h3>
@@ -101,7 +103,7 @@ export function LoginProgress({id,onSaved,onClose,onRetry}:{id:string;onSaved:()
   <p className="gts-sr" role="status">{running?(view.device?'브라우저 로그인을 기다리는 중':'진행 중'):done?'끝났습니다':view.error}</p>
   {view.error&&view.state==='failed'&&<p className="error" role="alert">{view.error}</p>}
   {byHand&&<label className="gts-field"><span>공개 키 (계정에 직접 등록)</span><textarea readOnly rows={2} value={source.ssh!.publicKey!} onFocus={event=>event.target.select()}/></label>}
-  {done&&source&&view.hostKeys&&<HostKeyFix source={source} initial={view.hostKeys} onChanged={()=>{onSaved();onClose();}}/>}
+  {done&&source&&view.hostKeys&&<HostKeyFix source={source} initial={view.hostKeys} onChanged={()=>{onSaved(source,true);onClose();}}/>}
   {action.error&&<p className="error" role="alert">{action.error}</p>}
   <div className="gts-actions">{running?<button type="button" className="secondary" disabled={action.busy} onClick={()=>void action.run(async()=>{await api('/api/git-logins/'+id,undefined,'DELETE');await query.refetch();})}>취소</button>
    :<><button type="button" onClick={onClose}>닫기</button>{!done&&<button type="button" className="secondary" onClick={onRetry}>다시 시도</button>}</>}</div>
@@ -113,7 +115,7 @@ function Start({busy,error,disabled,label,children}:{busy:boolean;error:string;d
 }
 
 /** Signing in again for one source: a new token over HTTPS, its public key on the account over SSH. */
-export function SourceLogin({source,onSaved,onClose}:{source:GitSourceView;onSaved:()=>void;onClose:()=>void}){
+export function SourceLogin({source,onSaved,onClose}:{source:GitSourceView;onSaved:LoginSaved;onClose:()=>void}){
  const options=useQuery(gitLoginOptionsQuery),action=useAction();
  const [method,setMethod]=useState<GitLoginMethod>('device'),[token,setToken]=useState(''),[login,setLogin]=useState('');
  if(!isGitLoginKind(source.kind))return null;
@@ -129,13 +131,15 @@ export function SourceLogin({source,onSaved,onClose}:{source:GitSourceView;onSav
  </form>;
 }
 
-export function LoginWizard({sources,onSaved,onClose,onManual}:{sources:readonly GitSourceView[];onSaved:()=>void;onClose:()=>void;onManual:()=>void}){
+/** Where the form starts; every choice can still be changed. */
+export interface LoginStart {kind:GitLoginKind;protocol:GitLoginProtocol;host?:string;insecure?:boolean;caBundle?:string;scopes?:readonly string[];branches?:readonly string[]}
+export function LoginWizard({sources,onSaved,onClose,onManual,initial}:{sources:readonly GitSourceView[];onSaved:LoginSaved;onClose:()=>void;/** Absent: only what can be signed in to. */onManual?:()=>void;initial?:LoginStart}){
  const options=useQuery(gitLoginOptionsQuery),action=useAction(),id=useId();
- const [kind,setKind]=useState<GitLoginKind>('github'),[host,setHost]=useState(''),[insecure,setInsecure]=useState(false),[caBundle,setCaBundle]=useState('');
- const [method,setMethod]=useState<GitLoginMethod>('device'),[token,setToken]=useState(''),[protocol,setProtocol]=useState<GitLoginProtocol>('ssh');
+ const [kind,setKind]=useState<GitLoginKind>(initial?.kind??'github'),[host,setHost]=useState(initial?.host??''),[insecure,setInsecure]=useState(initial?.insecure??false),[caBundle,setCaBundle]=useState(initial?.caBundle??'');
+ const [method,setMethod]=useState<GitLoginMethod>('device'),[token,setToken]=useState(''),[protocol,setProtocol]=useState<GitLoginProtocol>(initial?.protocol??'ssh');
  /** 'new', 'skip' or the path of an existing key. */
  const [key,setKey]=useState('new'),[keyTitle,setKeyTitle]=useState(gitLoginKeyTitle),[sshUser,setSshUser]=useState('git'),[sshPort,setSshPort]=useState('22');
- const [name,setName]=useState(''),[scopes,setScopes]=useState(''),[branches,setBranches]=useState(defaultProtectedBranches.join(', ')),[devHosts,setDevHosts]=useState(false),[login,setLogin]=useState('');
+ const [name,setName]=useState(''),[scopes,setScopes]=useState(initial?.scopes?.join('\n')??''),[branches,setBranches]=useState((initial?.branches??defaultProtectedBranches).join(', ')),[devHosts,setDevHosts]=useState(false),[login,setLogin]=useState('');
  if(login)return <LoginProgress id={login} onSaved={onSaved} onClose={onClose} onRetry={()=>setLogin('')}/>;
  if(options.error)return <div className="gts-card"><p className="error" role="alert">{errorText(options.error)}</p><div className="gts-actions"><button type="button" className="secondary" onClick={()=>void options.refetch()}>다시 조회</button></div></div>;
  if(!options.data)return <p className="muted">불러오는 중…</p>;
@@ -153,7 +157,7 @@ export function LoginWizard({sources,onSaved,onClose,onManual}:{sources:readonly
   <h3>Git 로그인</h3>
   <fieldset className="gts-choices"><legend>서비스</legend>
    {gitLoginKinds.map(item=><Choice key={item} name={id+'k'} checked={kind===item} onChange={()=>setKind(item)} label={gitLoginKindLabels[item]}/>)}
-   <div className="gts-actions"><button type="button" className="secondary" onClick={onManual}>Gitea·Bitbucket·기타 직접 입력</button></div></fieldset>
+   {onManual&&<div className="gts-actions"><button type="button" className="secondary" onClick={onManual}>Gitea·Bitbucket·기타 직접 입력</button></div>}</fieldset>
   {!info.host&&<div className="gts-grid">
    <label className="gts-field gts-span"><span>호스트 주소</span><input value={host} spellCheck={false} placeholder={kind==='gitlab-self'?'https://gitlab.example.com':'https://github.example.com'} onChange={event=>setHost(event.target.value)}/></label>
    <label className="gts-field gts-span"><span>사설 인증서 CA 파일 (선택)</span><input value={caBundle} spellCheck={false} placeholder="/etc/ssl/company-ca.pem" onChange={event=>setCaBundle(event.target.value)}/></label>
@@ -169,7 +173,7 @@ export function LoginWizard({sources,onSaved,onClose,onManual}:{sources:readonly
    <Choice name={id+'s'} checked={skips} onChange={()=>setKey('skip')} label="건너뛰기" detail="로그인하지 않고 새 키만 만듭니다. 공개 키는 직접 등록하세요"/>
    {options.data.sshKeys.length>0&&<small className="muted gts-wrap">암호가 걸린 키는 쓸 수 없습니다. 공개 키 파일(.pub)만 읽었습니다.</small>}
    {!skips&&<label className="gts-field"><span>계정에 표시할 키 제목</span><input value={keyTitle} maxLength={80} onChange={event=>setKeyTitle(event.target.value)}/></label>}</fieldset>}
-  {!twin&&<details><summary>세부 설정</summary><div className="gts-grid gts-details">
+  {!twin&&<details open={!!initial?.scopes?.length}><summary>세부 설정</summary><div className="gts-grid gts-details">
    <label className="gts-field gts-span"><span>이름</span><input value={name} maxLength={60} placeholder={info.label} onChange={event=>setName(event.target.value)}/></label>
    {ssh&&<><label className="gts-field"><span>SSH 사용자</span><input value={sshUser} spellCheck={false} onChange={event=>setSshUser(event.target.value)}/></label>
     <label className="gts-field"><span>SSH 포트</span><input value={sshPort} inputMode="numeric" onChange={event=>setSshPort(event.target.value.replace(/\D/g,''))}/></label></>}

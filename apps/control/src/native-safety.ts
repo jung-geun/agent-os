@@ -7,7 +7,7 @@ export {closedAnswerNote,endedNote} from './native-ask.ts';
 import {maskCredentialOptions} from './task-manager-parse.ts';
 import type {RolePolicy,RunRole,SafetyOutputGuard} from '@agent-os/contracts/run-policy';
 import {builtinToolRisk} from './run-policy.ts';
-import {TaintTracker,type TaintRisk} from './run-taint.ts';
+import {namesSecretPath,TaintTracker,type TaintRisk} from './run-taint.ts';
 import type {RoutedRole} from './channel-guest.ts';
 import {createOutputGuard,type GuardResult,type OutputGuard,type StreamGuard} from './output-guard.ts';
 import {guardModeOf,guardRoleOf,safety} from './safety-runtime.ts';
@@ -38,7 +38,7 @@ export function newTaintTracker(){return new TaintTracker(taintsRun);}
  * `session_content`; a send that only reports where it went brings nothing in. A run that *received* a hand-over is `session_handoff`.
  */
 export function taintSourceOf(tool:string,args?:unknown):string{
- if(tool==='sessions_history')return 'session_content';
+ if(tool==='sessions_history'||tool==='tasks_list'||tool==='project_conversations')return 'session_content';
  if(tool==='sessions_send'&&(args===undefined||(args as {wait?:unknown}|null)?.wait===true))return 'session_content';
  return tool;
 }
@@ -55,6 +55,11 @@ export function pathInWorkspace(root:string,path:unknown):boolean|undefined{
  const expanded=path==='~'||path.startsWith('~/')?join(homedir(),path.slice(1)):path;
  return inside(root,resolve(root,expanded));
 }
+/** Tools that show the content or names of files on this machine. */
+const fileReaders=new Set(['read_file','read_pdf','read_document','view_image','list_dir']);
+export const secretReadRefused='비밀 파일(키·인증 정보·.env)은 소유자와 관리자의 실행에서만 읽을 수 있습니다. 다른 방법으로 읽지 말고 요청자에게 알리세요.';
+/** Whether a call reads a file of keys or logins; `args` already name the real places (native-path.ts withRealPaths). */
+export const readsSecretFile=(tool:string,args:unknown):boolean=>fileReaders.has(tool)&&namesSecretPath(args);
 const readOnlyActions=new Set(['list','get','history','status','options','read','logs','log','show']);
 const action=(args:unknown)=>args&&typeof args==='object'&&typeof (args as {action?:unknown}).action==='string'?(args as {action:string}).action:undefined;
 const short=(value:unknown,max=160)=>{const text=typeof value==='string'?value:JSON.stringify(value)??'';return text.replace(/\s+/g,' ').trim().slice(0,max);};
@@ -85,11 +90,13 @@ export function taintRiskOf(tool:string,args:unknown,context:{root:string;readSe
  if(tool==='sessions_send')return {risk:'admin',summary:short(String(input.sessionId??input.newTitle??'')+': '+String(input.message??''))};
  // Words the agent chose, to a provider of the owner's own: sending only counts after a secret path was read.
  if(tool==='image_generate'||tool==='tts'||tool==='neon_plan')return context.readSecret?{risk:'network',summary:tool}:{risk:'none'};
- if(tool==='agentos_settings')return action(args)==='set'?{risk:'admin',summary:short(input.key)+' = '+short(input.value,80)}:{risk:'none'};
+ if(tool==='agentos_settings')return ['set','revert'].includes(action(args)??'')?{risk:'admin',summary:short(input.key)+' = '+short(input.value,80)}:{risk:'none'};
  // Recording changes nothing outside; only the claim that something is gone is weighed.
  if(tool==='cloud_resources')return action(args)!=='mark_deleted'?{risk:'none'}:{risk:'admin',summary:'cloud_resources '+(action(args)??'')};
  if(tool==='remote_vm'||tool==='remote_agent')return readOnlyActions.has(action(args)??'')?{risk:'none'}:{risk:'admin',summary:tool+' '+(action(args)??'')};
  if(tool==='automation_save'||tool==='agentos_upgrade'||tool==='security_fix')return {risk:'admin',summary:tool+(action(args)?' '+action(args):'')};
+ // An address or a search says something to whoever answers it: like the browser, it counts as sending after a secret path was read.
+ if(tool==='web_fetch'||tool==='web_search')return context.readSecret?{risk:'network',summary:short(input.url??input.query??tool)}:{risk:'none'};
  // The browser mostly reads pages; it counts as sending only after a secret path was read (read → send).
  if(tool==='browser')return context.readSecret?{risk:'network',summary:browserCallSummary(input)}:{risk:'none'};
  if(!Object.hasOwn(builtinToolRisk,tool))return {risk:'network',summary:tool};

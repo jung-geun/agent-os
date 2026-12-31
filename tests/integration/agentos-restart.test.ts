@@ -41,6 +41,34 @@ describe('forced restart and automatic resume',()=>{
   return {tools:[{name:'wait_agent',args:{runIds:spawned.map(item=>/agent ([0-9a-f-]{36})/.exec(item.text)![1]!),timeoutMs:600000}}]};
  };
 
+ it('tarsus-restart: bounds the hold duration before changing admission',async()=>{
+  const agent=await make(scriptedModel(()=>({text:'done'})));
+  for(const ttl of [0,-1,1.5,NaN,Infinity,3_630_001]){
+   await expect(agent.pause('bounded-hold',ttl)).rejects.toMatchObject({code:'invalid_input'});
+   expect(agent.isWaitingForRestart('bounded-hold')).toBe(false);
+  }
+  await agent.pause('bounded-hold',3_630_000);
+  expect(agent.isWaitingForRestart('bounded-hold')).toBe(true);
+  await agent.cancelDrain('bounded-hold');
+  expect(agent.isWaitingForRestart('bounded-hold')).toBe(false);
+ });
+
+ it('tarsus-quiet: a restarted continuation preserves NO_REPLY as an explicit quiet completion',async()=>{
+  const before=scriptedModel(()=>({hold:new Promise<void>(()=>{}),text:'never'})),first=await make(before);
+  const session=await first.createSession({title:'tarsus-quiet restart'});
+  await first.submit(session.id,{message:'기다려 줘',idempotencyKey:'tarsus-quiet-restart'});
+  await until(()=>before.requests.length>0,'first request');
+  await restartOf(first).prepare({action:'prepare',id:'tarsus-quiet',mode:'force',resume:true,reason:'test',source:'cli'});
+  await first.close();agents.splice(0);
+  const after=scriptedModel(()=>({text:'NO_REPLY'})),second=await make(after);
+  const [resumed]=await second.resumeAfterRestart('restart');
+  expect(resumed).toBeDefined();
+  expect(await second.completion(resumed!.runId,AbortSignal.timeout(20_000))).toMatchObject({state:'succeeded',quiet:true,finalText:''});
+  const detail=await second.detail(session.id);
+  expect(detail.runs.find(run=>run.id===resumed!.runId)).toMatchObject({quiet:true,wake:{kind:'restart'}});
+  expect(detail.events.find(event=>event.runId===resumed!.runId&&event.type==='run.finished')?.payload.quiet).toBe(true);
+ },60000);
+
  it('stops a main run with two sub-agents and a queued message, then continues all of them after the restart',async()=>{
   const before=scriptedModel(working(new Promise<void>(()=>{}))),first=await make(before);
   const session=await first.createSession({title:'긴 작업'});
@@ -57,7 +85,8 @@ describe('forced restart and automatic resume',()=>{
   expect(await mains(session.id)).toEqual([expect.objectContaining({id:runId,state:'interrupted',errorCode:'upgrade_suspended',errorMessage:restartSuspendedMessage}),expect.objectContaining({id:queued.runId,state:'queued'})]);
   const stoppedChildren=await subRuns(session.id);
   expect(stoppedChildren).toHaveLength(2);
-  for(const child of stoppedChildren)expect(child.state).toMatch(/interrupted|cancelled/);
+  // Never cancelled, whichever of parent and child settles first: that would keep it from continuing.
+  expect(stoppedChildren.map(child=>child.state)).toEqual(['interrupted','interrupted']);
   expect(JSON.parse((await f.store.get('last-restart.json'))!)).toMatchObject({id:'r-1111',state:'prepared',suspended:1,children:2,queued:1});
   await first.close();agents.splice(0);
 
@@ -129,7 +158,9 @@ describe('forced restart and automatic resume',()=>{
   const merged=JSON.parse((await f.store.get('native-agent-resume.json'))!);
   expect(merged.runs.map((run:{runId:string})=>run.runId)).toEqual(['old-run']);
   expect(merged.queued).toEqual(['old-queued']);
-  // Another restart's record is replaced.
+  // A different owner cannot overwrite a prepared restart; after cancelling it, a new one can proceed.
+  await expect(agent.drainForRestart({upgradeId:'r-5555',kind:'restart'},{graceMs:10,settleMs:10})).rejects.toMatchObject({status:409});
+  await agent.cancelDrain('r-4444');
   await agent.drainForRestart({upgradeId:'r-5555',kind:'restart'},{graceMs:10,settleMs:10});
   expect(JSON.parse((await f.store.get('native-agent-resume.json'))!)).toMatchObject({upgradeId:'r-5555',runs:[],queued:[]});
  },60000);

@@ -156,7 +156,7 @@ test('host key confirmation of an agent VM: a Discord card in the run\'s convers
  }finally{await cards.close();await channel.close();await discord.close();await os.close();await x.f.close();}
 });
 
-test('agent VM management as an agentos_settings row: a Discord manager may change it, switching on or loosening needs confirm, others are refused',async()=>{
+test('agent VM management as an agentos_settings row: a Discord manager may ask for it, every change needs an owner approval card, others are refused',async()=>{
  const creds={username:'demo',password:'os-pass-'+randomUUID(),project:'lab',appId:'app1',appSecret:'app-secret-'+randomUUID(),region:'RegionOne'};
  const os=await startFakeOpenStack(creds),x=await harness();
  try{
@@ -165,19 +165,28 @@ test('agent VM management as an agentos_settings row: a Discord manager may chan
   const agent={status:async()=>({config:{}}),updateConfig:async()=>{},turnLimit:()=>({turns:100,unlimited:false}),setTurnLimit:async()=>{},getSession:async()=>({channel:'discord',externalRef:CHANNEL}),options:{models:{connections:async()=>({items:[]}),models:async()=>({items:[]})}}};
   const settings=new AgentOSSettings({agent:agent as never,discord:{status:()=>({}) as never,update:async()=>({}) as never,isManager:id=>id===OWNER,check:()=>null,idle:async()=>{}},remoteVms:x.service,store:x.f.store,audit:async(type,payload)=>{audits.push({type,payload});}});
   const key='remoteVm.'+account.id+'.agentManage';
-  const manager=x.ctx({kind:'discord',userId:OWNER,manager:true});
-  assert.match(await settings.list(manager),new RegExp(key.replace(/\./g,'\\.')+' = \\{"enabled":false'));
+  const cards:{key:string;diff:string;ownerOnly:boolean}[]=[],call={toolCallId:'tarsus-vm'};let approve=false;
+  const manager:NativeRunContext={...x.ctx({kind:'discord',userId:OWNER,manager:true}),approveSetting:async card=>{cards.push(card);return approve;}};
+  assert.ok((await settings.list(manager)).includes(key+' = {"enabled":false'));
   assert.match(await settings.get(key),/os-lab/);
-  // Switching on is a billing risk: confirm first (the agent asks with ask_user), then it applies through the same service method.
-  await assert.rejects(()=>settings.set(manager,{key,value:{enabled:true,maxVms:2,allowedSizes:['f1']},reason:'alex 요청'}),(error:unknown)=>error instanceof AppError&&error.code==='confirmation_required'&&/과금/.test(error.message));
+  // Switching on is a billing risk: the model's confirm:true is no approval, without a card nothing changes, and a refused card changes nothing.
+  const on={key,value:'{"enabled":true,"maxVms":2,"allowedSizes":["f1"],"autoDeleteHours":24}',reason:'alex 요청',confirm:true};
+  await assert.rejects(()=>settings.set(manager,on),code('confirmation_required'));
+  assert.equal(cards.length,0);
+  await assert.rejects(()=>settings.set(manager,on,call),code('forbidden'));
+  assert.equal(cards[0]!.ownerOnly,true);assert.match(cards[0]!.diff,/과금/);
   assert.equal((await x.service.accounts(x.f.owner)).accounts[0]!.agentManage.enabled,false);
-  assert.match(await settings.set(manager,{key,value:'{"enabled":true,"maxVms":2,"allowedSizes":["f1"],"autoDeleteHours":24}',reason:'alex 요청',confirm:true}),/변경했습니다/);
+  approve=true;
+  assert.match(await settings.set(manager,on,call),/변경했습니다/);
   assert.deepEqual((await x.service.accounts(x.f.owner)).accounts[0]!.agentManage,{enabled:true,maxVms:2,allowedSizes:['f1'],autoDeleteHours:24,allowFloatingIp:true});
-  // Loosening while on needs confirm again; tightening and switching off do not.
-  await assert.rejects(()=>settings.set(manager,{key,value:{maxVms:5},reason:'더 많이'}),code('confirmation_required'));
-  await assert.rejects(()=>settings.set(manager,{key,value:{autoDeleteHours:null},reason:'자동 삭제 끄기'}),code('confirmation_required'));
-  assert.match(await settings.set(manager,{key,value:{maxVms:1,autoDeleteHours:12},reason:'줄이기'}),/변경했습니다/);
-  assert.match(await settings.set(manager,{key,value:false,reason:'끄기'}),/변경했습니다/);
+  // Loosening names its risk on the card; tightening and switching off ask the owner as well.
+  approve=false;
+  await assert.rejects(()=>settings.set(manager,{key,value:{maxVms:5},reason:'더 많이'},call),code('forbidden'));
+  await assert.rejects(()=>settings.set(manager,{key,value:{autoDeleteHours:null},reason:'자동 삭제 끄기'},call),code('forbidden'));
+  approve=true;
+  assert.match(await settings.set(manager,{key,value:{maxVms:1,autoDeleteHours:12},reason:'줄이기'},call),/변경했습니다/);
+  assert.match(await settings.set(manager,{key,value:false,reason:'끄기'},call),/변경했습니다/);
+  assert.equal(cards.length,6);
   assert.equal((await x.service.accounts(x.f.owner)).accounts[0]!.agentManage.enabled,false);
   // Values are validated; non-managers, members and runs with someone else's message steered in are refused.
   await assert.rejects(()=>settings.set(manager,{key,value:{maxVms:99},reason:'x'}),code('invalid_input'));

@@ -40,7 +40,11 @@ describe('Discord live replies from the real agent',()=>{
  const webView=async(sessionId:string)=>{
   const detail=await agent.detail(sessionId);
   let history:ConsoleHistory|null=consoleHistoryReducer(null,{type:'snapshot',detail:{...detail,events:[]}});
-  for(const event of detail.events)history=consoleHistoryReducer(history,{type:'event',event:ConsoleEvent.parse(event)});
+  for(const event of detail.events){
+   // The web draws no safety journal entries and drops them (a member's exec is refused, and journaled, where no sandbox isolates it).
+   if(event.type.startsWith('safety.'))continue;
+   history=consoleHistoryReducer(history,{type:'event',event:ConsoleEvent.parse(event)});
+  }
   return {detail,roots:buildRunTree(history!)};
  };
  const todos=(statuses:string[])=>({name:'todo_write',args:{todos:statuses.map((status,index)=>({content:'할 일 '+(index+1),status}))}});
@@ -51,7 +55,7 @@ describe('Discord live replies from the real agent',()=>{
   if(!results.length)return {tools:[todos(['in_progress','pending']),{name:'spawn_agent',args:{role,task:'조사 작업'}}]};
   const runId=/agent ([0-9a-f-]{36})/.exec(results.at(-1)!.text)?.[1]??/Started \w+ agent ([0-9a-f-]{36})/.exec(results.at(-1)!.text)?.[1];
   if(results.length===1)return {tools:[{name:'wait_agent',args:{runId:runId??''}}]};
-  if(results.length===2)return {tools:[todos(['completed','completed'])]};
+  if(results.length===2)return {tools:[todos(['completed']),{name:'todo_write',args:{todos:[{content:'할 일 2',status:'completed'}]}}]};
   return {text:'최종 보고입니다'};
  };
 
@@ -157,6 +161,12 @@ describe('Discord live replies from the real agent',()=>{
   expect(discord.in(CHANNEL)[0]!.content).not.toContain('코딩 에이전트');
   expect(discord.in(CHANNEL)[1]!.content).toBe('최종 보고입니다');
   expect(occurrences('최종 보고입니다')).toBe(1);
+  // What keeps a thread's state after its view is gone (discord-child-threads.ts), read from the real records.
+  const status=await agent.childStatus({sessionId:sub.id});
+  expect(status).toMatchObject({state:'succeeded',finalText:'자식 결과입니다',title:'조사 결과 정리'});
+  expect(await agent.findChild({task:'조사 작업',at:Date.now()})).toEqual({sessionId:sub.id,working:false});
+  expect(await agent.findChild({task:'조사 작업',at:Date.now()-86_400_000})).toEqual({sessionId:null,working:false});
+  await expect.poll(async()=>JSON.parse(await store.get('native-discord-child-threads.json')??'{}').entries,{timeout:5_000}).toMatchObject([{channel:thread.id,thread:true,sessionId:sub.id,runId:status!.runId,shown:status!.runId}]);
   expect(problems).toEqual([]);
  },60_000);
 

@@ -20,8 +20,8 @@ import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel,systemPromptOf} from './native-model.ts';
 
 const actor={role:'owner',requester:{kind:'owner'}} as const;
-const discordPlace={platform:'discord',connectorId:BOT,teamId:GUILD,channelId:CHANNEL,name:'agent-os',category:'dev'} as const;
 const category='4242420001';
+const discordPlace={platform:'discord',connectorId:BOT,teamId:GUILD,channelId:CHANNEL,name:'general',category:'agent-os',categoryId:category} as const;
 const eventually=async(check:()=>Promise<unknown>)=>vi.waitFor(check,{timeout:3000,interval:25});
 
 describe('messenger projects (fake servers only)',()=>{
@@ -54,34 +54,32 @@ describe('messenger projects (fake servers only)',()=>{
   await dc.update({enabled:true,token:TOKEN,botProfile:false,allowedUserIds:users,managerUserIds:[OWNER],allowedChannels:listed?[{guildId:GUILD,channelId:CHANNEL,requireMention}]:[]});
   await eventually(async()=>expect(dc!.status().state).toBe('ready'));
  }
- it('discovers Discord at startup, renames and moves category by ID, and keeps the project on deletion and restart',async()=>{
-  await openDiscord();await approve();await eventually(async()=>expect(await rows()).toHaveLength(1));
-  const [initial]=await rows();
-  discord!.send(0,'GUILD_CREATE',{id:GUILD,name:'서버',channels:[{id:category,name:'dev',type:4},{id:CHANNEL,name:'agent-os',type:0,parent_id:category},{id:'4242429999',name:'hidden',type:0}]});
-  await eventually(async()=>expect((await new ProjectSidebarGroups(f.db).projects())[0]).toMatchObject({category:'dev'}));
-  discord!.channelInfo.set(CHANNEL,{guild:GUILD,name:'renamed',type:0,parent:category});
-  discord!.send(0,'CHANNEL_UPDATE',{id:CHANNEL,guild_id:GUILD,name:'renamed',type:0,parent_id:category});
-  await eventually(async()=>expect(await rows()).toEqual([{...initial,name:'renamed'}]));
-  await projects.setRunSettings(String(initial!.id),{name:'내 프로젝트',defaults:{}});
-  await dc!.close();dc=new DiscordChannelService(f.store,agent,{apiBase:discord!.apiBase});dc.connectMessengerProjects(messenger);await dc.start();
-  await eventually(async()=>expect(dc!.status().state).toBe('ready'));
-  discord!.send(0,'CHANNEL_UPDATE',{id:CHANNEL,guild_id:GUILD,name:'renamed-again',type:0,parent_id:category});
-  await eventually(async()=>expect((await messenger.list()).channels[0]?.name).toBe('renamed-again'));
-  expect(await rows()).toEqual([{...initial,name:'내 프로젝트'}]);
-  discord!.channelInfo.delete(CHANNEL);discord!.send(0,'CHANNEL_DELETE',{id:CHANNEL,guild_id:GUILD});
+
+ it('groups Discord channels by category and follows new channels and moves without changing admission',async()=>{
+  await openDiscord({listed:false});
+  const sibling='4242420991',oldCategory=category;
+  const say=(id:string,text:string)=>discord!.message('<@'+BOT+'> '+text,{guild_id:GUILD,channel_id:id,mentions:[{id:BOT}]});
+  const belongs=async(id:string)=> (await f.db.sql`SELECT s.id,ps.project_id FROM native_sessions s LEFT JOIN project_sessions ps ON ps.session_id=s.id WHERE s.external_ref=${id}`)[0];
+  say(CHANNEL,'the first');
+  await eventually(async()=>expect((await messenger.list()).preview?.items).toMatchObject([{name:'dev',action:'create'}]));
+  expect(await rows()).toEqual([]);
+  await approve();
+  const [project]=await rows();
+  discord!.channelInfo.set(sibling,{guild:GUILD,name:'added',type:0,parent:oldCategory});
+  discord!.send(0,'CHANNEL_CREATE',{id:sibling,guild_id:GUILD,name:'added',type:0,parent_id:oldCategory});
+  say(sibling,'new channel');
+  await eventually(async()=>expect(await belongs(sibling)).toMatchObject({project_id:project!.id}));
+  const previous=await belongs(sibling);
+  discord!.channelInfo.set(sibling,{guild:GUILD,name:'added',type:0});
+  discord!.send(0,'CHANNEL_UPDATE',{id:sibling,guild_id:GUILD,name:'added',type:0,parent_id:null});
+  await eventually(async()=>expect(await belongs(sibling)).toBeUndefined());
+  say(sibling,'after leaving');
+  await eventually(async()=>expect(await belongs(sibling)).toMatchObject({project_id:null}));
+  expect((await f.db.sql`SELECT project_id FROM project_sessions WHERE session_id=${String(previous!.id)}`)[0]?.project_id).toBe(project!.id);
+  expect((await messenger.list()).channels).toMatchObject([{channelId:oldCategory,projectId:project!.id}]);
+  discord!.send(0,'CHANNEL_DELETE',{id:oldCategory,guild_id:GUILD,type:4});
   await eventually(async()=>expect((await messenger.list()).channels[0]?.present).toBe(false));
   expect(await rows()).toHaveLength(1);
- });
- it('discovers a mention-only Discord channel after admission, not by enumerating the server',async()=>{
-  await openDiscord({listed:false});
-  const other='4242420999';
-  discord!.channelInfo.set(other,{guild:GUILD,name:'on-mention',type:0,parent:category});
-  discord!.send(0,'GUILD_CREATE',{id:GUILD,name:'서버',channels:[{id:category,name:'dev',type:4},{id:other,name:'on-mention',type:0,parent_id:category}]});
-  expect((await messenger.list()).channels.some(row=>row.channelId===other)).toBe(false);
-  discord!.message('<@'+BOT+'> 허용된 요청',{guild_id:GUILD,channel_id:other,mentions:[{id:BOT}]});
-  await eventually(async()=>expect((await messenger.list()).channels.find(row=>row.channelId===other)).toMatchObject({name:'on-mention',projectId:null}));
-  expect(await rows()).toEqual([]);await approve();
-  await eventually(async()=>expect(await f.db.sql`SELECT s.id FROM native_sessions s JOIN project_sessions ps ON ps.session_id=s.id WHERE s.external_ref=${other}`).toHaveLength(1));
  });
  it('keeps manager, member and guest admission the same after automatic linking',async()=>{
   const member='77441111',guest='77441112',previous=safety.state().guest.discord.access;
@@ -150,19 +148,19 @@ describe('messenger projects (fake servers only)',()=>{
   const existing=await projects.create({name:'다른 이름',workDir:join(workspace,'Agent _ OS')},actor);
   await messenger.seen(discordPlace);await approve();
   expect((await messenger.list()).channels[0]?.projectId).toBe(existing.id);
-  await messenger.seen({...discordPlace,channelId:'123450001'});
-  expect((await messenger.list()).channels.find(row=>row.channelId==='123450001')).toMatchObject({conflict:expect.any(String),projectId:null});
+  await messenger.seen({...discordPlace,channelId:'123450001',categoryId:'223450001'});
+  expect((await messenger.list()).channels.find(row=>row.channelId==='223450001')).toMatchObject({conflict:expect.any(String),projectId:null});
   await projects.create({name:'Plan B',workDir:workspace},actor);await projects.create({name:'plan_b',workDir:workspace},actor);
-  await messenger.seen({...discordPlace,channelId:'123450002',name:'plan-b'});
-  expect((await messenger.list()).channels.find(row=>row.channelId==='123450002')).toMatchObject({conflict:expect.any(String),projectId:null});
+  await messenger.seen({...discordPlace,channelId:'123450002',categoryId:'223450002',category:'plan-b'});
+  expect((await messenger.list()).channels.find(row=>row.channelId==='223450002')).toMatchObject({conflict:expect.any(String),projectId:null});
   expect(await rows()).toHaveLength(3);
  });
  it('reuses one unregistered local folder instead of creating a separate checkout',async()=>{
   const folder=join(workspace,'new_channel');await mkdir(folder);
-  await messenger.seen({...discordPlace,name:'new-channel'});await approve();
+  await messenger.seen({...discordPlace,category:'new-channel'});await approve();
   const [project]=await rows();
   expect((await projects.get(String(project!.id))).workDir).toBe(folder);
-  const attached=await session(CHANNEL+'#archived:folder');await messenger.seen({...discordPlace,name:'new-channel'});
+  const attached=await session(CHANNEL+'#archived:folder');await messenger.seen({...discordPlace,category:'new-channel'});
   expect(await projects.runDefaultsFor(attached)).toMatchObject({workDir:folder});
  });
  it('serializes concurrent generations and keeps old and /new conversations under the same project, not guest rows',async()=>{
@@ -252,22 +250,53 @@ describe('messenger projects (fake servers only)',()=>{
   expect((await rows())[0]?.state).toBe('archived');
  });
  it('previews every channel without creating, applies exclusions, and auto-links later discoveries only after confirmation',async()=>{
-  const excluded='4242429811',later='4242429822',old=await session(excluded);
+  const excluded='4242429811',later='4242429822',excludedCategory='4242429812',laterCategory='4242429823',old=await session(excluded);
   await messenger.seen(discordPlace);
-  await messenger.seen({...discordPlace,channelId:excluded,name:'crontab'});
+  await messenger.seen({...discordPlace,channelId:excluded,categoryId:excludedCategory,category:'crontab'});
   const preview=await messenger.list();
   expect(preview.state).toBe('pending');
   expect(preview.preview?.items.find(item=>item.name==='crontab')).toMatchObject({action:'create',sessions:[{id:old}]});
   expect(await rows()).toEqual([]);expect(await f.db.sql`SELECT 1 FROM project_sessions`).toEqual([]);
-  await messenger.optOut(preview.channels.find(item=>item.channelId===excluded)!.key,true);
+  await messenger.optOut(preview.channels.find(item=>item.channelId===excludedCategory)!.key,true);
   await expect(messenger.approve(preview.preview!.version)).rejects.toThrow();
   await approve();
-  await messenger.seen({...discordPlace,channelId:later,name:'later'});
+  await messenger.seen({...discordPlace,channelId:later,categoryId:laterCategory,category:'later'});
   expect((await rows()).map(row=>row.name)).toEqual(['agent-os','later']);
   expect(await f.db.sql`SELECT session_id FROM project_sessions WHERE session_id=${old}`).toEqual([]);
  });
+ it('requires category approval on an active channel-era installation and adopts its unique project without rewriting history',async()=>{
+  const before=await projects.create({name:'채널 시절 프로젝트',workDir:workspace},actor);
+  const history=await session(CHANNEL),origin=randomUUID(),group=randomUUID(),key=['discord',BOT,GUILD,CHANNEL].join(':');
+  await f.db.sql`UPDATE project_channel_rollout SET state='active',batch_id='old-channel-batch' WHERE id=1`;
+  await f.db.sql`INSERT INTO project_channel_groups(id,project_id,name) VALUES(${group},${before.id},'agent-os')`;
+  await f.db.sql`INSERT INTO project_origins(id,project_id,group_id,platform,connector_id,team_id,channel_id,stable_key,visibility)
+   VALUES(${origin},${before.id},${group},'discord',${BOT},${GUILD},${CHANNEL},${key},'origin')`;
+  await f.db.sql`INSERT INTO project_channel_discovery(stable_key,platform,connector_id,team_id,channel_id,name,category,category_id,origin_id,managed,batch_id)
+   VALUES(${key},'discord',${BOT},${GUILD},${CHANNEL},'old-channel','agent-os',${category},${origin},1,'old-channel-batch')`;
+  await f.db.sql`INSERT INTO project_sessions(session_id,project_id,origin_id,thread_id,messenger_managed,messenger_key)
+   VALUES(${history},${before.id},${origin},${'messenger:'+history},1,${key})`;
+  expect(await messenger.hasChannel(CHANNEL)).toBe(true);
+  await messenger.seen({...discordPlace,categoryId:undefined});
+  expect(await messenger.hasChannel(CHANNEL)).toBe(true);
+  expect((await f.db.sql`SELECT external_ref FROM native_sessions WHERE id=${history}`)[0]).toEqual({external_ref:CHANNEL});
+  await messenger.seen(discordPlace);
+  const sibling='4242420912';
+  await messenger.seen({...discordPlace,channelId:sibling});
+  expect(await messenger.hasChannel(sibling)).toBe(false);
+  expect((await messenger.list()).preview?.items).toMatchObject([{projectId:before.id,action:'link'}]);
+  await approve();
+  expect(await messenger.hasChannel(sibling)).toBe(true);
+  expect(await rows()).toHaveLength(1);
+  expect((await f.db.sql`SELECT project_id,origin_id FROM project_sessions WHERE session_id=${history}`)[0]).toEqual({project_id:before.id,origin_id:origin});
+  expect((await f.db.sql`SELECT external_ref FROM native_sessions WHERE id=${history}`)[0]).toEqual({external_ref:CHANNEL});
+  await messenger.undo();
+  expect(await messenger.hasChannel(CHANNEL)).toBe(true);
+  expect(await messenger.hasChannel(sibling)).toBe(false);
+  expect((await f.db.sql`SELECT state,batch_id,discord_categories_approved FROM project_channel_rollout WHERE id=1`)[0]).toEqual({state:'active',batch_id:'old-channel-batch',discord_categories_approved:0});
+  expect((await f.db.sql`SELECT project_id,origin_id FROM project_sessions WHERE session_id=${history}`)[0]).toEqual({project_id:before.id,origin_id:origin});
+ });
  it('declares only expand-compatible migrations',async()=>{
-  for(const name of ['0077_messenger_projects.sql','0078_project_run_defaults.sql']){
+  for(const name of ['0077_messenger_projects.sql','0078_project_run_defaults.sql','0085_discord_project_categories.sql']){
    const text=await readFile(new URL('../../packages/db/migrations/'+name,import.meta.url),'utf8');
    expect(text.split('\n')[0]).toBe('-- aos:compat expand');expect(classifyMigration(name,text).compat).toBe('expand');
   }

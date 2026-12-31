@@ -5,6 +5,7 @@ import {compactAtRange} from './native-context.ts';
 import {NativeFallbacks} from './native-failover.ts';
 import {PermissionMode} from './permission-mode.ts';
 import {NativeForkOrigin} from './native-branch.ts';
+import {SshAlias} from './remote-hosts.ts';
 import {NativeWake} from './native-wake.ts';
 
 /** Where Control itself runs. It decides how far the native agent may reach, never the agent or a channel. */
@@ -73,6 +74,15 @@ export function defaultEffort(model:EffortModel|undefined):NativeEffort{
 export function effectiveEffort(setting:NativeEffortSetting,model:EffortModel|undefined):NativeEffort{
  if(model?.reasoning===false)return 'off';
  return setting==='auto'?defaultEffort(model):clampEffort(setting,effortsOf(model));
+}
+/**
+ * What an effort select offers beside 자동 and which value it shows. A model the list does not know (still loading, retired) offers no
+ * level of its own, but the saved one stays visible: runs keep using it, and shown as 자동 it could not be set back to 자동.
+ */
+export function effortSelect(setting:NativeEffortSetting,model:EffortModel|undefined,cliDefault=false):{value:NativeEffortSetting;levels:readonly NativeEffort[]}{
+ if(!model)return {value:setting,levels:setting==='auto'?[]:[setting]};
+ if(cliDefault)return {value:'auto',levels:[]};
+ return {value:setting==='auto'?'auto':effectiveEffort(setting,model),levels:effortsOf(model)};
 }
 /** "자동·medium", "high", or "xhigh→high" when the model cannot do the level set. */
 export function effortText(setting:NativeEffortSetting,effective:NativeEffort):string{
@@ -153,6 +163,8 @@ export const NativeSession=z.object({
  id:z.uuid(),title:z.string(),channel:NativeChannel,externalRef:z.string().nullable(),parentSessionId:z.uuid().nullable(),
  /** For a chat-channel session: where it lives (DM or server channel) and who wrote last. */
  origin:NativeOrigin.nullable().optional(),
+ /** Immutable execution location, when chosen at creation. */
+ executionHost:SshAlias.optional(),
  /** The model this conversation chose for itself; both null when it follows the agent's default (`NativeConfig`). */
  connectionId:z.uuid().nullable(),model:z.string().nullable(),
  /** The tool permission mode its runs use now (its own choice, else the owner's default agent.permissionMode); sub-sessions show their parent's. */
@@ -214,7 +226,7 @@ export const NativeRun=z.object({
  waitReason:z.string().max(200).optional(),
  waitSetting:z.literal('agent.limits.concurrentMainRuns').optional(),
  id:z.uuid(),sessionId:z.uuid(),parentRunId:z.uuid().nullable(),role:NativeRole,
- prompt:z.string(),state:NativeRunState,finalText:z.string().nullable(),
+ prompt:z.string(),state:NativeRunState,finalText:z.string().nullable(),quiet:z.boolean().optional(),
  errorCode:z.string().nullable(),errorMessage:z.string().nullable(),
  model:z.string().nullable(),totalTokens:z.number().int().nonnegative(),turns:z.number().int().nonnegative(),
  createdAt:z.string(),startedAt:z.string().nullable(),finishedAt:z.string().nullable(),
@@ -374,18 +386,46 @@ export const NativeAskUserInput=z.object(nativeQuestionShape).strict().superRefi
 export const NativeQuestion=z.object({...nativeQuestionShape,call:NativeQuestionCall.optional(),automation:AutomationApprovalCard.optional()}).strict().superRefine(questionRules);
 export type NativeQuestion=z.infer<typeof NativeQuestion>;
 
-/**
- * An agent's todo list for its run (`todo_write` tool input): the whole list each time, in order. At most one item is in
- * progress. Bounds keep the input under the 4096-character limit of a recorded tool input, so the list is always shown whole.
- */
+/** Legacy event format. The live tool accepts patches, never replacement lists. */
 export const NativeTodoStatus=z.enum(['pending','in_progress','completed']);
-export const NativeTodo=z.object({content:z.string().trim().min(1).max(120),status:NativeTodoStatus}).strict();
-export const NativeTodoList=z.object({todos:z.array(NativeTodo).min(1).max(20)}).strict().superRefine((value,context)=>{
+export const NativeTodo=z.object({content:z.string().trim().min(1).max(120),status:NativeTodoStatus,waitingOn:z.enum(['owner','work']).optional(),blockedReason:z.string().trim().min(1).max(200).optional(),nextStep:z.string().trim().min(1).max(200).optional()}).strict();
+export const NativeTodoList=z.object({todos:z.array(NativeTodo).max(20),dropped:z.array(z.object({content:z.string().trim().min(1).max(120),reason:z.string().trim().min(1).max(200)}).strict()).max(20).optional()}).strict().superRefine((value,context)=>{
+ if(!value.todos.length&&!value.dropped?.length)context.addIssue({code:'custom',path:['todos'],message:'The list needs at least one item'});
  if(value.todos.filter(todo=>todo.status==='in_progress').length>1)context.addIssue({code:'custom',path:['todos'],message:'Only one item can be in_progress at a time'});
 });
 export type NativeTodo=z.infer<typeof NativeTodo>;
+export type NativeTodoList=z.infer<typeof NativeTodoList>;
+export const TodoId=z.string().regex(/^[0-9a-f]{32}$/);
+const TodoFields=NativeTodo.omit({content:true}).partial().extend({
+ waitingOn:NativeTodo.shape.waitingOn.unwrap().nullable().optional(),
+ blockedReason:NativeTodo.shape.blockedReason.unwrap().nullable().optional(),
+ nextStep:NativeTodo.shape.nextStep.unwrap().nullable().optional(),
+}).strict();
+const TodoReason=z.string().trim().min(1).max(200);
+export const TodoRemovalCategory=z.enum(['obsolete','superseded-by','duplicate-of','user-requested','done-elsewhere']);
+export const TodoCommand=z.union([
+ z.object({todos:z.array(NativeTodo).max(20)}).strict(),
+ z.discriminatedUnion('action',[
+  z.object({action:z.literal('list'),offset:z.number().int().min(0).optional()}).strict(),
+  z.object({action:z.literal('add'),items:z.array(z.object({content:NativeTodo.shape.content,parentId:TodoId.optional()}).strict()).min(1).max(20)}).strict(),
+  z.object({action:z.literal('update'),id:TodoId,changes:TodoFields}).strict(),
+  z.object({action:z.literal('defer'),id:TodoId,reason:TodoReason}).strict(),
+  z.object({action:z.literal('resume'),id:TodoId}).strict(),
+  z.object({action:z.literal('remove'),id:TodoId,category:TodoRemovalCategory,reason:TodoReason,relatedId:TodoId.optional()}).strict(),
+ ]),
+]);
+export type TodoCommand=z.infer<typeof TodoCommand>;
+/** What models are offered: one flat object, because model APIs refuse a tool schema whose root is a union. TodoCommand validates the call. */
+export const TodoInput=z.object({
+ action:z.enum(['list','add','update','defer','resume','remove']).optional(),
+ todos:z.array(NativeTodo).max(20).optional(),
+ offset:z.number().int().min(0).optional(),
+ items:z.array(z.object({content:NativeTodo.shape.content,parentId:z.string().optional()}).strict()).min(1).max(20).optional(),
+ id:z.string().optional(),changes:TodoFields.optional(),reason:TodoReason.optional(),category:TodoRemovalCategory.optional(),relatedId:z.string().optional(),
+}).strict();
 
 export const NativeStatus=z.object({
+ maintenance:z.object({reason:z.string(),expiresAt:z.number().nullable(),retryable:z.boolean().optional()}).nullable().optional(),
  config:NativeConfig,
  environment:NativeEnvironment,
  /** Why a message cannot be accepted right now, or null when the agent is ready. */
@@ -425,6 +465,7 @@ export const nativeCommands=[
  {name:'style',args:'[이름|reset]',description:'이 대화의 출력 스타일을 보거나 바꿉니다 (default·concise·explanatory·learning·사용자 정의)'},
  {name:'new',args:'[제목]',description:'채널(Discord)에 새 세션을 열어 맥락 없이 다시 시작합니다 (이전 세션은 남습니다)'},
  {name:'sessions',args:'',description:'이 채널의 최근 세션 목록을 봅니다'},
+ {name:'continue',args:'[메모]',description:'현재 세션에서 멈춘 작업을 이어서 진행합니다'},
  {name:'resume',args:'[메모|세션 id]',description:'멈춘 작업(중단·실패·취소)을 이어서 진행합니다 · 채널에서 세션 id를 주면 이전 세션으로 되돌립니다'},
  {name:'settings',args:'[frontier [off|allow|이름,…]]',description:'AgentOS 설정을 봅니다. 채팅 관리자는 고비용 모델을 켜거나 끌 수 있습니다.'},
  {name:'hooks',args:'',description:'수명주기 훅(유형·이벤트·출처) 목록과 승인 대기·최근 실행을 봅니다 (읽기 전용)'},
@@ -467,7 +508,7 @@ export function isSideCommand(command:{name:NativeCommandName;args:string}):bool
  // `/permissions` only lists; `/permissions rm <id>` changes the rules, so it stays on record.
  if(command.name==='permissions')return !command.args;
  // Channel binding commands: answered beside the conversation (they act on the channel, not on a conversation's record).
- if(command.name==='new'||command.name==='sessions'||command.name==='resume')return true;
+ if(command.name==='new'||command.name==='sessions'||command.name==='resume'||command.name==='continue')return true;
  if(command.name==='btw')return command.args!=='';
  // `/compact log` only reads; `/compact` itself changes the conversation's context, so it stays on record.
  if(command.name==='compact')return isCompactLog(command.args);
@@ -546,7 +587,8 @@ export type NativeSideAnswer=z.infer<typeof NativeSideAnswer>;
 export const NativeTier=z.enum(['light','standard','heavy','frontier']);
 export type NativeTier=z.infer<typeof NativeTier>;
 
-export const NativeSessionCreate=z.object({title:z.string().trim().min(1).max(200).optional()}).strict();
+export const NativeSessionCreate=z.object({title:z.string().trim().min(1).max(200).optional(),executionHost:SshAlias.optional()}).strict();
+export const NativeExecutionHosts=z.object({items:z.array(z.object({alias:SshAlias,label:z.string(),online:z.boolean().nullable()}))});
 export const NativeMessage=z.object({message:z.string().trim().min(1).max(32000),idempotencyKey:z.string().min(1).max(200)}).strict();
 /** `steered`: the message went into the run already working (its `runId`) instead of starting a run of its own. */
 /** One conversation's queue (`agent.maxQueuedPerSession`): its bounds and default, and how long a prompt merged messages may make. */

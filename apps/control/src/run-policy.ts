@@ -73,10 +73,10 @@ export const builtinToolRisk:Readonly<Record<string,PluginRisk>>={
  agentos_settings:'admin',agentos_upgrade:'admin',remote_agent:'admin',remote_vm:'admin',automation_save:'admin',security_fix:'admin',
  // OpenClaw parity (native-tools-openclaw/, off until the owner turns them on). Who may use the owner-data ones: ownerTools below.
  apply_patch:'write',view_image:'read',code_execution:'exec',progress_card:'read',theme:'write-own',secrets:'write-own',
- sessions_list:'read',sessions_history:'read',sessions_send:'admin',message:'network',tts:'network',image_generate:'network',
+ tasks_list:'read',sessions_list:'read',sessions_history:'read',project_conversations:'read',sessions_send:'admin',message:'network',tts:'network',image_generate:'network',
 };
 /** The owner's own data or channels (other conversations, the console theme, secrets, messages out) and the owner's other computers (dev_hosts, dev_sync; exec host is refused in guardCall) and Git hosts (git_sources) and artifacts (artifact_*) and the owner's planning quota (neon_plan): owner and managers only. */
-const ownerTools=new Set(['housekeeping','sessions_list','sessions_history','sessions_send','theme','secrets','message','dev_hosts','dev_sync','sandbox','git_sources','security_check','artifact_create','artifact_update','artifact_read','artifact_list','neon_plan','board']);
+const ownerTools=new Set(['housekeeping','sessions_list','sessions_history','tasks_list','sessions_send','theme','secrets','message','dev_hosts','dev_sync','sandbox','git_sources','security_check','artifact_create','artifact_update','artifact_read','artifact_list','neon_plan','board']);
 /** Paid provider calls: not for members and guests. */
 const paidTools=new Set(['tts','image_generate']);
 const subAgentTools=new Set(['spawn_agent','resume_agent','task_graph','cancel_agent','wait_agent','list_agents','worktree','pane']);
@@ -109,7 +109,7 @@ export interface ToolContext{
  /** At call time: whether the path a write/edit tool targets is inside the workspace. */
  pathInWorkspace?:boolean|undefined;
  /** For agentos_settings: the action asked for. */
- settingsAction?:'list'|'get'|'history'|'set'|undefined;
+ settingsAction?:'list'|'get'|'history'|'set'|'revert'|undefined;
  /** 'list' (choosing tools to show: unknown arguments pass) or 'call' (default: strict). */
  phase?:'list'|'call';
 }
@@ -146,7 +146,7 @@ export function allowTool(policy:RolePolicy,role:RunRole,tool:string,ctx:ToolCon
  if(tool==='agentos_upgrade'&&!policy.upgrade)return deny('AgentOS 업그레이드는 '+who+'에서 요청할 수 없습니다.');
  if(tool==='agentos_settings'){
   if(policy.settings==='none')return deny('AgentOS 설정은 '+who+'에서 볼 수 없습니다.');
-  if(policy.settings==='read'&&(ctx.settingsAction==='set'||(call&&ctx.settingsAction===undefined)))return deny('AgentOS 설정은 '+who+'에서 읽기만 할 수 있습니다.');
+  if(policy.settings==='read'&&(ctx.settingsAction==='set'||ctx.settingsAction==='revert'||(call&&ctx.settingsAction===undefined)))return deny('AgentOS 설정은 '+who+'에서 읽기만 할 수 있습니다.');
   return {allow:true};
  }
  if(memoryTools.has(tool)){

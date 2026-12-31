@@ -1,7 +1,9 @@
 import {discoveryDates} from './remote-vm-common.ts';
+import {keystoneV3,mfaError,passwordAuthBody} from './remote-vm-openstack-login.ts';
+import {buildTopology,type OpenStackRow} from './remote-vm-topology.ts';
 import {randomBytes} from 'node:crypto';
 import {AppError} from '@agent-os/contracts';
-import type {RemoteVmImageChoice,RemoteVmNetworkChoice,RemoteVmSizeChoice,RemoteVmState} from '@agent-os/contracts/remote-vm';
+import type {RemoteVmImageChoice,RemoteVmNetworkChoice,RemoteVmSizeChoice,RemoteVmState,RemoteVmTopology} from '@agent-os/contracts/remote-vm';
 import {checkedBaseUrl,cleanCloudText,cloudRequest,guessLoginUser,ipOrNull,joinUrl,responseJson,sshCidrsOf,tagValue,type CloudCreateSpec,type CloudCreated,type CloudDriver,type CloudFloatingAttached,type CloudFloatingDetached,type CloudRemoveReport,type CloudVm,type Fetcher} from './remote-vm-common.ts';
 
 /*
@@ -18,17 +20,18 @@ import {checkedBaseUrl,cleanCloudText,cloudRequest,guessLoginUser,ipOrNull,joinU
 
 export interface OpenStackConfig {
  authUrl:string;region?:string;method:'password'|'application_credential';
- username?:string;userDomainName?:string;password?:string;projectName?:string;projectId?:string;projectDomainName?:string;
+ username?:string;userDomainName?:string;userDomainId?:string;password?:string;projectName?:string;projectId?:string;projectDomainName?:string;projectDomainId?:string;
  applicationCredentialId?:string;applicationCredentialSecret?:string;
 }
 export interface OpenStackDriverOptions {fetch?:Fetcher;allowInsecureLoopback?:boolean;now?:()=>number}
+/** Topology lists: rows asked per page and pages followed; more than that is reported as incomplete. */
+const TOPOLOGY_PAGE=500,TOPOLOGY_PAGES=4;
 interface CatalogEntry {type:string;endpoints:{interface:string;region?:string;region_id?:string;url:string}[]}
 const stateMap:Record<string,RemoteVmState>={ACTIVE:'running',BUILD:'pending',REBUILD:'pending',SHUTOFF:'stopped',STOPPED:'stopped',SUSPENDED:'stopped',PAUSED:'stopped',SHELVED:'stopped',SHELVED_OFFLOADED:'stopped',REBOOT:'rebooting',HARD_REBOOT:'rebooting',ERROR:'error',DELETED:'terminated',SOFT_DELETED:'terminated',MIGRATING:'pending',RESIZE:'pending',VERIFY_RESIZE:'pending'};
 const UUID=/^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
 const osId=(id:string,what='서버')=>{if(!UUID.test(id))throw new AppError('invalid_input','OpenStack '+what+' ID(UUID) 형식이 아닙니다',422);return id;};
 
-/** Keystone auth URL with /v3 (owners often paste the bare :5000 address). */
-export function keystoneV3(url:string){const base=url.replace(/\/+$/,'');return /\/v3$/.test(base)?base:base+'/v3';}
+export {keystoneV3};
 
 // Fixed read-only catalog paths. No ledger field may supply a URL, service or HTTP method.
 const assets={
@@ -54,16 +57,14 @@ export class OpenStackDriver implements CloudDriver{
    if(!c.applicationCredentialId||!c.applicationCredentialSecret)throw new AppError('invalid_input','애플리케이션 자격 증명 ID와 비밀값이 필요합니다',422);
    return {auth:{identity:{methods:['application_credential'],application_credential:{id:c.applicationCredentialId,secret:c.applicationCredentialSecret}}}};
   }
-  if(!c.username||!c.password)throw new AppError('invalid_input','OpenStack 사용자 이름과 비밀번호가 필요합니다',422);
-  if(!c.projectId&&!c.projectName)throw new AppError('invalid_input','OpenStack 프로젝트 이름 또는 ID가 필요합니다',422);
-  return {auth:{identity:{methods:['password'],password:{user:{name:c.username,domain:{name:c.userDomainName??'Default'},password:c.password}}},
-   scope:{project:c.projectId?{id:c.projectId}:{name:c.projectName,domain:{name:c.projectDomainName??'Default'}}}}};
+  return passwordAuthBody({...c,passcode:undefined});
  }
  private async auth(){
   if(this.session&&this.session.expires-60_000>this.now())return this.session;
   const url=joinUrl(keystoneV3(this.config.authUrl),'auth/tokens');
   const response=await cloudRequest(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(this.authBody())},{fetch:this.options.fetch});
   const body=responseJson(response,url,'OpenStack 인증(Keystone)',this.secrets) as {token?:{expires_at?:string;catalog?:CatalogEntry[];user?:{name?:string;domain?:{name?:string}};project?:{id?:string}};error?:{message?:string}};
+  const mfa=mfaError(response,body,false);if(mfa)throw mfa;
   const token=response.headers.get('x-subject-token');
   if(response.status>=400||!token)throw new AppError('remote_vm_auth_failed','OpenStack 인증 실패 ('+response.status+')'+(body.error?.message?': '+cleanCloudText(body.error.message,this.secrets):''),401);
   const expires=Date.parse(body.token?.expires_at??'');
@@ -111,6 +112,8 @@ export class OpenStackDriver implements CloudDriver{
    launchedAt:typeof raw['OS-SRV-USG:launched_at']==='string'?raw['OS-SRV-USG:launched_at'] as string:typeof raw.created==='string'?raw.created:null,tags:(raw.metadata??{}) as Record<string,string>};
  }
  async resourceScope(){const auth=await this.auth();return {source:keystoneV3(this.config.authUrl),project:auth.projectId??this.config.projectName,user:auth.user??this.config.username,domain:auth.domain??this.config.userDomainName,region:this.config.region};}
+ /** Login only (a new application credential is checked with it before it replaces anything). */
+ async authenticate(){await this.auth();}
  async test(){await this.auth();await this.api('compute','GET','servers?limit=1');return 'Keystone 인증과 Nova 조회 확인'+(this.config.region?' (리전 '+this.config.region+')':'');}
  async list(){return (await this.inventory()).vms;}
  async inventory(advance=false){
@@ -261,6 +264,39 @@ export class OpenStackDriver implements CloudDriver{
  async networks():Promise<RemoteVmNetworkChoice[]>{
   const value=await this.api('network','GET','networks') as {networks?:{id:string;name?:string;'router:external'?:boolean;status?:string}[]};
   return (value.networks??[]).filter(item=>UUID.test(String(item.id))&&!item['router:external']).map(item=>({id:item.id,name:cleanCloudText(item.name||item.id,[],80)}));
+ }
+ /** Follows Neutron's and Nova's marker pagination (<key>_links: next) for a bounded number of pages. GET only. */
+ private async listAll(service:CatalogService,path:string,key:string):Promise<{items:OpenStackRow[];truncated:boolean}>{
+  const items:OpenStackRow[]=[];let marker='';
+  for(let page=0;page<TOPOLOGY_PAGES;page++){
+   const value=await this.api(service,'GET',path+(path.includes('?')?'&':'?')+'limit='+TOPOLOGY_PAGE+(marker?'&marker='+marker:'')) as Record<string,unknown>,list=value[key];
+   if(!Array.isArray(list))throw new AppError('remote_vm_bad_response','OpenStack '+key+' 목록 형식이 아닙니다',502);
+   items.push(...list.filter((row):row is OpenStackRow=>!!row&&typeof row==='object'));
+   const links=value[key+'_links'];
+   if(!Array.isArray(links)||!links.some(link=>(link as {rel?:string}|null)?.rel==='next'))return {items,truncated:false};
+   const last=String((list.at(-1) as {id?:unknown}|undefined)?.id??'');if(!UUID.test(last)||last===marker)break;
+   marker=last;
+  }
+  return {items,truncated:true};
+ }
+ /**
+  * Read-only network topology of this project: Neutron lists (ports, routers and floating IPs filtered to the project) and the Nova server
+  * list for names. Networks and ports are required; the other lists may be refused by policy and then only a warning says so.
+  */
+ async topology():Promise<RemoteVmTopology>{
+  const {projectId}=await this.auth(),project=projectId&&/^[A-Za-z0-9_-]{1,64}$/.test(projectId)?projectId:null,scope=project?'?project_id='+project:'';
+  let truncated=false;const read=async(service:CatalogService,path:string,key:string)=>{const found=await this.listAll(service,path,key);truncated||=found.truncated;return found.items;};
+  const optional=async(label:string,service:CatalogService,path:string,key:string)=>{
+   try{return {rows:await read(service,path,key),warning:null};}
+   catch(error){return {rows:null,warning:label+' 읽지 못했습니다: '+(error instanceof AppError?error.message:'알 수 없는 오류')};}
+  };
+  const [networks,ports,subnets,routers,floatingIps,servers]=await Promise.all([
+   read('network','networks','networks'),read('network','ports'+scope,'ports'),
+   optional('서브넷을','network','subnets','subnets'),optional('라우터를','network','routers'+scope,'routers'),
+   optional('플로팅 IP를','network','floatingips'+scope,'floatingips'),optional('서버 이름을','compute','servers/detail','servers'),
+  ]);
+  const warnings=[subnets,routers,floatingIps,servers].flatMap(item=>item.warning?[item.warning]:[]);
+  return buildTopology({projectId:project,networks,ports,subnets:subnets.rows,routers:routers.rows,floatingIps:floatingIps.rows,servers:servers.rows,warnings,truncated},this.now());
  }
  async create(spec:CloudCreateSpec):Promise<CloudCreated>{
   osId(spec.image,'이미지');if(spec.network)osId(spec.network,'네트워크');

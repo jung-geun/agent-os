@@ -153,12 +153,20 @@ Claude Code는 아래 헤더의 환경 변수를 실행 시 확장합니다. 토
 
 ## 선택 사항: 태스크 MCP OAuth
 
-정적 Bearer 토큰 설정은 그대로 사용할 수 있습니다. OAuth를 추가하려면 **Control 프로세스**에
-`AGENTOS_MCP_AGENT_OAUTH=1`을 설정하고 재시작한 뒤, 기존 **설정 → 외부 에이전트 연결 → MCP**에서 MCP를 켜세요.
+정적 Bearer 토큰 설정은 그대로 사용할 수 있습니다. OAuth는 **기본 꺼짐**이고, 다음 중 하나로 켭니다. 재시작은 필요 없습니다.
+
+- **설정 → 외부 에이전트 연결 → MCP → OAuth 로그인**의 스위치(설정 → AgentOS 설정의 `mcp.taskOAuth`도 같은 값). 같은 화면에 클라이언트별 연결 방법이 나옵니다.
+- CLI: `agentos settings set mcp.taskOAuth true` (끄기는 `false`)
+- 환경 변수 `AGENTOS_MCP_AGENT_OAUTH=1`을 **Control 프로세스**에 주면 저장된 값과 무관하게 켜지며, 설정에서는 끌 수 없습니다.
+
+켜는 것은 권한을 넓히는 변경이라 확인이 필요합니다. 채팅·에이전트에게 켜 달라고 하면 소유자의 승인 카드가 있어야 적용됩니다.
+끄면 OAuth 주소가 모두 404가 되고, 승인 대기 중이던 요청과 코드는 버려지며, 이미 발급한 OAuth 토큰도 401을 받습니다. 만료(1시간) 전에
+다시 켜면 그 토큰은 다시 동작하므로, 완전히 끊으려면 클라이언트 목록에서 폐기하세요. MCP 연결 스위치는 따로 켜야 합니다.
+
 OAuth 자체는 네트워크 범위를 열지 않습니다. 접속 주소로는 Control의 기본 origin(로컬 루프백 HTTP 또는
 설정된 HTTPS origin)의 `/mcp/agent`만 사용하세요. 다른 주소 별칭에서는 정적 토큰을 사용하세요.
 프록시를 사용한다면 경로를 재작성하지 말고 `/mcp/agent/oauth/*`,
-`/.well-known/oauth-protected-resource/mcp/agent`, `/.well-known/oauth-authorization-server/mcp/agent/oauth`도
+`/.well-known/oauth-protected-resource/mcp/agent`(과 그 아래 `/oauth`), `/.well-known/oauth-authorization-server/mcp/agent/oauth`도
 같은 Control로 전달하세요. HTTPS를 종료하는 신뢰된 프록시는 `X-Forwarded-Proto: https`를 자체 설정해야 합니다. 프록시의 액세스 로그·추적에서 OAuth 쿼리, 요청 본문, `Authorization`/쿠키,
 응답 본문과 `Location`을 수집하지 마세요.
 
@@ -177,9 +185,24 @@ OAuth 자체는 네트워크 범위를 열지 않습니다. 접속 주소로는 
   만료 후 클라이언트가 기존 등록을 계속 쓰면 로컬 MCP OAuth 등록을 지우고 새로 등록하세요. 소유자 로그인 전 동의 페이지가 열리면 같은 브라우저의 새 탭에서
   로그인하고 원래 페이지를 새로고침하세요.
 
-다음은 각 제품의 **공식 문서에 따른 설정 예시**입니다. AgentOS는 가짜 클라이언트와 MCP SDK로만 검증했으며 Codex CLI, Claude
-Code, OMP 제품 자체의 AgentOS OAuth 연결은 **미검증**입니다. 특히 설치 버전에 따라 동적 등록과 두 단계의 `resource` 지원이
-필요합니다. 연결이 안 되면 위 정적 토큰 방식을 사용하세요. 아래 `.invalid` 주소는 운영 주소가 아닌 예시입니다.
+**검증한 클라이언트** (2026-12-30, Linux의 격리한 임시 AgentOS, TLS를 종단하는 HAProxy 뒤의 HTTPS 공개 origin·자체 CA):
+
+| 클라이언트 | 확인한 것 | 클라이언트 로그아웃 |
+| --- | --- | --- |
+| Codex CLI 0.180.0 | 등록·동의·`agentos_tasks_list` 호출, `agent` 승인(작업 폴더 지정) 시 쓰기 도구 노출 | `codex mcp logout`은 로컬 자격 증명만 지웁니다. 서버 토큰은 남습니다. |
+| Claude Code 2.1.358 | 등록·동의·`agentos_tasks_list` 호출 | `claude mcp logout`이 서버 토큰도 폐기합니다. |
+| MCP Inspector CLI 2.21.0 | 등록·동의·도구 목록·`agentos_tasks_list` 호출 | 확인하지 않음 |
+
+세 클라이언트 모두 설정 끄기와 화면의 **폐기** 뒤에는 도구를 쓸 수 없었습니다. Codex와 Claude Code는 실제 CLI가 도구를 호출했고, 모델만 정해진 응답을 주는
+시험 서버였습니다. 실제 공개 도메인(Cloudflare 경유), **oh-my-pi**, Claude Desktop·웹 커넥터는 **미검증**입니다. 연결이 안 되면 위 정적 토큰
+방식을 사용하세요. 로그아웃으로 서버 토큰이 남으면 1시간 뒤 만료되며, 바로 끊으려면 토큰 목록에서 폐기하세요. 아래 `.invalid` 주소는 운영 주소가
+아닌 예시입니다.
+
+- 주소는 AgentOS의 공개 origin(설정 → 원격 접속) 그대로 쓰세요. 다른 도메인이 리디렉션해 주더라도 OAuth는 `resource`가 정확히 같아야 합니다.
+- OAuth가 꺼져 있으면 `/.well-known/oauth-protected-resource/mcp/agent`에는 정적 토큰용 설명만 있고 `authorization_servers`가 없습니다.
+  이때 로그인을 시도하면 일부 클라이언트(Codex)는 루트의 지식 MCP OAuth를 찾아가 `issuer mismatch`로 실패합니다. OAuth를 켜세요.
+- MCP Inspector CLI는 로그인에 TTY가 필요합니다. 키체인이 없는 환경에서 토큰을 다음 명령에도 쓰려면 `MCP_INSPECTOR_SECRET_STORE=file`을 지정하세요.
+- 이 MCP는 **태스크를 맡기는 도구**(`agentos_*`)만 제공합니다. AgentOS의 개별 도구를 직접 부르는 방식은 [설계 문서](mcp-direct-tools.md)를 보세요(미구현).
 
 **Codex CLI** — [공식 MCP 설정](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)과
 [설정 키](https://learn.chatgpt.com/codex/config-reference)를 참고해 `~/.codex/config.toml`에 추가하세요.

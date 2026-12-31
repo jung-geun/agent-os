@@ -37,6 +37,7 @@ describe.skipIf(!chrome)('tarsus-start screen of an empty chat',()=>{
   const respond=(item:Sent,query:URLSearchParams):Reply|null=>{
    const {method,path}=item,own=options.reply?.(item);
    if(own)return own;
+   if(method==='GET'&&path==='/api/native-agent/execution-hosts')return {body:{items:[]}};
    if(method==='POST'&&path==='/api/native-agent/sessions')return {status:201,body:{id:made,title:String(item.body.title),channel:'console',externalRef:null,parentSessionId:null,connectionId:null,model:null,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}};
    if(method==='POST'&&/\/(messages|tasks)$/.test(path))return {status:202,body:{runId:uuid(998),state:'running',position:0}};
    if(method==='POST'&&path==='/api/native-agent/attachments')return {status:201,body:{id:uuid(997),name:String(item.body.name),mimeType:'text/plain',bytes:4}};
@@ -193,6 +194,74 @@ describe.skipIf(!chrome)('tarsus-start screen of an empty chat',()=>{
   }finally{await page.close();}
  },90_000);
 
+ it('tarsus-start-picker searches projects and sends the retained draft to the created project session',async()=>{
+  const {page,box,sent,ran,errors}=await open({projects:true});
+  try{
+   await box.fill('프로젝트 초안');
+   await page.locator('.chat-composer input[type=file]').setInputFiles({name:'tarsus-project.txt',mimeType:'text/plain',buffer:Buffer.from('memo')});
+   await page.getByText('tarsus-project.txt').first().waitFor();
+   await expect.poll(()=>page.locator('.chat-send').isEnabled()).toBe(true);
+   await page.locator('.chat-start-picker summary').click();
+   const picker=page.getByRole('region',{name:'처음부터 시작하기'});
+   await picker.getByLabel('검색').fill(tarsusProjects[0]!.name);
+   await picker.getByRole('button',{name:tarsusProjects[0]!.name,exact:true}).click();
+   await expect.poll(()=>sent.filter(item=>item.path.endsWith('/sidebar/sessions')).length).toBe(1);
+   await expect.poll(()=>box.inputValue()).toBe('프로젝트 초안');
+   expect(await page.getByText('tarsus-project.txt').count()).toBeGreaterThan(0);
+   await box.press('Enter');
+   await expect.poll(()=>ran().map(item=>item.path)).toEqual(['/api/native-agent/sessions/'+tarsusNewChat.id+'/messages']);
+   expect(ran()[0]!.body.attachmentIds).toEqual([uuid(997)]);
+   expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },90_000);
+
+ it('tarsus-does not silently discard the selected SSH host when starting a project or repository',async()=>{
+  const {page,box,sent,errors}=await open({projects:true,reply:({path})=>path==='/api/native-agent/execution-hosts'?{body:{items:[{alias:'buildbox',label:'Build box',online:true}]}}:null});
+  try{
+   await page.getByLabel('실행 위치',{exact:true}).selectOption('buildbox');
+   await box.fill('원격 초안');
+   await page.locator('.chat-start-picker summary').click();
+   await page.getByRole('region',{name:'처음부터 시작하기'}).getByRole('button',{name:tarsusProjects[0]!.name,exact:true}).click();
+   await page.getByRole('region',{name:'처음부터 시작하기'}).getByRole('alert').getByText(/SSH 실행 위치를 선택한 상태에서는 프로젝트 대화를 시작할 수 없습니다/).waitFor();
+   expect(sent.filter(item=>item.path.endsWith('/sidebar/sessions'))).toEqual([]);
+   expect(await box.inputValue()).toBe('원격 초안');
+   await page.getByRole('button',{name:'GitHub·GitLab 저장소에서 시작하기'}).click();
+   await page.getByRole('region',{name:'처음부터 시작하기'}).getByRole('alert').getByText(/SSH 실행 위치를 선택한 상태에서는 저장소에서 시작할 수 없습니다/).waitFor();
+   expect(await page.getByRole('dialog',{name:'저장소에서 시작하기'}).count()).toBe(0);
+   expect(await page.getByLabel('실행 위치',{exact:true}).inputValue()).toBe('buildbox');expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },90_000);
+
+ it('tarsus-sends the explicitly selected SSH execution host even after the first request reports offline',async()=>{
+  let offline=true;
+  const {page,box,ran,sent,errors}=await open({reply:({method,path})=>{
+   if(path==='/api/native-agent/execution-hosts')return {body:{items:[{alias:'buildbox',label:'Build box',online:false}]}};
+   if(method==='POST'&&path==='/api/native-agent/sessions'&&offline)return problem(503,'sandbox_disconnected','SSH 호스트 buildbox에 연결할 수 없습니다.');
+   return null;
+  }});
+  try{
+   const picker=page.getByLabel('실행 위치',{exact:true});expect(await picker.inputValue()).toBe('local');
+   await picker.selectOption('buildbox');
+   await box.fill('원격 작업 초안');await box.press('Enter');
+   await page.getByText('SSH 호스트 buildbox에 연결할 수 없습니다.').waitFor();
+   expect(await box.inputValue()).toBe('원격 작업 초안');expect(await picker.inputValue()).toBe('buildbox');expect(ran()).toEqual([]);
+   offline=false;await box.press('Enter');await expect.poll(()=>ran().length).toBe(1);
+   const creates=sent.filter(item=>item.method==='POST'&&item.path==='/api/native-agent/sessions');
+   expect(creates.map(item=>item.body.executionHost)).toEqual(['buildbox','buildbox']);
+   expect(ran()[0]!.path).toBe('/api/native-agent/sessions/'+made+'/messages');expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },90_000);
+
+ it('tarsus-start-picker opens the existing git flow with the keyboard',async()=>{
+  const {page,errors}=await open();
+  try{
+   await page.locator('.chat-start-picker summary').focus();await page.keyboard.press('Enter');
+   await page.getByRole('button',{name:'GitHub·GitLab 저장소에서 시작하기'}).click();
+   await page.getByRole('dialog',{name:'저장소에서 시작하기'}).waitFor();
+   expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },90_000);
+
  it.each([[320,'light',false],[420,'dark',false],[760,'light',false],[1200,'dark',false],[1600,'light',false],[320,'dark',true],[390,'light',true]] as const)('tarsus-fits %ipx in %s mode (phone=%s) with its menus inside the window',async(width,scheme,mobile)=>{
   const {page,errors,shot}=await open({width,scheme,mobile});
   try{
@@ -203,6 +272,10 @@ describe.skipIf(!chrome)('tarsus-start screen of an empty chat',()=>{
     return {sideways:stage.scrollWidth-stage.clientWidth,page:document.documentElement.scrollWidth-innerWidth,outside:out.filter(({box})=>box.left<edge.left-1||box.right>edge.right+1).map(item=>item.node),small:out.filter(({box})=>box.height<24||box.width<24).map(item=>item.node)};
    });
    expect(await measure()).toEqual({sideways:0,page:0,outside:[],small:[]});
+   await page.locator('.chat-start-picker summary').click();
+   const pickerFits=await page.locator('.chat-start-picker').evaluate(node=>{const edge=node.closest('.chat-stage')!.getBoundingClientRect();return [...node.querySelectorAll<HTMLElement>('summary,input,button')].filter(item=>item.getClientRects().length>0).every(item=>{const box=item.getBoundingClientRect();return box.left>=edge.left-1&&box.right<=edge.right+1&&box.height>=24;});});
+   expect(pickerFits).toBe(true);
+   await page.locator('.chat-start-picker summary').click();
    for(const [button,menu] of [['.chat-harness-button','.chat-harness-menu'],['.chat-model-button:not(.chat-harness-button)','.chat-model-picker'],['.perm-mode-chip','.perm-mode-menu'],['.chat-composer-icon','.chat-plus-menu']] as const){
     await page.locator('.chat-composer '+button).click();await page.locator(menu+':popover-open[data-placed]').waitFor();
     const at=await page.locator(menu).evaluate(node=>{const {left,right,top,bottom}=node.getBoundingClientRect();return left>=0&&top>=0&&right<=innerWidth&&bottom<=innerHeight;});

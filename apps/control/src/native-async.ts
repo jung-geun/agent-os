@@ -125,6 +125,7 @@ export interface AsyncAsk {
  /** Answered only in part by a chat message: what it said and what is still missing (the agent asks again for that part only). */
  partial?:{got:string;missing:string};
  /** Answered on its card only, never by a chat message (an MCP server's elicitation: its answer goes to that server). */formOnly?:boolean;
+ /** Only a directly authenticated owner may answer this server-owned card. */ownerOnly?:boolean;
  /**
   * A confirmation card whose call was put on hold: a user message came while it waited, so the call ended unrun and the run read the
   * message first (NativeAgentService.confirmTaint). The card stays open; an answer that no call takes is told to the run instead.
@@ -167,11 +168,12 @@ export function namesQuestion(question:string,message:string):boolean{
  * Whether `by` may answer `ask` (the rule of the channel cards, discord-forms.ts): the console owner always; anyone when the question
  * is for everyone or when the run was not started by a chat user (web, automation); otherwise only the chat user the run works for.
  */
-export function mayAnswer(ask:Pick<AsyncAsk,'question'|'requester'>,by:NativeRequester|null):boolean{
+export function mayAnswer(ask:Pick<AsyncAsk,'question'|'requester'|'ownerOnly'>,by:NativeRequester|null):boolean{
  // The audience default of native-ask.ts formAudience (not imported: native-ask.ts reads asyncLimits from here).
  if(ask.question.call?.tool===studioDeliveryCardTool)return by?.kind==='owner';
  const audience=ask.question.audience??(ask.question.kind==='poll'||ask.question.kind==='survey'?'everyone':'requester');
  if(by?.kind==='owner')return true;
+ if(ask.ownerOnly)return false;
  // An MCP client the owner did not mark trusted never approves a confirmation card, whoever's run it is (docs/mcp-server.md).
  if(by?.kind==='mcp'&&by.trust!=='trusted'&&isConfirmCard(ask.question))return false;
  if(audience==='everyone')return true;

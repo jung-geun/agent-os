@@ -126,7 +126,7 @@ function foldRun(current:NativeRun|undefined,event:ConsoleEvent):NativeRun{
   case 'run.queue_changed':return event.payload.action==='edited'&&event.payload.text!==undefined&&run.state==='queued'?{...run,prompt:event.payload.text}:run;
   case 'run.finished':{
    const {state,errorCode=null,errorMessage=null,totalTokens,turns,quiet}=event.payload;
-   return {...run,state,errorCode,errorMessage,totalTokens,turns,...quiet&&state==='succeeded'?{finalText:''}:{},finishedAt:event.at};
+   return {...run,state,errorCode,errorMessage,totalTokens,turns,quiet:quiet===true&&state==='succeeded',...quiet&&state==='succeeded'?{finalText:''}:{},finishedAt:event.at};
   }
   default:return run;
  }
@@ -228,7 +228,7 @@ export function consoleHistoryReducer(history:ConsoleHistory|null,action:History
  return {...history,lastSeq:event.seq,runs:run===current?history.runs:new Map(history.runs).set(event.runId,run),events,truncated:history.truncated||overflow};
 }
 
-export interface ToolStep {kind:'tool';id:string;name:string;source?:'antigravity-cli'|undefined;state:'running'|'done'|'failed';input?:unknown;summary?:string;durationMs?:number|null;sources?:NativeToolSources;/** When the call started, and a command's exit code. */startedAt?:string;exitCode?:number;/** What lifecycle hooks said about the call (docs/hooks.md), one line. */hook?:string}
+export interface ToolStep {kind:'tool';id:string;name:string;source?:'antigravity-cli'|undefined;state:'running'|'done'|'failed';input?:unknown;todoSnapshot?:unknown;summary?:string;durationMs?:number|null;sources?:NativeToolSources;/** When the call started, and a command's exit code. */startedAt?:string;exitCode?:number;/** What lifecycle hooks said about the call (docs/hooks.md), one line. */hook?:string}
 export interface TextStep {kind:'text';id:string;text:string}
 /** Reasoning the model showed while it worked: `live` while more of it streams, `hidden` when the provider kept it hidden. */
 export interface ThinkingStep {kind:'thinking';id:string;text:string;live:boolean;hidden:boolean}
@@ -395,7 +395,7 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
     // Malformed web sources are dropped on their own; the step they came with is still shown.
     const {toolCallId:id,name,isError,summary,durationMs}=event.payload,sources=NativeToolSources.safeParse(event.payload.sources),at=fold.tools.get(id),raw=event.payload.exitCode,hook=typeof event.payload.hook==='string'?event.payload.hook.slice(0,400):'',exitCode=typeof raw==='number'&&Number.isInteger(raw)?raw:undefined;
     const meta=event.payload.source?undefined:externalToolReply(event.payload);
-    const step:ToolStep|ExternalStep=meta?{kind:'external',id,source:meta.source,body:summary,durationMs,state:isError||event.payload.externalFailed===true?'failed':'done',reply:meta.reply,reported:meta.reportedReply,sourceName:meta.sourceName}:{kind:'tool',id,name,summary,durationMs,source:event.payload.source,state:isError?'failed':'done',...hook?{hook}:{},...sources.success?{sources:sources.data}:{},...exitCode!==undefined?{exitCode}:{}};
+    const step:ToolStep|ExternalStep=meta?{kind:'external',id,source:meta.source,body:summary,durationMs,state:isError||event.payload.externalFailed===true?'failed':'done',reply:meta.reply,reported:meta.reportedReply,sourceName:meta.sourceName}:{kind:'tool',id,name,summary,durationMs,source:event.payload.source,state:isError?'failed':'done',...Array.isArray(event.payload.todos)?{todoSnapshot:event.payload.todos}:{},...hook?{hook}:{},...sources.success?{sources:sources.data}:{},...exitCode!==undefined?{exitCode}:{}};
     if(at===undefined){fold.tools.set(id,fold.timeline.length);fold.timeline.push(step);}
     else {const previous=fold.timeline[at]!;fold.timeline[at]=previous.kind==='tool'&&step.kind==='tool'?{...previous,...step}:step;}
     break;

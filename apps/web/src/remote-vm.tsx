@@ -3,6 +3,8 @@ import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,ApiError} from './api.ts';
 import {SecretInput,SecretStatus} from './secret-input.tsx';
 import './remote-vm.css';
+import {MacSegmented} from './mac-app/index.ts';
+import {OpenStackTopology} from './openstack-topology.tsx';
 import {errorText,when,monthDayTime} from './format.ts';
 
 /*
@@ -13,7 +15,8 @@ import {errorText,when,monthDayTime} from './format.ts';
 type Provider='aws'|'gcp'|'openstack';
 interface SecretState {set:boolean;ref:string|null}
 interface AgentManage {enabled:boolean;maxVms:number;allowedSizes:string[];autoDeleteHours:number|null;allowFloatingIp?:boolean}
-interface Account {id:string;provider:Provider;label:string;createdAt:string;updatedAt:string;settings:Record<string,string>;secrets:Record<string,SecretState>;maxCreated:number;created:number;lastTest:{ok:boolean;at:string;detail:string}|null;agentManage?:AgentManage;agentCreated?:number}
+interface Credential {id:string;name:string;user:string;project:string;createdAt:string;expiresAt:string;state:'ok'|'soon'|'expired';leftovers:{name:string;expiresAt:string}[]}
+interface Account {credential?:Credential|null;id:string;provider:Provider;label:string;createdAt:string;updatedAt:string;settings:Record<string,string>;secrets:Record<string,SecretState>;maxCreated:number;created:number;lastTest:{ok:boolean;at:string;detail:string}|null;agentManage?:AgentManage;agentCreated?:number}
 interface Accounts {accounts:Account[];providers:{id:Provider;label:string}[];defaultMaxCreated:number;billingWarning:string}
 interface Vm {id:string;name:string;state:string;rawState:string;publicIp:string|null;privateIp:string|null;size:string;location:string;image:string;launchedAt:string|null;managed:boolean;createdBy?:'owner'|'agent'|null;autoDeleteAt?:string|null;connected:{sshHostId:string;alias:string}|null;loginUser:string|null}
 interface VmList {vms:Vm[];created:number;maxCreated:number}
@@ -22,7 +25,7 @@ type ConnectResult={state:'connected';host:{id:string;alias:string;fingerprint:s
 
 const providerLabels:Record<Provider,string>={aws:'AWS EC2',gcp:'Google Cloud',openstack:'OpenStack'};
 const secretLabels:Record<string,string>={accessKeyId:'액세스 키 ID',secretAccessKey:'비밀 액세스 키',sessionToken:'세션 토큰',serviceAccountKey:'서비스 계정 JSON 키',password:'비밀번호',applicationCredentialSecret:'애플리케이션 자격 증명 비밀값'};
-const settingLabels:Record<string,string>={region:'리전',zone:'zone',project:'프로젝트',clientEmail:'서비스 계정',authUrl:'인증 URL',method:'인증 방식',username:'사용자',userDomainName:'사용자 도메인',projectName:'프로젝트',projectId:'프로젝트 ID',projectDomainName:'프로젝트 도메인',applicationCredentialId:'애플리케이션 자격 증명 ID'};
+const settingLabels:Record<string,string>={region:'리전',zone:'zone',project:'프로젝트',clientEmail:'서비스 계정',authUrl:'인증 URL',method:'인증 방식',username:'사용자',userDomainName:'사용자 도메인',userDomainId:'사용자 도메인 ID',projectName:'프로젝트',projectId:'프로젝트 ID',projectDomainName:'프로젝트 도메인',projectDomainId:'프로젝트 도메인 ID',applicationCredentialId:'애플리케이션 자격 증명 ID'};
 const stateLabels:Record<string,string>={pending:'준비 중',running:'실행 중',stopping:'정지 중',stopped:'정지됨',rebooting:'재부팅 중',terminated:'삭제됨',error:'오류',unknown:'알 수 없음'};
 const accountsKey=['remote-vm-accounts'];
 export const remoteVmAccountsQuery=queryOptions({queryKey:accountsKey,queryFn:()=>api<Accounts>('/api/remote-vm/accounts'),retry:false,refetchOnWindowFocus:false});
@@ -38,10 +41,49 @@ function useAction(){
 }
 function Field({label,children,hint}:{label:string;children:ReactNode;hint?:string}){return <label className="rvm-field"><span>{label}</span>{children}{hint&&<small className="muted">{hint}</small>}</label>;}
 
+/* ---------- OpenStack 일회용 코드(OTP)와 애플리케이션 자격 증명 ---------- */
+const codeOf=(reason:unknown)=>reason instanceof ApiError?reason.code:'';
+const validCode=(value:string)=>/^\d{6,8}$/.test(value.replaceAll(/\s/g,''));
+function CodeField({value,onChange,required,hint}:{value:string;onChange:(value:string)=>void;required?:boolean;hint?:string}){
+ return <Field label={'일회용 코드 (OTP)'+(required?'':' (선택)')} hint={hint??'인증 앱에 지금 보이는 숫자입니다. 로그인에 한 번 쓰고 저장하지 않습니다.'}><input value={value} required={required} inputMode="numeric" autoComplete="one-time-code" maxLength={12} spellCheck={false} placeholder="123456" onChange={event=>onChange(event.target.value)}/></Field>;
+}
+function DaysField({value,onChange}:{value:string;onChange:(value:string)=>void}){
+ return <Field label="자격 증명 유효 기간 (일)" hint="1~365일. 만료되면 새 코드로 갱신해야 합니다."><input type="number" min={1} max={365} required value={value} onChange={event=>onChange(event.target.value)}/></Field>;
+}
+/** First switch from a stored password, or renewal. Submitting is the owner's explicit consent to make the credential. */
+function CredentialForm({account,onDone,onClose}:{account:Account;onDone:()=>void;onClose:()=>void}){
+ const action=useAction(),id=useId(),renew=!!account.credential,[password,setPassword]=useState(''),[code,setCode]=useState(''),[days,setDays]=useState('30'),[needCode,setNeedCode]=useState(false);
+ async function submit(event:FormEvent){
+  event.preventDefault();
+  const done=await action.run(async()=>{
+   try{return await api<Account>('/api/remote-vm/accounts/'+account.id+'/credential',{...password?{password}:{},...code.trim()?{passcode:code}:{},days:Number(days)});}
+   catch(reason){if(codeOf(reason)==='remote_vm_otp_required')setNeedCode(true);setCode('');throw reason;}
+  });
+  if(done){setPassword('');setCode('');onDone();}
+ }
+ return <form className="rvm-form rvm-sub" onSubmit={submit} autoComplete="off">
+  <p className="muted">비밀번호와 코드로 한 번 로그인해 이 프로젝트에서만 쓰는 제한된 애플리케이션 자격 증명을 만들고 그것만 저장합니다.{renew?' 새것을 저장한 뒤 이전 자격 증명은 클라우드에서 지웁니다.':' 지금 저장된 비밀번호는 지웁니다.'}</p>
+  <div className="rvm-field"><span>비밀번호</span><SecretInput id={id+'p'} label="비밀번호" value={password} required={renew} placeholder={renew?undefined:'비워 두면 저장된 비밀번호를 씁니다'} onChange={setPassword}/></div>
+  <CodeField value={code} onChange={setCode} required={needCode}/>
+  <DaysField value={days} onChange={setDays}/>
+  <div className="rvm-actions"><button type="submit" disabled={action.busy||!!code.trim()&&!validCode(code)}>{action.busy?'만드는 중…':renew?'새 자격 증명으로 갱신':'자격 증명 만들고 바꾸기'}</button><button type="button" className="secondary" disabled={action.busy} onClick={onClose}>취소</button></div>
+  {action.error&&<p className="error" role="alert">{action.error}</p>}
+ </form>;
+}
+function CredentialStatus({item}:{item:Credential}){
+ const until=when(item.expiresAt);
+ return <>
+  <p className="muted rvm-wrap">AgentOS가 만든 자격 증명 {item.name} · 사용자 {item.user} · 프로젝트 {item.project} · 만료 {until}</p>
+  {item.state!=='ok'&&<p className={item.state==='expired'?'error':'rvm-warning'} role="alert">{item.state==='expired'?'자격 증명이 만료됐습니다. 갱신할 때까지 이 계정의 VM을 보거나 바꿀 수 없습니다.':'자격 증명이 곧 만료됩니다 ('+until+'). 미리 갱신하세요.'}</p>}
+  {item.leftovers.length>0&&<p className="muted rvm-wrap">클라우드에서 아직 지우지 못한 이전 자격 증명: {item.leftovers.map(old=>old.name).join(', ')}. 다음 갱신이나 계정 제거 때 다시 지웁니다.</p>}
+ </>;
+}
+
 /* ---------- 계정 추가 (프로바이더 탭) ---------- */
 function AddAccount({onAdded,defaultMax}:{onAdded:(id:string)=>void;defaultMax:number}){
  const [provider,setProvider]=useState<Provider>('aws'),tabs:Provider[]=['aws','gcp','openstack'],baseId=useId();
  const [values,setValues]=useState<Record<string,string>>({}),[method,setMethod]=useState<'password'|'application_credential'>('password');
+ const [needCode,setNeedCode]=useState(false),withCode=provider==='openstack'&&method==='password'&&(needCode||!!values.passcode?.trim());
  const action=useAction(),fileRef=useRef<HTMLInputElement>(null);
  const set=(key:string)=>(value:string)=>setValues(current=>({...current,[key]:value}));
  const text=(key:string,label:string,options:{placeholder?:string;required?:boolean;hint?:string}={})=><Field label={label} hint={options.hint}><input value={values[key]??''} required={options.required} placeholder={options.placeholder} autoComplete="off" spellCheck={false} onChange={event=>set(key)(event.target.value)}/></Field>;
@@ -53,9 +95,12 @@ function AddAccount({onAdded,defaultMax}:{onAdded:(id:string)=>void;defaultMax:n
   const max=Number(values.maxCreated||defaultMax);
   const body=provider==='aws'?{provider,...pick(['label','region','accessKeyId','secretAccessKey','sessionToken'])}
    :provider==='gcp'?{provider,...pick(['label','project','zone','serviceAccountKey'])}
-   :{provider,method,...pick(['label','authUrl','region',...method==='password'?['username','userDomainName','password','projectName','projectId','projectDomainName']:['applicationCredentialId','applicationCredentialSecret']])};
-  const added=await action.run(()=>api<Account>('/api/remote-vm/accounts',{...body,maxCreated:max}));
-  if(added){setValues({});onAdded(added.id);}
+   :{provider,method,...pick(['label','authUrl','region',...method==='password'?['username','userDomainName','userDomainId','password','passcode','projectName','projectId','projectDomainName','projectDomainId']:['applicationCredentialId','applicationCredentialSecret']])};
+  const added=await action.run(async()=>{
+   try{return await api<Account>('/api/remote-vm/accounts',{...body,...withCode?{credentialDays:Number(values.days||30)}:{},maxCreated:max});}
+   catch(reason){if(codeOf(reason)==='remote_vm_otp_required')setNeedCode(true);set('passcode')('');throw reason;}
+  });
+  if(added){setValues({});setNeedCode(false);onAdded(added.id);}
  }
  async function readKey(file:File|undefined){if(!file)return;if(file.size>32_000){action.setError('JSON 키 파일이 너무 큽니다.');return;}set('serviceAccountKey')((await file.text()).trim());if(fileRef.current)fileRef.current.value='';}
  return <section className="rvm-card" aria-labelledby={baseId+'h'}>
@@ -82,11 +127,14 @@ function AddAccount({onAdded,defaultMax}:{onAdded:(id:string)=>void;defaultMax:n
      <label><input type="radio" name={baseId+'method'} checked={method==='password'} onChange={()=>setMethod('password')}/>비밀번호</label>
      <label><input type="radio" name={baseId+'method'} checked={method==='application_credential'} onChange={()=>setMethod('application_credential')}/>애플리케이션 자격 증명</label>
     </fieldset>
-    {method==='password'?<>{text('username','사용자 이름',{required:true})}{text('userDomainName','사용자 도메인',{placeholder:'Default'})}{secret('password',{required:true})}{text('projectName','프로젝트 이름',{placeholder:'또는 아래 프로젝트 ID'})}{text('projectId','프로젝트 ID (선택)')}{text('projectDomainName','프로젝트 도메인',{placeholder:'Default'})}</>
+    {method==='password'?<>{text('username','사용자 이름',{required:true})}{text('userDomainName','사용자 도메인',{placeholder:'Default'})}{secret('password',{required:true})}{text('projectName','프로젝트 이름',{placeholder:'또는 아래 프로젝트 ID'})}{text('projectId','프로젝트 ID (선택)')}{text('projectDomainName','프로젝트 도메인',{placeholder:'Default'})}
+      <details><summary>도메인을 ID로 지정</summary>{text('userDomainId','사용자 도메인 ID',{hint:'ID를 넣으면 이름 대신 씁니다.'})}{text('projectDomainId','프로젝트 도메인 ID')}</details>
+      <CodeField value={values.passcode??''} onChange={set('passcode')} required={needCode} hint="OTP(다중 인증)를 켠 계정만 넣으세요. 로그인에 한 번 쓰고 저장하지 않습니다."/>
+      {withCode&&<><DaysField value={values.days??'30'} onChange={set('days')}/><p className="muted">저장하면 비밀번호와 코드로 한 번 로그인해 이 프로젝트에서만 쓰는 제한된 애플리케이션 자격 증명을 만들고 그것만 저장합니다. 비밀번호와 코드는 저장하지 않습니다.</p></>}</>
      :<>{text('applicationCredentialId','애플리케이션 자격 증명 ID',{required:true})}{secret('applicationCredentialSecret',{required:true})}</>}
    </>}
    <Field label="AgentOS가 만들 수 있는 VM 수 상한" hint="이 계정에서 AgentOS가 만든 VM만 셉니다. 기존 VM은 세지 않습니다."><input type="number" min={1} max={50} value={values.maxCreated??String(defaultMax)} onChange={event=>set('maxCreated')(event.target.value)}/></Field>
-   <div className="rvm-actions"><button type="submit" disabled={action.busy}>{action.busy?'저장 중…':'계정 저장'}</button></div>
+   <div className="rvm-actions"><button type="submit" disabled={action.busy||!!values.passcode?.trim()&&!validCode(values.passcode)}>{action.busy?'저장 중…':withCode?'자격 증명 만들고 저장':'계정 저장'}</button></div>
    {action.error&&<p className="error" role="alert">{action.error}</p>}
    <p className="muted">비밀값은 AgentOS 비공개 저장소(0600)에만 저장하고 화면·로그·감사 기록에는 “설정됨”만 남깁니다. 참조(env·file·keychain·1Password)로 넣으면 참조만 저장합니다.</p>
   </form>
@@ -94,26 +142,34 @@ function AddAccount({onAdded,defaultMax}:{onAdded:(id:string)=>void;defaultMax:n
 }
 
 /* ---------- 계정 카드 ---------- */
-function AccountCard({account,selected,onSelect,onChanged}:{account:Account;selected:boolean;onSelect:()=>void;onChanged:()=>void}){
+function AccountCard({account,selected,onSelect,onChanged,onRemoved}:{account:Account;selected:boolean;onSelect:()=>void;onChanged:()=>void;onRemoved:(note:string)=>void}){
  const action=useAction(),[test,setTest]=useState<{ok:boolean;detail:string;ms:number}|null>(null),[removing,setRemoving]=useState(false),[confirm,setConfirm]=useState(''),[editing,setEditing]=useState(false);
+ const [issuing,setIssuing]=useState(false),[password,setPassword]=useState(''),[code,setCode]=useState(''),id=useId();
+ const canIssue=account.provider==='openstack'&&(!!account.credential||account.settings.method==='password');
  const result=test??account.lastTest;
  return <article className={'rvm-card rvm-account'+(selected?' selected':'')}>
   <header className="rvm-head"><div><h3>{account.label} <span className="rvm-badge">{providerLabels[account.provider]}</span></h3>
    <p className="muted rvm-wrap">{Object.entries(account.settings).filter(([key])=>key!=='method').map(([key,value])=>settingLabels[key]+' '+value).join(' · ')}</p></div></header>
   <p className="rvm-wrap">{Object.entries(account.secrets).filter(([,state])=>state.set||account.provider!=='openstack').map(([key,state])=><span key={key} className="rvm-secret">{secretLabels[key]}<SecretStatus set={state.set} refKind={state.ref}/></span>)}</p>
   <p className="muted">AgentOS가 만든 VM {account.created}/{account.maxCreated}대</p>
+  {account.credential&&<CredentialStatus item={account.credential}/>}
   {result&&<p className={result.ok?'rvm-ok':'error'} role="status">{result.ok?'연결됨':'연결 실패'} · {result.detail}</p>}
   <div className="rvm-actions">
-   <button type="button" disabled={action.busy} onClick={()=>void action.run(async()=>{setTest(await api('/api/remote-vm/accounts/'+account.id+'/test',{}));onChanged();})}>{action.busy?'확인 중…':'연결 테스트'}</button>
+   <button type="button" disabled={action.busy} onClick={()=>void action.run(async()=>{const tested=await api<{ok:boolean;detail:string;ms:number;code?:string}>('/api/remote-vm/accounts/'+account.id+'/test',{});setTest(tested);if(canIssue&&['remote_vm_otp_required','remote_vm_credential_expired'].includes(tested.code??''))setIssuing(true);onChanged();})}>{action.busy?'확인 중…':'연결 테스트'}</button>
    <button type="button" className={selected?'':'secondary'} aria-pressed={selected} onClick={onSelect}>VM 목록</button>
    <button type="button" className="secondary" aria-expanded={editing} onClick={()=>setEditing(value=>!value)}>설정 수정…</button>
+   {canIssue&&<button type="button" className="secondary" aria-expanded={issuing} onClick={()=>setIssuing(value=>!value)}>{account.credential?'자격 증명 갱신…':'애플리케이션 자격 증명으로 바꾸기…'}</button>}
    <button type="button" className="secondary" aria-expanded={removing} onClick={()=>setRemoving(value=>!value)}>계정 제거…</button>
   </div>
   <AgentManagePanel account={account} onChanged={onChanged}/>
+  {issuing&&<CredentialForm account={account} onClose={()=>setIssuing(false)} onDone={()=>{setIssuing(false);setTest(null);onChanged();}}/>}
   {editing&&<EditAccount account={account} onDone={()=>{setEditing(false);onChanged();}}/>}
   {removing&&<div className="rvm-danger"><p>계정 연결과 저장된 비밀값만 지웁니다. 클라우드의 VM은 그대로 남고 계속 과금될 수 있습니다.</p>
    <Field label="계정 이름을 정확히 입력하세요"><input value={confirm} onChange={event=>setConfirm(event.target.value)} autoComplete="off" spellCheck={false}/></Field>
-   <div className="rvm-actions"><button type="button" disabled={action.busy||confirm!==account.label} onClick={()=>void action.run(async()=>{await api('/api/remote-vm/accounts/'+account.id,{confirm},'DELETE');onChanged();})}>{account.label} 제거</button><button type="button" className="secondary" onClick={()=>{setRemoving(false);setConfirm('');}}>유지</button></div></div>}
+   {account.credential&&<><p>AgentOS가 만든 애플리케이션 자격 증명도 클라우드에서 지우려면 비밀번호와 새 코드를 넣으세요. 비워 두면 연결만 끊고, 자격 증명은 만료일까지 클라우드에 남습니다.</p>
+    <div className="rvm-field"><span>비밀번호 (선택)</span><SecretInput id={id+'p'} label="비밀번호" value={password} onChange={setPassword}/></div>
+    <CodeField value={code} onChange={setCode}/></>}
+   <div className="rvm-actions"><button type="button" disabled={action.busy||confirm!==account.label||!!code.trim()&&(!password||!validCode(code))} onClick={()=>void action.run(async()=>{try{const removed=await api<{note:string}>('/api/remote-vm/accounts/'+account.id,{confirm,...password?{password,...code.trim()?{passcode:code}:{}}:{}},'DELETE');onRemoved(removed.note);onChanged();}catch(reason){setCode('');throw reason;}})}>{account.label} 제거</button><button type="button" className="secondary" onClick={()=>{setRemoving(false);setConfirm('');setPassword('');setCode('');}}>유지</button></div></div>}
   {action.error&&<p className="error" role="alert">{action.error}</p>}
  </article>;
 }
@@ -159,7 +215,7 @@ function EditAccount({account,onDone}:{account:Account;onDone:()=>void}){
   <Field label="VM 수 상한"><input type="number" min={1} max={50} value={values.maxCreated??''} onChange={event=>set('maxCreated')(event.target.value)}/></Field>
   {account.provider==='aws'&&<Field label="리전"><input value={values.region??''} onChange={event=>set('region')(event.target.value)}/></Field>}
   {account.provider==='gcp'&&<Field label="zone"><input value={values.zone??''} onChange={event=>set('zone')(event.target.value)}/></Field>}
-  {Object.entries(account.secrets).filter(([key])=>account.provider!=='openstack'||(account.settings.method==='application_credential')===(key==='applicationCredentialSecret')).map(([key,state])=><div key={key} className="rvm-field"><span>{secretLabels[key]} <SecretStatus set={state.set} refKind={state.ref}/></span><SecretInput id={id+key} label={secretLabels[key]!} value={values[key]??''} placeholder="비워 두면 그대로 둡니다" onChange={set(key)}/></div>)}
+  {Object.entries(account.secrets).filter(([key])=>account.credential?false:account.provider!=='openstack'||(account.settings.method==='application_credential')===(key==='applicationCredentialSecret')).map(([key,state])=><div key={key} className="rvm-field"><span>{secretLabels[key]} <SecretStatus set={state.set} refKind={state.ref}/></span><SecretInput id={id+key} label={secretLabels[key]!} value={values[key]??''} placeholder="비워 두면 그대로 둡니다" onChange={set(key)}/></div>)}
   <div className="rvm-actions"><button type="submit" disabled={action.busy}>{action.busy?'저장 중…':'변경 저장'}</button></div>
   {action.error&&<p className="error" role="alert">{action.error}</p>}
  </form>;
@@ -335,22 +391,26 @@ function VmGroups({account,vms,onChanged}:{account:Account;vms:Vm[];onChanged:()
 function VmPanel({account,onAccountsChanged}:{account:Account;onAccountsChanged:()=>void}){
  const key=['remote-vm-vms',account.id],cache=useQueryClient();
  const vms=useQuery({queryKey:key,queryFn:()=>api<VmList>('/api/remote-vm/accounts/'+account.id+'/vms'),retry:false,refetchOnWindowFocus:false});
- const [creating,setCreating]=useState(false);
+ const [creating,setCreating]=useState(false),[view,setView]=useState<'vms'|'network'>('vms');
  const refresh=()=>{void cache.invalidateQueries({queryKey:key});onAccountsChanged();};
+ const openstack=account.provider==='openstack',network=openstack&&view==='network';
+ const views=openstack&&<MacSegmented label="보기" value={view} onChange={setView} options={[{value:'vms',label:'VM'},{value:'network',label:'네트워크 연결'}]}/>;
  return <section className="rvm-card" aria-labelledby={'rvm-vms-'+account.id}>
+  {network?<><header className="rvm-head"><h3 id={'rvm-vms-'+account.id}>{account.label}의 네트워크 연결</h3><div className="rvm-actions">{views}</div></header><OpenStackTopology accountId={account.id}/></>:<>
   <header className="rvm-head"><h3 id={'rvm-vms-'+account.id}>{account.label}의 VM</h3>
-   <div className="rvm-actions"><button type="button" className="secondary" disabled={vms.isFetching} onClick={()=>void vms.refetch()}>{vms.isFetching?'조회 중…':'새로 고침'}</button><button type="button" aria-expanded={creating} disabled={account.created>=account.maxCreated} title={account.created>=account.maxCreated?'만들기 상한에 도달했습니다':undefined} onClick={()=>setCreating(value=>!value)}>VM 만들기…</button></div></header>
+   <div className="rvm-actions">{views}<button type="button" className="secondary" disabled={vms.isFetching} onClick={()=>void vms.refetch()}>{vms.isFetching?'조회 중…':'새로 고침'}</button><button type="button" aria-expanded={creating} disabled={account.created>=account.maxCreated} title={account.created>=account.maxCreated?'만들기 상한에 도달했습니다':undefined} onClick={()=>setCreating(value=>!value)}>VM 만들기…</button></div></header>
   {creating&&<CreateWizard account={account} onCreated={refresh} onClose={()=>setCreating(false)}/>}
   {vms.error?<div role="alert"><p className="error">VM 목록을 불러오지 못했습니다: {errorText(vms.error)}</p>{vms.error instanceof ApiError&&vms.error.code==='remote_vm_auth_failed'&&<p className="muted">계정의 비밀값이나 권한을 확인하고 연결 테스트를 다시 하세요.</p>}</div>
    :!vms.data?<p role="status">VM 목록을 불러오는 중…</p>
    :vms.data.vms.length?<VmGroups account={account} vms={vms.data.vms} onChanged={refresh}/>
    :<p className="muted">이 계정{account.provider==='aws'?'의 '+account.settings.region+' 리전':''}에 VM이 없습니다.</p>}
+  </>}
  </section>;
 }
 
 /** 설정 → 원격 VM. */
 export function RemoteVmSettings(){
- const cache=useQueryClient(),accounts=useQuery(remoteVmAccountsQuery),[selected,setSelected]=useState<string|null>(null),[adding,setAdding]=useState(false);
+ const cache=useQueryClient(),accounts=useQuery(remoteVmAccountsQuery),[selected,setSelected]=useState<string|null>(null),[adding,setAdding]=useState(false),[removedNote,setRemovedNote]=useState('');
  const refresh=()=>void cache.invalidateQueries({queryKey:accountsKey});
  if(accounts.error)return <div role="alert"><p className="error">원격 VM 설정을 불러오지 못했습니다: {errorText(accounts.error)}</p><button type="button" className="secondary" onClick={()=>void accounts.refetch()}>다시 조회</button></div>;
  if(!accounts.data)return <p role="status">원격 VM 설정을 확인하는 중…</p>;
@@ -359,7 +419,8 @@ export function RemoteVmSettings(){
   <p className="muted">AWS·Google Cloud·OpenStack 계정을 연결해 VM을 보고, 만들고, AgentOS의 SSH 서버로 연결합니다. 에이전트는 목록 조회와 AgentOS가 만들거나 연결한 VM의 시작·정지를 할 수 있고, 계정 카드에서 “에이전트 VM 관리”를 켠 계정에서만 VM을 직접 만들고 자기가 만든 VM을 지울 수 있습니다.</p>
   <a href="/agent-settings/cloud-resources">클라우드 리소스 원장 열기</a>
   <p className="rvm-warning">{accounts.data.billingWarning}</p>
-  {list.length>0&&<section aria-label="클라우드 계정" className="rvm-accounts">{list.map(account=><AccountCard key={account.id} account={account} selected={current?.id===account.id} onSelect={()=>setSelected(account.id)} onChanged={refresh}/>)}</section>}
+  {removedNote&&<p className="rvm-warning" role="status">{removedNote}</p>}
+  {list.length>0&&<section aria-label="클라우드 계정" className="rvm-accounts">{list.map(account=><AccountCard key={account.id} account={account} selected={current?.id===account.id} onSelect={()=>setSelected(account.id)} onChanged={refresh} onRemoved={setRemovedNote}/>)}</section>}
   {current&&<VmPanel key={current.id} account={current} onAccountsChanged={refresh}/>}
   {list.length===0||adding?<AddAccount defaultMax={accounts.data.defaultMaxCreated} onAdded={id=>{setSelected(id);setAdding(false);refresh();}}/>
    :<div className="rvm-actions"><button type="button" className="secondary" onClick={()=>setAdding(true)}>클라우드 계정 추가…</button></div>}

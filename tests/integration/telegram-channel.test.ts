@@ -106,7 +106,7 @@ describe('Telegram channel for the native agent',()=>{
   const before=texts(OWNER);
   const wake=()=>agent.outside!({runId:agent.runId=randomUUID(),sessionId:randomUUID(),channel:'discord',externalRef:'telegram:'+OWNER,mode:'queued',line:'이벤트 안내',follow:true,deferredWake:true,requester:null});
   agent.hold();
-  agent.results.push({state:'succeeded',finalText:'',errorMessage:null,question:null});
+  agent.results.push({state:'succeeded',finalText:'',quiet:true,errorMessage:null,question:null});
   wake();
   await until(()=>!!agent.listener,'quiet watch');
   await new Promise(resolve=>setTimeout(resolve,100));

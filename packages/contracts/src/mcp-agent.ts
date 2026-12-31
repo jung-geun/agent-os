@@ -85,6 +85,8 @@ export const McpStatus=z.object({
  limits:z.object({maxActive:z.number(),maxWaitSec:z.number(),globalConcurrent:z.number()}).loose(),
  /** Network scope and addresses (absent from a Control older than the separate scopes). */
  connection:z.lazy(()=>ExternalAgentConnection).optional(),
+ /** MCP only: OAuth sign-in (setting `mcp.taskOAuth`). `forced`: AGENTOS_MCP_AGENT_OAUTH=1. `url` is the one address OAuth accepts. */
+ oauth:z.object({enabled:z.boolean(),forced:z.boolean(),url:z.string()}).strict().optional(),
 }).strict();
 export type McpStatus=z.infer<typeof McpStatus>;
 export const mcpEndpointPath='/mcp/agent';
@@ -176,6 +178,17 @@ export function mcpConnectExamples(url:string,env=mcpDefaultEnv){
   codex:`[mcp_servers.agentos]\nurl = ${JSON.stringify(url)}\nbearer_token_env_var = ${JSON.stringify(env)}`,
   json:config('<AOS_MCP_TOKEN>'),
  };
+}
+
+/** How each client signs in with OAuth (docs/mcp-server.md). No token appears anywhere: the client gets its own after the owner approves. */
+export function mcpOAuthExamples(url:string):{client:string;note:string;text:string}[]{
+ const quoted="'"+url.replaceAll("'","'\\''")+"'";
+ return [
+  {client:'Claude Code',note:'추가한 뒤 로그인합니다(대화형 세션의 /mcp에서도 됩니다). 기본은 읽기 전용입니다.',text:`claude mcp add --transport http agentos-tasks ${quoted}\nclaude mcp login agentos-tasks`},
+  {client:'Codex CLI',note:'~/.codex/config.toml에 추가한 뒤 로그인합니다. 작업도 맡기려면 scopes = ["agent", "agent:read"].',text:`[mcp_servers.agentos_tasks]\nurl = ${JSON.stringify(url)}\nscopes = ["agent:read"]\n\n# 터미널에서\ncodex mcp login agentos_tasks`},
+  {client:'oh-my-pi (omp)',note:'~/.omp/agent/mcp.json에 병합한 뒤 OMP 대화에서 /mcp reauth agentos-tasks.',text:JSON.stringify({mcpServers:{'agentos-tasks':{type:'http',url,oauth:{scope:'agent:read'}}}},null,2)},
+  {client:'그 밖의 MCP 클라이언트',note:'Streamable HTTP 주소만 넣고 Authorization 헤더는 빼세요. 동적 등록, PKCE(S256), 루프백 콜백을 지원해야 합니다.',text:url},
+ ];
 }
 
 export interface McpConnectionResult {code:string;hint:string;status?:number}

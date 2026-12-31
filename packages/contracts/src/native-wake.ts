@@ -28,8 +28,8 @@ export function quietLineStart(text:string):number{
 export const quietWakeInstruction='필요한 일이 있으면 하세요. 이 이벤트로 시작한 실행에서 소유자가 새로 알아야 하거나 결정해야 할 일이 없으면 NO_REPLY만 답하세요. 그 외에는 새로 알릴 내용만 쓰고 이전 보고는 반복하지 마세요.';
 
 /** Empty text is reserved for a successful silent wake; null is an ordinary missing answer. */
-export function isQuietCompletion(run:{state:string;finalText:string|null;question?:string|null;ask?:unknown}):boolean{
- return run.state==='succeeded'&&run.finalText===''&&!run.question&&!run.ask;
+export function isQuietCompletion(run:{state:string;finalText:string|null;question?:string|null;ask?:unknown;quiet?:boolean}):boolean{
+ return run.state==='succeeded'&&(run.finalText===null||run.finalText==='')&&(run.quiet??run.finalText==='')&&!run.question&&!run.ask;
 }
 
 const said:Record<NativeWake['kind'],[started:string,working:string]>={

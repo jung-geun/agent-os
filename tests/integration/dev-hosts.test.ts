@@ -161,6 +161,23 @@ describe('registry, pinning and key changes',()=>{
   expect(()=>service.require('devmac')).toThrow(/없습니다/);
   await service.remove(owner,'bigbox');expect(service.entry('bigbox')).toBeUndefined();
  });
+ it('tarsus-lists and pins only enabled registered SSH hosts without granting sandbox full mode',async()=>{
+  const keys={bigbox:hostKey()},store=memoryStore(),fake=fakeSsh({keys});
+  const service=new DevHostService({store,privateDir:dir,home,env:{HOME:home},run:fake.run,config:source({[home+'/.ssh/config']:config}),agent});
+  await service.save(owner,'bigbox',{enabled:true,confirmFingerprint:keys.bigbox.fingerprint});
+  const target:{devHosts:DevHostsHook|undefined;extraGuide:()=>string}={devHosts:undefined,extraGuide:()=>''};installDevHosts(target,service);
+  const hook=target.devHosts!,open=vi.spyOn(service.connections,'open').mockResolvedValue({state:'connected',openMs:10});
+  expect(await hook.locations()).toMatchObject([{alias:'bigbox',online:true}]);
+  await expect(hook.pin('typo')).rejects.toMatchObject({status:404});expect(open).not.toHaveBeenCalled();
+  await expect(hook.pin('bigbox','old-key')).rejects.toMatchObject({code:'ssh_host_key_mismatch'});expect(open).not.toHaveBeenCalled();
+  const pin=await hook.pin('bigbox');expect(pin).toBe(keys.bigbox.fingerprint);
+  const box=hook.sandbox(runOf('owner'),'bigbox',undefined,pin);expect(box.full).toBe(false);
+  await service.save(owner,'bigbox',{sandboxFull:true});expect(box.full).toBe(false);
+  open.mockRejectedValueOnce(new Error('no route to host'));
+  await expect(hook.pin('bigbox',pin)).rejects.toMatchObject({code:'sandbox_disconnected',status:503,message:expect.stringContaining('bigbox')});
+  await service.save(owner,'bigbox',{enabled:false});expect(await hook.locations()).toEqual([]);
+  await expect(box.exec('printf hello',undefined,2000)).rejects.toMatchObject({status:403});
+ });
  it('only binds a sandbox explicitly granted by the owner and fails closed after revocation',async()=>{
   const keys={bigbox:hostKey()},store=memoryStore(),fake=fakeSsh({keys});
   const service=new DevHostService({store,privateDir:dir,home,env:{HOME:home},run:fake.run,config:source({[home+'/.ssh/config']:config}),agent});

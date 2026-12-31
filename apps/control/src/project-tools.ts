@@ -11,6 +11,7 @@ import {ProjectUsageService} from './project-usage.ts';
 import {ProjectTodoToolInput,projectTodoPriorityLabels,projectTodoStateLabels,type ProjectTodo} from '@agent-os/contracts/project-todos';
 import {actorName,type ProjectTodoService,type TodoActorContext} from './project-todos.ts';
 import type {ProjectDiscordLinks} from './project-discord.ts';
+import {projectConversationsTool,type ProjectConversations} from './project-conversations.ts';
 
 /*
  * The agent's project tools (docs/orchestrators.md §6.1-6.2, step O1).
@@ -21,13 +22,13 @@ import type {ProjectDiscordLinks} from './project-discord.ts';
  * Sub-agents get neither. Every action is checked here against the run's role (run policy `write-own` lets members reach the tool;
  * creating and pausing need an owner or manager, handing work needs the project's access).
  * Wiring (main.ts): installProjects(nativeAgent,projects,discordLinks) after installAgentOSSettings (which replaces runTools).
- * Step O5: create and update take `discordChannel` (a text channel id, new, or none): the project talks in that Discord channel.
+ * Update takes `discordChannel: none` to unlink Discord; which channel is the main conversation only the owner chooses (web, CLI).
  *  - project_todo (a project's conversation and its sub-agents; an optional tool): the project TODO board they share
  *    (project-todos.ts). Membership is read from the run's own conversation, never from arguments.
  */
 export const projectDescription='Projects: long-lived work led by a resident task orchestrator (its own conversation, heavy model, up to 8 workers). '
- +'list; status {project} (status summary, open hand-overs, cost); create {name, workDir, charter?, slug?, discordChannel?} (only for an owner\'s or manager\'s request; the owner is told); '
- +'update {project, discordChannel?, checkMinutes?, reportRoute?}: its Discord text channel (id, new, none; workers get posts in "<channel>-task"), its periodic check interval (minutes, 0 off, null default), its default report route for its automations and notices (discord:<guildId>/<channelId>[/<threadId>], telegram:<chatId>, slack:<channelId>, null = managers\' DM; only when the owner or a manager asked); '
+ +'list; status {project} (status summary, open hand-overs, cost); create {name, workDir, charter?, slug?} (only for an owner\'s or manager\'s request; the owner is told); '
+ +'update {project, discordChannel?, checkMinutes?, reportRoute?}: discordChannel none unlinks its Discord channel (the owner chooses the channel in the web project screen or with `agentos project discord`), its periodic check interval (minutes, 0 off, null default), its default report route for its automations and notices (discord:<guildId>/<channelId>[/<threadId>], telegram:<chatId>, slack:<channelId>, null = managers\' DM; only when the owner or a manager asked); '
  +'assign {project, message, priority?}: hand it a self-contained piece of work (its result comes back to this conversation as a notice, also after your run ended); '
  +'pause / resume {project, reason}. Hand a project\'s work to it instead of doing it here.';
 export const projectTodoDescription='This project\'s shared TODO board (all its agents and the owner; not your own todo_write list). '
@@ -88,16 +89,10 @@ export function projectTool(service:ProjectService,run:NativeRunContext,roleOf:(
    if(input.action==='create'){
     const who={requester:actor.requester,role:actor.role,tool:{sessionId:run.sessionId,runId:run.runId}};
     const project=await service.create({name:need(input.name,'name'),workDir:need(input.workDir,'workDir'),...input.slug?{slug:input.slug}:{},...input.charter!==undefined?{charter:input.charter}:{}},who);
-    let linked='';
-    // The Discord channel goes with it (step O5); the project stays when linking fails, and the reason is said.
-    if(input.discordChannel&&input.discordChannel!=='none'){
-     if(!discord)linked=' Discord 채널은 연결하지 못했습니다(Discord 연동이 없습니다).';
-     else try{linked=' '+(await discord.link(project.id,input.discordChannel,who)).text;}catch(error){linked=' Discord 채널은 연결하지 못했습니다: '+(error instanceof Error?error.message:String(error));}
-    }
-    return text('프로젝트를 만들었습니다: '+project.slug+' ("'+project.name+'", 작업 폴더 '+project.workDir+'). 소유자에게 알렸습니다. 일은 project assign으로 하달하세요.'+linked);
+    return text('프로젝트를 만들었습니다: '+project.slug+' ("'+project.name+'", 작업 폴더 '+project.workDir+'). 소유자에게 알렸습니다. 일은 project assign으로 하달하세요.');
    }
    if(input.action==='update'){
-    if(input.discordChannel===undefined&&input.checkMinutes===undefined&&input.reportRoute===undefined)throw new AppError('invalid_input','update는 discordChannel(채널 ID, new, none), checkMinutes(정기 점검 주기, 분; 0 끄기, null 기본값)나 reportRoute(보고 경로, null 관리자 DM)를 바꿉니다.',422);
+    if(input.discordChannel===undefined&&input.checkMinutes===undefined&&input.reportRoute===undefined)throw new AppError('invalid_input','update는 discordChannel(none: Discord 연결 해제), checkMinutes(정기 점검 주기, 분; 0 끄기, null 기본값)나 reportRoute(보고 경로, null 관리자 DM)를 바꿉니다.',422);
     const who={requester:actor.requester,role:actor.role,tool:{sessionId:run.sessionId,runId:run.runId}},said:string[]=[];
     // Step O4: the project's own check interval (owner or manager, like its other settings).
     if(input.checkMinutes!==undefined){
@@ -200,12 +195,14 @@ export function installProjects(agent:{
   maxQueued?(sessionId:string):number|null;runLimited?(sessionId:string):Promise<boolean>;usageLine?(sessionId:string):Promise<string>}|undefined;
  /** Step O2: tells the orchestrators about workers a restart cut off, once projects are known. */
  projectsReady?():void;
-},service:ProjectService,discord?:ProjectDiscordLinks){
+},service:ProjectService,discord?:ProjectDiscordLinks,conversations?:ProjectConversations){
  const tools=agent.runTools,roleOf=(requester:NativeRequester|null)=>agent.requesterRole(requester);
  // project_todo: in a project's conversation and its sub-agents (their main conversation is the project's), as an optional tool.
  const inProject=(run:NativeRunContext)=>!!service.projectOf(run.role==='main'?run.sessionId:run.mainSessionId??'');
  agent.runTools=run=>[...tools(run),...run.role!=='main'?[]:service.projectOf(run.sessionId)?[projectReportTool(service,run)]:[projectTool(service,run,roleOf,discord)],
-  ...inProject(run)?[projectTodoTool(service.todos,run,roleOf)]:[]];
+  ...inProject(run)?[projectTodoTool(service.todos,run,roleOf)]:[],
+  // Any main run may ask; the tool itself finds the project its conversation belongs to, or refuses.
+  ...conversations&&run.role==='main'?[projectConversationsTool(conversations,run,roleOf)]:[]];
  // Step O2: projects' own run slots (orchestrator.maxProjectRuns), workers that outlive their run and wake a project that is active.
  agent.projects={prompt:(sessionId,privateOwner)=>service.promptFor(sessionId,privateOwner),tier:sessionId=>service.tierFor(sessionId),workerLimit:sessionId=>service.workerLimit(sessionId),
   isProject:sessionId=>service.isProject(sessionId),wakeable:sessionId=>service.wakeable(sessionId),maxRuns:()=>service.maxRuns(),

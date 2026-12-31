@@ -1,7 +1,7 @@
 import {channelDeadline} from './channel-deadline.ts';
 import {withoutAccountEmail} from '@agent-os/contracts/native-reply';
 import {setTimeout as delay} from 'node:timers/promises';
-import {NativeTodoList,type NativeEvent,type NativeRole,type NativeRunState,type NativeTodo} from '@agent-os/contracts/native-agent';
+import {NativeTodoList,NativeTodo,type NativeEvent,type NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
 import {compactionEntry,compactionFailureNotice,compactionLiveLine} from '@agent-os/contracts/native-compaction';
 import {clipFenced,discordTables} from './discord-tables.ts';
 import {subAgentName,taskTitle} from './native-title.ts';
@@ -170,6 +170,7 @@ export class RunFold {
     break;
    }
    case 'tool.result':{
+    if(payload.name==='todo_write'&&!payload.isError&&Array.isArray(payload.todos))this.todos=payload.todos.flatMap(raw=>{const todo=NativeTodo.safeParse(raw);return todo.success?[todo.data]:[];});
     if(payload.permissionMode==='full')this.fullAccess=true;
     if(typeof payload.toolCallId==='string'&&this.tools.has(payload.toolCallId)){this.tools.delete(payload.toolCallId);this.toolKinds.delete(payload.toolCallId);}
     // A result without a known id ends the oldest step, so nothing stays shown as running.
@@ -455,7 +456,7 @@ export function agoText(ms:number){
  * children, thinking), how long it has run and how long ago it last did anything, so a quiet but healthy run is told from a stuck one.
  * `waiting`: the children still working, named when the agent waits for them.
  */
-/** Said in the live view of a run in 전체 권한 (every call runs without a card). */
+/** Said in the live view of a run in 전체 권한 (unattended safety checks). */
 export const fullAccessMark='⚠ 전체 권한';
 export function liveState(fold:RunFold,now:number,waiting=0){
  if(fold.state!=='running')return stateLine(fold);

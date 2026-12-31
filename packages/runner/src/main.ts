@@ -12,8 +12,8 @@ if(process.argv[2]==='--worker'){
 }else{
  const stateDir='/sandbox/work/state';
  const expectedAgent=z.uuid().parse(process.env.AGENT_OS_AGENT_ID),expectedGeneration=z.coerce.number().int().positive().parse(process.env.AGENT_OS_GENERATION);
- let identity:RunnerIdentity|undefined;const deadline=Date.now()+120000;
- while(!identity){try{const candidate=Identity.parse(await privateJson(join(stateDir,'runner-bootstrap.json')));if(candidate.agentId!==expectedAgent||candidate.generation>expectedGeneration)throw new Error('Runner bootstrap does not match the trusted sandbox identity');if(candidate.generation===expectedGeneration)identity=candidate;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}if(!identity){if(Date.now()>=deadline)throw new Error('Timed out waiting for the trusted runner bootstrap generation');await delay(50);}}
+ let identity:RunnerIdentity|undefined;const deadline=Date.now()+120000;let interval=50;
+ while(!identity){try{const candidate=Identity.parse(await privateJson(join(stateDir,'runner-bootstrap.json')));if(candidate.agentId!==expectedAgent||candidate.generation>expectedGeneration)throw new Error('Runner bootstrap does not match the trusted sandbox identity');if(candidate.generation===expectedGeneration)identity=candidate;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}if(!identity){if(Date.now()>=deadline)throw new Error('Timed out waiting for the trusted runner bootstrap generation');await delay(Math.min(interval,Math.max(0,deadline-Date.now())));interval=Math.min(1000,interval*2);}}
  const daemon=new RunnerDaemon(identity,'/sandbox/work',stateDir);
  await daemon.listen();
 }

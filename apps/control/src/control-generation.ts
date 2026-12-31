@@ -179,6 +179,7 @@ export interface GenerationAgent {
  ownedWork():Promise<{running:number;queued:number}>;
  /** The runs still owned are stopped at a safe point and recorded (drainForRestart); the active generation continues them. */
  suspendForHandover(info:{upgradeId:string;graceMs?:number}):Promise<{suspended:number;queued:number;text:string}>;
+ cancelReleaseDrain?():Promise<void>;
  adoptSuspended(result:string):Promise<number>;
  handOverQueued(to:string):Promise<number>;
 }
@@ -245,7 +246,7 @@ export class ControlGeneration implements NativeGenerationHooks {
   return {...await this.status(),moved};
  }
  /** Rollback: a draining generation becomes active again (the new one failed). */
- async reactivate(){if(this.#state!=='draining'&&this.#state!=='active')throw new AppError('conflict','Generation is '+this.#state,409);return this.promote();}
+ async reactivate(){if(this.#state!=='draining'&&this.#state!=='active')throw new AppError('conflict','Generation is '+this.#state,409);try{return await this.promote();}finally{await this.agent?.cancelReleaseDrain?.().catch(error=>this.options.onError?.(error));}}
  async status(){
   const work=await this.agent?.ownedWork()??{running:0,queued:0};
   return {id:this.id,version:this.identity.version,port:this.identity.port,pid:this.identity.pid,state:this.#state,leader:this.gate.leader,epoch:this.gate.epoch,ownedRuns:work.running,queuedRuns:work.queued};
@@ -322,7 +323,7 @@ export async function registerGenerationRoutes(app:FastifyInstance,{generation,s
  app.post('/api/generation/reactivate',async request=>{authorize(request);return generation.reactivate();});
  app.post('/api/generation/cancel',async request=>{authorize(request);const {runId}=z.object({runId:z.uuid()}).strict().parse(request.body);return agent().cancel(runId,true);});
  app.post('/api/generation/steer',async request=>{authorize(request);return {accepted:await agent().steerForwarded(ForwardedSteer.parse(request.body))};});
- app.post('/api/generation/suspend',async request=>{authorize(request);const input=z.object({upgradeId:z.string().min(1).max(100),graceMs:z.number().int().min(0).max(600_000).optional()}).strict().parse(request.body);return agent().suspendForHandover(input);});
+ app.post('/api/generation/suspend',async request=>{authorize(request);if(!generation.draining())throw new AppError('conflict','Generation is not draining',409);const input=z.object({upgradeId:z.string().min(1).max(100),graceMs:z.number().int().min(0).max(600_000).optional()}).strict().parse(request.body);return agent().suspendForHandover(input);});
  app.post('/api/generation/adopt',async request=>{authorize(request);const {result}=z.object({result:z.string().max(40).default('succeeded')}).strict().parse(request.body??{});return {resumed:await agent().adoptSuspended(result)};});
  // A draining generation answers on fresh connections only once: every response closes its connection, so the client's next request
  // opens a new one and the router sends it to the active generation (docs/zero-downtime-update.md §1).

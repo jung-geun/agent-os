@@ -58,7 +58,7 @@ const keywords:Readonly<Record<string,string>>={
  'security-check':'cve 취약점 osv 패키지 라이브러리 github actions 워크플로 보안 검사 security vulnerability',
  'login-security':'otp passkey 패스키 2fa 2차 인증 세션 기기',
  'macos-vm':'vm 가상 컴퓨터 이미지 에이전트 컴퓨터',
- 'remote-vm':'remoteVm aws gcp openstack ssh 클라우드',
+ 'remote-vm':'remoteVm aws gcp openstack ssh 클라우드 인프라 네트워크 토폴로지 topology 포트 케이블 라우터 서브넷',
  vault:'obsidian AGENT_OS_VAULT 색인 vault',
  mcp:'oauth notion grant 클라이언트 승인',
  account:'비밀번호 password 세션 소유자',

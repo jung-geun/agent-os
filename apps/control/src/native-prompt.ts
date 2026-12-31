@@ -45,6 +45,15 @@ export function basePrompt(role:NativeRole,environment:NativeEnvironment,tools:R
  return lines.join('\n');
 }
 
+// OpenClaw's Anthropic transport turns this marker into one system cache breakpoint and
+// budgets the remaining tool/history breakpoints. It never goes into the stored transcript.
+const anthropicCacheBoundary='\n<!-- OPENCLAW_CACHE_BOUNDARY -->\n';
+export function withNativePromptCacheBoundary(model:{provider:string;api:string},system:string,standing:string):string{
+ if(model.provider!=='anthropic'||model.api!=='anthropic-messages'||!standing||!system.startsWith(standing)||!system.slice(standing.length).trim())return system;
+ if(system.includes(anthropicCacheBoundary))return system;
+ return standing+anthropicCacheBoundary+system.slice(standing.length);
+}
+
 /** The Agent Vault line: the memory tools describe themselves; this only says when to use them. */
 export const memoryGuide='\nAgent Vault is your long-term memory: memory_search before relying on an earlier conversation (cite the ref), memory_remember for durable preferences, decisions, facts and lessons (never credentials). Finished work is journaled automatically.';
 
@@ -119,6 +128,7 @@ export const optionalTools:Readonly<Record<string,string>>={
  artifact_read:'read an artifact\'s files',
  artifact_list:'search the artifact library',
  project:'list, create, assign work to, pause projects',
+ project_conversations:'this project\'s other conversations (main and task): list, search, read · 같은 프로젝트의 다른 대화',
  project_todo:'this project\'s shared TODO board: list, add, claim, update, done, comment',
  mcp_resources:'list and read resources of MCP servers',
  // OpenClaw parity (native-tools-openclaw/): off until the owner turns them on (agent.toolProfile / agent.toolsAllow), then loaded here.
@@ -126,6 +136,7 @@ export const optionalTools:Readonly<Record<string,string>>={
  view_image:'look at a local image file',
  code_execution:'run a python/node/bash snippet in a temporary folder',
  message:'send a message to an allowed Discord/Telegram/Slack channel',
+ tasks_list:'find unfinished owner tasks',
  sessions_list:'the owner\'s other console conversations',
  sessions_history:'recent turns of another owner conversation',
  sessions_send:'send a message to another owner conversation',

@@ -17,7 +17,7 @@ import {RunStatusSource} from './run-status-source.ts';
 import type {NativeChannelGateway,NativeCompletion} from './native-channel.ts';
 import type {IncomingAttachment} from './native-attachments.ts';
 import {documentsOnlyMessage} from './native-documents.ts';
-import {activeChildren,childLine,clip,InterimBatcher,InterimReplies,oneLine,renderLive,RunFold,stateLine,statusSubtext,type ChildLink,type InterimReply} from './discord-live.ts';
+import {activeChildren,activityIcons,clip,InterimBatcher,InterimReplies,oneLine,renderLive,RunFold,stateLine,statusSubtext,type ChildLink,type InterimReply} from './discord-live.ts';
 import {balanceFences,clipFenced,boxTables} from './discord-tables.ts';
 import {answerText,callFileName,escapeFence,newAskToken,typedAnswerText} from './discord-ask.ts';
 import {answeredAnswerNote,closedAnswerNote,singleAnswerQuestion} from './native-ask.ts';
@@ -690,7 +690,7 @@ export class ChatCore {
     if(webNotice)return [{text:webNotice,...replyTo?{replyTo}:{},silent:!replyTo&&!notifyFinal}];
     const query=result.ask&&result.ask.audience!=='everyone'?'질문이 있습니다. 웹 대화에서 확인하세요.':result.question??result.ask?.question;
     const ask=result.state==='succeeded'&&result.ask?.audience!=='private'&&!ref.includes('#guest:')?result.ask:null;
-    const text=result.state==='succeeded'?[result.finalText?.trim(),ask?null:query].filter(Boolean).join('\n\n')||(ask?'':'에이전트가 답변을 남기지 않았습니다.'):failure(result.state,result.errorMessage,value=>t.redact(value));
+    const text=result.state==='succeeded'?[result.finalText?.trim(),ask?null:query].filter(Boolean).join('\n\n')||(ask?'':'에이전트가 답변을 남기지 않았습니다.'):failure(result.state,result.errorMessage,value=>t.redact(value),!ref.includes('#guest:'));
     const safe=ref.includes('#guest:')?safety.guestRedact(t.redact(text)):t.redact(text);
     const chunks=safe.trim()?chunkMarkdown(safe,t.limits.message).map(text=>({text})):[];
     return [...chunks,...ask?[{text:clip(t.redact(query??ask.question),t.limits.message),ask}]:[]].map((chunk,slot)=>({...chunk,...!slot&&replyTo?{replyTo}:{},...!slot&&retry?{retry}:{},silent:slot>0||!replyTo&&!notifyFinal}));
@@ -742,7 +742,7 @@ export class ChatCore {
   const needsNewPost=t.platform==='telegram'&&(!!replyTo||notifyFinal);
   const webNotice=asked?t.askNotice?.(asked):undefined;
   const finalText=webNotice?'':result.finalText?.trim()??'',repeated=!needsNewPost&&result.state==='succeeded'&&!!finalText&&finalText===shown,said=repeated?'':finalText;
-  const answer=result.state==='succeeded'?(asked?webNotice?'':said||(t.platform==='telegram'?'':'-# 아래 질문에 답해 주세요.'):[said,result.question].filter(Boolean).join('\n\n')||(repeated?'':'에이전트가 답변을 남기지 않았습니다.')):failure(result.state,result.errorMessage,value=>t.redact(value));
+  const answer=result.state==='succeeded'?(asked?webNotice?'':said||(t.platform==='telegram'?'':'-# 아래 질문에 답해 주세요.'):[said,result.question].filter(Boolean).join('\n\n')||(repeated?'':'에이전트가 답변을 남기지 않았습니다.')):failure(result.state,result.errorMessage,value=>t.redact(value),!this.#guestRuns.has(runId));
   const text=(notice?notice+'\n\n':'')+answer;
   // A failed run of an owner message is kept, and its answer carries the retry button; a run that worked clears an earlier failure.
   const owner=this.#retryable.get(runId);
@@ -869,7 +869,7 @@ export class ChatCore {
     // Nothing new was sent because the answer is the intermediate reply above: the status points up at it.
     const above=answerId===null&&result.state==='succeeded'&&!!shown&&result.finalText?.trim()===shown;
     const answerStatus=above?' · 답변은 위 ↑':answerId!==null?' · 답변은 아래 ↓':'';
-    view.set(stateLine(main)+(main.todos.length?' · 할 일 '+done+'/'+main.todos.length:'')+(result.state==='succeeded'?answerStatus:'')+(asked?' · 질문이 있습니다':'')+(activeChildren(links()).length?'\n'+activeChildren(links()).map(childLine).join('\n'):'')+(statusSubtext(main,statusSource.context())?'\n'+statusSubtext(main,statusSource.context()):''));
+    view.set(stateLine(main)+(main.todos.length?' · 할 일 '+done+'/'+main.todos.length:'')+(result.state==='succeeded'?answerStatus:'')+(asked?' · 질문이 있습니다':'')+activeChildren(links()).map(child=>'\n'+activityIcons.thread+' #'+child.index+(child.title?' '+child.title:'')+' · 분리 실행').join('')+(statusSubtext(main,statusSource.context())?'\n'+statusSubtext(main,statusSource.context()):''));
     await view.flush();
    }
   }finally{
@@ -1035,10 +1035,11 @@ export class ChatCore {
  }
 }
 
-function failure(state:NativeRunState,error:string|null,redact:(value:string)=>string){
+function failure(state:NativeRunState,error:string|null,redact:(value:string)=>string,resumable:boolean){
  const prefix='에이전트 실행 '+(state==='cancelled'?'취소':state==='interrupted'?'중단':'실패');
  // 900: room for the line naming the failed connection and where to fix it (connection-failure-hint.ts).
- return (error?prefix+': '+redact(error):prefix+'.').slice(0,900);
+ // A guest has no commands, so nothing is offered to them.
+ return (error?prefix+': '+redact(error):prefix+'.').slice(0,900)+(resumable?'\n`/continue`로 이어서 진행할 수 있습니다.':'');
 }
 
 /** Reads a response body up to `max` bytes; null when it is bigger. */

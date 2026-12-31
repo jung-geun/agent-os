@@ -78,7 +78,7 @@ export interface ReleaseRecordInput {version:string;summary:string;candidate:str
 /** What Control does around a restart the runner will make: tidy up the agent's work before, and undo that when no restart happened. */
 export interface UpgradeRestartHooks {
  drain?:(info:{upgradeId:string;kind:'upgrade'|'revert'|'release'},progress:(text:string)=>void)=>Promise<string>;
- cancel?:()=>Promise<void>;
+ cancel?:(id:string)=>Promise<void>;
 }
 
 export class UpgradeService {
@@ -103,7 +103,7 @@ export class UpgradeService {
    await writes;
    try{this.options.spawnRunner(args,dir);}
    catch(error){
-    await hooks.cancel?.().catch(()=>undefined);
+    await hooks.cancel?.(id).catch(()=>undefined);
     const current=await readProposal(dir);
     await writeProposal(dir,fallback?{...fallback,steps:fallback.steps}:{...current,state:'failed',result:{message:'업그레이드 실행기를 시작하지 못했습니다: '+(error instanceof Error?error.message:'알 수 없는 오류'),backup:null}});
    }

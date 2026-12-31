@@ -5,7 +5,7 @@ import {afterEach,beforeEach,describe,expect,it} from 'vitest';
 import type {ModelSpec} from '@agent-os/contracts';
 import type {z} from 'zod';
 import {appendEvent} from '@agent-os/db';
-import {NativeConfig,NativeSideAnswer,clampEffort,defaultEffort,effectiveEffort,effortText,supportedEfforts} from '@agent-os/contracts/native-agent';
+import {NativeConfig,NativeSideAnswer,clampEffort,defaultEffort,effectiveEffort,effortSelect,effortText,supportedEfforts} from '@agent-os/contracts/native-agent';
 import {groupProviders} from '@agent-os/contracts/model-catalog';
 import {NativeAgentService,effortView,readStoredConfig,storedConfig} from '../../apps/control/src/native-agent.ts';
 import {modelProviders,type OverviewConnection} from '../../apps/control/src/native-model-overview.ts';
@@ -53,6 +53,17 @@ describe('reasoning effort levels',()=>{
   expect(effectiveEffort('off',astra)).toBe('minimal');
   expect(effectiveEffort('high',{reasoning:false})).toBe('off');
   expect(clampEffort('medium',[])).toBe('off');
+ });
+
+ it('offers a select the supported levels, and keeps the saved level visible for a model the list does not know',()=>{
+  expect(effortSelect('xhigh',{reasoning:true,efforts:['low','high']})).toEqual({value:'high',levels:['low','high']});
+  expect(effortSelect('auto',{reasoning:true,efforts:['low','high']})).toEqual({value:'auto',levels:['low','high']});
+  expect(effortSelect('high',{reasoning:false})).toEqual({value:'off',levels:['off']});
+  // The Antigravity CLI model without levels has only its own default.
+  expect(effortSelect('high',{reasoning:false},true)).toEqual({value:'auto',levels:[]});
+  // Runs trust the saved level here (effectiveEffort above), so 자동 would be wrong.
+  expect(effortSelect('high',undefined)).toEqual({value:'high',levels:['high']});
+  expect(effortSelect('auto',undefined)).toEqual({value:'auto',levels:[]});
  });
 });
 
@@ -124,9 +135,12 @@ describe('effort in the native agent',()=>{
   await say(service,session.id,'/model fixture-native');
   await say(service,session.id,'안녕');
   expect(model.requests[1]!.options).not.toHaveProperty('reasoning');
-  // An explicit xhigh on a model that tops out at high runs at high, and every place names both.
-  await say(service,session.id,'/model fixture-small');
-  expect(await say(service,session.id,'/effort xhigh')).toMatch(/xhigh를 지원하지 않아 \*\*high\*\*/);
+  // The command never offers or saves an unsupported level; a previously stored setting still clamps.
+  await say(service,session.id,'/model '+small.id);
+  expect(await say(service,session.id,'/effort')).not.toContain('xhigh');
+  expect(await say(service,session.id,'/effort xhigh')).toContain('이 모델의 추론 강도는');
+  expect((await service.status()).config.effort).toBe('auto');
+  await service.updateConfig({...((await service.status()).config),effort:'xhigh'});
   await say(service,session.id,'안녕');
   expect(model.requests[2]!.options).toMatchObject({reasoning:'high'});
   expect(await say(service,session.id,'/usage')).toContain('추론 강도: xhigh→high');

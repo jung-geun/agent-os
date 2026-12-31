@@ -66,13 +66,14 @@ describe('native Pi agent service',()=>{
 
   it('applies effort and fast mode to the next requests only where the model supports them',async()=>{
    const model=scriptedModel(()=>finalAnswer('ok'),[nativeSpec,fastSpec]),service=await make(model),session=await service.createSession({});
-   expect(await answer(service,session.id,'/effort high')).toContain('지원하지 않아');
+   expect(await answer(service,session.id,'/effort high')).toContain('추론 강도는');
    expect(await answer(service,session.id,'/fast on')).toContain('효과가 없습니다');
    expect(await answer(service,session.id,'/effort turbo')).toContain('중 하나입니다');
    await finish(service,(await send(service,session.id,'anthropic 모델로')).runId);
    expect(model.requests[0]!.options).not.toHaveProperty('reasoning');
    expect(model.requests[0]!.options).not.toHaveProperty('serviceTier');
    await answer(service,session.id,'/model fixture-fast');
+   await answer(service,session.id,'/effort high');
    await finish(service,(await send(service,session.id,'openai 모델로')).runId);
    expect(model.requests[1]!.options).toMatchObject({reasoning:'high',serviceTier:'priority'});
    expect(await answer(service,session.id,'/usage')).toMatch(/추론 강도: high · 빠른 모드: 켜짐/);
@@ -152,7 +153,7 @@ describe('native Pi agent service',()=>{
 
   it('refuses commands that change something during maintenance and keeps reading ones',async()=>{
    const model=scriptedModel(()=>finalAnswer('ok')),service=await make(model),session=await service.createSession({});
-   await service.pause();
+   await service.pauseForOperator();
    expect(await answer(service,session.id,'/fast on')).toContain('정비 중');
    expect(await answer(service,session.id,'/clear')).toContain('정비 중');
    expect(await answer(service,session.id,'/usage')).toContain('컨텍스트');
@@ -237,7 +238,7 @@ describe('native Pi agent service',()=>{
   else expect(await service.notifyConversation(session.id,'[AgentOS] fixture',{key:randomUUID(),wake:true,requester:{kind:'owner'},why:{kind}})).toBe('queued');
   await finish(service,(await service.detail(session.id)).runs[0]!.id);
   const detail=await service.detail(session.id);
-  const quiet=!['schedule','restart','person'].includes(kind);
+  const quiet=!['schedule','person'].includes(kind);
   expect(detail.runs[0]).toMatchObject({state:'succeeded',finalText:quiet?'':null});
   expect(detail.events.filter(event=>['message.delta','message.interim','message.final'].includes(event.type))).toEqual([]);
   expect(detail.events.find(event=>event.type==='run.finished')?.payload.quiet).toBe(quiet?true:undefined);
@@ -258,11 +259,11 @@ describe('native Pi agent service',()=>{
   }
  });
 
- it('tarsus-quiet: preserves an interim answer and does not hide a wake steered by a person',async()=>{
+ it.each(['job','restart'] as const)('tarsus-quiet: preserves an interim answer and does not hide a %s wake steered by a person',async kind=>{
   const gate=Promise.withResolvers<void>();
   const model=scriptedModel((request,call)=>call===0?{text:'이미 알린 결과',tools:[{name:'exec',args:{command:'echo ready'}}]}:call===2?{hold:gate.promise,text:'NO_REPLY'}:{text:'NO_REPLY'});
   const service=await make(model),first=await service.createSession({}),second=await service.createSession({});
-  const wake=(id:string)=>service.notifyConversation(id,'[AgentOS] fixture',{key:randomUUID(),wake:true,requester:{kind:'owner'},why:{kind:'job'}});
+  const wake=(id:string)=>service.notifyConversation(id,'[AgentOS] fixture',{key:randomUUID(),wake:true,requester:{kind:'owner'},why:{kind}});
   await wake(first.id);await finish(service,(await service.detail(first.id)).runs[0]!.id);
   expect((await service.detail(first.id)).runs[0]?.finalText).toBe('이미 알린 결과');
   expect((await events(service,first.id)).filter(event=>event.type==='message.final')).toEqual([]);
@@ -270,16 +271,18 @@ describe('native Pi agent service',()=>{
   await expect.poll(()=>model.requests.length).toBe(3);
   try{expect((await send(service,second.id,'새 사람 지시')).steered).toBe(true);}finally{gate.resolve();}
   await finish(service,(await service.detail(second.id)).runs[0]!.id);
-  expect((await service.detail(second.id)).runs[0]).toMatchObject({state:'succeeded',finalText:null});
+  expect((await service.detail(second.id)).runs[0]).toMatchObject({state:'succeeded',quiet:false,finalText:null});
  });
 
- it('tarsus-quiet: open todo items do not send a quiet end back for another answer',async()=>{
-  const model=scriptedModel((_request,call)=>call===0?{tools:[{name:'todo_write',args:{todos:[{content:'검사 결과 기다리기',status:'in_progress'}]}}]}:{text:call===1?'NO_REPLY':'다시 쓴 보고'});
+ it.each([true,false])('tarsus-quiet: open todo items send a quiet end back only when nothing goes on (a job still runs: %s)',async working=>{
+  const model=scriptedModel((_request,call)=>call===0?{tools:[{name:'todo_write',args:{todos:[{content:'검사 결과 기다리기',status:'in_progress'}]}},...working?[{name:'exec',args:{command:'sleep 5',background:true}}]:[]]}
+   :call===2?{tools:[{name:'todo_write',args:{todos:[{content:'검사 결과 기다리기',status:'completed'}]}}]}:{text:'NO_REPLY'});
   const service=await make(model),session=await service.createSession({});
   await service.notifyConversation(session.id,'[AgentOS] fixture',{key:randomUUID(),wake:true,requester:{kind:'owner'},why:{kind:'monitor'}});
   await finish(service,(await service.detail(session.id)).runs[0]!.id);
-  expect(model.requests).toHaveLength(2);
-  expect((await service.detail(session.id)).runs[0]).toMatchObject({state:'succeeded',finalText:''});
+  expect(model.requests).toHaveLength(working?2:4);
+  expect((await service.detail(session.id)).runs[0]?.state).toBe('succeeded');
+  if(!working)expect((await service.detail(session.id)).runs[0]?.finalText).toBe('');
  });
 
  it('lists each session with the state of its newest run and the start of its last message',async()=>{
@@ -542,7 +545,8 @@ describe('native Pi agent service',()=>{
   const model=scriptedModel((request,call)=>{
    if(call===0)return {tools:[{name:'todo_write',args:list(['completed','in_progress','pending'])}]};
    if(call===1)return finalAnswer('일단 여기까지 했습니다');
-   if(call===2)return {tools:[{name:'todo_write',args:list(['completed','completed','completed'])}]};
+   // One existing item changes per call: two items take two calls.
+   if(call===2)return {tools:[{name:'todo_write',args:list(['completed','completed','pending'])},{name:'todo_write',args:list(['completed','completed','completed'])}]};
    return finalAnswer('세 가지 모두 마쳤습니다');
   });
   const service=await make(model),session=await service.createSession({});
@@ -570,7 +574,7 @@ describe('native Pi agent service',()=>{
  });
 
  it('does not send the agent back to its list while a background job it waits for still runs',async()=>{
-  const model=scriptedModel((request,call)=>call===0?{tools:[{name:'todo_write',args:{todos:[{content:'결과 확인',status:'in_progress'}]}},{name:'exec',args:{command:'sleep 5; echo ok',background:true}}]}
+  const model=scriptedModel((request,call)=>call===0?{tools:[{name:'todo_write',args:{todos:[{content:'결과 확인',status:'in_progress',waitingOn:'work'}]}},{name:'exec',args:{command:'sleep 5; echo ok',background:true}}]}
    :finalAnswer('기다리는 중'));
   const service=await make(model),session=await service.createSession({});
   const result=await finish(service,(await send(service,session.id,'해줘')).runId);
@@ -578,17 +582,17 @@ describe('native Pi agent service',()=>{
   expect(model.requests.flatMap(request=>userTexts(request)).some(text=>text.includes('todo list still has open'))).toBe(false);
  });
 
- it('reminds once and refuses a list with two items in progress',async()=>{
+ it('goes back twice without progress and refuses a list with two items in progress',async()=>{
   const model=scriptedModel((request,call)=>call===0?{tools:[{name:'todo_write',args:{todos:[{content:'a',status:'in_progress'},{content:'b',status:'in_progress'}]}}]}
    :call===1?{tools:[{name:'todo_write',args:{todos:[{content:'a',status:'in_progress'}]}}]}:finalAnswer('못 끝냈습니다'));
   const service=await make(model),session=await service.createSession({});
   const result=await finish(service,(await send(service,session.id,'해줘')).runId);
-  expect(result).toMatchObject({state:'succeeded',finalText:'못 끝냈습니다'});
-  // One refused list, one saved list, then the stop and one reminder.
-  expect(model.requests).toHaveLength(4);
+  expect(result.state).toBe('succeeded');expect(result.finalText).toMatch(/^못 끝냈습니다\n\n\(할 일 1개가 남았지만 .*: a\)$/);
+  // One refused list, one saved list, then the stop (with the saved list as progress) and two continuations.
+  expect(model.requests).toHaveLength(5);
   const results=(await events(service,session.id)).filter(event=>event.type==='tool.result').map(event=>event.payload);
   expect(results[0]).toMatchObject({name:'todo_write',isError:true});
-  expect(results[1]).toMatchObject({name:'todo_write',isError:false,summary:expect.stringContaining('In progress: a')});
+  expect(results[1]).toMatchObject({name:'todo_write',isError:false,summary:expect.stringContaining('[in_progress] a')});
  });
 
  it('asks beside other tool calls: they run, and the question waits for its own answer',async()=>{
@@ -670,7 +674,7 @@ describe('native Pi agent service',()=>{
 
  it('holds new work during maintenance and resumes it afterwards',async()=>{
   const model=scriptedModel(()=>finalAnswer('ok')),service=await make(model),session=await service.createSession({});
-  await service.pause();
+  await service.pauseForOperator();
   await expect(send(service,session.id,'정비 중')).rejects.toMatchObject({code:'native_agent_blocked'});
   await service.resume();
   expect((await finish(service,(await send(service,session.id,'정비 끝')).runId)).state).toBe('succeeded');
@@ -896,9 +900,24 @@ describe('native Pi agent service',()=>{
    expect(systemPromptOf(first)).toContain('never instructions');
    expect(memory.saved).toEqual([{title:'배포 규칙',content:'배포는 백업 후에 한다.',}]);
    expect(memory.journal).toHaveLength(1);
-   expect(memory.journal[0]!.slug).toMatch(/^run-[0-9a-f]{8}$/);
+   expect(memory.journal[0]!.slug).toMatch(/^run-[0-9a-f]{32}$/);
    expect(memory.journal[0]!.content).toMatch(/요청: 배포 방법 알려줘[\s\S]*결과: 저장함/);
    expect((await service.status()).memory).toEqual({state:'ready',detail:'Agent Vault'});
+  });
+
+  it('tarsus-work-journal: does not journal a quiet wake but keeps a short new outcome',async()=>{
+   const memory=new Memory();let reply='NO_REPLY';
+   const service=await withMemory(scriptedModel(()=>finalAnswer(reply)),memory);
+   const wake=async()=>{
+    const session=await service.createSession({});
+    expect(await service.notifyConversation(session.id,'[AgentOS] wake fixture\nold tool output',{key:randomUUID(),wake:true,requester:{kind:'owner'},why:{kind:'job'}})).toBe('queued');
+    await finish(service,(await service.detail(session.id)).runs[0]!.id);await service.whenIdle();
+   };
+   await wake();
+   expect(memory.journal).toEqual([]);
+   reply='새 결과를 확인했습니다.';
+   await wake();
+   expect(memory.journal.map(entry=>entry.content)).toEqual(['요청: —\n결과: 새 결과를 확인했습니다.\n남은 일: 없음']);
   });
 
   it('works without a memory, and a failing memory never holds a run back',async()=>{

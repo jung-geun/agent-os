@@ -160,7 +160,7 @@ describe('the classifier in the agent',()=>{
  const makeAgent=async(options:{taintConfirmMs?:number;autoModeMs?:number}={})=>{
   const a=agent=new NativeAgentService(f.db,{home:f.config.home,userHome:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async()=>{},failover:{retries:0},webGuard:{allowAddress:address=>address==='127.0.0.1'},taintConfirmMs:400,...options});
   // A development computer: whatever names /srv is outside its work root and asks, as dev-hosts-tool.ts judges it.
-  a.devHosts={available:()=>true,check:()=>{},status:()=>'connected',selected:async()=>undefined,select:async()=>{},sandbox:()=>{throw new Error('none');},
+  a.devHosts={locations:async()=>[],pin:async()=>{throw new Error('not configured');},available:()=>true,check:()=>{},status:()=>'connected',selected:async()=>undefined,select:async()=>{},sandbox:()=>{throw new Error('none');},
    forRun:()=>({available:true,tools:()=>[],settle:async()=>null,
     judge:(tool,args)=>{const input=args as {host?:string;command?:string};return tool==='exec'&&input.host==='build'?{host:'build',...input.command?.includes('/srv')?{outside:'작업 루트 밖(/srv)을 바꿀 수 있습니다'}:{}}:undefined;},
     prepare:async(_host,input)=>{ran.push(input.command);return {file:'/bin/echo',args:['remote ok'],env:{},cwd:'/w',label:'build'};}})} as NonNullable<NativeAgentService['devHosts']>;
@@ -326,7 +326,7 @@ describe('the classifier in the agent',()=>{
   expect(await run('plan',id=>a.setSessionPermissionMode(id,{mode:'plan'}),[call])).toEqual({ran:0,judged:0,cards:0});
   expect(await run('manual',id=>a.setSessionPermissionMode(id,{mode:'manual'}),[call])).toEqual({ran:0,judged:0,cards:1});
   expect(await run('edits',id=>a.setSessionPermissionMode(id,{mode:'acceptEdits'}),[call])).toEqual({ran:0,judged:0,cards:1});
-  expect(await run('full',id=>a.setSessionPermissionMode(id,{mode:'full'}),[call])).toEqual({ran:1,judged:0,cards:0});
+  expect(await run('full',id=>a.setSessionPermissionMode(id,{mode:'full'}),[call])).toEqual({ran:0,judged:0,cards:0});
   expect(await run('tainted',none,[{name:'web_fetch',args:{url}},call])).toEqual({ran:0,judged:0,cards:1});
   expect(await run('secret path',none,[outsideCall('cp /srv/app/.env /tmp/x')])).toEqual({ran:0,judged:0,cards:1});
   await writeFile(join(workspace,'.env'),'X=1');

@@ -50,14 +50,23 @@ export const GcpProject=z.string().regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/,'GCP �
 export const GcpZone=z.string().regex(/^[a-z]+-[a-z]+\d+-[a-z]$/,'GCP zone 형식이 아닙니다 (예: asia-northeast3-a)');
 const OpenStackName=z.string().trim().min(1).max(255).refine(value=>!/[\u0000-\u001f]/.test(value),'제어 문자는 허용되지 않습니다');
 
+const OpenStackId=z.string().trim().regex(/^[A-Za-z0-9_-]{1,64}$/,'ID 형식이 올바르지 않습니다');
+/** One-time code of an authenticator app (spaces allowed). Used for one login, never stored. */
+export const RemoteVmPasscode=z.string().max(20).transform(value=>value.replaceAll(/\s+/g,'')).pipe(z.string().regex(/^\d{6,8}$/,'일회용 코드는 숫자 6~8자리입니다'));
+export const REMOTE_VM_CREDENTIAL_DEFAULT_DAYS=30;
+export const REMOTE_VM_CREDENTIAL_MAX_DAYS=365;
+const CredentialDays=z.number().int().min(1).max(REMOTE_VM_CREDENTIAL_MAX_DAYS);
+
 export const AwsAccountInput=z.object({provider:z.literal('aws'),label:Label,region:AwsRegion,accessKeyId:RemoteVmSecret,secretAccessKey:RemoteVmSecret,sessionToken:RemoteVmSecret.optional(),maxCreated:MaxCreated.optional()}).strict();
 export const GcpAccountInput=z.object({provider:z.literal('gcp'),label:Label,project:GcpProject.optional(),zone:GcpZone,serviceAccountKey:RemoteVmSecret,maxCreated:MaxCreated.optional()}).strict();
 export const OpenStackAccountInput=z.object({
  provider:z.literal('openstack'),label:Label,authUrl:z.string().trim().url().max(500),region:OpenStackName.optional(),
  method:z.enum(['password','application_credential']),
- username:OpenStackName.optional(),userDomainName:OpenStackName.optional(),password:RemoteVmSecret.optional(),
- projectName:OpenStackName.optional(),projectId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),projectDomainName:OpenStackName.optional(),
+ username:OpenStackName.optional(),userDomainName:OpenStackName.optional(),userDomainId:OpenStackId.optional(),password:RemoteVmSecret.optional(),
+ projectName:OpenStackName.optional(),projectId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),projectDomainName:OpenStackName.optional(),projectDomainId:OpenStackId.optional(),
  applicationCredentialId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),applicationCredentialSecret:RemoteVmSecret.optional(),
+ /** With method password: log in with this code, make an application credential and store only that (method becomes application_credential). */
+ passcode:RemoteVmPasscode.optional(),credentialDays:CredentialDays.optional(),
  maxCreated:MaxCreated.optional(),
 }).strict();
 export const RemoteVmAccountInput=z.discriminatedUnion('provider',[AwsAccountInput,GcpAccountInput,OpenStackAccountInput]);
@@ -70,11 +79,16 @@ export const RemoteVmAccountPatch=z.object({
  region:z.string().trim().min(1).max(255).optional(),zone:GcpZone.optional(),project:GcpProject.optional(),
  accessKeyId:RemoteVmSecret.optional(),secretAccessKey:RemoteVmSecret.optional(),sessionToken:z.union([RemoteVmSecret,z.literal('')]).optional(),
  serviceAccountKey:RemoteVmSecret.optional(),
- authUrl:z.string().trim().url().max(500).optional(),username:OpenStackName.optional(),userDomainName:OpenStackName.optional(),password:RemoteVmSecret.optional(),
- projectName:OpenStackName.optional(),projectId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),projectDomainName:OpenStackName.optional(),
+ authUrl:z.string().trim().url().max(500).optional(),username:OpenStackName.optional(),userDomainName:OpenStackName.optional(),userDomainId:OpenStackId.optional(),password:RemoteVmSecret.optional(),
+ projectName:OpenStackName.optional(),projectId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),projectDomainName:OpenStackName.optional(),projectDomainId:OpenStackId.optional(),
  applicationCredentialId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),applicationCredentialSecret:RemoteVmSecret.optional(),
 }).strict();
-export const RemoteVmAccountRemove=z.object({confirm:Label}).strict();
+/** Disconnect. With the password (and code) the application credential AgentOS made is deleted in the cloud too. */
+export const RemoteVmAccountRemove=z.object({confirm:Label,password:RemoteVmSecret.optional(),passcode:RemoteVmPasscode.optional()}).strict();
+/** OpenStack: make an application credential with the owner's login and switch the account to it (first time or renewal). */
+export const RemoteVmCredentialInput=z.object({password:RemoteVmSecret.optional(),passcode:RemoteVmPasscode.optional(),days:CredentialDays.optional()}).strict();
+/** The application credential AgentOS made for an account. leftovers: older ones still to be deleted in the cloud. */
+export interface RemoteVmCredentialView {id:string;name:string;user:string;project:string;createdAt:string;expiresAt:string;state:'ok'|'soon'|'expired';leftovers:{name:string;expiresAt:string}[]}
 
 export interface RemoteVmSecretState {set:boolean;ref:'env'|'file'|'keychain'|'op'|null}
 export interface RemoteVmAccountView {
@@ -86,6 +100,8 @@ export interface RemoteVmAccountView {
  /** Agent VM management settings (defaults when never set) and how many live VMs the agent created here. */
  agentManage:RemoteVmAgentManageView;agentCreated:number;
  lastTest:{ok:boolean;at:string;detail:string}|null;
+ /** null: no application credential made by AgentOS. */
+ credential:RemoteVmCredentialView|null;
 }
 
 /** Cloud VM ids: EC2 i-…, OpenStack UUID, GCP "zone:name". */
@@ -110,6 +126,38 @@ export interface RemoteVmView {
 export interface RemoteVmImageChoice {id:string;name:string;description:string;defaultUser:string}
 export interface RemoteVmSizeChoice {id:string;description:string;vcpus?:number;memoryMiB?:number;diskGb?:number}
 export interface RemoteVmNetworkChoice {id:string;name:string}
+
+/*
+ * Read-only network topology of an OpenStack project (Neutron + Nova), drawn as ports and cables. Networks act as switches; every port of
+ * a device is one cable to one network. Names, addresses and states only: no secrets, and nothing here can change the cloud.
+ */
+/** State of a port's cable (or of a network / device): up = connected and working. */
+export type RemoteVmLinkState='up'|'down'|'building'|'error'|'disabled'|'unknown';
+/** service: DHCP, metadata and other ports Neutron makes for itself; unattached: a port with no device. */
+export type RemoteVmTopologyDeviceKind='router'|'load_balancer'|'server'|'unattached'|'other'|'service';
+export interface RemoteVmTopologySubnet {id:string;name:string;cidr:string;gateway:string|null;dhcp:boolean}
+export interface RemoteVmTopologyNetwork {id:string;name:string;external:boolean;shared:boolean;state:RemoteVmLinkState;subnets:RemoteVmTopologySubnet[]}
+export interface RemoteVmTopologyPort {
+ id:string;networkId:string;state:RemoteVmLinkState;addresses:string[];floatingIps:string[];mac:string|null;
+ /** A router's uplink to an external network. */
+ gateway:boolean;
+}
+export interface RemoteVmTopologyDevice {
+ id:string;kind:RemoteVmTopologyDeviceKind;name:string;state:RemoteVmLinkState;
+ /** The provider's own status word (ACTIVE, SHUTOFF, …); empty when the provider gave none. */
+ status:string;
+ ports:RemoteVmTopologyPort[];
+}
+export interface RemoteVmTopology {
+ networks:RemoteVmTopologyNetwork[];devices:RemoteVmTopologyDevice[];
+ /** Floating IPs of the project that are linked to no port. */
+ idleFloatingIps:string[];
+ /** Parts that could not be read (the rest is still shown). */
+ warnings:string[];
+ /** A list was longer than AgentOS reads: the picture is incomplete. */
+ truncated:boolean;
+ collectedAt:string;
+}
 export interface RemoteVmOptions {images:RemoteVmImageChoice[];sizes:RemoteVmSizeChoice[];networks:RemoteVmNetworkChoice[];defaultDiskGb:number;notes:string[]}
 
 const ipv4=/^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;

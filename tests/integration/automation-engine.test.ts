@@ -3,7 +3,7 @@ import {existsSync} from 'node:fs';
 import {chmod,mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {afterEach,beforeEach,describe,expect,it} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {AutomationService,type AutomationAgent,type AutomationOptions} from '../../apps/control/src/automation.ts';
 import {publish,type AutomationBusEvent} from '../../apps/control/src/automation-events.ts';
 
@@ -47,6 +47,14 @@ describe('hooks',()=>{
   await service.idle();
   expect(notices.map(item=>item.text)).toEqual(['failed-runs: failed']);
   expect(service.list().items[0]!.last?.status).toBe('ok');
+ });
+ it('isolates and taints a run started from Git provider data',async()=>{
+  const {agent}=fakeAgent();const submit=agent.submit=vi.fn(agent.submit);
+  const {service}=await make({agent});
+  await service.create({name:'git CI',trigger:{type:'event',event:'git.remote.ci'},action:{type:'agent',prompt:'Check {{event.result}}',sessionMode:'dedicated'}});
+  await service.handleEvent(bus('git.remote.ci',{result:'failure'},{untrusted:true}));await service.idle();
+  expect(submit).toHaveBeenCalledWith(expect.any(String),expect.objectContaining({queueMode:'followUp',message:expect.stringContaining('Check failure')}),
+   expect.objectContaining({kind:'automation',untrusted:true}),true);
  });
  it('numeric filters, cooldown and forSec (monitor events) apply',async()=>{
   let now=Date.parse('2025-01-01T00:00:00Z');
@@ -132,6 +140,15 @@ describe('agent and skill actions',()=>{
   await third.runNow(item.id);await third.idle();
   expect(third.historyOf(item.id).items[0]!.sessionId).toBe(first);
   expect(calls.sessions).toHaveLength(1);
+ });
+ it('tarsus-quiet: automation notify does not announce an explicitly quiet run',async()=>{
+  const {agent}=fakeAgent();
+  agent.completion=async()=>({state:'succeeded',finalText:'',quiet:true,errorMessage:null});
+  const {service,notices}=await make({agent});
+  const item=await service.create({name:'tarsus-quiet',trigger:{type:'event',event:'session.created'},action:{type:'agent',prompt:'check'},notify:{when:'always',target:'dm'}});
+  await service.runNow(item.id);await service.idle();
+  expect(service.historyOf(item.id).items[0]).toMatchObject({status:'ok'});
+  expect(notices).toEqual([]);
  });
  it('use a dedicated conversation, a new one per run, or a fixed one; skills get the skill prompt',async()=>{
   const {agent,calls}=fakeAgent();
@@ -322,7 +339,8 @@ describe('built-in automations',()=>{
   const store=memoryStore();
   const first=new AutomationService({store,liveRoot:dir,timers:false});services.push(first);await first.start();
   const items=first.list().items;
-  expect(items.map(item=>item.builtin).sort()).toEqual(['backup','dev-sync','disk-check','memory-high']);
+  expect(items.map(item=>item.builtin).sort()).toEqual(['backup','dev-sync','disk-check','memory-high','red-team']);
+  expect(items.find(item=>item.builtin==='red-team')).toMatchObject({enabled:false,trigger:{type:'cron',expr:'0 9 * * 1',missed:'skip'},action:{type:'command',command:'node_modules/.bin/tsx scripts/agentos.ts red-team',cwd:dir},notify:{when:'failure',target:'dm'}});
   expect(items.find(item=>item.builtin==='backup')).toMatchObject({enabled:false,createdBy:'builtin',trigger:{type:'cron',expr:'0 3 * * *'},action:{type:'command',command:'node_modules/.bin/tsx scripts/backup-schedule.ts'}});
   const sync=items.find(item=>item.builtin==='dev-sync')!,disk=items.find(item=>item.builtin==='disk-check')!,memory=items.find(item=>item.builtin==='memory-high')!;
   expect(sync).toMatchObject({enabled:true,createdBy:'builtin',trigger:{type:'event',event:'upgrade.succeeded'},notify:{when:'failure'},action:{type:'command',command:'bash scripts/sync-dev-branch.sh "$AGENTOS_LIVE_ROOT"',cwd:dir,timeoutSec:600,env:{AGENTOS_LIVE_ROOT:dir}}});
@@ -330,7 +348,7 @@ describe('built-in automations',()=>{
   expect(memory).toMatchObject({enabled:false,trigger:{type:'event',event:'monitor.memory',forSec:300,filter:[{field:'percent',op:'gt',value:90}]}});
   await first.remove(sync.id);await first.close();
   const second=new AutomationService({store,liveRoot:dir,timers:false});services.push(second);await second.start();
-  expect(second.list().items.map(item=>item.builtin).sort()).toEqual(['backup','disk-check','memory-high']);
+  expect(second.list().items.map(item=>item.builtin).sort()).toEqual(['backup','disk-check','memory-high','red-team']);
  });
  it('dev-sync runs the sync script in the live root with the event headline as commit message',async()=>{
   await mkdir(join(dir,'scripts'));

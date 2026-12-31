@@ -142,6 +142,14 @@ if(last.startsWith('tarsus-legacy-output')){
  output('하위 에이전트를 시작하겠습니다.\nThe child result is ready.\nChecking the same result again.\n답은 43입니다.');
 }else if(last.startsWith('[AgentOS]')&&last.includes('분리 실행한 하위')){
  output('handled child wake');
+}else if(last.startsWith('tarsus-ledger')){
+ assert.equal((await call('todo_write',{todos:[{content:'agy item',status:'in_progress'}]})).isError,false);
+ output('stopped early');
+}else if(last.startsWith('[AgentOS] Your todo list still has open items')){
+ assert.match(last,/- \[in_progress\] agy item/);
+ assert.equal((await call('todo_write',{todos:[]})).isError,false);
+ assert.equal((await call('todo_write',{todos:[{content:'agy item',status:'completed'}]})).isError,false);
+ output('list finished');
 }else if(last.startsWith('inspect earlier MCP history')){
  output('history inspected');
 }else if(prompt.includes('[사용자]\nsteer while waiting')){

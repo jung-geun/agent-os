@@ -81,6 +81,13 @@ describe('Antigravity main runs over reply-local MCP',()=>{
   await expect(post(settings,'initialize',initialize,1)).rejects.toThrow();
  };
 
+ it('tarsus-ledger: a reply that stops with an open todo item is sent back to it (native-work-ledger.ts)',async()=>{
+  const {agent,session}=await start();
+  const run=await ask(agent,session.id,'tarsus-ledger');
+  expect(await finished(agent,run.runId)).toMatchObject({state:'succeeded',finalText:'list finished'});
+  expect((await replies('tarsus-ledger')).length).toBe(2);
+ });
+
  it('tarsus-live: records CLI progress before exit, without replaying or duplicating tools',async()=>{
   const {agent,session}=await start();
   const run=await ask(agent,session.id,'tarsus-live');

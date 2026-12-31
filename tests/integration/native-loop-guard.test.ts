@@ -9,7 +9,7 @@ import {connectionId,nativeSpec,scriptedModel,toolNamesOf,toolResults,userTexts}
 
 describe('LoopGuard',()=>{
  const call=(n:number,name='read_file',args:unknown={path:'/a'})=>({id:'c'+n,name,args});
- it('warns at 3 identical calls and blocks the 6th; a different call resets; key order does not matter; polling tools are exempt',()=>{
+ it('warns at 3 identical calls and blocks the 6th; a different call resets; key order does not matter; exempt tools never count',()=>{
   const guard=new LoopGuard(),notes:(string|undefined)[]=[];
   for(let n=1;n<=5;n++){expect(guard.before(call(n,'read_file',n%2?{path:'/a',x:1}:{x:1,path:'/a'}))).toBeUndefined();notes.push(guard.after(call(n),false));}
   expect(notes.map(Boolean)).toEqual([false,false,true,false,false]);
@@ -18,7 +18,7 @@ describe('LoopGuard',()=>{
   // Something else in between starts over.
   expect(guard.before(call(7,'list_dir',{}))).toBeUndefined();
   expect(guard.before(call(8))).toBeUndefined();
-  for(let n=0;n<10;n++){expect(guard.before(call(100+n,'wait_agent',{}))).toBeUndefined();}
+  for(let n=0;n<10;n++){expect(guard.before(call(100+n,'todo_write',{}))).toBeUndefined();}
  });
  it('warns when the same call fails 3 times even with other calls between',()=>{
   const guard=new LoopGuard(),notes:(string|undefined)[]=[];
@@ -55,9 +55,21 @@ describe('LoopGuard',()=>{
  it('lets alternating calls go on while their results change (polling that makes progress)',()=>{
   const {notes,blocks}=play(new LoopGuard(),Array.from({length:20},(_,index)=>index%2?b:a),index=>'step '+index);
   expect(notes.size).toBe(0);expect(blocks.size).toBe(0);
-  // Exempt polling tools never count.
-  const polling=play(new LoopGuard(),Array.from({length:20},(_,index)=>index%2?{name:'wait_agent',args:{}}:{name:'list_agents',args:{}}));
-  expect(polling.notes.size+polling.blocks.size).toBe(0);
+ });
+ it('catches polling the children while nothing changes, however long ago their last step was, and starts over on a change',()=>{
+  const wait={name:'wait_agent',args:{runId:'a'}},list={name:'list_agents',args:{}},six=<T,>(item:T)=>Array.from({length:6},()=>item);
+  const stuck=play(new LoopGuard(),six(wait),index=>'now: last step ran exec ('+index*60+'s ago)');
+  expect([...stuck.notes.keys()]).toEqual([3]);expect([...stuck.blocks.keys()]).toEqual([6]);
+  expect(stuck.blocks.get(6)).toContain('waitingOn');
+  expect([...play(new LoopGuard(),six(list)).blocks.keys()]).toEqual([6]);
+  const moving=play(new LoopGuard(),Array.from({length:20},()=>wait),index=>'step '+index);
+  expect(moving.notes.size+moving.blocks.size).toBe(0);
+  // Four times the same, then news: the count starts at the news.
+  expect([...play(new LoopGuard(),Array.from({length:9},()=>wait),index=>index<4?'old':'new').blocks.keys()]).toEqual([]);
+  // Another set of working children is another question, also right after a refusal.
+  const guard=new LoopGuard();
+  for(let n=1;n<=6;n++){const item={id:'s'+n,...wait,state:'a,b'},blocked=guard.before(item);if(n<6)guard.after(item,false,'same');else expect(blocked?.block).toBe(true);}
+  expect(guard.before({id:'s7',...wait,state:'b'})).toBeUndefined();
  });
 });
 

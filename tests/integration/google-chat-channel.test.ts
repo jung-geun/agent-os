@@ -58,6 +58,15 @@ describe('Google Chat channel for the native agent',()=>{
  },60_000);
  afterEach(async()=>{await app.close();await service.close();await f.close();});
 
+ it('tarsus-quiet: a deliberate quiet result sends no answer; an ordinary empty result is reported',async()=>{
+  agent.results.push({state:'succeeded',finalText:'',quiet:true,errorMessage:null,question:null});
+  await say({text:'tarsus-quiet'});await service.idle();
+  expect(api.texts(DM).join(' ')).not.toMatch(/답변을 남기지 않았습니다|답변은 아래|NO_REPLY/);
+  agent.results.push({state:'succeeded',finalText:'',quiet:false,errorMessage:null,question:null});
+  await say({text:'tarsus-empty'});await service.idle();
+  expect(api.texts(DM).join(' ')).toContain('에이전트가 답변을 남기지 않았습니다.');
+ });
+
  describe('who is calling',()=>{
   it('takes an event only with Google\'s ID token for this endpoint from this app\'s calling account',async()=>{
    const event=messageEvent();

@@ -1,4 +1,4 @@
-import {isSideCommand,NativeQuestion,NativeTodoList,parseNativeCommand,type NativeCommandName,type NativeOrigin,type NativeTodo,type NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
+import {isSideCommand,NativeQuestion,NativeTodo,NativeTodoList,parseNativeCommand,type NativeCommandName,type NativeOrigin,type NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
 import type {ExternalStep,ReplyStretch,ArtifactStep,CompactionStep,NoticeStep,OwnerStep,RunView,TextStep,ThinkingStep,TimelineStep,ToolStep} from './task-console-model.ts';
 import {toolBrief,toolNames,type ToolBriefOptions} from '@agent-os/contracts/native-activity';
 
@@ -228,8 +228,13 @@ export function runTodos(timeline:readonly TimelineStep[]):NativeTodo[]|null{
   if(step.kind!=='tool'||step.source||step.name!=='todo_write'&&step.name!=='progress_card'||step.state!=='done')continue;
   // progress_card (OpenClaw parity): its plan is shown as the same list; a card with only a note shows that note as one item.
   if(step.name==='progress_card'){const card=progressCardTodos(step.input);if(card)return card;continue;}
+  if(Array.isArray(step.todoSnapshot)){
+   const snapshot=step.todoSnapshot.flatMap(raw=>{const parsed=NativeTodo.safeParse(raw);return parsed.success?[parsed.data]:[];});
+   return snapshot.length?snapshot:null;
+  }
   const parsed=NativeTodoList.safeParse(step.input);
-  if(parsed.success)return parsed.data.todos;
+  // An empty list only dropped what was open: nothing to show.
+  if(parsed.success)return parsed.data.todos.length?parsed.data.todos:null;
  }
  return null;
 }

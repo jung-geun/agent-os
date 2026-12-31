@@ -183,7 +183,7 @@ export class ProjectService {
    connectionId:nullable(row.connection_id),model:nullable(row.model),workerTier:row.worker_tier,maxWorkers:Number(row.max_workers),access:row.access,state:row.state,pausedReason:nullable(row.paused_reason),
    statusMd:row.status_md??'',createdBy,createdAt:String(row.created_at),updatedAt:String(row.updated_at),
    // Its Discord channel and task forum (step O5, project-discord.ts).
-   discord:row.discord_channel_id&&row.discord_guild_id?{guildId:String(row.discord_guild_id),channelId:String(row.discord_channel_id),forumId:nullable(row.discord_forum_id),forumProblem:nullable(row.discord_forum_problem)}:null,
+   discord:(row.discord_category_id||row.discord_channel_id)&&row.discord_guild_id?{guildId:String(row.discord_guild_id),categoryId:nullable(row.discord_category_id),legacyChannelId:row.discord_category_id||Number(row.discord_main)===1?null:nullable(row.discord_channel_id),mainChannel:Number(row.discord_main)===1&&row.discord_channel_id?{id:String(row.discord_channel_id),name:nullable(row.discord_channel_name)}:null,forumId:nullable(row.discord_forum_id),forumProblem:nullable(row.discord_forum_problem)}:null,
    // Where its automations and notices report by default (0045, report-route.ts).
    reportRoute:row.report_route?{route:String(row.report_route),label:nullable(row.report_route_label)??String(row.report_route)}:null});
  }
@@ -227,16 +227,17 @@ export class ProjectService {
  /** Resolve membership, not web sidebar placement. Remote project defaults are never an authorisation grant. */
  async runDefaultsFor(sessionId:string){
   for(let depth=0;depth<12;depth++){
-   const [row]=await this.db.sql`SELECT s.parent_session_id,r.settings,p.work_dir,ps.messenger_managed FROM native_sessions s LEFT JOIN project_sessions ps ON ps.session_id=s.id
+   const [row]=await this.db.sql`SELECT s.parent_session_id,r.settings,p.work_dir,p.repo,p.git_source_id,ps.messenger_managed FROM native_sessions s LEFT JOIN project_sessions ps ON ps.session_id=s.id
     LEFT JOIN projects p ON p.id=coalesce(s.project_id,ps.project_id) AND p.state<>'archived'
     LEFT JOIN project_run_defaults r ON r.project_id=p.id WHERE s.id=${sessionId}
      AND (coalesce(ps.messenger_managed,0)=0 OR EXISTS(SELECT 1 FROM project_channel_discovery d
        LEFT JOIN project_origins o ON o.id=d.origin_id AND o.revoked_at IS NULL
        JOIN project_channel_rollout m ON m.id=1 AND m.state='active'
        WHERE d.stable_key=ps.messenger_key AND coalesce(o.project_id,d.telegram_project_id)=ps.project_id AND d.present=1 AND d.opted_out=0))`;
-   if(row?.settings||row?.messenger_managed&&typeof row.work_dir==='string'){
+   if(row?.settings||row?.git_source_id||row?.messenger_managed&&typeof row.work_dir==='string'){
     const defaults=this.decodeRunDefaults(row.settings);
-    return !defaults.workDir&&(!defaults.environment||defaults.environment.kind==='local')&&row.messenger_managed&&typeof row.work_dir==='string'
+    if(row.git_source_id&&typeof row.repo==='string'&&!defaults.repository)defaults.repository=row.repo;
+    return !defaults.workDir&&(!defaults.environment||defaults.environment.kind==='local')&&(row.messenger_managed||row.git_source_id)&&typeof row.work_dir==='string'
      ?{...defaults,workDir:row.work_dir}:defaults;
    }
    if(!row?.parent_session_id)break;

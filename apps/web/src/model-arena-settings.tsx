@@ -16,6 +16,7 @@ function ModelFacts({candidate}:{candidate:ArenaCandidate|null}){
  if(!candidate)return <span>후보 없음</span>;
  return <div className="arena-facts"><strong>{label(candidate)}</strong>
   {candidate.metrics.map(metric=><small key={metric.name}>{metric.name}: {num(metric.score)} (신뢰구간 {num(metric.lower)}~{num(metric.upper)}, {num(metric.samples)}건)</small>)}
+  {candidate.fusion&&<small>융합 점수 {num(candidate.fusion.score*100)}점 · Arena 백분위 {num(candidate.fusion.arenaPercentile*100)} · 실제 {num(candidate.fusion.localRuns)}건 {candidate.fusion.localSuccessRate==null?'':`성공률 ${num(candidate.fusion.localSuccessRate*100)}%`} · 실제 가중치 {num(candidate.fusion.localWeight*100)}%</small>}
   <small>작업당 {candidate.cost==null?'비용 모름':`$${num(candidate.cost)}`}</small>
  </div>;
 }
@@ -66,7 +67,7 @@ function Proposal({view,submit,busy}:{view:ArenaSettingsView;submit:(decision:Ar
  </section>;
 }
 export function ModelArenaSettings(){
- const query=useQuery({...noAutoRetry,queryKey:['model-arena'],queryFn:()=>api<ArenaSettingsView>(root)});
+ const query=useQuery({...noAutoRetry,queryKey:['model-arena'],queryFn:()=>api<ArenaSettingsView>(root),refetchInterval:30_000});
  const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState('');
  const run=async(action:()=>Promise<string>)=>{
   if(busy)return;
@@ -82,6 +83,8 @@ export function ModelArenaSettings(){
    <p>출처: <a href={arenaSource} target="_blank" rel="noreferrer">LM Arena AI · Leaderboard Dataset</a> (<a href={arenaLicense} target="_blank" rel="noreferrer">CC BY 4.0</a>). AgentOS가 필요한 점수와 비용을 골라 표로 정리했습니다.</p>
    <p>{view.latest?<>자료 날짜: <time dateTime={view.latest.lastModified}>{timestamp(view.latest.lastModified)}</time> · {view.latest.sha.slice(0,10)}</>:'아직 수집한 자료가 없습니다.'}</p>
    {view.checkedAt&&<p>마지막 확인 시도: <time dateTime={view.checkedAt}>{timestamp(view.checkedAt)}</time></p>}
+   {view.successAt&&<p>마지막 수집 성공: <time dateTime={view.successAt}>{timestamp(view.successAt)}</time></p>}
+   {view.lastError&&<p role="alert">최근 오류: {view.lastError}</p>}
    <p>Max는 Arena 표기입니다. xhigh와 같다는 근거가 없어 별도로 표시합니다.</p>
    <div className="arena-actions">
     <button type="button" disabled={busy} onClick={()=>void run(async()=>{await api(root,{enabled:!view.enabled},'PUT');return view.enabled?'수집을 껐습니다.':'수집을 켰습니다.';})}>{view.enabled?'수집 끄기':'수집 켜기'}</button>
@@ -92,6 +95,10 @@ export function ModelArenaSettings(){
   {view.proposal&&<Proposal key={view.proposal.id} view={view} busy={busy} submit={decision=>void run(async()=>{
    const result=await api<{message:string}>(`${root}/proposals/${view.proposal!.id}`,decision);return result.message;
   })}/>}
+  <section className="arena-card"><h3>Arena + 실제 결과 표 (참고용)</h3>
+   <p>작업별 Arena 후보의 주 지표 백분위와 같은 모델·추론 강도의 실제 성공률을 결합합니다. 실제 가중치 = 실행 수 / (실행 수 + 40). 20건 미만은 Arena 비중이 더 큽니다. 취소는 제외하며 30초마다 새로 읽습니다. 이 표는 모델 선택이나 승인된 표를 바꾸지 않습니다.</p>
+   {view.fused?arenaKinds.map(kind=>{const rule=view.fused!.rules[kind];return <section className="arena-kind" key={kind}><h4>{arenaKindLabel[kind]}</h4><CandidateList title="기본 후보" candidates={rule.order}/><CandidateList title="승인 전용" candidates={rule.approvalOnly}/><CandidateList title="Max" candidates={rule.maxOnly}/></section>;}):<p>아직 수집한 자료가 없습니다.</p>}
+  </section>
   <section className="arena-card"><h3>승인된 표</h3>
    {view.approved?<><p>표의 자료 날짜: <time dateTime={view.approved.revision.lastModified}>{timestamp(view.approved.revision.lastModified)}</time></p>
     {arenaKinds.map(kind=>{

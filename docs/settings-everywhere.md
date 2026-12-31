@@ -1,5 +1,18 @@
 # 모든 설정·기능을 웹·TUI·채팅 어디서나 (설계)
 
+## #11 구현 상태 (채팅)
+
+`agentos_settings list/get`은 현재 값, 입력 형식, 채팅 등급을 보여 줍니다. `set`의 승인 카드는 바뀌기 전후의 값과 요청자를 표시합니다. `history`의 적용 기록 ID로 `revert`를 요청할 수 있습니다. 현재 값이 기록과 달라졌으면 거부하고, 되돌리기도 원래 설정과 같은 승인 정책을 적용합니다. 소유자 전용 카드는 메신저 관리자나 전체 권한의 일괄 승인으로 통과할 수 없습니다. 요청과 승인 처리는 진행 중인 대화에 속하므로 중단·재시작 후에는 새로 요청해야 합니다.
+
+웹/직접 클라이언트에 남는 항목:
+
+- 계정 보안, 자격 증명, 토큰 발급·열람, 멤버 및 메신저 관리자 명단: 채팅에서 인증·소유권 경계를 변경할 수 없습니다.
+- 브라우저/앱별 라이트·다크 모드: 서버에서 브라우저 로컬 값을 읽을 수 없습니다. 기존 `theme` 도구는 열린 콘솔에서 표시 모드만 바꿉니다. 공유 배경화면은 `ui.wallpaper`입니다.
+- 자격 증명이 섞인 연결과 설치/등록·삭제 흐름(프로바이더, 원격 VM 계정, MCP 서버, 라이브러리·플러그인, 외부 에이전트): 전용 화면과 기존 승인 흐름을 사용합니다. 기존 자동화의 이름·활성화·cron 일정·중복 실행 정책은 채팅에서 편집할 수 있지만, 트리거 유형 및 실행 내용 교체는 전용 편집 흐름에 남습니다.
+- 자동 정리, 모델 계정 우선 소진·선사용, 디스크 탐색기 구현 교체: 기존 소유자 직접 편집 제약을 유지합니다.
+
+아래는 기존 설정 인벤토리와 후속 확장 계획입니다.
+
 > 상태: **설계 문서** (2026-12-14). 현재 구조는 작업 사본(agentos-next) grep 결과의 `파일:행`을 근거로 했습니다.
 > 관련: [plugins.md](plugins.md) §5.4(플러그인 설정 행), [guest-safety.md](guest-safety.md)(누가 바꿀 수 있나).
 
@@ -39,6 +52,7 @@
 | `terminal.agents/viewer/autoOpen` | `agent-terminals-tool.ts:35-49` | manager | N | N |
 | `discord.catchUp`, `slack.catchUp`, `telegram.keepHistory` | `chat-retry.ts:54-58` | manager | N | N |
 | `discord.forumTags` | `discord-forum.ts:228` | manager | N | N |
+| `discord.childThreadArchiveMinutes` | `discord-child-threads.ts` | manager | N | N |
 | `update.channel`, `update.auto`(새 설치 off), `update.keepReleases`, `update.watchMinutes`, `update.periodicCheck` | `package-update.ts:31-44` | manager | C(beta) | C |
 | `turns.turns`, `turns.unlimited` | `agentos-settings.ts:242-243` | manager | N | N(무제한은 C: 비용) |
 | `discord.enabled` / `allowedUserIds` / `managerUserIds` / `allowedChannels` / `pairing` / `botProfile` | `:260-270` | manager (manager 목록은 owner) | C(끄기·본인 제외) | allowedUserIds **추가**는 A(새 사람에게 에이전트 접근), 제거 C, managerUserIds O+A |

@@ -10,14 +10,11 @@
 //! shadow root. Clicks are checked for the hit target before the mouse events, not intercepted while they run. The
 //! guard also sees server redirect hops of main-frame navigations, which Playwright's route does not.
 use std::collections::VecDeque;
-use std::net::Shutdown;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::cdp::{Cdp, Fail, Incoming};
-use crate::daemon::{lock, AppErr, Execution, Shared};
+use crate::daemon::{lock, AppErr, BrowserAbort, Execution, Shared};
 use crate::json::{quote, Json};
 use crate::schema::{js_trim, url, Authorization, BridgeRecord, Invocation, ToolId};
 use crate::ws;
@@ -238,33 +235,20 @@ pub(crate) fn action(shared: &Shared, record: &Arc<Mutex<BridgeRecord>>, auth: &
     let invocation = lock(record).invocation.clone();
     let scope = Scope { shared, auth, invocation: &invocation, execution };
     let cdp = Cdp::connect(endpoint, Duration::from_secs(10)).map_err(|error| AppErr::plain(format!("browserType.connectOverCDP: {error}")))?;
-    let abort = cdp.abort_handle().map_err(AppErr::plain)?;
-    let (armed, stop) = (AtomicBool::new(false), AtomicBool::new(false));
-    thread::scope(|threads| {
-        threads.spawn(|| {
-            while !stop.load(Ordering::SeqCst) {
-                if armed.load(Ordering::SeqCst) && execution.is_aborted() {
-                    let _ = abort.shutdown(Shutdown::Both);
-                    return;
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-        });
-        let mut page = Page { cdp, scope: &scope, session: None, main_frame: String::new(), detached: false, guarded: false, blocked: None, navigation: None, events: VecDeque::new() };
-        let outcome = page.run(record, &armed);
-        {
-            let mut record = lock(record);
-            if !record.quiescent && record.result.is_none() {
-                record.uncertain_effects = true;
-            }
-            if page.cdp.is_connected() && !execution.is_aborted() {
-                record.quiescent = true;
-            }
+    let mut abort = execution.browser_abort(cdp.abort_handle().map_err(AppErr::plain)?);
+    let mut page = Page { cdp, scope: &scope, session: None, main_frame: String::new(), detached: false, guarded: false, blocked: None, navigation: None, events: VecDeque::new() };
+    let outcome = page.run(record, &mut abort);
+    {
+        let mut record = lock(record);
+        if !record.quiescent && record.result.is_none() {
+            record.uncertain_effects = true;
         }
-        page.finish();
-        stop.store(true, Ordering::SeqCst);
-        outcome
-    })
+        if page.cdp.is_connected() && !execution.is_aborted() {
+            record.quiescent = true;
+        }
+    }
+    page.finish();
+    outcome
 }
 
 enum Eval {
@@ -412,7 +396,7 @@ impl Page<'_> {
         self.notify("Fetch.continueRequest", Json::object(vec![("requestId", request_id.into())]))
     }
 
-    fn run(&mut self, record: &Arc<Mutex<BridgeRecord>>, armed: &AtomicBool) -> Result<(), AppErr> {
+    fn run(&mut self, record: &Arc<Mutex<BridgeRecord>>, abort: &mut BrowserAbort<'_>) -> Result<(), AppErr> {
         let scope = self.scope;
         let (invocation, timeout_ms) = (scope.invocation, scope.auth.timeout_ms);
         let deadline = || after(timeout_ms);
@@ -439,7 +423,7 @@ impl Page<'_> {
         let pattern = Json::object(vec![("urlPattern", "*".into()), ("requestStage", "Request".into())]);
         self.call("Fetch.enable", Json::object(vec![("patterns", Json::Array(vec![pattern]))]), deadline()).map_err(|fail| self.failure("", fail))?;
         self.guarded = true;
-        armed.store(true, Ordering::SeqCst);
+        abort.arm();
         scope.execution.throw_if_aborted()?;
         scope.shared.authorize(invocation, None)?;
         let selector = match invocation.tool_id {

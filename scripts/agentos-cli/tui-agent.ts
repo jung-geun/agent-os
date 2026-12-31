@@ -1,3 +1,4 @@
+import {isResumable,isResumeWork} from '@agent-os/contracts/native-resume';
 import {gatedModel,modelAccessQuotaNotice,openAIAstra} from '@agent-os/contracts/openai-model-access';
 import {automationApprovalChoices as approvalChoices} from '@agent-os/contracts/automation-approval';
 import {ui} from './tui-style.ts';
@@ -70,7 +71,6 @@ export function nextTier(tiers:readonly CliModelTier[],from:NativeTier|null):{ti
  }
  return null;
 }
-const stoppedStates=['failed','interrupted','cancelled'];
 /** Two presses of ← within this time open the tasks. */
 const doubleLeftMs=500;
 export const agentKeys=[
@@ -220,14 +220,13 @@ export class AgentScreen implements Screen {
  }
  private async pick(resume=false){
   try{
-   const client=await this.ctx.client(),model=this.session?.model;
+   const client=await this.ctx.client();
    const items=(await client.sessions()).items.filter(item=>item.parentSessionId===null).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
-   const last=model?[...model.runs].reverse().find(run=>run.parentRunId===null):undefined;
-   const stopped=resume&&last&&stoppedStates.includes(last.state);
+   const stopped=resume&&this.stoppedRun();
    const head=[...stopped?[{label:ui('▶ 이 대화의 멈춘 작업 이어서 진행'),detail:'/resume'}]:[],{label:'+ 새 대화'}];
    const choice=await this.ctx.modal.choose({title:resume?'이어 갈 대화':'대화 목록',items:[...head,...items.map(item=>({label:(item.id===this.session?.sessionId?ui('● '):'')+(item.title||'(제목 없음)')+(item.channel==='discord'?' [Discord]':''),detail:item.updatedAt.slice(5,16).replace('T',' ')+ui(' · ')+sessionState(item)+ui(' · ')+item.preview.replace(/\s+/g,' ').slice(0,60)}))],selected:Math.max(0,items.findIndex(item=>item.id===this.session?.sessionId)+head.length)});
    if(choice===null)return;
-   if(stopped&&choice===0){await client.resume(this.session!.sessionId);this.ctx.notify('멈춘 작업을 이어서 진행하도록 요청했습니다.');return;}
+   if(stopped&&choice===0){await client.resume(this.session!.sessionId,undefined,stopped.id);this.ctx.notify('멈춘 작업을 이어서 진행하도록 요청했습니다.');return;}
    const index=choice-head.length;
    await this.switchTo(index<0?(await client.createSession()).id:items[index]!.id);
   }catch(error){this.ctx.notify('대화 목록을 읽지 못했습니다: '+errorText(error),'error');}
@@ -354,7 +353,9 @@ export class AgentScreen implements Screen {
     await this.pick(true);return true;
    case 'sessions':await this.pick();return true;
    case 'stop':await this.interrupt();return true;
-   case 'setup':case 'settings':case 'status':case 'models':case 'tasks':this.ctx.go(name);return true;
+   case 'setup':case 'settings':case 'status':case 'models':this.ctx.go(name);return true;
+   case 'tasks':this.ctx.go('task-pipeline');return true;
+   case 'workers':this.ctx.go('tasks');return true;
    case 'doctor':await this.doctor();return true;
    case 'logs':this.aside('로그는 TUI 밖의 전용 뷰어로 봅니다. 다른 터미널에서 `agentos logs`를 실행하세요 (이어 보기만: `agentos logs --follow`).');return true;
    case 'mouse':{
@@ -411,18 +412,18 @@ export class AgentScreen implements Screen {
  private stoppedRun():ChatRun|null{
   const model=this.session?.model;
   if(!model||activeRun(model))return null;
-  const last=[...model.runs].reverse().find(run=>run.parentRunId===null);
-  return last&&stoppedStates.includes(last.state)?last:null;
+  const last=[...model.runs].reverse().find(run=>run.parentRunId===null&&!run.rewoundAt&&(model.parentSessionId||isResumeWork(run.prompt)));
+  return last&&isResumable(last.state)?last:null;
  }
  /** F5: continues the stopped work of this conversation. */
  async resumeStopped(){
   const session=this.session;
   if(!session||this.resuming)return;
-  if(this.child){this.ctx.notify(ui('하위 에이전트의 세션은 읽기 전용입니다. Esc로 원래 대화에 돌아가 이어서 진행하세요.'),'warn');return;}
   if(activeRun(session.model)){this.ctx.notify('작업이 이미 진행 중입니다. 이어서 진행할 멈춘 작업이 없습니다.','warn');return;}
-  if(!this.stoppedRun()){this.ctx.notify('이어서 진행할 작업이 없습니다 (마지막 작업이 멈추거나 실패하지 않았습니다).','warn');return;}
+  const stopped=this.stoppedRun();
+  if(!stopped){this.ctx.notify('이어서 진행할 작업이 없습니다 (마지막 작업이 멈추거나 실패하지 않았습니다).','warn');return;}
   this.resuming=true;this.top=null;
-  try{await (await this.ctx.client()).resume(session.sessionId);this.ctx.notify(ui('▶ 멈춘 작업을 이어서 진행합니다.'),'ok');}
+  try{await (await this.ctx.client()).resume(session.sessionId,undefined,stopped.id);this.ctx.notify(ui('▶ 멈춘 작업을 이어서 진행합니다.'),'ok');}
   catch(error){this.ctx.notify('이어서 진행하지 못했습니다: '+errorText(error),'error');}
   finally{this.resuming=false;}
  }
@@ -725,7 +726,7 @@ export class AgentScreen implements Screen {
   return out;
  }
  hints(){
-  if(this.child)return ui('Esc 원래 대화로 · /stop 멈추기 · ← ← 작업 목록 · ? 도움말');
+  if(this.child)return ui('Esc 원래 대화로 · /stop 멈추기 · ← ← 작업 목록 · ? 도움말'+(this.stoppedRun()?' · F5 이어서 진행':''));
   const run=this.session?activeRun(this.session.model):null;
   return ui((run?'Esc 멈춤 · ':this.stoppedRun()?'F5 이어서 진행 · ':'')+'/ 명령 · ← ← 작업 · Shift+Tab 강도 · Ctrl+P 등급 · Ctrl+Y 모드 · ? 도움말');
  }

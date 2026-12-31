@@ -24,7 +24,7 @@ export function registerRemoteGitRoutes(app:FastifyInstance,{remoteGit,auth}:{re
  app.addHook('onRequest',async(request,reply)=>{if(request.url.startsWith('/api/git-workspaces'))reply.header('cache-control','no-store');});
  // Before the server closes: a clone still going on ends and its half folder goes.
  app.addHook('preClose',async()=>{await remoteGit.close();});
- app.get('/api/git-workspaces/sources',async request=>{await owner(request);return remoteGit.sources();});
+ app.get('/api/git-workspaces/sources',async request=>{await owner(request);return remoteGit.sources(z.object({projectId:z.uuid().optional()}).strict().parse(request.query).projectId);});
  app.get('/api/git-workspaces/repositories',async request=>{await owner(request);return remoteGit.repositories(request.query);});
  app.get('/api/git-workspaces/branches',async request=>{await owner(request);return remoteGit.branches(request.query);});
  app.post('/api/git-workspaces/clones',{bodyLimit:4096},async(request,reply)=>{await owner(request,true);return reply.code(202).send(await remoteGit.startClone(request.body));});

@@ -15,8 +15,22 @@ export async function privateJson<T>(path:string):Promise<T>{const file=await op
 export async function pidStart(pid:number):Promise<string|null>{try{const text=await readFile('/proc/'+pid+'/stat','utf8');return text.slice(text.lastIndexOf(')')+2).split(' ')[19]??null;}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return null;throw error;}}
 export class JournalStore{
  private serial:Promise<unknown>=Promise.resolve();
+ private readonly listeners=new Set<()=>void>();
  constructor(readonly path:string,public value:RunJournal){}
- update<T>(fn:(journal:RunJournal)=>T|Promise<T>):Promise<T>{const next=this.serial.then(async()=>{const result=await fn(this.value);await atomicJson(this.path,this.value);return result;});this.serial=next.catch(()=>{});return next;}
+ update<T>(fn:(journal:RunJournal)=>T|Promise<T>):Promise<T>{const next=this.serial.then(async()=>{const result=await fn(this.value);await atomicJson(this.path,this.value);for(const listener of this.listeners)listener();return result;});this.serial=next.catch(()=>{});return next;}
+ /** Recheck after committed writes, without a per-tool interval. */
+ waitFor(predicate:()=>boolean,signal:AbortSignal):Promise<void>{
+  return new Promise<void>((resolve,reject)=>{
+   const cleanup=()=>{this.listeners.delete(check);signal.removeEventListener('abort',abort);};
+   const abort=()=>{cleanup();reject(signal.reason);};
+   const check=()=>{try{if(predicate()){cleanup();resolve();}}catch(error){cleanup();reject(error);}};
+   signal.addEventListener('abort',abort,{once:true});
+   if(signal.aborted){abort();return;}
+   // Queue the initial check with writes too; never read a mutation mid-fsync.
+   const initial=this.serial.then(()=>{if(!signal.aborted){this.listeners.add(check);check();}});
+   this.serial=initial.catch(()=>{});
+  });
+ }
  async flush(){await this.serial;}
  async event(input:AgentEvent){const event=input.type==='tool.result'?{...input,payload:redactToolImages(input.payload) as Record<string,unknown>}:input;return this.update(j=>{const sourceSeq=++j.active.lastSourceSeq;const record={sandboxId:j.identity.sandboxId,generation:j.identity.generation,runId:j.active.runId,sourceSeq,event:{...event,timestamp:event.timestamp??new Date().toISOString()}};j.events.push(record);if(event.type==='native.session'){if(typeof event.payload.nativeSessionId==='string')j.active.nativeSessionId=event.payload.nativeSessionId;if(event.payload.checkpoint!==undefined)j.checkpoint=event.payload.checkpoint;}if(event.type==='message.final')j.finalMessage=event.payload;return record;});}
 }

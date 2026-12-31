@@ -7,13 +7,13 @@ import type {NativeEvent,NativeOrigin,NativeQuestion,NativeRequester,NativeRunSt
 /** What an external chat channel (Discord) may do with the native agent: submit text, follow the run and await the reply. Nothing else. */
 /** How a run ended. `question` is the question it ended on as plain text, for a channel that cannot show choices. */
 /** `ask` is the same question with its choices, so a channel that can show buttons does (absent from older records). */
-export interface NativeCompletion {state:NativeRunState;finalText:string|null;errorMessage:string|null;question:string|null;ask?:NativeQuestion|null}
+export interface NativeCompletion {state:NativeRunState;finalText:string|null;quiet?:boolean;errorMessage:string|null;question:string|null;ask?:NativeQuestion|null}
 export interface NativeChannelGateway {
  mainWaiting?(sessionId:string):{waitReason?:string};
  readonly delivery?:ChannelDelivery|undefined;
  /** Finds or creates the session bound to (channel, externalRef) and queues the message. Same idempotencyKey returns the same run. */
  /** `steered`: the message went into the run already working in that conversation, which a channel is already following. */
- submitExternal(input:{channel:'discord';externalRef:string;title:string;message:string;idempotencyKey:string;/** Said in a voice call: a voice proves no permission, so these words never answer a card, an approval or a question. */spoken?:true;/** Pictures sent with the message; refused with a reason when they are not supported ones. */attachments?:IncomingAttachment[];/** The sender's name in that channel, shown in place of "소유자". */sender?:string;/** Where the message came from (DM or server channel) and who sent it. */origin?:NativeOrigin}):Promise<{runId:string;state:NativeRunState;position:number;steered?:boolean;/** Appended to the conversation's newest queued message because its queue was full. */merged?:boolean;/** It answered an open card (a confirmation card, a question the run waits for): the card shows it, so no "입력이 전달되었습니다" reply. */card?:boolean;automationApproval?:AutomationApprovalResult}>;
+ submitExternal(input:{channel:'discord';externalRef:string;title:string;message:string;idempotencyKey:string;/** Said in a voice call: a voice proves no permission, so these words never answer a card, an approval or a question. */spoken?:true;/** Pictures sent with the message; refused with a reason when they are not supported ones. */attachments?:IncomingAttachment[];/** The sender's name in that channel, shown in place of "소유자". */sender?:string;/** Where the message came from (DM or server channel) and who sent it. */origin?:NativeOrigin;/** The project whose access the sender passed: `main` its main conversation, `task` a thread that is one of its task conversations. */project?:{id:string;kind:'main'|'task'}}):Promise<{runId:string;state:NativeRunState;position:number;steered?:boolean;/** Appended to the conversation's newest queued message because its queue was full. */merged?:boolean;/** It answered an open card (a confirmation card, a question the run waits for): the card shows it, so no "입력이 전달되었습니다" reply. */card?:boolean;automationApproval?:AutomationApprovalResult}>;
  /** Settles when the run is terminal. Rejects only when `signal` aborts; a failed run resolves with its state. */
  completion(runId:string,signal?:AbortSignal):Promise<NativeCompletion>;
  /**
@@ -53,6 +53,15 @@ export interface NativeChannelGateway {
   * run again). The parent run, while it works, is told what was asked. Optional.
   */
  childMessage?(input:{sessionId:string;message:string;idempotencyKey:string;sender?:string;origin?:NativeOrigin}):Promise<NativeChildMessage>;
+ /**
+  * The newest run of a child's sub-session as recorded, so a channel can show its end without having followed it
+  * (discord-child-threads.ts). Null: there is none. Optional.
+  */
+ childStatus?(input:{sessionId:string}):Promise<NativeChildStatus|null>;
+ /** The child's sub-session that started with `task` around `at` (ms), for a thread from before it was recorded; `working`: some child started by then still runs. */
+ findChild?(input:{task:string;at:number}):Promise<{sessionId:string|null;working:boolean}>;
+ /** Every start and end of a child run, whether or not its parent is followed; returns the function that stops listening. */
+ onChildRun?(listener:(item:{sessionId:string;runId:string})=>void):()=>void;
  /** Runs that continue work an upgrade restart stopped (see NativeAgentService.resumeAfterRestart), so the channel follows them too. */
  /** Also runs resumed with "이어서 진행" or `/resume` (native-resume.ts), and notices of resumed sub-agents; `notice` is what the channel says as it follows one. */
  onResumed?(listener:(run:{runId:string;sessionId:string;channel:string|null;externalRef:string|null;notice?:string})=>void):()=>void;
@@ -89,6 +98,8 @@ export interface NativeChannelGateway {
 }
 /** One title change, with the chat channel its conversation belongs to (NativeChannelGateway.onTitled). */
 export interface NativeTitled {sessionId:string;channel:string|null;externalRef:string|null;title:string;manual:boolean}
+/** A child's newest run (NativeChannelGateway.childStatus); `finishedAt` in ms. */
+export interface NativeChildStatus {runId:string;state:NativeRunState;finalText:string|null;errorMessage:string|null;title:string|null;finishedAt:number|null}
 /** What became of a message for a sub-agent (NativeChannelGateway.childMessage). */
 export interface NativeChildMessage {runId:string;mode:'steered'|'resumed';attached:boolean;parentRunId:string|null;text:string}
 /** A main run that ended on a question, with the chat channel its conversation belongs to. */

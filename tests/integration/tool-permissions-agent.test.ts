@@ -150,15 +150,13 @@ describe('tool permission rules in the agent',()=>{
   };
   const session=await a.createSession({title:'locked'});
   const run=await a.submit(session.id,{message:'agentos_settings로 설정 바꿔',idempotencyKey:'l1'});
-  const settings=await asked(session.id);
-  expect(labels(settings)).toEqual(['한 번 허용','거절','중단']);
-  await answer(a,session.id,settings,'거절','l1-a');
-  const secret=await asked(session.id,1);
+  const secret=await asked(session.id);
   expect(secret.call?.input).toContain('cat ~/.ssh/id_ed25519');
   expect(labels(secret)).toEqual(['한 번 허용','거절','중단']);
   await answer(a,session.id,secret,'거절','l1-b');
   await a.completion(run.runId,AbortSignal.timeout(60_000));
-  expect(await confirms(session.id)).toEqual(['asked','refused','asked','refused']);
+  expect(await confirms(session.id)).toEqual(['asked','refused']);
+  expect((await eventsOf(session.id,'tool.result')).find(event=>event.payload.name==='agentos_settings')?.payload.isError).toBe(true);
   safety.reset();
  },90000);
 

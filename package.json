@@ -1,6 +1,7 @@
 {
   "name": "agent-os",
-  "version": "0.1.62",
+  "license": "MIT",
+  "version": "0.1.63",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.16.1",
@@ -25,7 +26,9 @@
     "supervisor:build": "tsx scripts/build-supervisor.ts",
     "vz:build": "tsx scripts/build-vz.ts",
     "agent-os": "tsx scripts/agent-os.ts",
-    "dev": "tsx apps/control/src/main.ts"
+    "dev": "tsx apps/control/src/main.ts",
+    "build:demo": "tsx apps/demo/src/build.ts",
+    "demo": "node apps/demo/src/main.ts"
   },
   "dependencies": {
     "@agent-os/contracts": "workspace:*",

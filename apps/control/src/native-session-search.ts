@@ -6,7 +6,7 @@ import type {Database} from '@agent-os/db';
  * This system has one owner; the search never leaves the native_* tables of this install.
  */
 export interface SessionHit {sessionId:string;title:string;date:string;channel:string;subAgent:boolean;score:number;excerpts:string[]}
-export interface SessionSearchOptions {limit?:number;includeSubAgents?:boolean;excludeSessionId?:string|undefined}
+export interface SessionSearchOptions {limit?:number;includeSubAgents?:boolean;excludeSessionId?:string|undefined;/** Only these conversations (project-conversations.ts); an empty list finds nothing. */within?:readonly string[];/** Only turns typed in a server channel. */chatOnly?:boolean}
 
 const terms=(query:string)=>[...new Set(query.toLowerCase().split(/[\s,]+/).map(item=>item.replace(/^["']|["']$/g,'')).filter(Boolean))].slice(0,8);
 const day=(value:unknown)=>{const date=value instanceof Date?value:new Date(String(value));return Number.isNaN(date.getTime())?'':date.toISOString().slice(0,10);};
@@ -21,10 +21,14 @@ function excerpt(text:string,words:string[],width=240):string|null{
 
 export async function searchSessions(db:Pick<Database,'sql'>,query:string,options:SessionSearchOptions={}):Promise<SessionHit[]>{
  const words=terms(query);
- if(!words.length)return [];
+ if(!words.length||options.within&&!options.within.length)return [];
+ const within=options.within?[...options.within]:null;
  // The newest runs first; a bounded scan keeps a long history from stalling the agent.
  const rows=await db.sql`SELECT r.id,r.session_id,r.role,r.prompt,r.final_text,r.created_at,s.title,s.channel,s.parent_session_id,s.updated_at
-  FROM native_runs r JOIN native_sessions s ON s.id=r.session_id ORDER BY r.created_at DESC,r.rowid DESC LIMIT 5000`;
+  FROM native_runs r JOIN native_sessions s ON s.id=r.session_id
+  WHERE ${within?1:0}=0 OR (s.id IN (SELECT value FROM json_each(${JSON.stringify(within??[])})) AND r.rewound_at IS NULL AND (${options.chatOnly?1:0}=0
+   OR EXISTS(SELECT 1 FROM native_events q WHERE q.run_id=r.id AND q.type='run.queued' AND json_extract(q.payload,'$.origin.kind')='guild' AND json_extract(q.payload,'$.origin.guest') IS NULL)))
+  ORDER BY r.created_at DESC,r.rowid DESC LIMIT 5000`;
  const bySession=new Map<string,SessionHit>();
  for(const row of rows){
   const subAgent=row.parent_session_id!==null&&row.parent_session_id!==undefined||row.role!=='main';

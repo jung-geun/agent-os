@@ -14,7 +14,7 @@ export const deliveryDraft='답변을 준비하고 있습니다…';
 /** The platform definitively says this message ID no longer exists (not a network or permission error). */
 export class DeliveryMessageMissing extends Error {}
 export interface DeliveryRoute {platform:Platform;ref:string;runId:string}
-export interface DeliveryChunk {text:string;replyTo?:string;guild?:boolean;retry?:string;silent?:boolean;ask?:NativeQuestion;image?:{name:string;base64:string;description:string;fallback:string}}
+export interface DeliveryChunk {text:string;replyTo?:string;guild?:boolean;retry?:string;/** Offers "이어서 진행" (discord-resume-picker.ts). */resume?:boolean;silent?:boolean;ask?:NativeQuestion;image?:{name:string;base64:string;description:string;fallback:string}}
 export interface DeliveryIO {
  plan(saved:NativeCompletion):Promise<DeliveryChunk[]>;
  reserve(chunk:DeliveryChunk,slot:number,signal:AbortSignal,revision:number):Promise<string>;
@@ -96,7 +96,7 @@ export class ChannelDelivery {
   try{
    const [run]=await this.db.sql`SELECT state,final_text,error_message FROM native_runs WHERE id=${runId}`;
    if(!run)throw new Error('Chat delivery run missing');
-   const saved={state:NativeRunState.parse(run.state),finalText:run.final_text===null?null:String(run.final_text),errorMessage:run.error_message===null?null:String(run.error_message),question:row.question===null?null:String(row.question),ask:row.ask?NativeQuestion.parse(JSON.parse(String(row.ask))):null};
+   const saved={state:NativeRunState.parse(run.state),finalText:run.final_text===null?null:String(run.final_text),quiet:run.state==='succeeded'&&run.final_text==='',errorMessage:run.error_message===null?null:String(run.error_message),question:row.question===null?null:String(row.question),ask:row.ask?NativeQuestion.parse(JSON.parse(String(row.ask))):null};
    if(isQuietCompletion(saved)){
     if(io.remove){
      const views=await this.db.sql`SELECT ref,message_id FROM native_channel_delivery_views WHERE run_id=${runId} AND ref=${ref.split('#')[0]!} AND closed_at IS NULL`;

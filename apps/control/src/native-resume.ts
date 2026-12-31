@@ -2,8 +2,8 @@ import {createHash,randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {AgentMessage} from '@earendil-works/pi-agent-core';
 import {AppError} from '@agent-os/contracts';
-import {NativeEffort,NativeTier,NativeTodoList,parseNativeCommand,type NativeAccepted,type NativeEventType,type NativeRequester,type NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
-import {NativeResumeAccepted} from '@agent-os/contracts/native-resume';
+import {NativeEffort,NativeTier,NativeTodoList,type NativeAccepted,type NativeEventType,type NativeRequester,type NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
+import {NativeResumeAccepted,isResumeWork} from '@agent-os/contracts/native-resume';
 import type {Database} from '@agent-os/db';
 import {findModel,type RouterConnection} from './native-model-router.ts';
 
@@ -34,8 +34,11 @@ export interface ResumeHost {
  limits:{maxActiveAgents:number;maxChildrenPerRun:number};
  /** Command runs (answered without the model) being answered now: they are 'running' rows but no agent work. */
  commandRun(runId:string):boolean;
- /** Why no work can start for this conversation now (agent off, no model, maintenance, an upgrade restart), or null. */
- refusal(mainSessionId:string):Promise<string|null>;
+ /**
+  * Why no work can start for this conversation now (agent off, no model, maintenance, an upgrade restart), or null. `reopen`: somebody
+  * asked for this continuation, so admission that an ended maintenance left closed is opened first when they may do that.
+  */
+ refusal(mainSessionId:string,reopen?:{requester:NativeRequester|null}):Promise<string|null>;
  /** Queues the continuation of `fromRunId`; who it works for follows that run when a manager asked (see native-requester.ts). */
  enqueue(sessionId:string,prompt:string,key:string,sender:string|undefined,requester:NativeRequester|null,fromRunId:string):Promise<NativeAccepted>;
  /** Hands a message to the conversation's working run (recorded as `run.steered`); false when no run can take it. */
@@ -74,7 +77,7 @@ export const resumeAgentDescription='Continue a child agent of this conversation
 /** The words the continuation note uses for how a run ended, or null when it finished normally (nothing to continue). */
 export function endedAs(row:Record<string,unknown>,question:boolean):string|null{
  const state=String(row.state),code=nullable(row.error_code),message=nullable(row.error_message);
- if(state==='interrupted')return code==='upgrade_suspended'?(message?.startsWith('AgentOS 재시작으로')?'중단(AgentOS 재시작)':'중단(AgentOS 업그레이드 재시작)'):code==='restart_interrupted'?'중단(Control 재시작)':'중단';
+ if(state==='interrupted')return code==='time_limit'?'중단(시간 한도)':code==='upgrade_suspended'?(message?.startsWith('AgentOS 재시작으로')?'중단(AgentOS 재시작)':'중단(AgentOS 업그레이드 재시작)'):code==='restart_interrupted'?'중단(Control 재시작)':'중단';
  if(state==='failed')return '실패('+clip(line(message??code??'원인 미상'),200)+')';
  if(state==='cancelled')return '취소';
  if(state==='succeeded'&&question)return '확인 대기';
@@ -88,6 +91,7 @@ export function followUpPrompt(note:string){
 export function resumePrompt(status:string,note?:string){
  return '[AgentOS] 이전 실행이 '+status+(status.startsWith('중단')?'으로':'로')+' 끝났습니다. 대화 기록의 마지막 상태(할 일 목록, 마지막 도구 결과)를 확인하고 이어서 끝내세요. 끝나지 않았을 수 있는 명령은 다시 확인하세요.'+(note?.trim()?'\n\n소유자 메모: '+note.trim():'');
 }
+const staleRun=()=>new AppError('conflict','그 뒤에 다른 실행이 생겼습니다. 현재 대화를 확인하세요.',409);
 const stateWords:Record<string,string>={succeeded:'끝났습니다',failed:'실패했습니다',cancelled:'취소되었습니다',interrupted:'중단되었습니다'};
 
 export class NativeResume {
@@ -109,7 +113,7 @@ export class NativeResume {
   * Continues `sessionId` (a conversation or a sub-agent's sub-session). `attach` is the main run that resumes one of its own
   * sub-agents (resume_agent); `sender` names a chat-channel requester. 409 while the session works, or when its newest run finished.
   */
- async resume(sessionId:string,input:{note?:string|undefined;requester:NativeRequester|null;idempotencyKey?:string|undefined;sender?:string|undefined;attach?:ResumeRun|undefined;/** A sub-agent that finished normally continues too, with `note` as its new instruction (its chat thread, discord-forum.ts). */followUp?:boolean|undefined;/** A forced restart (NativeAgentService.resumeAfterRestart): the queued continuation of the stopped parent run becomes its parent, so that run's wait_agent and list_agents reach it. */adopt?:string|undefined;detachedUntil?:number;board?:{parentRunId:string;claim:(sql:Database['sql'])=>Promise<boolean>}}):Promise<NativeResumeAccepted>{
+ async resume(sessionId:string,input:{note?:string|undefined;requester:NativeRequester|null;idempotencyKey?:string|undefined;sender?:string|undefined;expectedRunId?:string|undefined;/** The owner chose an open todo item: a run that ended normally continues too. */unfinishedTodo?:boolean|undefined;attach?:ResumeRun|undefined;/** A sub-agent that finished normally continues too, with `note` as its new instruction (its chat thread, discord-forum.ts). */followUp?:boolean|undefined;/** A forced restart (NativeAgentService.resumeAfterRestart): the queued continuation of the stopped parent run becomes its parent, so that run's wait_agent and list_agents reach it. */adopt?:string|undefined;detachedUntil?:number;/** Asked by a person (button, `/resume`, `/continue`), never by AgentOS itself: see ResumeHost.refusal. */reopen?:boolean;board?:{parentRunId:string;claim:(sql:Database['sql'])=>Promise<boolean>}}):Promise<NativeResumeAccepted>{
   const id=z.uuid().parse(sessionId);
   const before=this.serial.get(id)??Promise.resolve();
   const mine=before.catch(()=>undefined).then(()=>this.resumeNow(id,input));
@@ -131,23 +135,34 @@ export class NativeResume {
   return typeof json(event?.payload).question==='string';
  }
 
+ /** Newest real work, even when command answers or notices filled the recent history window. */
+ async latestMainWork(sessionId:string){
+  const db=this.host.db;
+  for(let offset=0;;offset+=50){
+   const rows=await db.sql`SELECT id,state,prompt,error_code,error_message,idempotency_key FROM native_runs WHERE session_id=${sessionId} AND role='main' AND rewound_at IS NULL AND prompt<>'' AND idempotency_key NOT LIKE 'resume-notice:%' ORDER BY created_at DESC,rowid DESC LIMIT 50 OFFSET ${offset}`;
+   const latest=rows.find(row=>!this.host.commandRun(String(row.id))&&isResumeWork(String(row.prompt)));
+   if(latest||rows.length<50)return latest;
+  }
+ }
+
  private async resumeMain(session:Record<string,unknown>,input:Parameters<NativeResume['resume']>[1]):Promise<NativeResumeAccepted>{
   const sessionId=String(session.id),db=this.host.db;
-  const rows=await db.sql`SELECT id,state,prompt,error_code,error_message,idempotency_key FROM native_runs WHERE session_id=${sessionId} AND role='main' AND rewound_at IS NULL ORDER BY created_at DESC,rowid DESC LIMIT 50`;
-  // Command answers and resume notices are recorded as runs too, but they are not the agent's work.
-  const agentRuns=rows.filter(row=>!this.host.commandRun(String(row.id))&&!parseNativeCommand(String(row.prompt))&&!String(row.idempotency_key??'').startsWith('resume-notice:'));
   const reply=(row:Record<string,unknown>,created:boolean,text:string)=>NativeResumeAccepted.parse({runId:String(row.id),sessionId,state:row.state,created,kind:'main',attached:false,text});
   const asked=input.idempotencyKey?'resume:'+input.idempotencyKey:null;
-  const prior=asked?rows.find(row=>row.idempotency_key===asked):undefined;
-  if(prior)return reply(prior,false,'이미 이어서 진행하고 있습니다.');
-  const latest=agentRuns[0];
+  if(asked){
+   const [prior]=await db.sql`SELECT id,state FROM native_runs WHERE session_id=${sessionId} AND idempotency_key=${asked} AND rewound_at IS NULL`;
+   if(prior)return reply(prior,false,'이미 이어서 진행하고 있습니다.');
+  }
+  const latest=await this.latestMainWork(sessionId);
+  if(input.expectedRunId&&latest?.id!==input.expectedRunId)throw staleRun();
   // A second press without a key finds the continuation the first one started.
   if(latest&&open(latest.state)&&!asked&&String(latest.idempotency_key??'').startsWith('resume:'))return reply(latest,false,'이미 이어서 진행하고 있습니다.');
-  if(rows.some(row=>open(row.state)&&!this.host.commandRun(String(row.id))))throw new AppError('session_busy','이 대화에서 작업이 진행 중이거나 대기 중입니다. 끝난 뒤 이어서 진행하세요.',409);
+  const busy=await db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND role='main' AND rewound_at IS NULL AND state IN ('queued','running')`;
+  if(busy.some(row=>!this.host.commandRun(String(row.id))))throw new AppError('session_busy','이 대화에서 작업이 진행 중이거나 대기 중입니다. 끝난 뒤 이어서 진행하세요.',409);
   if(!latest)throw new AppError('nothing_to_resume','이 대화에는 이어서 진행할 실행이 없습니다.',409);
-  const status=endedAs(latest,await this.question(String(latest.id)));
+  const status=endedAs(latest,await this.question(String(latest.id)))??(input.unfinishedTodo?'남은 작업 있음':null);
   if(!status)throw new AppError('nothing_to_resume','마지막 실행이 정상적으로 끝나 이어서 할 작업이 없습니다. 이어서 할 일은 새 메시지로 보내세요.',409);
-  const refusal=await this.host.refusal(sessionId);
+  const refusal=await this.host.refusal(sessionId,input.reopen?{requester:input.requester}:undefined);
   if(refusal)throw new AppError('native_agent_blocked',refusal,409);
   const accepted=await this.host.enqueue(sessionId,resumePrompt(status,input.note),asked??'resume:'+String(latest.id),input.sender,input.requester,String(latest.id));
   if(session.channel!=='console'&&typeof session.external_ref==='string'&&!accepted.steered)this.host.announce({runId:accepted.runId,sessionId,fromRunId:String(latest.id),channel:String(session.channel),externalRef:session.external_ref,at:Date.now(),notice:'↩️ 멈췄던 작업을 이어서 진행합니다.'});
@@ -173,9 +188,10 @@ export class NativeResume {
    throw new AppError('session_busy','이 하위 에이전트는 아직 작업 중입니다. 끝난 뒤 이어서 실행하세요.',409);
   }
   const ended=endedAs(latest,await this.question(String(latest.id))),followUp=!ended&&input.followUp===true&&!!input.note?.trim();
+  if(input.expectedRunId&&latest.id!==input.expectedRunId)throw staleRun();
   const status=ended??(followUp?'완료':null);
   if(!status)throw new AppError('nothing_to_resume','이 하위 에이전트는 이미 작업을 끝냈습니다. 더 할 일은 상위 세션에서 지시하세요.',409);
-  const refusal=await this.host.refusal(mainSessionId);
+  const refusal=await this.host.refusal(mainSessionId,input.reopen?{requester:input.requester}:undefined);
   if(refusal)throw new AppError('native_agent_blocked',refusal,409);
   const active=this.host.active;
   if(active.size>=this.host.limits.maxActiveAgents)throw new AppError('capacity_exceeded','동시에 실행 중인 에이전트가 너무 많습니다. 끝나는 것을 기다린 뒤 다시 시도하세요.',409);
@@ -249,7 +265,8 @@ export class NativeResume {
     if(name==='todo_write'){const list=NativeTodoList.safeParse(input);if(list.success)todos=list.data.todos.map(todo=>'- ['+todo.status+'] '+todo.content).join('\n');continue;}
     const about=['command','path','url','query','action','task'].flatMap(key=>typeof input[key]==='string'?[key+': '+clip(line(String(input[key])),200)]:[]).join(', ');
     calls.set(callId,{name,about});order.push(callId);
-   }else if(type==='tool.result'&&calls.has(callId))calls.get(callId)!.result=(payload.isError?'오류: ':'')+clip(line(String(payload.summary??'')),300);
+   }else if(type==='tool.result'&&name==='todo_write'&&!payload.isError&&Array.isArray(payload.todos))todos=NativeTodoList.shape.todos.safeParse(payload.todos.slice(0,20)).data?.map(todo=>'- ['+todo.status+'] '+todo.content).join('\n')??todos;
+   else if(type==='tool.result'&&calls.has(callId))calls.get(callId)!.result=(payload.isError?'오류: ':'')+clip(line(String(payload.summary??'')),300);
   }
   const steps=order.slice(-30).map(callId=>{const call=calls.get(callId)!;return '- '+call.name+(call.about?' ('+call.about+')':'')+' → '+(call.result??'(결과 없음: 끝나지 않았을 수 있습니다)');});
   const parts=['원래 작업:\n'+clip(String(first?.prompt??''),4000),todos&&'마지막 할 일 목록:\n'+todos,steps.length&&'최근 도구 호출'+(order.length>steps.length?' (마지막 '+steps.length+'개 / 전체 '+order.length+'개)':'')+':\n'+steps.join('\n'),last&&'마지막 메시지:\n'+clip(last,2000)].filter(Boolean);
@@ -286,9 +303,9 @@ export class NativeResume {
   if(session&&session.channel!=='console'&&typeof session.external_ref==='string')this.host.announce({runId:id,sessionId:mainSessionId,fromRunId:child.id,channel:String(session.channel),externalRef:session.external_ref,at:Date.now(),notice:'↩️ 이어서 실행한 하위 에이전트가 끝났습니다.'});
  }
 
- /** `/resume [메모]` answered as text: what started, or why nothing did. */
+ /** `/resume [메모]` and `/continue [메모]` answered as text: what started, or why nothing did. */
  async answer(sessionId:string,input:{note?:string;requester:NativeRequester|null;sender?:string|undefined}):Promise<string>{
-  try{return (await this.resume(sessionId,input)).text;}
+  try{return (await this.resume(sessionId,{...input,reopen:true})).text;}
   catch(error){
    if(error instanceof AppError&&error.status<500)return '이어서 진행하지 못했습니다: '+error.message;
    throw error;

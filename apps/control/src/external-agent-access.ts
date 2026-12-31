@@ -7,6 +7,9 @@ import type {ApiClientNetwork,ApiExposure} from '@agent-os/contracts/api-tokens'
  * Who may connect to AgentOS as an external agent: one switch and one network scope for MCP (/mcp/agent) and another pair for A2A
  * (/a2a and its agent card). Neither follows the API tokens' exposure switches, and changing one changes nothing else.
  *
+ * `mcpOAuth` is the owner's switch for OAuth sign-in on the MCP endpoint (mcp-agent-oauth.ts, setting `mcp.taskOAuth`): off unless the
+ * owner turned it on, read on every request so a change needs no restart; AGENTOS_MCP_AGENT_OAUTH=1 forces it on.
+ *
  * Stored in private/external-agent-access.json. A missing file means this is the first start of a version that has the setting:
  * the MCP scope is decided once from what was reachable until now (MCP on: the API tokens' switches as they are; MCP off: closed),
  * written down, and never read from the API setting again. A2A is new, so it starts off and closed. A damaged file closes both.
@@ -17,7 +20,7 @@ import type {ApiClientNetwork,ApiExposure} from '@agent-os/contracts/api-tokens'
  */
 const accessFile='external-agent-access.json';
 const Entry=z.object({enabled:z.boolean(),scope:ExternalAgentScope});
-const AccessFile=z.object({version:z.literal(1),mcp:Entry,a2a:Entry,migrated:z.object({at:z.string(),scope:ExternalAgentScope}).nullable()});
+const AccessFile=z.object({version:z.literal(1),mcpOAuth:z.boolean().optional(),mcp:Entry,a2a:Entry,migrated:z.object({at:z.string(),scope:ExternalAgentScope}).nullable()});
 type AccessFile=z.infer<typeof AccessFile>;
 const closed=():AccessFile=>({version:1,mcp:{enabled:false,scope:'local'},a2a:{enabled:false,scope:'local'},migrated:null});
 const scopeOf=(api:ApiExposure):ExternalAgentScope=>api.allowTailnet?api.allowExternal?'public':'tailnet':api.allowExternal?'external':'local';
@@ -31,6 +34,8 @@ export interface ExternalAgentAccessDeps {
  /** The addresses this install answers on (remote-access.ts); asked at most once a minute. */
  origins?:()=>Promise<ExternalOrigins>;
  now?:()=>number;
+ /** AGENTOS_MCP_AGENT_OAUTH=1: OAuth is on whatever the saved setting says. */
+ oauthForced?:boolean;
  onError?:(error:unknown)=>void;
 }
 
@@ -40,6 +45,7 @@ export class ExternalAgentAccess {
  private writing:Promise<unknown>=Promise.resolve();
  private known:{at:number;value:ExternalOrigins}|undefined;
  private asking:Promise<ExternalOrigins>|undefined;
+ private oauthOff=0;
  constructor(private readonly deps:ExternalAgentAccessDeps){}
  private now(){return this.deps.now?.()??Date.now();}
 
@@ -93,6 +99,19 @@ export class ExternalAgentAccess {
   const name=kind==='mcp'?'MCP':'A2A';
   if(!this.enabled(kind))throw new AppError('not_found','외부 에이전트('+name+') 연결이 꺼져 있습니다. 소유자가 설정 → 외부 에이전트 연결에서 켤 수 있습니다.',404);
   if(!this.allows(kind,network))throw new AppError('network_not_allowed','이 네트워크('+(network==='tailnet'?'tailnet':'이 Mac과 tailnet 밖')+')에서 온 '+name+' 요청은 닫혀 있습니다. 소유자가 "'+externalAgentScopeSetting[kind]+'"에서 열 수 있습니다 (지금: '+externalAgentScopeLabels[this.scope(kind)]+').',403);
+ }
+ oauthForced(){return this.deps.oauthForced===true;}
+ oauthEnabled(){return this.oauthForced()||this.data.mcpOAuth===true;}
+ /** Counts the times OAuth was switched off: approvals and codes waiting from before are dropped (mcp-agent-oauth.ts). */
+ oauthEpoch(){return this.oauthOff;}
+ setOAuth(enabled:boolean):Promise<void>{
+  return this.change(async()=>{
+   const before=this.data.mcpOAuth===true;
+   if(before===enabled)return;
+   await this.save({...this.data,mcpOAuth:enabled});
+   if(!enabled)this.oauthOff++;
+   await this.audit('mcp_agent.oauth',{from:before,to:enabled});
+  });
  }
  async setEnabled(kind:ExternalAgentKind,input:unknown):Promise<{enabled:boolean}>{
   const {enabled}=McpSettings.parse(input??{});

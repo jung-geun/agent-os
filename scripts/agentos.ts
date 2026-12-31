@@ -66,6 +66,8 @@ const outputPaint=(io:Pick<CliIo,'styled'|'colour'>):Paint=>io.styled?painter(io
 
 /** Runs one invocation; resolves with the exit code. */
 export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Promise<number>{
+ // This command must not resolve an installed home or contact Control.
+ if(argv[0]==='red-team'){const {redTeamCommand}=await import('./agentos-cli/red-team.ts');return redTeamCommand(argv.slice(1),io);}
  // `agentos vm …`: the Linux VM on this Mac (scripts/linux-vm.ts). Passed through before parseCli, whose strict options would refuse --disk and the like.
  if(argv[0]==='vm'){const vm=await import('./linux-vm.ts');return await vm.main(argv.slice(1),vm.terminalIo());}
  // npm-package commands (scripts/agentos-cli/update.ts): update, setup/install, migrate-to-package, package verify, service install|uninstall,
@@ -198,7 +200,7 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
   switch(command.kind){
    case 'help':{if(command.topic==='restart'){const {restartUsage}=await import('./agentos-cli/restart.ts');io.out(restartUsage);return 0;}io.out(usage);return 0;}
    case 'version':{const pkg=JSON.parse(await readFile(join(root,'package.json'),'utf8')) as {version?:string};const {currentInstallMethod}=await import('../apps/control/src/edition.ts');io.out('agentos '+(pkg.version??'?')+' ('+root+(currentInstallMethod()==='npm'?', npm 패키지':currentInstallMethod()==='container'?', Docker 이미지':'')+')');return 0;}
-   case 'tui':{const {restartUpdatedTui}=await import('./agentos-cli/tui-start.ts');if(await restartUpdatedTui(argv,{home,root,io}))return 0;await useDockerContext(home);const {runTui}=await import('./agentos-cli/tui.ts');await runTui({home,root,screen:command.screen});leaveSoon();return 0;}
+   case 'tui':{if(command.remote){const {runRemoteTui}=await import('./agentos-cli/tui-remote.ts');await runRemoteTui(command.remote);leaveSoon();return 0;}const {restartUpdatedTui}=await import('./agentos-cli/tui-start.ts');if(await restartUpdatedTui(argv,{home,root,io}))return 0;await useDockerContext(home);const {runTui}=await import('./agentos-cli/tui.ts');await runTui({home,root,screen:command.screen});leaveSoon();return 0;}
    case 'doctor':{
     await useDockerContext(home);
     if(command.fix){
