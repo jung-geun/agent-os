@@ -7,9 +7,12 @@ import {builtinToolRisk} from './run-policy.ts';
 import {isSecretPath} from './run-taint.ts';
 import {parseShell,readOnlySegment,sendsData} from './tool-permissions.ts';
 
-export type FullReview={kind:'routine'|'review'}|{kind:'block';reason:string};
+export type FullReview={kind:'routine'|'review'}|{kind:'block';reason:string;ask?:boolean};
 const routine={kind:'routine'} as const,review={kind:'review'} as const;
-const block=(reason:string):FullReview=>({kind:'block',reason});
+const block=(reason:string,ask?:boolean):FullReview=>({kind:'block',reason,...ask?{ask}:{}});
+// Forced updates and ref deletion are never offered on a card.
+const rewrites=(name:string,words:readonly string[])=>name==='git'&&words.some(word=>/^(?:--force.*|--delete|--mirror|--prune|--hard|-[a-zA-Z]*[fdD][a-zA-Z]*|[+:].+)$/.test(word));
+const askableGit=new Set(['clone','fetch','pull','push','checkout','switch','merge','branch','tag','stash','worktree']);
 const coordination=new Set(['spawn_agent','resume_agent','task_graph','cancel_agent','wait_agent','list_agents']);
 const externalTools=new Set(['message','a2a_send','sessions_send','meet_create','dev_sync','sandbox','secrets','git_sources','kubernetes','automation_save','agentos_upgrade','security_fix']);
 const opaque=new Set(['bash','sh','dash','zsh','fish','powershell','pwsh','eval','source','.','exec','env','sudo','doas','su','xargs','command','builtin','nohup','nice','time','timeout','parallel','osascript','open','find','awk','gawk','sed','perl','ruby','php','lua','expect']);
@@ -20,6 +23,27 @@ const criticalRoot=/^\/(?:etc|bin|sbin|usr|lib\d*|boot|dev|proc|sys|System|Libra
 
 function protectedPath(path:string,roots:readonly string[]):boolean{
  return isSecretPath(path)||protectedName.test(path)||criticalRoot.test(path)||roots.some(root=>pathInside(root,path));
+}
+
+// Lookups that only read. Every option is listed here; anything else (--web, gh api, a refspec, a URL) is not a lookup.
+const ghNouns=new Set(['pr','issue','run','release']),ghVerbs=new Set(['view','list','status','checks','diff']);
+const ghSwitches=new Set(['--log','--log-failed','--comments','--name-only','--patch','--required']);
+const ghValues=new Set(['--repo','-R','--json','--jq','-q','--state','--limit','-L','--commit','--branch','--workflow','--head','--base','--label','--author']);
+const plainRef=/^[A-Za-z0-9_][A-Za-z0-9._/-]*$/;
+function readOnlyQuery(name:string,words:readonly string[]):boolean{
+ if(name==='git'){
+  if(words[0]!=='fetch')return false;
+  const rest=words.slice(1).filter(word=>word!=='-q'&&word!=='--quiet');
+  return !rest.length||rest[0]==='origin'&&rest.slice(1).every(word=>plainRef.test(word));
+ }
+ if(name!=='gh'||!ghNouns.has(words[0]??'')||!ghVerbs.has(words[1]??''))return false;
+ for(let i=2;i<words.length;i++){
+  const word=words[i]!;
+  if(ghSwitches.has(word))continue;
+  if(ghValues.has(word)){if(words[++i]===undefined)return false;continue;}
+  if(word.startsWith('-')||!plainRef.test(word))return false;
+ }
+ return true;
 }
 
 /** Full is an unattended approval policy, not a shell sandbox. Only narrow routine forms skip model review. */
@@ -50,7 +74,7 @@ export async function fullReview(tool:string,input:Record<string,unknown>,contex
   if(typeof input.command!=='string')return block('Cannot determine the shell command.');
   if(typeof input.host==='string'&&input.host!=='local'&&!remote)return block('Commands on another host require explicit approval.');
   const parsed=parseShell(input.command);
-  if(!parsed.ok)return block('Shell syntax cannot be checked safely ('+parsed.reason+'). Use a simple command.');
+  if(!parsed.ok)return block('Shell syntax cannot be checked safely ('+parsed.reason+'). Use a simple command.',true);
   const cwd=typeof input.cwd==='string'?await paths(input.cwd):await paths(root);
   if(cwd.protected||!cwd.inside)return block('Commands in a protected path or outside the work folder require explicit approval.');
   let ordinary=true;
@@ -62,10 +86,11 @@ export async function fullReview(tool:string,input:Record<string,unknown>,contex
    const readOnly=readOnlySegment({...segment,redirects:[]});
    if(remote&&(!readOnly||segment.redirects.some(r=>r.target!==null)))return block('Remote shell mutations require explicit approval.');
    if(redacted||readSecret&&!readOnly)return block('A command with secrets or following a secret read requires explicit approval.');
-   if(sendsData(segment)||['ssh','git-lfs','docker','kubectl','helm','terraform','pulumi','aws','gcloud','az','gh','wrangler'].includes(name)||words.some(word=>deployWord.test(word)))
-    return block('Publishing, deployment, or other external changes require explicit approval.');
-   if(name==='git'&&!readOnly){
-    if(words[0]!=='add'&&words[0]!=='commit')return block('This Git operation can change history or repository configuration and requires explicit approval.');
+   const query=!remote&&!redacted&&!readSecret&&readOnlyQuery(name,words);
+   if(!query&&(sendsData(segment)||['ssh','git-lfs','docker','kubectl','helm','terraform','pulumi','aws','gcloud','az','gh','wrangler'].includes(name)||words.some(word=>deployWord.test(word))))
+    return block('Publishing, deployment, or other external changes require explicit approval.',!rewrites(name,words));
+   if(name==='git'&&!readOnly&&!query){
+    if(words[0]!=='add'&&words[0]!=='commit')return block('This Git operation can change history or repository configuration and requires explicit approval.',askableGit.has(words[0]??'')&&!rewrites(name,words));
     if(words.some(word=>/^--(?:exec|config|git-dir|work-tree|pathspec-from-file|amend)(?:=|$)/.test(word)))return block('Git history or indirect targets require explicit approval.');
    }
    if(['node','python','python3','bun','deno','tsx','ts-node'].includes(name)&&words.some(word=>word==='-'||/^-(?:[cep]|-eval|-print|-require|-import)(?:.|$)/.test(word)))
@@ -97,7 +122,7 @@ export async function fullReview(tool:string,input:Record<string,unknown>,contex
    const pkg=['npm','pnpm','yarn','bun'].includes(name)&&/^(?:build|test|lint|typecheck|check)$/.test(words[0]==='run'?words[1]??'':words[0]??'')&&words.length===(words[0]==='run'?2:1);
    const build=pkg||name==='tsc'&&words.every(word=>['--noEmit','--pretty','false','--incremental'].includes(word))||name==='vitest'&&words[0]==='run'&&words.slice(1).every(word=>!word.startsWith('-'));
    const basic=name==='exit'&&words.length<=1&&words.every(word=>/^\d{1,3}$/.test(word))||['echo','printf','pwd','true','false','whoami','id'].includes(name)||['mkdir','touch'].includes(name)&&words.every(word=>!word.startsWith('-')||name==='mkdir'&&word==='-p');
-   ordinary&&=readOnly||build||basic;
+   ordinary&&=readOnly||build||basic||query;
   }
   return ordinary?routine:review;
  }
