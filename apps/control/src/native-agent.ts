@@ -3514,6 +3514,8 @@ export class NativeAgentService implements NativeChannelGateway {
   if(this.closed||this.continuing||this.pendingResume)throw new AppError('conflict','Control이 종료 또는 작업 복구 중입니다.',409);
   const current=this.restartPause;
   if(current&&(current.id!==id||current.kind!==kind||!(current.phase==='waiting'&&phase==='draining'||current.phase==='draining'&&phase==='prepared')))throw new AppError('conflict','다른 재시작 또는 업데이트가 이미 준비 중입니다.',409);
+  // The longest valid hold is the operator's one-hour graceful wait plus 30 seconds to hand off to draining.
+  if(!Number.isInteger(ttl)||ttl<1||ttl>3_630_000)throw new AppError('invalid_input','Restart hold must be between 1 and 3,630,000 ms',422);
   clearTimeout(current?.timer);
   const timer=setTimeout(()=>{void this.cancelDrain(id).catch(error=>this.options.onError?.(error));},ttl);timer.unref();
   return this.restartPause={id,kind,phase,expiresAt:Date.now()+ttl,timer};

@@ -16,6 +16,7 @@ import type {SandboxRuntime,SandboxRef,ExecEvent,TerminalTransport} from '@agent
 import {ShellService,registerShellRoutes} from '../../apps/control/src/shell.ts';
 import type {TrustedMainInvocation} from '../../apps/control/src/host-invocation.ts';
 import {createAuth} from '../../apps/control/src/auth.ts';
+import {registerRequestLimits} from '../../apps/control/src/request-limits.ts';
 import {integrationFixture,seedAgent} from './fixtures.ts';
 
 function errors(app:FastifyInstance){app.setErrorHandler((error,_request,reply)=>{if(error instanceof AppError)return reply.code(error.status).send({error:{code:error.code}});throw error;});}
@@ -76,6 +77,7 @@ test('all production registrars are classified, including dynamic and inline rou
 test('agent credential denies account/external-control scope, intercepts purge, allows normal APIs and records actor',async()=>{
  const f=await integrationFixture(),app=Fastify();try{
   const principals=new AgentPrincipalService(f.db,f.config.origin),auth=principals.wrapAuth(await createAuth(f.config,f.db));principals.install(app);errors(app);
+  await registerRequestLimits(app);
   const outcome=Promise.withResolvers<void>();app.addHook('onResponse',async request=>{if(request.url==='/api/knowledge/reindex')outcome.resolve();});
   let purgeExecuted=0,accountExecuted=0;
   app.get('/api/owner/*',async()=>{accountExecuted++;return {};});app.get('/api/standalone-control',async()=>{accountExecuted++;return {};});app.post('/internal/external/control',async()=>{accountExecuted++;return {};});
@@ -84,7 +86,8 @@ test('agent credential denies account/external-control scope, intercepts purge, 
   app.post('/api/vm/base-setup',async()=>{accountExecuted++;return {};});
   app.get('/api/shell/screen',async request=>({nativeBearer:request.headers.authorization==='Bearer fixture-device-proof'}));
   app.get('/api/system/metrics',async request=>({principal:await auth.ownerPrincipal(new Headers(request.headers as Record<string,string>)),actor:currentAgentAuthority()?.actor}));
-  app.post('/api/knowledge/reindex',async request=>({principal:await auth.requireOwnerMutation(new Headers(request.headers as Record<string,string>))}));
+  // Exercise the production limiter with a small route budget so this fixture can prove it is enforced.
+  app.post('/api/knowledge/reindex',{config:{rateLimit:{max:1,timeWindow:'1 minute'}}},async request=>({principal:await auth.requireOwnerMutation(new Headers(request.headers as Record<string,string>))}));
   const actor={kind:'main' as const,id:randomUUID()},credential=await principals.mint({actor,purpose:'tools'}),headers={authorization:'Bearer '+credential.token};
   const [stored]=await f.db.sql`SELECT token_hash FROM agent_principals`;assert.notEqual(stored!.token_hash,credential.token);assert.match(stored!.token_hash,/^[0-9a-f]{64}$/);
   for(const [method,url]of [['POST','/api/housekeeping/apply'],['GET','/api/owner/profile'],['GET','/api/standalone-control'],['POST','/internal/external/control'],['POST','/api/vm/base-setup']]as const){const response=await app.inject({method,url,headers});assert.equal(response.statusCode,403);assert.equal(response.json().error.code,'agent_forbidden_account_scope');}assert.equal(accountExecuted,0);
@@ -93,6 +96,7 @@ test('agent credential denies account/external-control scope, intercepts purge, 
   assert.equal((await app.inject({method:'POST',url:'/api/knowledge/reindex',headers,payload:{}})).statusCode,200);
   const [journal]=await f.db.sql`SELECT payload FROM events WHERE type='agent.request_admitted' ORDER BY seq DESC LIMIT 1`;assert.deepEqual(journal!.payload.actor,actor);
   await outcome.promise;const [settled]=await f.db.sql`SELECT payload FROM events WHERE type='agent.request_settled' AND payload->>'path'='/api/knowledge/reindex' ORDER BY seq DESC LIMIT 1`;assert.deepEqual(settled!.payload.actor,actor);assert.equal(settled!.payload.status,200);
+  assert.equal((await app.inject({method:'POST',url:'/api/knowledge/reindex',headers,payload:{}})).statusCode,429);
   const native=await app.inject({url:'/api/shell/screen',headers:{authorization:'Bearer fixture-device-proof'}});assert.equal(native.statusCode,200);assert.equal(native.json().nativeBearer,true);
   await principals.revoke(credential.token);assert.equal((await app.inject({url:'/api/system/metrics',headers})).statusCode,401);
  }finally{await app.close();await f.close();}

@@ -60,7 +60,8 @@ describe('permission mode chip',()=>{
  it('lists the five modes with description, a check on the one in use and the shortcut digits 1-5, then the safety settings link',()=>{
   const html=menu({current:'acceptEdits',own:true});
   expect(html).toContain('<strong>권한 모드</strong>');
-  const items=[...html.matchAll(/<button type="button" role="menuitemradio" aria-checked="(true|false)" data-mode="(\w+)">.*?class="perm-mode-check"[^>]*>(✓?)<\/span>.*?class="perm-mode-label">(.*?)<\/span><small>([^<]+)<\/small>.*?<kbd[^>]*>(\d)<\/kbd>/g)].map(match=>match.slice(1).map(part=>part.replace(/<[^>]+>/g,'')));
+  const items=[...html.matchAll(/<button type="button" role="menuitemradio" aria-checked="(true|false)" data-mode="(\w+)">.*?class="perm-mode-check"[^>]*>(✓?)<\/span>.*?class="perm-mode-label">(?:<span aria-hidden="true">(⚠ )<\/span>)?([^<]+)<\/span><small>([^<]+)<\/small>.*?<kbd[^>]*>(\d)<\/kbd>/g)]
+   .map(([,checked,mode,check,warning='',label,description,digit])=>[checked,mode,check,warning+label,description,digit]);
   expect(items).toEqual([
    ['false','auto','','자동','위험이 낮은 작업은 실행하고 나머지는 확인','1'],
    ['false','manual','','수동','편집과 대부분의 명령 전에 확인','2'],

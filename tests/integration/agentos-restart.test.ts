@@ -41,6 +41,18 @@ describe('forced restart and automatic resume',()=>{
   return {tools:[{name:'wait_agent',args:{runIds:spawned.map(item=>/agent ([0-9a-f-]{36})/.exec(item.text)![1]!),timeoutMs:600000}}]};
  };
 
+ it('tarsus-restart: bounds the hold duration before changing admission',async()=>{
+  const agent=await make(scriptedModel(()=>({text:'done'})));
+  for(const ttl of [0,-1,1.5,NaN,Infinity,3_630_001]){
+   await expect(agent.pause('bounded-hold',ttl)).rejects.toMatchObject({code:'invalid_input'});
+   expect(agent.isWaitingForRestart('bounded-hold')).toBe(false);
+  }
+  await agent.pause('bounded-hold',3_630_000);
+  expect(agent.isWaitingForRestart('bounded-hold')).toBe(true);
+  await agent.cancelDrain('bounded-hold');
+  expect(agent.isWaitingForRestart('bounded-hold')).toBe(false);
+ });
+
  it('tarsus-quiet: a restarted continuation preserves NO_REPLY as an explicit quiet completion',async()=>{
   const before=scriptedModel(()=>({hold:new Promise<void>(()=>{}),text:'never'})),first=await make(before);
   const session=await first.createSession({title:'tarsus-quiet restart'});
