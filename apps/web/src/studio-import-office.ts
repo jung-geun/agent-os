@@ -1,4 +1,4 @@
-import {StudioDocument,StudioSlides,studioLimits,studioFilesBytes} from '@agent-os/contracts/studio';
+import {StudioSlides,studioLimits,studioFilesBytes} from '@agent-os/contracts/studio';
 import {readXml} from './studio-xml.ts';
 import {ImportProblem,openZip,zipLimits,type ZipArchive} from './studio-zip.ts';
 
@@ -11,21 +11,7 @@ const part=async(zip:ZipArchive,name:string)=>{
  try{return new TextDecoder('utf-8',{fatal:true}).decode(await zip.read(name));}catch(error){if(error instanceof ImportProblem)throw error;return refuse('문서의 글자 인코딩을 읽을 수 없습니다.');}
 };
 const fits=(entry:string,content:unknown)=>{const text=JSON.stringify(content);if(studioFilesBytes({[entry]:text})>studioLimits.versionBytes)refuse('가져온 내용이 한 버전의 한도를 넘습니다.');return text;};
-const notesDoc=['원본은 변경하지 않습니다. 문단의 글자만 가져옵니다. 글꼴·서식·목록 번호·표 구조·머리글/바닥글·주석·그림·차트·도형·수식 등은 보존되지 않습니다. 매크로와 외부 연결은 읽거나 실행하지 않습니다. 글자의 Markdown 기호와 URL은 서식이나 링크로 해석될 수 있습니다. 내보낸 파일은 원본과 다르므로 확인하세요.'];
 const notesSlides=['원본은 변경하지 않습니다. 슬라이드의 텍스트 상자와 일부 위치만 가져옵니다. 서식·테마·레이아웃·마스터·이미지·도형·차트·애니메이션·전환·발표자 메모와 그룹 변환은 보존되지 않습니다. 위치가 달라질 수 있습니다. 매크로와 외부 연결은 읽거나 실행하지 않습니다. 글자의 Markdown 기호와 URL은 서식이나 링크로 해석될 수 있습니다. 내보낸 파일을 확인하세요.'];
-
-export async function importDocx(bytes:Uint8Array):Promise<{content:string;notes:string[]}>{
- const zip=openZip(bytes,zipLimits),source=await part(zip,'word/document.xml');
- const blocks:{type:'markdown';text:string}[]=[];let body=false,paragraph=false,reading=false,text='';
- readXml(source,{
-  open(name){if(name==='body')body=true;else if(body&&name==='p'){paragraph=true;text='';}else if(paragraph&&name==='t')reading=true;else if(paragraph&&(name==='br'||name==='cr'))text+='\n';else if(paragraph&&name==='tab')text+='\t';},
-  text(value){if(reading){text+=value;if(text.length>200_000)refuse('문단이 너무 깁니다.');}},
-  close(name){if(name==='t')reading=false;else if(name==='p'&&paragraph){paragraph=false;if(text.trim()){if(blocks.length>=2_000)refuse('문단이 너무 많습니다.');blocks.push({type:'markdown',text:literal(text)});}}else if(name==='body')body=false;},
- });
- if(!blocks.length)refuse('가져올 본문 글자가 없습니다.');
- const doc=StudioDocument.safeParse({blocks});if(!doc.success)refuse('문서가 Studio의 크기 한도를 넘습니다.');
- return {content:fits('document.json',doc.data),notes:notesDoc};
-}
 
 /** Only a relative slide part is accepted. No URL or relationship from a slide is opened. */
 function slideTarget(target:string):string|null{
