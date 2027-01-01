@@ -1,9 +1,10 @@
 import {homedir} from 'node:os';
-import {dirname,isAbsolute,join,relative,resolve} from 'node:path';
+import {basename,dirname,isAbsolute,join,relative,resolve} from 'node:path';
 import {ruleTool,type ToolRule} from '@agent-os/contracts/tool-permissions';
 import {isSecretPath} from './run-taint.ts';
 import {toolRisk} from './run-policy.ts';
 import {pathInside as inside} from './path-inside.ts';
+import {parsePatch} from './native-tools-openclaw/patch.ts';
 
 /*
  * Tool permission rules (packages/contracts/src/tool-permissions.ts): the pure part. A shell parser strict enough that a command
@@ -274,6 +275,7 @@ const plainWord=/^[A-Za-z0-9_@][A-Za-z0-9_@:.+\-]*$/;
 export interface ExecPattern {pattern:string;exact?:true}
 /** The rule a card offers for one simple command: a prefix, or the exact command for commands that change or destroy things. */
 export function suggestExec(segment:ShellSegment):ExecPattern|null{
+ if(deleteShellPlan({ok:true,segments:[segment]},'/'))return null;
  const prefix=suggestPrefix(segment);
  if(!prefix)return null;
  return destructive.has(commandWords(segment)[0]?.text??'')?{pattern:prefix,exact:true}:{pattern:prefix};
@@ -380,6 +382,91 @@ function matchesCall(rule:Pick<ToolRule,'tool'|'pattern'>,call:RuleCall):boolean
  return rule.pattern==='*'||rule.pattern===mainArgument(call.args);
 }
 
+/** Candidate paths are hints for the local impact scan, never authorization or a complete shell evaluation. */
+export interface DeleteImpactPlan {targets:string[];unknown:boolean}
+const removeCommands=new Set(['rm','rmdir','unlink','shred','truncate','gtruncate','grm','gunlink','gshred','grmdir','trash','trash-put','wipe','srm','dd','tee','rsync','install','mv','cp','gcp','gmv','patch','sponge','fallocate','wipefs','mkfs','newfs']);
+const sqlClients=/^(?:sqlite3?|psql|pg_restore|dropdb|mysql|mariadb|mysqlsh|sqlcmd|sqlplus|mongosh?|redis-cli|duckdb|clickhouse(?:-client)?|bq)$/i;
+const shellWrappers=new Set(['sudo','doas','su','env','xargs','eval','exec','source','.','command','builtin','nohup','nice','time','timeout','watch','sh','bash','zsh','fish','dash','ksh','csh','tcsh','osascript','open','parallel','ssh','powershell','pwsh','cmd','busybox','toybox','stdbuf','chroot','unshare','nsenter','setsid','flock','screen','tmux','make','ninja']);
+const scriptRunner=/^(?:node|deno|bun|tsx|ts-node|python[\d.]*|pypy[\d.]*|perl|ruby|php|lua|tclsh|expect)$/;
+const dynamicPath=(text:string)=>/[\u0000-\u001f\u007f$*?{}[\]\\]/.test(text)||text.startsWith('~')&&!/^~(?:\/|$)/.test(text);
+function deleteShellPlan(parsed:ShellParse,base:string):DeleteImpactPlan|null{
+ if(!parsed.ok)return {targets:[],unknown:true};
+ let guarded=false,unknown=false,cd=false;
+ const targets:string[]=[];
+ const mark=(uncertain=false)=>{guarded=true;unknown||=uncertain;};
+ const add=(text:string)=>{if(!text||dynamicPath(text)||cd||targets.length>=32){unknown=true;return;}targets.push(resolve(base,expandHome(text)));};
+ for(const segment of parsed.segments){
+  for(const {op,target} of segment.redirects)if(target!==null&&op.includes('>')&&target!=='/dev/null'){mark();add(target);}
+  const [head,...words]=segment.words;
+  if(!head)continue;
+  const name=basename(head.text),values=words.map(word=>word.text);
+  const has=(pattern:RegExp)=>values.some(value=>pattern.test(value));
+  const operands=()=>{const boundary=values.indexOf('--');return values.filter((value,i)=>value!=='--'&&(boundary>=0&&i>boundary||!value.startsWith('-')));};
+  if(name==='cd'){cd=true;continue;}
+  if(head.expanded||head.glob||/[{}\n\r]/.test(head.text)||segment.assignments.length||shellWrappers.has(name)||scriptRunner.test(name)||sqlClients.test(name)||/^(?:mkfs|newfs)[.-]/.test(name))mark(true);
+  if(removeCommands.has(name)){
+   const paths=operands();
+   if(/^(?:cp|mv|gcp|gmv|install)$/.test(name)){
+    const target=values.find(word=>word.startsWith('--target-directory='));
+    const index=values.findIndex(word=>word==='-t'||word==='--target-directory');
+    mark(true); // A directory target may overwrite descendants; mv also removes its source names.
+    if(target)add(target.slice('--target-directory='.length));
+    else if(index>=0&&values[index+1])add(values[index+1]!);
+    else if(paths.at(-1))add(paths.at(-1)!);
+    if(/^(?:mv|gmv)$/.test(name))for(const path of paths.slice(0,-1))add(path);
+   }else if(/^(?:rm|rmdir|unlink|shred|truncate|trash|trash-put|srm|wipe|g(?:rm|rmdir|unlink|shred|truncate)|tee)$/.test(name)){
+    mark(name.includes('truncate')&&has(/^-(?:[sro]|-size|-reference)/)||!paths.length);
+    for(const path of paths)add(path);
+   }else{
+    mark(true);
+    if(name==='dd')for(const arg of values)if(arg.startsWith('of='))add(arg.slice(3));
+   }
+  }
+  if(name==='find'&&has(/^-(?:delete|exec(?:dir)?|ok(?:dir)?|f(?:ls|print(?:0|f)?))$/)){
+   mark(true);const roots=values.slice(0,values.findIndex(word=>/^[-!?()]|^[,]$/.test(word)));for(const path of roots.length?roots:['.'])add(path);
+  }
+  if(name==='git'){
+   // Skip known global options with values. Configuration, aliases, and dynamic subcommands cannot be resolved here.
+   let i=0,gitBase=base,indirect=false;
+   while(i<values.length&&values[i]!.startsWith('-')){
+    const arg=values[i++]!;
+    if(arg==='-C'&&values[i]&&!dynamicPath(values[i]!)){gitBase=resolve(gitBase,expandHome(values[i++]!));continue;}
+    if(['--no-pager','-P','--paginate','-p','--no-optional-locks','--literal-pathspecs'].includes(arg))continue;
+    indirect=true;break;
+   }
+   const sub=values[i],rest=values.slice(i+1),flags=(p:RegExp)=>rest.some(word=>p.test(word));
+   if(indirect||!sub||/[${}*?]/.test(sub))mark(true);
+   else if(sub==='clean'||sub==='reset'&&flags(/^(?:--hard|--keep|--merge)$/)||sub==='branch'&&flags(/^(?:--delete|--move|--force|-\w*[dDMf]\w*)$/)||sub==='push'&&flags(/^(?:--(?:delete|force[\w-]*|mirror|prune)(?:=|$)|-\w*[df]\w*|[+:].*)$/)||
+    ['restore','checkout','switch','rebase','revert','filter-branch','gc','prune','update-ref','read-tree','checkout-index','rm','apply'].includes(sub)||sub==='stash'&&!['list','show'].includes(rest[0]??'')||sub==='worktree'&&['remove','prune','move'].includes(rest[0]??'')||sub==='tag'&&flags(/^(?:--delete|--force|-\w*[df]\w*)$/)){
+    mark(true);
+    if(['clean','reset','restore','checkout','rm','apply'].includes(sub)&&!cd)add(gitBase);
+   }
+  }
+  if(/^(?:docker|podman|nerdctl|docker-compose|kubectl|helm)$/.test(name)&&has(/^(?:rm|rmi|remove|prune|down|delete|uninstall|replace)$/))mark(true);
+  if((name==='sed'||name==='gsed')&&has(/^(?:-\w*i|--in-place)/)||name==='awk'||name==='gawk'||name==='sftp'||name==='ftp'||name==='curl'&&has(/^(?:-[A-Za-z]*[oOK]|--(?:output|remote-name|config)|DELETE$)/)||name==='wget'||['unzip','tar','bsdtar','7z'].includes(name))mark(true);
+ }
+ return guarded?{targets:[...new Set(targets)],unknown}:null;
+}
+/** One gate for rule suggestions, stored rules and runtime approval. A failed parse is always a one-time decision. */
+export function deleteImpactPlan(call:RuleCall):DeleteImpactPlan|null{
+ const tool=ruleTool(call.tool),{args,root}=call;
+ if(tool==='exec'){
+  const base=typeof args.cwd==='string'&&args.cwd&&!dynamicPath(args.cwd)?resolve(root,expandHome(args.cwd)):root;
+  const plan=deleteShellPlan(parseShell(typeof args.command==='string'?args.command:''),base);
+  return plan&&typeof args.cwd==='string'&&dynamicPath(args.cwd)?{targets:[],unknown:true}:plan;
+ }
+ if(call.tool==='apply_patch'){
+  try{
+   if(typeof args.input!=='string'||args.input.length>1_000_000)return {targets:[],unknown:true};
+   const ops=parsePatch(args.input).filter(op=>op.kind==='delete'||op.kind==='update'&&op.moveTo);
+   return ops.length?{targets:ops.slice(0,32).map(op=>resolve(root,expandHome(op.path))),unknown:ops.length>32}:null;
+  }catch{return {targets:[],unknown:true};}
+ }
+ if(call.tool==='code_execution'||call.tool==='terminal'&&['open','start','send','write','input'].includes(String(args.action)))return {targets:[],unknown:true};
+ if(/(?:^|_)(?:sql|database|db)(?:_|$)/i.test(call.tool)&&(/(?:delete|drop|truncate|exec|query|run)/i.test(call.tool+' '+String(args.action??''))||typeof args.sql==='string'))return {targets:[],unknown:true};
+ return null;
+}
+
 export type RuleVerdict={effect:'deny';rules:ToolRule[]}|{effect:'allow';rules:ToolRule[];readOnly:number}|{effect:'none'};
 
 /**
@@ -401,6 +488,7 @@ export function judgeCall(rules:readonly ToolRule[],call:RuleCall,options:{readO
   }
   const hits=execDeny.filter(rule=>parsed.segments.some(segment=>segmentMatches(segment,rule.pattern,rule.exact)));
   if(hits.length)return {effect:'deny',rules:hits};
+  if(deleteImpactPlan(call))return {effect:'none'};
   if(options.exfil&&parsed.segments.some(sendsData))return {effect:'none'};
   if(parsed.segments.some(segment=>segment.words.concat(segment.redirects.flatMap(item=>item.target===null?[]:[{text:item.target,expanded:false,glob:false}])).some(word=>isSecretPath(word.text))))return {effect:'none'};
   const used:ToolRule[]=[];let readOnly=0;
@@ -422,7 +510,7 @@ export function judgeCall(rules:readonly ToolRule[],call:RuleCall,options:{readO
  }
  const denied=deny.filter(rule=>matchesCall(rule,call));
  if(denied.length)return {effect:'deny',rules:denied};
- if(neverAllowedByRule(call.tool))return {effect:'none'};
+ if(neverAllowedByRule(call.tool)||deleteImpactPlan(call))return {effect:'none'};
  if(options.exfil&&(tool==='web_fetch'||tool==='browser'||toolRisk(call.tool)==='network'||toolRisk(call.tool)===null))return {effect:'none'};
  const allowed=allow.filter(rule=>matchesCall(rule,call));
  return allowed.length?{effect:'allow',rules:allowed.slice(0,1),readOnly:0}:{effect:'none'};
@@ -442,7 +530,7 @@ export interface RuleSuggestion {tool:string;patterns:ExecPattern[]}
  */
 export function suggestRule(call:RuleCall,options:{rules:readonly ToolRule[];readOnly:boolean;exfil:boolean}):RuleSuggestion|null{
  const tool=ruleTool(call.tool);
- if(neverAllowedByRule(call.tool))return null;
+ if(neverAllowedByRule(call.tool)||deleteImpactPlan(call))return null;
  if(tool==='exec'){
   const command=typeof call.args.command==='string'?call.args.command:'';
   const parsed=parseShell(command);

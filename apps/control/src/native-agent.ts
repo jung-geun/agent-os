@@ -155,7 +155,7 @@ import {ToolRules,rulesListText,shellTools} from './tool-permission-store.ts';
 import {fullRefused,fullReview} from './full-mode.ts';
 import {AutoMode,autoModeCommand,autoModeEligible,autoModeSummary} from './auto-mode.ts';
 import {isAutoModeCommand} from '@agent-os/contracts/auto-mode';
-import {neverAllowedByRule,suggestRule,type RuleScopeIds} from './tool-permissions.ts';
+import {deleteImpactPlan,neverAllowedByRule,suggestRule,type RuleScopeIds} from './tool-permissions.ts';
 import {permissionCardChoices,permissionChoice,toolRuleText,type ToolRuleScope} from '@agent-os/contracts/tool-permissions';
 import {dropQuietLine,isQuietWake,makeWake,NativeWake,quietLineStart,quietReply,quietWakeInstruction,wakeOf} from '@agent-os/contracts/native-wake';
 import {monitorHead,type MonitorBatch,type MonitorDelivery,type MonitorTimes} from './native-monitor.ts';
@@ -6858,9 +6858,10 @@ export class NativeAgentService implements NativeChannelGateway {
    // terminals, and never for sending after a secret path was read (the exfiltration rule of run-taint.ts).
    const secretLeaving=risk.risk==='network'&&taint.readSecret;
    const outboundA2a=name===a2aToolName;
-   const projectCmd=name==='exec'&&!!cmdLimit?.guarded.includes(String(input.command??'').trim()),needsCard=outboundA2a||projectCmd||!!hookAsk||(moded.decision==='confirm'||verdict!=='allow'||!!remote?.outside),trusted=role==='owner'||role==='manager';
    const ruleCall={tool:name,args:input,root:policyRoot},ruleIds=this.ruleScope(run);
-   const exfil=taint.readSecret,locked=outboundA2a||projectCmd||!!remote?.outside||risk.risk==='admin'||neverAllowedByRule(name)||risk.risk==='network'&&taint.readSecret;
+   const destructive=deleteImpactPlan(ruleCall);
+   const projectCmd=name==='exec'&&!!cmdLimit?.guarded.includes(String(input.command??'').trim()),needsCard=!!destructive||outboundA2a||projectCmd||!!hookAsk||(moded.decision==='confirm'||verdict!=='allow'||!!remote?.outside),trusted=role==='owner'||role==='manager';
+   const exfil=taint.readSecret,locked=!!destructive||outboundA2a||projectCmd||!!remote?.outside||risk.risk==='admin'||neverAllowedByRule(name)||risk.risk==='network'&&taint.readSecret;
    const pauseShell=trusted&&needsCard&&!locked&&shellTools.has(name)&&await this.autoMode.pausesShellRules(moded.mode);
    const judge=(call:typeof ruleCall)=>this.toolRules.judge(call,ruleIds,{trusted:trusted&&needsCard&&!locked,readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil,pauseShell}).catch(error=>{this.options.onError?.(error);if(full)throw new AppError('forbidden',fullRefused('Tool permission rules could not be checked.'),403);return {effect:'none'} as const;});
    let judged=await judge(ruleCall);
@@ -6876,6 +6877,7 @@ export class NativeAgentService implements NativeChannelGateway {
    }
    const delayBlocked=delayRefusal(jobs.host.foreground,name,input);
    if(delayBlocked)return {block:true,reason:delayBlocked};
+   if(destructive&&!trusted){await this.safetyBlocked(run,role,name,'delete-guard');return {block:true,reason:'삭제·덮어쓰기 가능성이 있는 호출은 소유자 또는 관리자의 일회 승인이 필요합니다.'};}
    if(full){
     const stop=async(reason:string)=>{await this.safetyBlocked(run,role,name,'full');return {block:true as const,reason:fullRefused(reason)};};
     if(hookAsk||projectCmd||outboundA2a||remote?.outside||secretLeaving||sendsSecrets(name,input)){
@@ -6885,13 +6887,14 @@ export class NativeAgentService implements NativeChannelGateway {
     }
     const call=callDetail(name,args,safety.knownSecrets());
     const checked=await fullReview(name,input,{root:sandbox?context.devHosts!.sandbox!.root:context.root,protectedRoots:context.protectedRoots,remote:!!sandbox||!!remote,readSecret:taint.readSecret,redacted:call.redacted===true||call.input.includes('⟪secret:')});
-    if(checked.kind==='block'){
+    if(checked.kind==='block'||destructive){
+     const reason=checked.kind==='block'?checked.reason:'삭제·덮어쓰기 가능성이 있는 호출입니다.';
      // The owner may allow one shell call the check would not clear; sub-agents, secrets and forced git updates stay refused.
-     if(!checked.ask||name!=='exec'||run.role!=='main'||!trusted||taint.readSecret||call.redacted===true||call.input.includes('\u27easecret:'))return stop(checked.reason);
-     const answer=await this.confirmTaint(run,'전체 권한 안전 검사: '+checked.reason+'\n이 호출을 한 번만 허용할지 확인합니다.',name,toolCall.id,undefined,null,call,args,signal,true);
+     if(checked.kind==='block'&&(!checked.ask||name!=='exec')||run.role!=='main'||!trusted||taint.readSecret||call.redacted===true||call.input.includes('\u27easecret:'))return stop(reason);
+     const answer=await this.confirmTaint(run,'전체 권한 안전 검사: '+reason+'\n이 호출을 한 번만 허용할지 확인합니다.',name,toolCall.id,undefined,null,call,args,signal,true);
      if(answer.state==='held')return {block:true,reason:answer.reason??heldCallNote};
      if(answer.state==='aborted'){this.abortFromCard(run,answer.by);return {block:true,reason:'The requester chose abort on the card: this call was not run and the run is cancelled.'};}
-     if(answer.state!=='approved')return stop(checked.reason+(answer.reason?' Their answer: "'+answer.reason+'"':''));
+     if(answer.state!=='approved')return stop(reason+(answer.reason?' Their answer: "'+answer.reason+'"':''));
      if(this.runRole(run)!==role||this.heldRuns.has(run.id))return stop('The requester changed while the card waited.');
      approvedCalls.add(toolCall.id);fullCalls.add(toolCall.id);
      return undefined;
@@ -6917,7 +6920,7 @@ export class NativeAgentService implements NativeChannelGateway {
    const suggestion=trusted&&!locked&&!hookAsk&&!pauseShell?suggestRule(ruleCall,{rules:await this.toolRules.applicable(ruleIds).catch(()=>[]),readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil}):null;
    const offer=suggestion?{rules:suggestion.patterns.map(item=>toolRuleText({tool:suggestion.tool,...item})).join(', '),scopes:(['session',...ruleIds.projectId?['project' as const]:[],'global'] as ToolRuleScope[])}:null;
    const ruleCard=(moded.decision==='confirm'?modeConfirmText(moded,verdict==='allow'?undefined:verdict.confirm):verdict!=='allow'?verdict.confirm:'')||(projectCmd?'프로젝트 파일('+cmdLimit!.guardedFrom+')의 명령 템플릿이 요구한 명령입니다.':'')||(remote?.outside?'개발 컴퓨터 '+remote.host+': '+remote.outside:'')||(outboundA2a?'등록된 외부 A2A 에이전트에 카드의 본문을 보냅니다.':'');
-   const explanation=hookAsk?hookAsk+(ruleCard?'\n'+ruleCard:''):ruleCard;
+   const explanation=[destructive?'삭제·덮어쓰기 가능성이 있는 호출입니다. 한 번만 승인할 수 있습니다.':'',hookAsk,ruleCard].filter(Boolean).join('\n');
    const cardText=pin?.fingerprint?'실행 위치: SSH '+pin.alias+'\n'+explanation:explanation;
    // PermissionRequest hooks: a refusal counts for every card. An allow stands in for the owner only where the permission mode alone asks:
    // never for plan mode, outside input, secrets, another machine, admin tools, a command template or another hook's question.
@@ -6938,7 +6941,7 @@ export class NativeAgentService implements NativeChannelGateway {
    }
    // The auto mode classifier (auto-mode.ts, off by default) may answer in the card's place; whatever is not a clear answer is this card.
    const eligible=async()=>autoModeEligible({enabled:(await this.autoMode.settings()).enabled,role:this.runRole(run),mode:(await this.permissionMode(run.sessionId)).mode,mustAsk:outboundA2a||projectCmd||!!hookAsk||moded.decision==='confirm',tainted:taint.tainted||verdict!=='allow',readSecret:taint.readSecret,tool:name,args:input});
-   if(role==='owner'&&sessionMode==='auto'&&await eligible()){
+   if(!destructive&&role==='owner'&&sessionMode==='auto'&&await eligible()){
     const review=await this.autoMode.review({run:{id:run.id,sessionId:run.sessionId},conversation:await this.mainSession(run.sessionId),toolCallId:toolCall.id,tool:name,args,call:callDetail(name,args,safety.knownSecrets()),why:cardText,signal:signal??run.controller.signal,current:eligible});
     if(review.kind==='allow')return undefined;
     if(review.kind==='block')return {block:true,reason:review.reason};
