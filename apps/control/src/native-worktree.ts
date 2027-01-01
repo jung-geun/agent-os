@@ -452,7 +452,8 @@ export class NativeWorktrees {
  /** Path and objects must both be local, and belong to the registry's original repository. */
  async timelineTarget(context:WorktreeScope,repoPath:string,sha:string,commonDir?:string):Promise<TimelineGitTarget|null>{
   const repo=await this.repository(context,repoPath).catch(()=>null);
-  if(!repo||repo.top!==repoPath||commonDir&&repo.commonDir!==commonDir||!await exactCommit(repo.top,sha))return null;
+  // repoOf answers with real paths: compare the real place, or a repository reached through a symlink (macOS /var) is not found.
+  if(!repo||repo.top!==await realpath(repoPath).catch(()=>null)||commonDir&&repo.commonDir!==commonDir||!await exactCommit(repo.top,sha))return null;
   return {repo:repo.top,gitDir:repo.commonDir,sha};
  }
 
