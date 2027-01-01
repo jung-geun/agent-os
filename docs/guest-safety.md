@@ -136,7 +136,7 @@ interface RolePolicy {
 - 하위 에이전트의 확인 카드는 루트(대화의 main) 실행의 질문으로 올라가(`rootRun`) 그 대화의 웹 카드·연결된 채팅에 보이고 그 요청자가 답한다. Control가 재시작되어 실행이 죽으면 그 실행의 확인 카드는 다음 시작 때 닫혀(`run.question` closed, "Control가 재시작되어…") 늦은 답이 아무것도 실행하지 않는다.
 - 규칙(`tool-permissions.ts`, 저장 `tool-permission-store.ts` → PrivateStore `tool-permission-rules.json`): `exec(git log:*)`(명령 접두사, 단어 단위), `edit(/폴더/**)`(write_file·edit_file), `web_fetch(domain:example.com)`·`browser(domain:…)`, 그 밖의 도구는 이름(`mcp__x__y`) 또는 주요 인자(`spawn_agent(codex)`). 범위·만든 시각·사람·마지막 사용·사용 횟수를 둔다.
 - 판정 순서: **거부 규칙 → 허용 규칙 → 기존 확인 카드.** 거부 규칙은 모든 역할·모든 호출에, 허용 규칙과 읽기 전용 자동 허용은 소유자·관리자 런의 카드 대신에만 쓴다(member·guest·자동화·웹훅은 기존대로 거부/확인).
-- 규칙이 절대 허용하지 않는 것(카드에 "항상 허용"도 없음): `admin` 도구(agentos_settings set, agentos_upgrade, remote_vm, remote_agent, automation_save), terminal, 비밀 경로를 읽은 뒤의 송신(네트워크 도구·curl/ssh/git push 등), 비밀 경로를 건드리는 명령, 파일로 리다이렉트하는 명령, 분석할 수 없는 명령.
+- 규칙이 절대 허용하지 않는 것(카드에 "항상 허용"도 없음): `admin` 도구(agentos_settings set, agentos_upgrade, remote_vm, remote_agent, automation_save), terminal, 비밀 경로를 읽은 뒤의 송신(네트워크 도구·curl/ssh/git push 등), 비밀 경로를 건드리는 명령, 파일로 리다이렉트하는 명령, 분석할 수 없는 명령, [삭제·덮어쓰기 가능 호출](delete-guard.md).
 - 셸 분석: `;` `&&` `||` `|` `&` 줄바꿈으로 나눈 **각 부분이 모두** 허용 규칙(또는 읽기 전용)에 맞아야 허용. `$(…)`·백틱·`<(…)`·서브셸·그룹·heredoc·제어 키워드·닫히지 않은 따옴표는 분석 실패 → 규칙 적용 없음(항상 확인, 단 거부 규칙은 원문에서도 찾는다). 앞의 `NAME=값`, 변수로 된 명령 단어도 규칙에 맞지 않는다.
 - 읽기 전용 명령(`safety.readOnlyCommands`, 기본 켜짐): ls, pwd, cat/head/tail/wc, git status/log/diff/show/branch(목록)…, grep/rg(`--pre` 없이), find(`-exec`/`-delete` 없이) 등은 신뢰할 수 없는 내용을 읽은 뒤에도 카드 없이 실행. 비밀 경로·변수 확장·파일 리다이렉트가 있으면 예외.
 - 하위 에이전트: 부모가 taint면 `parent_run`으로 taint를 물려받고(비밀 경로 읽음도 물려받음), 읽기 전용 명령과 허용 규칙은 그대로 적용된다. 쓰기·명령·송신은 계속 부모 대화의 카드로 묻는다. "이 대화" 규칙은 부모(메인) 대화 기준.

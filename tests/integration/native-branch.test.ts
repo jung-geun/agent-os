@@ -34,7 +34,7 @@ describe('conversation branches: fork, rewind, edit-and-resend',()=>{
    if(lastRole(request)==='toolResult')return {text:'done'};
    if(text.includes('write-a'))return {tools:[{name:'write_file',args:{path:'notes.txt',content:'A'}}]};
    if(text.includes('edit-b'))return {tools:[{name:'edit_file',args:{path:'notes.txt',oldText:'A',newText:'B'}}]};
-   if(text.includes('exec-c'))return {tools:[{name:'exec',args:{command:'printf C > shell.txt'}}]};
+   if(text.includes('exec-c'))return {tools:[{name:'exec',args:{command:'printf C >> shell.txt'}}]};
    if(text.includes('write-big'))return {tools:[{name:'write_file',args:{path:'big.txt',content:'small now'}}]};
    if(text.includes('hold'))return {hold:gate,text:'held'} as Turn;
    return {text:'answer: '+(words.find(word=>text.includes(word))??'?')};

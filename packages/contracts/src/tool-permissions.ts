@@ -118,10 +118,11 @@ export interface PermissionCardChoices{
  * to its call — "▶ 실행됨" (approved: the call goes on now), "⏹ 거절됨", "⏹ 중단됨" (the run stops) —, any other question
  * "↪ 작업에 전달됨". `answer` is the chosen label (or the typed text, which refuses a confirmation card).
  */
-export function answeredCardTail(question:{question:string},answer:string):string{
+export function answeredCardTail(question:{question:string;options?:readonly {label:string}[]|undefined},answer:string):string{
  if(!question.question.startsWith('[안전 확인 '))return '↪ 작업에 전달됨';
  const chosen=answer.trim();
- if(chosen===permissionChoice.once||chosen==='실행 허용'||chosen.startsWith(permissionChoice.alwaysPrefix))return '▶ 실행됨';
+ const always=toolRuleScopes.some(scope=>chosen===alwaysChoiceLabel(scope)&&question.options?.some(option=>option.label===chosen));
+ if(chosen===permissionChoice.once||chosen==='실행 허용'||always)return '▶ 실행됨';
  return chosen===permissionChoice.abort?'⏹ 중단됨':'⏹ 거절됨';
 }
 /** The choices of a confirmation card, or null when the question is not one. */

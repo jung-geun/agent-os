@@ -21,7 +21,10 @@ describe('full mode deterministic safety policy',()=>{
  it('does not treat a lookup as routine after a secret was read',async()=>{
   expect(await fullReview('exec',{command:'gh pr view 1'},{...scope,readSecret:true})).toMatchObject({kind:'block'});
  });
- it.each(['cp a b','git add file.txt','git commit -m update'])('requires review for %s',async command=>{
+ it('tarsus-delete-guard: overwrites are a one-time decision, not classifier review',async()=>{
+  expect(await exec('cp a b')).toMatchObject({kind:'block',ask:true});
+ });
+ it.each(['git add file.txt','git commit -m update'])('requires review for %s',async command=>{
   expect(await exec(command)).toEqual({kind:'review'});
  });
  it.each(['rm -rf /','rm -rf .','rm -rf .git','git push --force-with-lease origin dev','git reset --hard','git commit --amend','git config core.hooksPath elsewhere','pnpm run deploy:prod','npm publish','echo hi > .claude/settings.json','rm -rf "$HOME"','bash -c true'])('does not auto-approve %s',async command=>{

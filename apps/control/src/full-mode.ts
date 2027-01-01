@@ -5,7 +5,7 @@ import {parsePatch} from './native-tools-openclaw/patch.ts';
 import {pathInside} from './path-inside.ts';
 import {builtinToolRisk} from './run-policy.ts';
 import {isSecretPath} from './run-taint.ts';
-import {parseShell,readOnlySegment,sendsData} from './tool-permissions.ts';
+import {deleteImpactPlan,parseShell,readOnlySegment,sendsData} from './tool-permissions.ts';
 
 export type FullReview={kind:'routine'|'review'}|{kind:'block';reason:string;ask?:boolean};
 const routine={kind:'routine'} as const,review={kind:'review'} as const;
@@ -49,6 +49,8 @@ function readOnlyQuery(name:string,words:readonly string[]):boolean{
 /** Full is an unattended approval policy, not a shell sandbox. Only narrow routine forms skip model review. */
 export async function fullReview(tool:string,input:Record<string,unknown>,context:{root:string;protectedRoots:readonly string[];remote?:boolean;readSecret?:boolean;redacted?:boolean}):Promise<FullReview>{
  const {root,protectedRoots,remote,readSecret,redacted}=context;
+ const deletion=deleteImpactPlan({tool,args:input,root});
+ const once=()=>block('삭제·덮어쓰기 가능성이 있는 호출입니다.',!readSecret&&!redacted&&!remote);
  const paths=async(value:string,base=root)=>{
   const named=resolve(base,value==='~'||value.startsWith('~/')?homedir()+value.slice(1):value);
   const real=remote?named:(await followedPath(base,named))?.real??named;
@@ -68,7 +70,7 @@ export async function fullReview(tool:string,input:Record<string,unknown>,contex
   if(targets.some(target=>target.protected))return block('Writing to a protected or credential path requires explicit approval.');
   if(targets.some(target=>!target.inside))return block('Editing outside the work folder requires explicit approval.');
   // AgentOS cannot follow remote symlinks while deciding on this machine.
-  return remote?block('Remote file writes require explicit approval (target cannot be verified locally).'):routine;
+  return remote?block('Remote file writes require explicit approval (target cannot be verified locally).'):deletion?once():routine;
  }
  if(tool==='exec'){
   if(typeof input.command!=='string')return block('Cannot determine the shell command.');
@@ -124,7 +126,7 @@ export async function fullReview(tool:string,input:Record<string,unknown>,contex
    const basic=name==='exit'&&words.length<=1&&words.every(word=>/^\d{1,3}$/.test(word))||['echo','printf','pwd','true','false','whoami','id'].includes(name)||['mkdir','touch'].includes(name)&&words.every(word=>!word.startsWith('-')||name==='mkdir'&&word==='-p');
    ordinary&&=readOnly||build||basic||query;
   }
-  return ordinary?routine:review;
+  return deletion?once():ordinary?routine:review;
  }
  if(tool==='terminal'||tool==='pane')return ['list','read','wait'].includes(String(input.action))?routine:block('Interactive shell input requires explicit approval.');
  if(tool==='spawn_agent'&&input.engine!==undefined&&input.engine!=='native')return block('An external agent can run tools outside this gate. Use a native sub-agent.');
@@ -134,6 +136,7 @@ export async function fullReview(tool:string,input:Record<string,unknown>,contex
  if(externalTools.has(tool)||risk==='admin'||tool==='code_execution'||tool==='browser'||tool.startsWith('mcp__'))return block('This tool can change settings or external state outside the unattended approval gate.');
  if(['web_fetch','web_search','mcp_resources'].includes(tool)&&!readSecret&&!redacted)return routine;
  if(risk==='network'||readSecret&&risk===undefined)return block('External actions require explicit approval.');
+ if(deletion)return once();
  if(risk==='read'||risk==='write-own')return routine;
  return review;
 }

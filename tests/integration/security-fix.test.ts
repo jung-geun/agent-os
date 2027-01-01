@@ -98,7 +98,7 @@ it('does not believe a claimed test run, stops at a secret, and cleans up when n
  expect(await fixes.discard(fix.id,'owner')).toMatchObject({state:'discarded'});expect(git(root,'branch','--format=%(refname:short)')).toBe('main');expect(git(root,'worktree','list').split('\n')).toHaveLength(1);
  play(()=>({text:'바꿀 것이 없습니다.'}));fix=await fixes.start(finding!.id,{},'owner');expect(await ended(fix.id)).toMatchObject({state:'failed',error:expect.stringContaining('바뀐 것이 없습니다')});
  const token='ghp_'+'a1B2c3D4e5F6'.repeat(3);
- play((request,cwd)=>toolResults(request).length?{text:'끝'}:{tools:[{name:'exec',args:{command:'printf "token=%s%s" ghp_ '+token.slice(4)+' > '+JSON.stringify(join(cwd,'.env'))}}]});
+ play((request,cwd)=>toolResults(request).length?{text:'끝'}:{tools:[{name:'exec',args:{command:'printf "token=%s%s" ghp_ '+token.slice(4)+' >> '+JSON.stringify(join(cwd,'.env'))}}]});
  fix=await fixes.start(finding!.id,{},'owner');const stopped=await ended(fix.id);expect(stopped).toMatchObject({state:'failed',error:expect.stringContaining('비밀값')});expect(JSON.stringify(stopped)).not.toContain(token);
  expect(git(root,'branch','--format=%(refname:short)')).toBe('main');expect(calls).toEqual([]);expect(await readFile(join(root,'package-lock.json'),'utf8')).toContain('1.0.0');
 },90_000);
