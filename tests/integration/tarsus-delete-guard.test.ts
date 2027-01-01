@@ -42,7 +42,7 @@ describe('tarsus-delete-guard',()=>{
   const work=await realpath(await mkdtemp(join(tmpdir(),'tarsus-delete-guard-')));
   const git=(...args:string[])=>promisify(execFile)('git',['-C',work,...args]);
   try{
-   const asset=join(work,'data.txt'),secret='tarsus-masked-demo-value';
+   const asset=join(work,'data.txt'),secret=['synthetic','delete','example'].join('-');
    await mkdir(join(work,'fixtures'));await writeFile(asset,'abc');await git('init','-q');await git('add','data.txt');await writeFile(asset,'abcdef');
    await symlink(asset,join(work,'fixtures','pointer'));await link(asset,join(work,'fixtures','same-inode'));
    await writeFile(join(work,'uses.txt'),'data.txt '+secret);await writeFile(join(work,'.env'),'data.txt '+secret);
