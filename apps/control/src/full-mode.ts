@@ -1,28 +1,48 @@
 import {homedir} from 'node:os';
 import {basename,resolve} from 'node:path';
+import {commandSendsData,namesSender} from './llm-redaction.ts';
 import {followedPath} from './native-path.ts';
 import {parsePatch} from './native-tools-openclaw/patch.ts';
 import {pathInside} from './path-inside.ts';
-import {builtinToolRisk} from './run-policy.ts';
+import {toolRisk} from './run-policy.ts';
 import {isSecretPath} from './run-taint.ts';
-import {deleteImpactPlan,parseShell,readOnlySegment,sendsData} from './tool-permissions.ts';
+import {parseShell,readOnlySegment,sendsData} from './tool-permissions.ts';
 
-export type FullReview={kind:'routine'|'review'}|{kind:'block';reason:string;ask?:boolean};
-const routine={kind:'routine'} as const,review={kind:'review'} as const;
-const block=(reason:string,ask?:boolean):FullReview=>({kind:'block',reason,...ask?{ask}:{}});
-// Forced updates and ref deletion are never offered on a card.
-const rewrites=(name:string,words:readonly string[])=>name==='git'&&words.some(word=>/^(?:--force.*|--delete|--mirror|--prune|--hard|-[a-zA-Z]*[fdD][a-zA-Z]*|[+:].+)$/.test(word));
-const askableGit=new Set(['clone','fetch','pull','push','checkout','switch','merge','branch','tag','stash','worktree']);
-const coordination=new Set(['spawn_agent','resume_agent','task_graph','cancel_agent','wait_agent','list_agents']);
+/*
+ * 전체 권한 (the permission mode `full`): a call that would put up a card is approved at once and recorded (native-agent.ts guardCall).
+ * Two things are decided here: what is refused all the same – protected AgentOS state, and secrets leaving this machine – and what
+ * the record says about a call that reaches further than ordinary work. Deny rules and hooks are judged before, in guardCall.
+ */
+
+/**
+ * The one switch for calls that can delete or overwrite (the delete guard, tool-permissions.ts deleteImpactPlan) in 전체 권한:
+ * 'card' asks once for each such call, 'approve' approves them like every other call.
+ */
+export const fullDeleteApproval:'card'|'approve'='card';
+
+/** `routine`: nothing to note. `approve`: approved, and `reason` goes into the record. `refuse`: never run in 전체 권한. */
+export type FullReview={kind:'routine'}|{kind:'approve';reason:string}|{kind:'refuse';reason:string};
+export interface FullContext{root:string;protectedRoots:readonly string[];/** Runs on another machine: paths there are not looked up here. */remote?:boolean;/** The run read a secret path. */readSecret?:boolean;/** The call itself holds a secret value or its placeholder. */redacted?:boolean}
+
 const externalTools=new Set(['message','a2a_send','sessions_send','meet_create','dev_sync','sandbox','secrets','git_sources','kubernetes','automation_save','agentos_upgrade','security_fix']);
-const opaque=new Set(['bash','sh','dash','zsh','fish','powershell','pwsh','eval','source','.','exec','env','sudo','doas','su','xargs','command','builtin','nohup','nice','time','timeout','parallel','osascript','open','find','awk','gawk','sed','perl','ruby','php','lua','expect']);
-const destructive=new Set(['rm','rmdir','unlink','mv','cp','rsync','dd','shred','truncate','chmod','chown','chgrp','install','ln','mkfs','diskutil','systemctl','launchctl','crontab']);
+/** Wrappers whose real command is not read here. */
+const opaque=new Set(['bash','sh','dash','zsh','fish','powershell','pwsh','eval','source','.','exec','env','sudo','doas','su','xargs','command','builtin','nohup','nice','time','timeout','parallel','osascript','open','perl','ruby','php']);
+const interpreters=new Set(['node','python','python3','deno','tsx','ts-node']),packageManagers=new Set(['npm','pnpm','yarn','bun','cargo']);
+/** Clients of services outside this machine. */
+const externalCli=new Set(['ssh','git-lfs','docker','kubectl','helm','terraform','pulumi','aws','gcloud','az','gh','wrangler']);
 const deployWord=/^(?:.*[:_-])?(?:deploy|publish|release|production|prod)(?:[:_-].*)?$/i;
 const protectedName=/(?:^|\/)(?:\.git|\.config\/git|\.github|\.claude|\.agentos|\.codex|\.agents|\.vscode|\.idea|\.husky|\.cargo|\.devcontainer|\.yarn|\.mvn|\.mcp\.json|\.claude\.json|\.gitconfig|\.gitmodules|\.bash(?:rc|_profile|_login|_aliases|_logout)|\.z(?:shrc|profile|shenv|login|logout)|\.profile|\.envrc|\.yarnrc(?:\.yml)?|\.pnp\.(?:cjs|loader\.mjs)|\.pnpmfile\.cjs|\.?bunfig\.toml|\.bazel(?:rc|version|iskrc)|\.pre-commit-config\.yaml|\.?lefthook\.ya?ml|(?:gradle|maven)-wrapper\.properties|\.devcontainer\.json|\.ripgreprc|pyrightconfig\.json)(?:\/|$)/i;
 const criticalRoot=/^\/(?:etc|bin|sbin|usr|lib\d*|boot|dev|proc|sys|System|Library|Applications|private\/etc)(?:\/|$)/;
 
-function protectedPath(path:string,roots:readonly string[]):boolean{
- return isSecretPath(path)||protectedName.test(path)||criticalRoot.test(path)||roots.some(root=>pathInside(root,path));
+/** A path an argument names, as written and as links lead it. */
+async function located(value:string,base:string,remote?:boolean):Promise<string[]>{
+ const named=resolve(base,value==='~'||value.startsWith('~/')?homedir()+value.slice(1):value);
+ return remote?[named]:[named,(await followedPath(base,named))?.real??named];
+}
+/** The files an edit writes; null when they cannot be read from the call. */
+function editedFiles(tool:string,input:Record<string,unknown>):string[]|null{
+ if(tool!=='apply_patch')return typeof input.path==='string'&&input.path&&!input.path.includes('\0')?[input.path]:null;
+ try{return parsePatch(String(input.input)).flatMap(op=>op.kind==='update'&&op.moveTo?[op.path,op.moveTo]:[op.path]);}catch{return null;}
 }
 
 // Lookups that only read. Every option is listed here; anything else (--web, gh api, a refspec, a URL) is not a lookup.
@@ -46,99 +66,94 @@ function readOnlyQuery(name:string,words:readonly string[]):boolean{
  return true;
 }
 
-/** Full is an unattended approval policy, not a shell sandbox. Only narrow routine forms skip model review. */
-export async function fullReview(tool:string,input:Record<string,unknown>,context:{root:string;protectedRoots:readonly string[];remote?:boolean;readSecret?:boolean;redacted?:boolean}):Promise<FullReview>{
+/** Whether a command can carry a secret off this machine. A wrapped or unreadable one counts when it names a sender anywhere. */
+function commandLeaks(command:string):boolean{
+ const parsed=parseShell(command);
+ if(!parsed.ok)return namesSender(command);
+ return commandSendsData(command)||parsed.segments.some(segment=>{
+  const [head,...words]=segment.words.map(word=>word.text),name=basename(head??'');
+  return externalCli.has(name)&&!readOnlyQuery(name,words)||packageManagers.has(name)&&words.some(word=>deployWord.test(word))||(opaque.has(name)||interpreters.has(name))&&namesSender(command);
+ });
+}
+const commandText=(input:Record<string,unknown>)=>['command','input','text','code'].map(key=>input[key]).filter(value=>typeof value==='string').join('\n');
+
+/** Why the call never runs in 전체 권한, or null. */
+async function fullRefusal(tool:string,input:Record<string,unknown>,context:FullContext):Promise<string|null>{
  const {root,protectedRoots,remote,readSecret,redacted}=context;
- const deletion=deleteImpactPlan({tool,args:input,root});
- const once=()=>block('삭제·덮어쓰기 가능성이 있는 호출입니다.',!readSecret&&!redacted&&!remote);
- const paths=async(value:string,base=root)=>{
-  const named=resolve(base,value==='~'||value.startsWith('~/')?homedir()+value.slice(1):value);
-  const real=remote?named:(await followedPath(base,named))?.real??named;
-  return {named,real,protected:[named,real].some(path=>protectedPath(path,protectedRoots)),inside:[named,real].every(path=>pathInside(root,path))};
- };
- const files:string[]=[];
- if(tool==='write_file'||tool==='edit_file'){
-  if(typeof input.path!=='string'||!input.path||input.path.includes('\0'))return block('Cannot determine the file edit target.');
-  files.push(input.path);
- }else if(tool==='apply_patch'){
-  if(typeof input.input!=='string')return block('Cannot determine the patch targets.');
-  try{for(const op of parsePatch(input.input)){files.push(op.path);if(op.kind==='update'&&op.moveTo)files.push(op.moveTo);}}
-  catch{return block('Cannot determine the patch targets.');}
- }
- if(files.length){
-  const targets=await Promise.all(files.map(file=>paths(file)));
-  if(targets.some(target=>target.protected))return block('Writing to a protected or credential path requires explicit approval.');
-  if(targets.some(target=>!target.inside))return block('Editing outside the work folder requires explicit approval.');
-  // AgentOS cannot follow remote symlinks while deciding on this machine.
-  return remote?block('Remote file writes require explicit approval (target cannot be verified locally).'):deletion?once():routine;
- }
- if(tool==='exec'){
-  if(typeof input.command!=='string')return block('Cannot determine the shell command.');
-  if(typeof input.host==='string'&&input.host!=='local'&&!remote)return block('Commands on another host require explicit approval.');
-  const parsed=parseShell(input.command);
-  if(!parsed.ok)return block('Shell syntax cannot be checked safely ('+parsed.reason+'). Use a simple command.',true);
-  const cwd=typeof input.cwd==='string'?await paths(input.cwd):await paths(root);
-  if(cwd.protected||!cwd.inside)return block('Commands in a protected path or outside the work folder require explicit approval.');
-  let ordinary=true;
-  const bases=[cwd.named];
-  for(const segment of parsed.segments){
-   const [head,...args]=segment.words,words=args.map(word=>word.text),name=basename(head?.text??'');
-   if(!head||head.expanded||head.glob||head.text.includes('/')||opaque.has(name)||segment.assignments.length||segment.words.some(word=>word.expanded||word.glob||/[\n{}]/.test(word.text)))
-    return block('Dynamic, wrapped or explicitly pathed shell commands require explicit approval.');
-   const readOnly=readOnlySegment({...segment,redirects:[]});
-   if(remote&&(!readOnly||segment.redirects.some(r=>r.target!==null)))return block('Remote shell mutations require explicit approval.');
-   if(redacted||readSecret&&!readOnly)return block('A command with secrets or following a secret read requires explicit approval.');
-   const query=!remote&&!redacted&&!readSecret&&readOnlyQuery(name,words);
-   if(!query&&(sendsData(segment)||['ssh','git-lfs','docker','kubectl','helm','terraform','pulumi','aws','gcloud','az','gh','wrangler'].includes(name)||words.some(word=>deployWord.test(word))))
-    return block('Publishing, deployment, or other external changes require explicit approval.',!rewrites(name,words));
-   if(name==='git'&&!readOnly&&!query){
-    if(words[0]!=='add'&&words[0]!=='commit')return block('This Git operation can change history or repository configuration and requires explicit approval.',askableGit.has(words[0]??'')&&!rewrites(name,words));
-    if(words.some(word=>/^--(?:exec|config|git-dir|work-tree|pathspec-from-file|amend)(?:=|$)/.test(word)))return block('Git history or indirect targets require explicit approval.');
+ // The file tools and the exec sandbox refuse AgentOS's private state themselves; this also covers hosts without that sandbox.
+ if(!remote){
+  const guarded=(paths:readonly string[])=>paths.some(path=>protectedRoots.some(base=>pathInside(base,path)));
+  const stop='it touches protected AgentOS state.';
+  const names=tool==='write_file'||tool==='edit_file'||tool==='apply_patch'?editedFiles(tool,input)??[]:typeof input.path==='string'?[input.path]:[];
+  for(const name of names)if(guarded(await located(name,root)))return stop;
+  if(tool==='exec'||tool==='terminal'||tool==='code_execution'){
+   const command=commandText(input),spelled=command.replace(/\$\{?HOME\b\}?|(?<![\w/])~(?=\/)/g,homedir());
+   if(protectedRoots.some(base=>spelled.includes(base)))return stop;
+   const cwd=typeof input.cwd==='string'?input.cwd:'.',bases=[(await located(cwd,root))[0]!];
+   if(guarded(await located(cwd,root)))return stop;
+   const parsed=parseShell(command);
+   if(parsed.ok)for(const segment of parsed.segments){
+    const words=segment.words.map(word=>word.text),values=[...words,...segment.redirects.flatMap(item=>item.target===null?[]:[item.target])];
+    for(const value of values){
+     const path=value.startsWith('-')?value.slice(value.indexOf('=')+1):value;
+     if(value.startsWith('-')&&!value.includes('=')||!path||path.includes('\0'))continue;
+     for(const base of bases)if(guarded(await located(path,base)))return stop;
+    }
+    if(words[0]==='cd'&&words[1]&&bases.length<8)bases.push((await located(words[1],bases.at(-1)!)).at(-1)!);
    }
-   if(['node','python','python3','bun','deno','tsx','ts-node'].includes(name)&&words.some(word=>word==='-'||/^-(?:[cep]|-eval|-print|-require|-import)(?:.|$)/.test(word)))
-    return block('Inline or indirectly loaded code requires explicit approval.');
-   for(const {op,target} of segment.redirects){
-    if(target===null)continue;
-    if(/[~$*?\[\]{}\n]/.test(target))return block('A redirection target cannot be checked safely.');
-    if(target==='/dev/null')continue;
-    const candidates=await Promise.all(bases.map(base=>paths(target,base)));
-    if(candidates.some(path=>path.protected||!path.inside))return block('Redirection to a protected or out-of-workspace path requires explicit approval.');
-    if(op.includes('>'))ordinary=false;
-   }
-   for(const word of words){
-    const value=word.startsWith('-')?word.slice(word.indexOf('=')+1):word;
-    if(word.startsWith('-')&&!word.includes('='))continue;
-    const candidates=await Promise.all(bases.map(base=>paths(value,base)));
-    if(candidates.some(path=>path.protected&&!readOnly||isSecretPath(path.named)||isSecretPath(path.real)))return block('This command targets a protected or credential path.');
-    if(!readOnly&&candidates.some(path=>!path.inside))return block('A shell mutation outside the work folder requires explicit approval.');
-    if(destructive.has(name)&&candidates.some(path=>[path.named,path.real].includes(root)))return block('Removing or changing the work folder itself requires explicit approval.');
-   }
-   if(name==='cd'){
-    // Support a single literal cd followed by a build; conditional or previous changes must not hide the target.
-    if(remote||words.length!==1||parsed.segments[0]!==segment||words[0]!.startsWith('-'))return block('Cannot verify the directory change.');
-    const dest=await paths(words[0]!,cwd.named);
-    if(dest.protected||!dest.inside)return block('Directory change outside the work folder or to a protected path.');
-    bases.push(dest.real); // If cd fails, later segments can still run in the old directory.
-    continue;
-   }
-   const pkg=['npm','pnpm','yarn','bun'].includes(name)&&/^(?:build|test|lint|typecheck|check)$/.test(words[0]==='run'?words[1]??'':words[0]??'')&&words.length===(words[0]==='run'?2:1);
-   const build=pkg||name==='tsc'&&words.every(word=>['--noEmit','--pretty','false','--incremental'].includes(word))||name==='vitest'&&words[0]==='run'&&words.slice(1).every(word=>!word.startsWith('-'));
-   const basic=name==='exit'&&words.length<=1&&words.every(word=>/^\d{1,3}$/.test(word))||['echo','printf','pwd','true','false','whoami','id'].includes(name)||['mkdir','touch'].includes(name)&&words.every(word=>!word.startsWith('-')||name==='mkdir'&&word==='-p');
-   ordinary&&=readOnly||build||basic||query;
   }
-  return deletion?once():ordinary?routine:review;
  }
- if(tool==='terminal'||tool==='pane')return ['list','read','wait'].includes(String(input.action))?routine:block('Interactive shell input requires explicit approval.');
- if(tool==='spawn_agent'&&input.engine!==undefined&&input.engine!=='native')return block('An external agent can run tools outside this gate. Use a native sub-agent.');
- if(coordination.has(tool))return routine;
- if(tool==='agentos_settings'&&['list','get','history'].includes(String(input.action))||tool==='remote_vm'&&['list','status','options'].includes(String(input.action))||tool==='remote_agent'&&['list','status','read','logs','log','show'].includes(String(input.action))||tool==='worktree'&&['list','diff','status'].includes(String(input.action)))return routine;
- const risk=Object.hasOwn(builtinToolRisk,tool)?builtinToolRisk[tool]:undefined;
- if(externalTools.has(tool)||risk==='admin'||tool==='code_execution'||tool==='browser'||tool.startsWith('mcp__'))return block('This tool can change settings or external state outside the unattended approval gate.');
- if(['web_fetch','web_search','mcp_resources'].includes(tool)&&!readSecret&&!redacted)return routine;
- if(risk==='network'||readSecret&&risk===undefined)return block('External actions require explicit approval.');
- if(deletion)return once();
- if(risk==='read'||risk==='write-own')return routine;
- return review;
+ if(readSecret||redacted){
+  const stop='it could send a secret out of this machine.';
+  if(tool==='exec'||tool==='terminal')return commandLeaks(commandText(input))||remote&&redacted?stop:null;
+  const risk=toolRisk(tool);
+  if(risk==='network'||risk===null||tool==='web_fetch'||tool==='web_search'||tool==='mcp_resources'||tool==='code_execution')return stop;
+ }
+ return null;
 }
 
-export const fullRefused=(reason:string)=>'Blocked by full mode: '+reason+' This call was not run. Do not bypass or delegate it; continue with a safer action or tell the requester what needs approval.';
+/** What an approval record says about the call, or null for ordinary work. */
+async function reach(tool:string,input:Record<string,unknown>,context:FullContext):Promise<string|null>{
+ const {root,remote}=context;
+ const sensitive=(paths:readonly string[])=>paths.some(path=>isSecretPath(path)||protectedName.test(path)||criticalRoot.test(path));
+ const outside=(paths:readonly string[])=>paths.some(path=>!pathInside(root,path));
+ if(tool==='write_file'||tool==='edit_file'||tool==='apply_patch'){
+  const files=editedFiles(tool,input);
+  if(!files)return '대상을 알 수 없는 파일 편집';
+  const targets=(await Promise.all(files.map(file=>located(file,root,remote)))).flat();
+  return sensitive(targets)?'보호 대상 파일 쓰기':outside(targets)?'작업 폴더 밖 쓰기':null;
+ }
+ if(tool==='exec'){
+  const parsed=parseShell(String(input.command??'')),cwd=(await located(typeof input.cwd==='string'?input.cwd:'.',root,remote));
+  if(!parsed.ok)return '해석하지 못한 셸 명령';
+  for(const segment of parsed.segments){
+   const [head,...args]=segment.words,words=args.map(word=>word.text),name=basename(head?.text??'');
+   if(!head||head.expanded||head.glob||opaque.has(name))return '내용을 확인할 수 없는 셸 명령';
+   if(readOnlyQuery(name,words))continue;
+   const readOnly=readOnlySegment({...segment,redirects:[]});
+   if(!readOnly&&(sendsData(segment)||externalCli.has(name)||words.some(word=>deployWord.test(word))))return '외부 변경(게시·배포·원격 작업)';
+   if(name==='git'&&!readOnly&&words[0]!=='add'&&(words[0]!=='commit'||words.includes('--amend')))return 'Git 기록·저장소 변경';
+   const written=[...readOnly?[]:words.flatMap(word=>word.startsWith('-')?word.includes('=')?[word.slice(word.indexOf('=')+1)]:[]:[word]),...segment.redirects.flatMap(item=>item.target===null||item.target==='/dev/null'||!item.op.includes('>')?[]:[item.target])];
+   const targets=(await Promise.all(written.map(word=>located(word,cwd[0]!,remote)))).flat();
+   if(sensitive(targets))return '보호 대상 경로 변경';
+   if(!readOnly&&outside(cwd)||outside(targets))return '작업 폴더 밖 변경';
+  }
+  return null;
+ }
+ if(tool==='terminal'||tool==='pane')return ['list','read','wait'].includes(String(input.action))?null:'대화형 터미널·다른 대화 입력';
+ if(tool==='spawn_agent'&&input.engine!==undefined&&input.engine!=='native')return '외부 CLI 에이전트 실행(도구 호출을 따로 확인하지 않음)';
+ const reads=['list','get','history','status','options','read','logs','log','show','diff'].includes(String(input.action));
+ const risk=toolRisk(tool);
+ if(tool==='code_execution'||tool==='browser'||tool.startsWith('mcp__')||(externalTools.has(tool)||risk==='admin'||risk==='network')&&!reads||risk===null)return '외부 상태나 설정을 바꿀 수 있는 도구';
+ return null;
+}
+
+/** What 전체 권한 does with one call, before hooks and the delete guard have their say. */
+export async function fullReview(tool:string,input:Record<string,unknown>,context:FullContext):Promise<FullReview>{
+ const refused=await fullRefusal(tool,input,context);
+ if(refused)return {kind:'refuse',reason:refused};
+ const reason=await reach(tool,input,context);
+ return reason?{kind:'approve',reason}:{kind:'routine'};
+}
+
+export const fullRefused=(reason:string)=>'Blocked by full mode: '+reason+' This call was not run. Do not bypass or delegate it; continue with a safer action or tell the requester what you wanted to do.';

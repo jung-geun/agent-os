@@ -206,6 +206,8 @@ export class SecretVault {
 const restoreTools=new Set(['exec','write_file','edit_file','apply_patch','terminal','remote_agent','remote_vm','agentos_settings']);
 export function restoresSecrets(tool:string):boolean{return restoreTools.has(tool)||tool.startsWith('mcp__');}
 const senderWords=/(?:^|[\s;&|(`'"])(?:curl|wget|nc|ncat|netcat|ssh|scp|sftp|rsync|ftp|telnet|socat|http|https|xh|aria2c)(?=$|[\s;&|)`'"])|\bgit\s+(?:push|send-email)\b/;
+/** Whether text names a program that sends data out, wherever it stands. */
+export const namesSender=(text:string)=>senderWords.test(text);
 /** Whether a command line sends data out (tool-permissions.ts sendsData); an unreadable one when it names a sender anywhere. */
 export function commandSendsData(command:string):boolean{
  const parsed=parseShell(command);
