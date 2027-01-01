@@ -1,3 +1,4 @@
+import type {NativeAskResolution} from './native-channel.ts';
 import {automationApprovalChoices as approvalChoices,automationApprovalHint} from '@agent-os/contracts/automation-approval';
 import {z} from 'zod';
 import {NativeQuestion} from '@agent-os/contracts/native-agent';
@@ -139,12 +140,19 @@ export class DiscordForms {
    closesAt:kind==='poll'||kind==='survey'?now+formMinutes(question)*60_000:null,votes:{},responses:{},closed:null,...live?{live:true}:{},...askId?{askId}:{},...sessionId?{sessionId}:{},...source?{source:source.slice(0,300)}:{}};
   if(!collecting(form)&&!live)for(const item of this.#forms.values())if(item.channelId===channelId&&!collecting(item)&&!item.live&&item.sessionId===form.sessionId)this.expire(item.token,'새 질문이 아래에 있습니다.');
   const body=audience==='private'?privateCard(form.token,requester!.id):mentionCard({...this.#view(form),allowed_mentions:{parse:[]}},requester&&!collecting(form)&&!sessionId&&question.audience!=='everyone'?[requester.id]:[]);
+  // No await other than the send itself between the last state check and the API call.
+  const terminal=await resolution?.();
+  if(terminal&&(!collecting(form)||terminal.state==='answered'&&terminal.via==='chat'))return;
   form.messageId=await(send?send(body):this.host.send(channelId,body));
   this.#forms.set(form.token,form);
   // The oldest one-answer questions make room; open polls and surveys are kept until they close.
   for(const item of [...this.#forms.values()]){if(this.#forms.size<=maxForms)break;if(!collecting(item))this.expire(item.token,'오래되어 닫았습니다. 메시지로 답해 주세요.');}
   await this.#save();
   this.#arm();
+  // The answer event can arrive while the REST request is in flight, before messageId was known.
+  const after=await resolution?.().catch(()=>null);
+  if(after?.state==='answered')await this.answerAsk(after.askId,after.answer,after.by,after.via);
+  else if(after?.state==='closed')await this.closeAsk(after.askId,after.note);
  }
 
  /** The one-answer question a message typed by `userId` in this channel answers: the newest, when they may answer it. */

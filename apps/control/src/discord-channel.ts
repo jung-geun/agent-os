@@ -1572,9 +1572,9 @@ export class DiscordChannelService {
   const requester=who?.requester?.kind==='discord'&&who.requester.userId?{id:who.requester.userId,name:who.sender?.slice(0,100)??null}:null;
   try{
    const report=this.#reportRuns.get(runId);
-   await this.forms.post({channelId,guild,guildId,runId,question,requester,...live?{live:true,askId:key}:{},...report?{sessionId:report.sessionId}:{},...source?{source}:{},send:body=>poster.send(channelId,JSON.parse(redact(JSON.stringify(body))) as Record<string,unknown>)});
+   await this.forms.post({channelId,guild,guildId,runId,question,requester,...live?{live:true,askId:key,resolution:async()=>await this.agent.askResolution?.(key)??null}:{},...report?{sessionId:report.sessionId}:{},...source?{source}:{},send:body=>poster.send(channelId,JSON.parse(redact(JSON.stringify(body))) as Record<string,unknown>)});
   }catch{
-   if(connection.controller.signal.aborted)return;
+   if(connection.controller.signal.aborted||live&&await this.agent.askResolution?.(key).catch(()=>true))return;
    this.#report('Discord에 선택지 버튼을 올리지 못해 질문을 글로 보냅니다.');
    let first=true;
    for(const content of replyChunks(redact(fallback))){
