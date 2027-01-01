@@ -4,6 +4,7 @@ import {pipelineActorLabel,pipelineChoice,pipelineLabels,pipelineResults,pipelin
 import {api,ApiError,noAutoRetry} from './api.ts';
 import {useWebDesktop} from './web-desktop-context.tsx';
 import './dev-pipeline.css';
+import {MacWindow} from './mac-app/index.ts';
 
 type Zoom=1|7;
 const emptyFilters={repo:'',pr:'',agent:''};
@@ -127,7 +128,7 @@ export function DevPipelinePage(){
  const submit=(event:FormEvent)=>{event.preventDefault();setFilters(draft);};
  const move=(direction:number)=>{const next=dateInput(offsetDate(new Date(endDay+'T00:00:00'),direction*zoom));if(/^\d{4}-/.test(next)&&next>='1970-01-01'&&next<='9999-12-30')setEndDay(next);};
  const denied=query.error instanceof ApiError&&[401,403].includes(query.error.status);
- return <section className="dev-pipeline"><header><h1>개발 타임라인</h1><p>작업·결정·커밋·PR·CI를 기록된 시각에 표시합니다. 빈 구간은 기록이 없는 시간입니다.</p></header>
+ return <MacWindow title="개발 타임라인"><div className="dev-pipeline"><p className="dev-pipeline-intro">작업·결정·커밋·PR·CI를 기록된 시각에 표시합니다. 빈 구간은 기록이 없는 시간입니다.</p>
   {!denied&&<>
    <form className="dev-pipeline-controls" aria-label="개발 타임라인 필터" onSubmit={submit}>
     <label>저장소<input type="search" value={draft.repo} maxLength={350} onChange={event=>setDraft({...draft,repo:event.target.value})}/></label>
@@ -152,5 +153,5 @@ export function DevPipelinePage(){
     {query.data.lanes.map(lane=><Lane key={lane.id} lane={lane} start={start} end={end} zoom={zoom}/>)}
    </>}
   </div>}
- </section>;
+ </div></MacWindow>;
 }

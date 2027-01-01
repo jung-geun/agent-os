@@ -23,6 +23,7 @@ async function open(width:number,{denied=false,mobile=false}:{denied?:boolean;mo
  await page.route(url=>url.pathname==='/audit.html',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></html>'}));
  await page.route('**/api/**',route=>{
   const url=new URL(route.request().url());
+  if(url.pathname==='/api/me')return route.fulfill({json:{id:'owner'}});
   if(url.pathname==='/api/owner/session')return route.fulfill({json:{csrfToken:'test'}});
   const point=/^\/api\/dev-pipeline\/events\/(decision|pr.merged)\/fork$/.exec(url.pathname)?.[1];
   if(point){
