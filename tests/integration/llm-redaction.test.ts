@@ -108,7 +108,7 @@ describe('LLM requests carry placeholders for secrets',()=>{
    const results=toolResults(request);
    if(!results.length){
     key=first(userTexts(request)[0]!,'api-key')!;
-    return {tools:[{name:'write_file',args:{path:'restored.txt',content:'KEY='+key+'\n'}},{name:'exec',args:{command:'printf %s '+key+' > out.txt && cat out.txt'}}]};
+    return {tools:[{name:'write_file',args:{path:'restored.txt',content:'KEY='+key+'\n'}},{name:'exec',args:{command:'printf %s '+key+' >> out.txt && cat out.txt'}}]};
    }
    return {text:'끝: '+results.map(item=>item.text).join(' | ').slice(0,400)};
   });

@@ -202,8 +202,8 @@ describe('tool permission rules in the agent',()=>{
   const session=await a.createSession({title:'cancel'});
   const run=await a.submit(session.id,{message:'문서 읽고 고쳐',idempotencyKey:'x1'});
   const card=await asked(session.id);
-  expect(card.question).toMatch(/^\[안전 확인 [0-9a-f]{6}\] .*웹 페이지.*exec 명령을 실행할까요\?/);
-  expect(card.call).toEqual({tool:'exec',input:command});
+  expect(card.question).toMatch(/^\[안전 확인 [0-9a-f]{6}\] [^]*웹 페이지.*exec 명령을 실행할까요\?/);
+  expect(card.call).toMatchObject({tool:'exec',input:command});
   await a.cancel(run.runId);
   await until(async()=>(await eventsOf(session.id,'run.question')).some(event=>event.payload.state==='closed'),'closed card');
   const note=(await eventsOf(session.id,'run.question')).find(event=>event.payload.state==='closed')!.payload.note;

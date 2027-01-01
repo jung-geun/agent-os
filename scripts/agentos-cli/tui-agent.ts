@@ -713,6 +713,7 @@ export class AgentScreen implements Screen {
   }
   if(card.question.call){
    out.push(side(paint('muted','도구: '+card.question.call.tool+(card.question.call.redacted?ui(' · 비밀값은 [가림]'):''))));
+   if(card.question.call.impact){out.push(side('삭제 영향 (서버 확인)'));for(const row of card.question.call.impact.split('\n'))out.push(side(paint('muted',clip(row,inner))));}
    for(const row of card.question.call.input.split('\n').slice(0,4))out.push(side(paint('muted',clip(row,inner))));
   }
   options.forEach((option,index)=>{

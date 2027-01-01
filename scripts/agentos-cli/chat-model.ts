@@ -133,6 +133,7 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
      const call=asked.data.call;
      run.items.push({kind:'notice',text:'🛡️ '+asked.data.question,tone:'warn'});
      run.items.push({kind:'notice',text:'도구: '+call.tool+(call.redacted?' · 비밀값은 [가림]':'')+(call.truncated?' · 가운데 생략':''),tone:'muted'});
+     if(call.impact)run.items.push({kind:'notice',text:'삭제 영향 (서버 확인)\n'+call.impact,tone:'muted'});
      run.items.push({kind:'notice',text:call.input,tone:'muted'});
     }
    }else if(p.state==='closed')run.items.push({kind:'notice',text:str(p.note)||'⏹ 작업이 끝나 더 이상 필요 없음',tone:'muted'});

@@ -1,4 +1,5 @@
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
+import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {Script} from 'node:vm';
 import {randomUUID} from 'node:crypto';
@@ -118,8 +119,9 @@ describe('monitors of a conversation',()=>{
  const until=async(check:()=>boolean|Promise<boolean>,what:string)=>{for(let index=0;index<600;index++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,25));}throw new Error('timed out waiting for '+what);};
  const idle=async(service:NativeAgentService,id:string)=>until(async()=>(await service.detail(id)).runs.every(run=>run.state!=='queued'&&run.state!=='running'),'the conversation to rest');
  const jobId=(text:string)=>/monitor (j-[0-9a-f]{6})/.exec(text)?.[1]??'';
- const watchCommand='while [ ! -f wake ]; do sleep 0.05; done; echo WATCHED; while [ ! -f finish ]; do sleep 0.05; done';
- const startWatch=():Turn=>({tools:[{name:'exec',args:{command:watchCommand,monitor:{minutes:30}}}]});
+ /** The command as a script of the work folder: the shell check cannot read loops and would ask on a card first (delete-guard). */
+ const scripted=(body:string)=>{const name='watch-'+randomUUID().slice(0,8)+'.sh';writeFileSync(join(workspace,name),'#!/bin/sh\n'+body+'\n',{mode:0o755});return './'+name;};
+ const startWatch=():Turn=>({tools:[{name:'exec',args:{command:scripted('while [ ! -f wake ]; do sleep 0.05; done; echo WATCHED; while [ ! -f finish ]; do sleep 0.05; done'),monitor:{minutes:30}}}]});
  const openWatch=async(service:NativeAgentService,id:string)=>{
   const result=await service.completion((await send(service,id,'start monitor')).runId,AbortSignal.timeout(20_000));
   expect(result.state).toBe('succeeded');await idle(service,id);
@@ -156,7 +158,7 @@ describe('monitors of a conversation',()=>{
  it('starts one run per batch in an idle conversation, says why, and announces the end once',async()=>{
   const go=join(workspace,'go');
   const {service,session,model}=await make((request,call):Turn=>call===0
-   ?{tools:[{name:'exec',args:{command:'while [ ! -f go ]; do sleep 0.05; done; echo first; while [ ! -f go2 ]; do sleep 0.05; done; echo second; sleep 0.6',monitor:{}}}]}
+   ?{tools:[{name:'exec',args:{command:scripted('while [ ! -f go ]; do sleep 0.05; done; echo first; while [ ! -f go2 ]; do sleep 0.05; done; echo second; sleep 0.6'),monitor:{}}}]}
    :{text:'읽음 '+userTexts(request).length});
   await service.completion((await send(service,session.id,'지켜봐')).runId,AbortSignal.timeout(20_000));
   expect((await service.detail(session.id)).runs).toHaveLength(1);
@@ -168,7 +170,7 @@ describe('monitors of a conversation',()=>{
   const {runs}=await service.detail(session.id);
   expect(runs).toHaveLength(4);
   expect(runs.map(run=>run.wake?.kind)).toEqual([undefined,'monitor','monitor','monitor']);
-  expect(runs[1]!.wake!.name).toMatch(/^monitor "while/);
+  expect(runs[1]!.wake!.name).toMatch(/^monitor ".*watch-/);
   expect(runs[1]!.prompt).toContain('\nfirst\n');expect(runs[2]!.prompt).toContain('\nsecond\n');expect(runs[3]!.prompt).toContain('명령이 끝나 모니터도 끝났습니다 · 맞은 줄 2 · 전달 2');
   expect(model.requests).toHaveLength(5);
  },60_000);
@@ -209,7 +211,7 @@ describe('monitors of a conversation',()=>{
   const {service,session,model}=await make((request,call):Turn=>{
    if(call===0)return startWatch();
    if(call===2)return {tools:[
-    {name:'exec',args:{command:'echo IGNORED; echo SECOND_MATCH; while [ ! -f finish-second ]; do sleep 0.05; done',monitor:{filter:'^SECOND_'}}},
+    {name:'exec',args:{command:scripted('echo IGNORED; echo SECOND_MATCH; while [ ! -f finish-second ]; do sleep 0.05; done'),monitor:{filter:'^SECOND_'}}},
     {name:'exec',args:{command:'printf "SECOND_%s\\n" BACKGROUND',background:true}},
    ]};
    const results=toolResults(request);
@@ -243,7 +245,7 @@ describe('monitors of a conversation',()=>{
  it('tarsus-monitor does not take output before or after an exec handoff',async()=>{
   const {service,session,model}=await make((request,call):Turn=>{
    if(call===0)return startWatch();
-   if(call===2)return {tools:[{name:'exec',args:{command:'printf "HANDOFF_%s\\n" BEFORE; touch running; while [ ! -f handed ]; do sleep 0.05; done; printf "HANDOFF_%s\\n" AFTER'}}]};
+   if(call===2)return {tools:[{name:'exec',args:{command:scripted('printf "HANDOFF_%s\\n" BEFORE; touch running; while [ ! -f handed ]; do sleep 0.05; done; printf "HANDOFF_%s\\n" AFTER')}}]};
    const results=toolResults(request),handoff=results.find(result=>result.name==='exec'&&result.text.includes('백그라운드 job'));
    if(handoff&&!results.some(result=>result.name==='jobs'))return {tools:[{name:'jobs',args:{action:'wait',id:/백그라운드 job (j-[0-9a-f]{6})/.exec(handoff.text)![1]}}]};
    return {text:'ok'};
@@ -277,7 +279,7 @@ describe('monitors of a conversation',()=>{
  },60_000);
 
  it('stops waking after the conversation\'s limit, once said, until a person writes again',async()=>{
-  const {service,session}=await make((_request,call):Turn=>call===0?{tools:[{name:'exec',args:{command:'for i in 1 2 3 4 5 6; do sleep 0.7; echo line $i; done; sleep 20',monitor:{}}}]}:{text:'ok'},{batchMs:100,sessionWakes:2});
+  const {service,session}=await make((_request,call):Turn=>call===0?{tools:[{name:'exec',args:{command:scripted('for i in 1 2 3 4 5 6; do sleep 0.7; echo line $i; done; sleep 20'),monitor:{}}}]}:{text:'ok'},{batchMs:100,sessionWakes:2});
   await service.completion((await send(service,session.id,'지켜봐')).runId,AbortSignal.timeout(20_000));
   await until(async()=>(await service.detail(session.id)).events.some(event=>event.type==='run.job'&&(event.payload.monitor as MonitorView|undefined)?.throttled===true),'the throttle');
   await new Promise(resolve=>setTimeout(resolve,2000));
@@ -311,7 +313,7 @@ describe('monitors of a conversation',()=>{
  it('tells a Stop hook what still runs, and which schedules start the conversation',async()=>{
   const heard=join(f.config.home,'stop.json'),hooks=new LifecycleHooks({home:f.config.home,privateDir:f.config.privateDir});
   await writeFile(hooks.globalPath,JSON.stringify({hooks:{Stop:[{hooks:[{type:'command',command:'cat > '+JSON.stringify(heard)}]}]}}),{mode:0o600});
-  const command='while [ ! -f stop-hook-done ]; do sleep 0.05; done';
+  const command=scripted('while [ ! -f stop-hook-done ]; do sleep 0.05; done');
   const {service,session}=await make((_request,call):Turn=>call===0?{tools:[{name:'exec',args:{command,background:true}},{name:'exec',args:{command,monitor:{}}}]}:{text:'ok'});
   service.automationInfo={nameOf:()=>undefined,sessionCrons:id=>id===session.id?[{id:'c1',schedule:'0 9 * * 1-5',recurring:true,prompt:'p'.repeat(1200)}]:[]};
   await service.completion((await send(service,session.id,'시작')).runId,AbortSignal.timeout(20_000));

@@ -1063,7 +1063,7 @@ export function callText(call:NativeQuestionCall,max=Number.POSITIVE_INFINITY):{
  let body=escapeFence(call.input),cut=false;
  if(body.length>max){body=body.slice(0,Math.max(0,max)).replace(/`+$/,'')+'\n…';cut=true;}
  const notes=[cut?'_… 전체 입력은 첨부 파일 '+callFileName+'에 있습니다._':'',call.redacted?'_🔒 비밀값으로 보이는 부분은 [가림]으로 바꿔 보여 줍니다 (실행은 원래 값으로)._':'',call.truncated?'_✂️ 입력이 너무 길어 가운데를 생략해 보여 줍니다._':''].filter(Boolean);
- return {text:['도구: `'+call.tool.replace(/`/g,"'")+'`','```'+lang,body,'```',...notes].join('\n'),cut};
+ return {text:[...call.impact?['**삭제 영향 (서버 확인)**','```',escapeFence(call.impact),'```']:[],'도구: `'+call.tool.replace(/`/g,"'")+'`','```'+lang,body,'```',...notes].join('\n'),cut};
 }
 /** The question as text with its choices, for the message that carries the buttons; a confirmation card shows its call (callText). */
 export function askText(question:NativeQuestion,hint:string,callMax?:number){

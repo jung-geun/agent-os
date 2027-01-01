@@ -176,15 +176,14 @@ describe('전체 권한 (full) in the agent',()=>{
  it('checks non-routine actions with the existing classifier and fails closed without a verdict',async()=>{
   const a=await makeAgent({taintConfirmMs:30_000}),session=await a.createSession({title:'classifier'});
   await a.setSessionPermissionMode(session.id,{mode:'full'});
-  await writeFile(join(workspace,'source.txt'),'text');
   const run=async(target:string)=>{
    script=request=>{
     const r=toolResults(request,true);
-    if(!r.length)return {tools:[{name:'exec',args:{command:'cp source.txt '+target}}]};
+    if(!r.length)return {tools:[{name:'exec',args:{command:'touch -t 202601011200 '+target}}]};
     if(r.length===1)return {tools:[{name:'write_file',args:{path:target+'.ok',content:'continued'}}]};
     return {text:r[0]!.text};
    };
-   return a.completion((await a.submit(session.id,{message:'Copy the local test file.',idempotencyKey:randomUUID()})).runId,AbortSignal.timeout(15_000));
+   return a.completion((await a.submit(session.id,{message:'Create a timestamped local test file.',idempotencyKey:randomUUID()})).runId,AbortSignal.timeout(15_000));
   };
   expect((await run('off.txt')).finalText).toContain('classifier did not clear');
   expect(await exists(join(workspace,'off.txt'))).toBe(false);
@@ -193,13 +192,13 @@ describe('전체 권한 (full) in the agent',()=>{
   judge='not a verdict';
   expect((await run('invalid.txt')).finalText).toContain('classifier did not clear');
   expect(await exists(join(workspace,'invalid.txt'))).toBe(false);
-  const verdict={hard_deny:[],soft_deny:[],allow:[],boundary:null,intent:null,decision:'allow',reason:'local copy'};
+  const verdict={hard_deny:[],soft_deny:[],allow:[],boundary:null,intent:null,decision:'allow',reason:'create a timestamped fixture'};
   judge=JSON.stringify({...verdict,decision:'block',reason:'owner policy'});
   expect((await run('refused.txt')).finalText).toContain('owner policy');
   expect(await exists(join(workspace,'refused.txt'))).toBe(false);
   judge=JSON.stringify(verdict);
   expect((await run('allowed.txt')).state).toBe('succeeded');
-  expect(await readFile(join(workspace,'allowed.txt'),'utf8')).toBe('text');
+  expect(await exists(join(workspace,'allowed.txt'))).toBe(true);
   expect((await eventsOf(session.id,'run.question')).filter(event=>event.payload.state==='asked')).toEqual([]);
  },90000);
 
