@@ -1,3 +1,4 @@
+import {requestedTodos} from '../../apps/control/src/native-todo-intake.ts';
 import {mkdir,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -102,6 +103,31 @@ describe('finish gate in the agent loop',()=>{
  }
  const last=(request:Parameters<typeof userTexts>[0])=>userTexts(request).at(-1)!;
  const until=async(check:()=>unknown,label:string)=>{for(let i=0;i<400;i++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,25));}throw new Error('timed out: '+label);};
+
+ it('tarsus-todo: records multiple actions even when the model skips todo_write, with no extra turn',async()=>{
+  const {model,session,say}=await make(()=>({text:'알겠습니다.'}));
+  const final=await say('1. Fix the parser\n2. Run regression tests\n3. Defer the release notes until next week');
+  expect(final.finalText).toBe('알겠습니다.');
+  expect(model.requests.filter(request=>userTexts(request).some(text=>text.startsWith('1. Fix the parser')))).toHaveLength(1);
+  expect((await readLedger(f.db,session.id)).todos).toMatchObject([
+   {content:'Fix the parser',status:'pending',by:{kind:'owner'}},{content:'Run regression tests',status:'pending'},
+   {content:'Defer the release notes until next week',status:'pending',phase:'deferred',autoEligible:false},
+  ]);
+ });
+ it('tarsus-todo: no simple-question noise, untrusted records, or duplicate ledger entries',async()=>{
+  const {service,session,say}=await make(()=>({text:'답변'}));
+  await say('How do I install and test this?');
+  expect((await readLedger(f.db,session.id)).todos).toEqual([]);
+  const input={message:'Fix the parser and run tests',idempotencyKey:randomUUID()};
+  await service.completion((await service.submit(session.id,input,{kind:'automation',id:'tarsus'})).runId);
+  expect((await readLedger(f.db,session.id)).todos).toEqual([]);
+  await say('Fix the parser and run tests');
+  await say('Add a new fixture and update the docs');
+  expect((await readLedger(f.db,session.id)).todos.map(item=>item.content)).toEqual(['Fix the parser','run tests']);
+  expect(requestedTodos('문서를 정리하고 테스트해 주세요')).toHaveLength(2);
+  expect(requestedTodos('이건 다음 주로 미뤄 주세요')).toMatchObject([{deferred:true}]);
+  expect(requestedTodos('안녕하세요?')).toEqual([]);
+ });
 
  it('carries open items into the next run and never drops omissions',async()=>{
   const script:Turn[]=[{tools:[todo([item('첫째','completed'),item('둘째'),item('셋째','pending')])]},{text:'멈춤'},{text:'멈춤'},{text:'멈춤'},
