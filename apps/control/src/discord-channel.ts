@@ -653,7 +653,8 @@ export class DiscordChannelService {
   // A conversation's title (a model's, or one chosen in the web or by the agent) is shown on its forum post or thread.
   this.#untitled??=this.agent.onTitled?.(item=>{if(item.channel==='discord'&&item.externalRef&&/^\d{5,25}$/.test(item.externalRef))this.#titlePost(item.externalRef,item.title);});
   // Polls and surveys left open by the last run of Control keep counting, and close once connected when their time ran out.
-  void this.forms.load();
+  if(this.agent.askResolution)void this.forms.restoreAsks(id=>this.agent.askResolution!(id));
+  else void this.forms.load();
   return this.#serial.run(async()=>{
    if(this.#closed||this.#connection)return;
    try{await this.#load();}catch{this.#fail('Discord 연결 설정을 읽지 못했습니다.');return;}

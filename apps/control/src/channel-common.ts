@@ -918,12 +918,15 @@ export class ChatCore {
 
  /** Posts a question with its buttons; when that fails, as numbered text. Closes the question waiting in the same conversation. */
  /** An answered card shows the answer and then leaves the chat (AgentOS keeps the record); one the platform keeps stays without buttons. */
+ #settlingAsks=new Set<string>();
  async #settleAsk(ask:PendingChatAsk,change:{answer?:string;note?:string}){
+  if(this.#settlingAsks.has(ask.token))return;
+  this.#settlingAsks.add(ask.token);
   await this.transport.lane(ask.target.chatId).run(async()=>{
    try{await this.transport.updateAsk(ask,change);}catch(error){if(!(error instanceof DeliveryMessageMissing))throw error;}
    if(change.answer!==undefined)for(const id of [ask.messageId,ask.promptId,ask.fileId])if(id)await this.transport.remove?.(ask.target,id).catch(()=>undefined);
    this.#retained.delete(ask.token);await this.#saveAsks();
-  }).catch(()=>undefined); // Keep failed edits on disk for the next connection.
+  }).catch(()=>undefined).finally(()=>this.#settlingAsks.delete(ask.token)); // Keep failed edits on disk for the next connection.
  }
  #ended=new Map<string,string>();
  #resolutions=new Map<string,NativeAskResolution>();
@@ -970,6 +973,9 @@ export class ChatCore {
   this.#approvalTrials?.();this.#approvalTrials=undefined;
   await this.#savingAsks;
   this.#loadingAsks=undefined;
+  for(const token of this.#retained.keys())this.#asks.delete(token);
+  this.#retained.clear();
+  this.#resolutions.clear();
  }
  async #resolution(askId:string){
   const known=this.#resolutions.get(askId);if(known)return known;

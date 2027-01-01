@@ -2488,6 +2488,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const taken=this.questions.answer(ask,message,via);
   // A typed message names no one in it: who answered is who sent it.
   const chosen=answerSummary(message),by=ask.answeredBy=answererName(via?'':message,requester,sender);
+  this.rememberAnswered({askId:ask.id,runId:asker.id,sessionId:ask.sessionId,answer:chosen,by,...via?{via}:{}});
   await this.emit(asker,'run.question',{askId:ask.id,state:'answered',delivered:into?'run':'next',...into?{intoRunId:into}:{},answer:chosen,answeredBy:by,...via?{via}:{}}).catch(error=>this.options.onError?.(error));
   await this.pipelineDecision(asker,ask.id,ask.question,chosen,requester);
   this.tellAskAnswered({askId:ask.id,runId:asker.id,sessionId:ask.sessionId,answer:chosen,by,...via?{via}:{}});
@@ -2514,6 +2515,7 @@ export class NativeAgentService implements NativeChannelGateway {
    ask.answeredBy=by;
    taken=this.questions.answer(ask,verdict.answer,'chat')||taken;
    const shown=preview(verdict.kind==='partial'?partialShown(verdict):ask.question.kind==='survey'?verdict.got:verdict.answer,200);
+   this.rememberAnswered({askId:ask.id,runId:home.id,sessionId:ask.sessionId,answer:shown,by,via:'chat'});
    await this.emit(home,'run.question',{askId:ask.id,state:'answered',delivered:into?'run':'next',...into?{intoRunId:into}:{},answer:shown,answeredBy:by,via:'chat'}).catch(error=>this.options.onError?.(error));
    await this.pipelineDecision(home,ask.id,ask.question,shown,requester);
    this.tellAskAnswered({askId:ask.id,runId:home.id,sessionId:ask.sessionId,answer:shown,by,via:'chat'});
@@ -5458,6 +5460,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(!this.questions.close(ask,note))return;
   // Journaled where the card is (a confirmation card under its conversation's run), whoever closes it.
   const home=ask.home??asker;
+  this.rememberClosed({askId:ask.id,runId:home.id,sessionId:ask.sessionId,note});
   await this.emit(home,'run.question',{askId:ask.id,state:'closed',toolCallId:ask.toolCallId,note}).catch(error=>this.options.onError?.(error));
   this.tellAskClosed({askId:ask.id,runId:home.id,sessionId:ask.sessionId,note});
  }
@@ -5576,6 +5579,7 @@ export class NativeAgentService implements NativeChannelGateway {
   }
   const taken=this.questions.answer(ask,message);ask.answerKey=key;
   const chosen=answerSummary(message),by=ask.answeredBy=answererName(message,requester,sender);
+  this.rememberAnswered({askId:ask.id,runId:home.id,sessionId:ask.sessionId,answer:chosen,by});
   await this.emit(home,'run.question',{askId:ask.id,state:'answered',delivered:'run',intoRunId:askerId,answer:chosen,answeredBy:by}).catch(error=>this.options.onError?.(error));
   await this.pipelineDecision(home,ask.id,ask.question,chosen,requester);
   this.tellAskAnswered({askId:ask.id,runId:home.id,sessionId:ask.sessionId,answer:chosen,by});

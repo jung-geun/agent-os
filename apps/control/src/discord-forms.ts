@@ -128,7 +128,7 @@ export class DiscordForms {
   * closes the one waiting in the same channel (polls and surveys stay open). Throws when Discord refuses it, so the caller can
   * send it as text instead.
   */
- async post({channelId,guild,guildId,runId,question,requester,send,live,askId,sessionId,source,deliveryId}:{deliveryId?:string;askId?:string|undefined;/** Where a confirmation card comes from (Form.source). */source?:string|undefined;/** A report route's card: answers go to this conversation, managers only (see Form.sessionId). */sessionId?:string|undefined;channelId:string;guild:boolean;guildId?:string|undefined;runId:string;question:NativeQuestion;requester:{id:string;name:string|null}|null;/** How the card is posted (default: the host's send). */send?:(body:Record<string,unknown>)=>Promise<string>;/** Asked while the run goes on (see Form.live). */live?:boolean}){
+ async post({channelId,guild,guildId,runId,question,requester,send,live,askId,sessionId,source,deliveryId,resolution}:{resolution?:()=>Promise<NativeAskResolution|null>;deliveryId?:string;askId?:string|undefined;/** Where a confirmation card comes from (Form.source). */source?:string|undefined;/** A report route's card: answers go to this conversation, managers only (see Form.sessionId). */sessionId?:string|undefined;channelId:string;guild:boolean;guildId?:string|undefined;runId:string;question:NativeQuestion;requester:{id:string;name:string|null}|null;/** How the card is posted (default: the host's send). */send?:(body:Record<string,unknown>)=>Promise<string>;/** Asked while the run goes on (see Form.live). */live?:boolean}){
   await this.load();
   if(deliveryId&&[...this.#forms.values()].some(item=>item.messageId===deliveryId&&item.channelId===channelId&&item.runId===runId))return;
   let audience=formAudience(question);
@@ -153,6 +153,17 @@ export class DiscordForms {
   const after=await resolution?.().catch(()=>null);
   if(after?.state==='answered')await this.answerAsk(after.askId,after.answer,after.by,after.via);
   else if(after?.state==='closed')await this.closeAsk(after.askId,after.note);
+ }
+
+ /** Read the source of truth for persisted forms, including answers older than the listener replay window. */
+ async restoreAsks(resolve:(askId:string)=>Promise<NativeAskResolution|null>){
+  await this.load();
+  const ids=[...new Set([...this.#forms.values()].flatMap(form=>form.askId?[form.askId]:[]))];
+  for(const id of ids){
+   const result=await resolve(id).catch(()=>null);
+   if(result?.state==='answered')await this.answerAsk(id,result.answer,result.by,result.via);
+   else if(result?.state==='closed')await this.closeAsk(id,result.note);
+  }
  }
 
  /** The one-answer question a message typed by `userId` in this channel answers: the newest, when they may answer it. */

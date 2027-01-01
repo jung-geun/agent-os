@@ -1,3 +1,4 @@
+import {formsFile} from '../../apps/control/src/discord-forms.ts';
 import {mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {createServer,type Server} from 'node:http';
 import type {AddressInfo} from 'node:net';
@@ -123,10 +124,29 @@ describe('confirmation cards in step on every surface',()=>{
    await agent.completion(run.runId,AbortSignal.timeout(30_000));
    if(phase==='during')await until(()=>discord!.edits.some(edit=>JSON.stringify(edit.body).includes('소유자: 한 번 허용')&&!((edit.body.components as unknown[]|undefined)?.length)),'in-flight card settled');
    else{
-    await until(()=>discord!.requests.some(request=>request.method==='POST'&&JSON.stringify(request.body).includes('결과:')),'run posted its result');
+    await until(()=>discord!.requests.some(request=>request.method==='POST'&&JSON.stringify(request.body)?.includes('결과:')),'run posted its result');
     expect(discord!.requests.some(request=>request.method==='POST'&&JSON.stringify(request.body)?.includes(question.question.slice(0,40)))).toBe(false);
    }
   }finally{hold.resolve();discord!.beforeRest=undefined;}
+ },60000);
+
+ it('tarsus-discord-restart: an answer while Discord is down settles the persisted card on startup',async()=>{
+  script=readThenRun('npm test');
+  const agent=await makeAgent(),channel=await connect(agent),session=await conversation(agent);
+  const run=await agent.submit(session.id,{message:'문서 읽고',idempotencyKey:'restart-card'});
+  await until(async()=>(await eventsOf(session.id,'run.question')).some(event=>event.payload.state==='asked'),'card journal');
+  const ask=(await eventsOf(session.id,'run.question')).find(event=>event.payload.state==='asked')!.payload;
+  const question=ask.ask as NativeQuestion;
+  await until(()=>channel.forms.open().some(form=>!!form.messageId)&&!!cardOnDiscord(question),'posted card');
+  const cardId=cardOnDiscord(question)![0];
+  await until(async()=>!!(await channel.store.get(formsFile))?.includes(cardId),'saved card');
+  await channel.close();
+  await agent.submit(session.id,{message:answerOf(question,'한 번 허용'),idempotencyKey:'restart-answered'});
+  await agent.completion(run.runId,AbortSignal.timeout(30_000));await agent.close();
+  const restarted=await makeAgent();
+  expect(await restarted.askResolution(String(ask.askId))).toMatchObject({state:'answered',answer:'한 번 허용'});
+  await connect(restarted);
+  await until(()=>discord!.edits.some(edit=>edit.message===cardId&&JSON.stringify(edit.body).includes('소유자: 한 번 허용')&&!((edit.body.components as unknown[]|undefined)?.length)),'persisted buttons settled');
  },60000);
 
  it('answered in the web console: the Discord card shows "✅ 소유자: 한 번 허용" without buttons, with where it comes from; the web card too',async()=>{
