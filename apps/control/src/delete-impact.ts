@@ -64,10 +64,19 @@ export async function deleteImpactReport(plan:DeleteImpactPlan,options:Options):
   }
  }
  async function scan(){
-  if(options.remote||!alive()||!plan.targets.length)return empty();
+  if(options.remote||!alive()||!plan.targets.length&&!plan.copies?.length)return empty();
   const root=await realpath(options.root).catch(()=>null);
   if(!root||hidden(root)||!alive())return empty();
-  for(const named of plan.targets.slice(0,limits.targets)){
+  const candidates=[...plan.targets];
+  for(const {destination,sources} of plan.copies??[]){
+   if(!alive()||hidden(destination))break;
+   const actual=await realpath(destination).catch(()=>null);
+   const info=actual&&!hidden(actual)?await lstat(actual).catch(()=>null):null;
+   if(info?.isDirectory()&&sources.length)for(const source of sources)candidates.push(resolve(destination,basename(source)));
+   else candidates.push(destination);
+  }
+  if(candidates.length>limits.targets)targetPartial=fsPartial=partial=true;
+  for(const named of [...new Set(candidates)].slice(0,limits.targets)){
    if(!alive()||hidden(named)){targetPartial=fsPartial=true;continue;}
    const resolved=await realpath(named).catch(()=>null);
    if(!resolved||hidden(resolved)){targetPartial=fsPartial=true;continue;}

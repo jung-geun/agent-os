@@ -54,6 +54,10 @@ describe('tarsus-delete-guard',()=>{
    for(const value of ['uses.txt','pointer','same-inode','project','job-[가림]','확인하지 못함'])expect(report).toContain(value);
    expect(report).not.toContain(secret);expect(report).not.toContain('.env');expect(report).not.toContain('abcdef');
    expect(await deleteImpactReport(plan,{root:work,remote:true,protectedRoots:[],known:[]})).not.toContain(work);
+   const directory=join(work,'fixtures'),dest=join(directory,'data.txt');
+   await writeFile(dest,'old data');
+   const overwrite=deleteImpactPlan({tool:'exec',args:{cwd:work,command:'cp data.txt fixtures'},root:work})!;
+   expect(await deleteImpactReport(overwrite,{root:work,protectedRoots:[],known:[]})).toContain(dest);
   }finally{await rm(work,{recursive:true,force:true});}
  });
 });

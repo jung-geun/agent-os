@@ -383,18 +383,20 @@ function matchesCall(rule:Pick<ToolRule,'tool'|'pattern'>,call:RuleCall):boolean
 }
 
 /** Candidate paths are hints for the local impact scan, never authorization or a complete shell evaluation. */
-export interface DeleteImpactPlan {targets:string[];unknown:boolean}
+export interface DeleteImpactPlan {targets:string[];unknown:boolean;copies?:{destination:string;sources:string[]}[]}
 const removeCommands=new Set(['rm','rmdir','unlink','shred','truncate','gtruncate','grm','gunlink','gshred','grmdir','trash','trash-put','wipe','srm','dd','tee','rsync','install','mv','cp','gcp','gmv','patch','sponge','fallocate','wipefs','mkfs','newfs']);
+const gitKnown=new Set(['add','am','apply','archive','bisect','bundle','checkout','checkout-index','cherry-pick','clean','clone','commit','config','difftool','fetch','filter-branch','format-patch','gc','init','lfs','merge','mergetool','mv','notes','prune','pull','push','read-tree','rebase','remote','repack','reset','restore','revert','rm','send-email','sparse-checkout','submodule','switch','update-index','update-ref','worktree']);
 const sqlClients=/^(?:sqlite3?|psql|pg_restore|dropdb|mysql|mariadb|mysqlsh|sqlcmd|sqlplus|mongosh?|redis-cli|duckdb|clickhouse(?:-client)?|bq)$/i;
-const shellWrappers=new Set(['sudo','doas','su','env','xargs','eval','exec','source','.','command','builtin','nohup','nice','time','timeout','watch','sh','bash','zsh','fish','dash','ksh','csh','tcsh','osascript','open','parallel','ssh','powershell','pwsh','cmd','busybox','toybox','stdbuf','chroot','unshare','nsenter','setsid','flock','screen','tmux','make','ninja']);
+const shellWrappers=new Set(['sudo','doas','su','env','xargs','eval','exec','source','.','command','builtin','nohup','nice','time','timeout','watch','sh','bash','zsh','fish','dash','ksh','csh','tcsh','osascript','open','parallel','ssh','powershell','pwsh','cmd','busybox','toybox','stdbuf','chroot','unshare','nsenter','setsid','flock','screen','tmux','make','ninja','trap','zmodload','enable']);
 const scriptRunner=/^(?:node|deno|bun|tsx|ts-node|python[\d.]*|pypy[\d.]*|perl|ruby|php|lua|tclsh|expect)$/;
 const dynamicPath=(text:string)=>/[\u0000-\u001f\u007f$*?{}[\]\\]/.test(text)||text.startsWith('~')&&!/^~(?:\/|$)/.test(text);
 function deleteShellPlan(parsed:ShellParse,base:string):DeleteImpactPlan|null{
  if(!parsed.ok)return {targets:[],unknown:true};
  let guarded=false,unknown=false,cd=false;
- const targets:string[]=[];
+ const targets:string[]=[],copies:NonNullable<DeleteImpactPlan['copies']>=[];
  const mark=(uncertain=false)=>{guarded=true;unknown||=uncertain;};
- const add=(text:string)=>{if(!text||dynamicPath(text)||cd||targets.length>=32){unknown=true;return;}targets.push(resolve(base,expandHome(text)));};
+ const asPath=(text:string)=>text&&!dynamicPath(text)&&!cd?resolve(base,expandHome(text)):null;
+ const add=(text:string)=>{const path=asPath(text);if(!path||targets.length>=32){unknown=true;return;}targets.push(path);};
  for(const segment of parsed.segments){
   for(const {op,target} of segment.redirects)if(target!==null&&op.includes('>')&&!op.includes('>>')&&target!=='/dev/null'){mark();add(target);}
   const [head,...words]=segment.words;
@@ -408,13 +410,14 @@ function deleteShellPlan(parsed:ShellParse,base:string):DeleteImpactPlan|null{
   if(removeCommands.has(name)){
    const paths=operands();
    if(/^(?:cp|mv|gcp|gmv|install)$/.test(name)){
-    const target=values.find(word=>word.startsWith('--target-directory='));
+    const option=values.find(word=>word.startsWith('--target-directory='));
     const index=values.findIndex(word=>word==='-t'||word==='--target-directory');
+    const selected=option?.slice('--target-directory='.length)??(index>=0?values[index+1]:undefined);
+    const remaining=paths.filter(path=>selected===undefined||path!==selected);
+    const destination=asPath(selected??remaining.at(-1)??''),sources=selected===undefined?remaining.slice(0,-1):remaining;
     mark(true); // A directory target may overwrite descendants; mv also removes its source names.
-    if(target)add(target.slice('--target-directory='.length));
-    else if(index>=0&&values[index+1])add(values[index+1]!);
-    else if(paths.at(-1))add(paths.at(-1)!);
-    if(/^(?:mv|gmv)$/.test(name))for(const path of paths.slice(0,-1))add(path);
+    if(destination&&copies.length<10)copies.push({destination,sources:sources.slice(0,10).flatMap(path=>{const source=asPath(path);return source?[source]:[];})});
+    if(/^(?:mv|gmv)$/.test(name))for(const path of sources)add(path);
    }else if(/^(?:rm|rmdir|unlink|shred|truncate|trash|trash-put|srm|wipe|g(?:rm|rmdir|unlink|shred|truncate)|tee)$/.test(name)){
     mark(name.includes('truncate')&&has(/^-(?:[sro]|-size|-reference)/)||!paths.length);
     for(const path of paths)add(path);
@@ -437,8 +440,9 @@ function deleteShellPlan(parsed:ShellParse,base:string):DeleteImpactPlan|null{
    }
    const sub=values[i],rest=values.slice(i+1),flags=(p:RegExp)=>rest.some(word=>p.test(word));
    if(indirect||!sub||/[${}*?]/.test(sub))mark(true);
+   else if(!gitReaders.has(sub)&&!gitKnown.has(sub))mark(true);
    else if(sub==='clean'||sub==='reset'&&flags(/^(?:--hard|--keep|--merge)$/)||sub==='branch'&&flags(/^(?:--delete|--move|--force|-\w*[dDMf]\w*)$/)||sub==='push'&&flags(/^(?:--(?:delete|force[\w-]*|mirror|prune)(?:=|$)|-\w*[df]\w*|[+:].*)$/)||
-    ['restore','checkout','switch','rebase','revert','filter-branch','gc','prune','update-ref','read-tree','checkout-index','rm','apply'].includes(sub)||sub==='stash'&&!['list','show'].includes(rest[0]??'')||sub==='worktree'&&['remove','prune','move'].includes(rest[0]??'')||sub==='tag'&&flags(/^(?:--delete|--force|-\w*[df]\w*)$/)){
+    ['restore','checkout','switch','rebase','revert','filter-branch','gc','prune','update-ref','read-tree','checkout-index','rm','mv','apply'].includes(sub)||sub==='stash'&&!['list','show'].includes(rest[0]??'')||sub==='worktree'&&['remove','prune','move'].includes(rest[0]??'')||sub==='tag'&&flags(/^(?:--delete|--force|-\w*[df]\w*)$/)){
     mark(true);
     if(['clean','reset','restore','checkout','rm','apply'].includes(sub)&&!cd)add(gitBase);
    }
@@ -446,7 +450,7 @@ function deleteShellPlan(parsed:ShellParse,base:string):DeleteImpactPlan|null{
   if(/^(?:docker|podman|nerdctl|docker-compose|kubectl|helm)$/.test(name)&&has(/^(?:rm|rmi|remove|prune|down|delete|uninstall|replace)$/))mark(true);
   if((name==='sed'||name==='gsed')&&has(/^(?:-\w*i|--in-place)/)||name==='awk'||name==='gawk'||name==='sftp'||name==='ftp'||name==='curl'&&has(/^(?:-[A-Za-z]*[oOK]|--(?:output|remote-name|config)|DELETE$)/)||name==='wget'||name==='ln'&&has(/^(?:-\w*f|--force)$/)||['unzip','tar','bsdtar','7z'].includes(name))mark(true);
  }
- return guarded?{targets:[...new Set(targets)],unknown}:null;
+ return guarded?{targets:[...new Set(targets)],unknown,...copies.length?{copies}:{}}:null;
 }
 /** One gate for rule suggestions, stored rules and runtime approval. A failed parse is always a one-time decision. */
 export function deleteImpactPlan(call:RuleCall):DeleteImpactPlan|null{
@@ -464,7 +468,7 @@ export function deleteImpactPlan(call:RuleCall):DeleteImpactPlan|null{
   }catch{return {targets:[],unknown:true};}
  }
  if(call.tool==='code_execution'||['terminal','pane'].includes(call.tool)&&['open','start','send','write','input','run','create'].includes(String(args.action)))return {targets:[],unknown:true};
- if(typeof args.sql==='string'||/(?:^|_)(?:sql|database|db)(?:_|$)/i.test(call.tool)&&/(?:delete|drop|truncate|exec|query|run)/i.test(call.tool+' '+String(args.action??'')))return {targets:[],unknown:true};
+ if(typeof args.sql==='string'||/(?:^|_)(?:sql|database|db|postgres(?:ql)?|sqlite|mysql|mongo(?:db)?|redis|supabase)(?:_|$)/i.test(call.tool)&&/(?:delete|drop|truncate|exec|query|run)/i.test(call.tool+' '+String(args.action??'')))return {targets:[],unknown:true};
  return null;
 }
 
