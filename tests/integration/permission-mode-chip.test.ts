@@ -57,7 +57,7 @@ describe('permission mode chip',()=>{
   expect(html).toContain('새 대화의 기본값</span>');
  });
 
- it('lists the five modes with description, a check on the one in use and the shortcut digits 1-5, then the safety settings link',()=>{
+ it('lists the six modes with description, a check on the one in use and the shortcut digits 1-6, then the safety settings link',()=>{
   const html=menu({current:'acceptEdits',own:true});
   expect(html).toContain('<strong>권한 모드</strong>');
   const items=[...html.matchAll(/<button type="button" role="menuitemradio" aria-checked="(true|false)" data-mode="(\w+)">.*?class="perm-mode-check"[^>]*>(✓?)<\/span>.*?class="perm-mode-label">(?:<span aria-hidden="true">(⚠ )<\/span>)?([^<]+)<\/span><small>([^<]+)<\/small>.*?<kbd[^>]*>(\d)<\/kbd>/g)]
@@ -67,7 +67,8 @@ describe('permission mode chip',()=>{
    ['false','manual','','수동','편집과 대부분의 명령 전에 확인','2'],
    ['true','acceptEdits','✓','편집 수락','묻지 않고 작업 폴더 파일을 편집','3'],
    ['false','plan','','계획','편집하기 전에 탐색하고 계획을 제시','4'],
-   ['false','full','','⚠ 전체 권한','일상 작업은 바로, 위험 작업은 검사·차단 — 무인 실행','5'],
+   ['false','full','','⚠ 전체 권한','확인 없이 바로 실행, 삭제·덮어쓰기만 한 번 확인','5'],
+   ['false','dontAsk','','허용된 도구만','읽기와 허용 규칙만 실행, 나머지는 묻지 않고 거절','6'],
   ]);
   expect(html).toMatch(/<footer><button type="button" class="chat-popover-action perm-mode-settings">안전 설정 열기<\/button>/);
   expect(html).toContain('<span>이 대화</span>');
@@ -104,7 +105,7 @@ describe('permission mode chip',()=>{
   const confirm=(props:Partial<Parameters<typeof FullAccessConfirm>[0]>={})=>renderToStaticMarkup(createElement(FullAccessConfirm,{isDefault:false,duration:'12h',onDuration:()=>undefined,onConfirm:()=>undefined,onCancel:()=>undefined,...props}));
   const dialog=confirm();
   expect(dialog).toContain('전체 권한 켜기</h2>');
-  expect(dialog).toContain('일상 작업을 확인 카드 없이');
+  expect(dialog).toContain('확인이 필요한 도구 호출까지 묻지 않고');
   expect(dialog).toContain('열려 있는 도구 확인 카드는 자동 승인하지 않습니다.');
   expect(dialog).toContain('게스트·멤버의 메시지가 섞인 작업에는 적용되지 않습니다');
   const radios=[...dialog.matchAll(/<input type="radio" name="perm-full-duration"([^>]*)\/><span>([^<]+)<\/span>/g)].map(match=>[/value="(\w+)"/.exec(match[1]!)?.[1],match[1]!.includes('checked=""')?'checked':'',match[2]]);

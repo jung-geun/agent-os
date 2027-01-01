@@ -225,13 +225,13 @@ describe('tarsus artifact delivery through a real run (fake model and connector)
   expect(share).toMatchObject({viewerIds:[viewerId],version:1,messenger:true});
   expect(sendConnector).toHaveBeenCalledExactlyOnceWith(target,expect.stringContaining('/shared/'+share.id),expect.any(Function));
  },90_000);
- it('full permissions never open the card: the delivery is refused and nothing is shared or sent',async()=>{
+ it('full permissions send at once, without a card (owner's decision)',async()=>{
   const t=await start(false,'full');
   expect((await t.finish()).state).toBe('succeeded');
   expect(await cards(t.session.id)).toEqual([]);
-  expect(sendConnector).not.toHaveBeenCalled();expect(await h.shares.share(t.artifact.id)).toBeNull();
+  expect(sendConnector).toHaveBeenCalledTimes(1);
   const results=await h.f.db.sql`SELECT payload FROM native_events WHERE session_id=${t.session.id} AND type='tool.result'`;
-  expect(JSON.stringify(results)).toContain('Blocked by full mode');
+  expect(JSON.stringify(results)).not.toContain('Blocked by full mode');
  },90_000);
  it('a run that read the artifact first is refused without a delivery card',async()=>{
   const t=await start(true);
