@@ -1,7 +1,7 @@
 {
   "name": "agent-os",
   "license": "MIT",
-  "version": "0.1.63",
+  "version": "0.1.64",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.16.1",

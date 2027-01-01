@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.1.64] - 2027-01-01
 
 - **자동화 실패 복구**: 백그라운드 작업·크론·훅의 실패를 유형별로 기록합니다. 안전한 읽기 전용 실행만 제한적으로 다시 시도하고, 반복 실패는 도구 없는 진단과 함께 표시합니다. 승인 거절·인증 만료는 재시도하지 않습니다. [문서](docs/failure-recovery.md) ([#89](https://github.com/jung-geun/agent-os/issues/89))
 
