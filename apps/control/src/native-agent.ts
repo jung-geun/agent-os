@@ -110,6 +110,7 @@ import {AgentBoards,boardDescription,boardMentionPrefix,boardStoredLabel,type Bo
 import {TaskGraphInput,TaskGraphs,taskGraphDescription,taskGraphText,type Admission,type TaskGraphCaller,type TaskGraphNodeRow,type TaskGraphRow,type TaskGraphStart} from './native-task-graph.ts';
 import type {TerminalWork} from './agent-terminals.ts';
 import {backgroundCounts,sessionBackground,sessionTerminals,type BackgroundSource} from './native-background.ts';
+import {jobFacts,sessionActivity} from './session-activity.ts';
 import {nativeCallLimits,NativeRequester,type NativeQuestionCall} from '@agent-os/contracts/native-agent';
 import {inherited,readRequester,requesterRank,wasManager,type NativeRunContext} from './native-requester.ts';
 import {judgeHook,verdictOutput} from './hook-judge.ts';
@@ -1643,6 +1644,21 @@ export class NativeAgentService implements NativeChannelGateway {
  private backgroundSource():BackgroundSource{return {db:this.db,jobs:()=>this.detachedJobs.open(),terminals:this.terminalWork};}
  /** What a conversation started that still runs, listed; display only (native-background.ts). */
  async sessionBackground(id:string){return sessionBackground(this.backgroundSource(),(await this.getSession(id)).id);}
+ /** The jobs of runs at work here, in one conversation (its sub-agents' too) or in all. */
+ private runningJobs(conversationId?:string):{runId:string;job:BackgroundJob}[]{
+  return [...this.active.values()].flatMap(run=>conversationId===undefined||run.sessionId===conversationId||this.parents.get(run.sessionId)===conversationId?(run.jobs?.running()??[]).map(job=>({runId:run.id,job})):[]);
+ }
+ /** What a conversation runs or waits for now, for the chat's 진행 상황 panel; display only (session-activity.ts). */
+ async sessionActivity(id:string){
+  return sessionActivity({...this.backgroundSource(),running:conversation=>this.runningJobs(conversation),
+   queued:run=>run.role==='main'?this.mainWaiting(run.sessionId).waitReason:this.waitingReason(run.id),questions:conversation=>this.questions.open(conversation),
+   approvals:conversation=>(this.automationApprovals?.pendingApprovals()??[]).filter(item=>item.origin.sessionId===conversation).map(({card})=>({id:card.id,name:card.name}))},(await this.getSession(id)).id);
+ }
+ /** Every running background job with what it waits for and the end of its output, for the TUI's task list. */
+ async runningJobFacts(){
+  const live=new Map([...this.runningJobs().map(({runId,job})=>[runId+':'+job.id,job] as const),...this.detachedJobs.open().map(({parentRunId,job})=>[parentRunId+':'+job.id,job] as const)]);
+  return jobFacts(await this.db.sql`SELECT job_id,run_id,tool,label,args,spec,recovered,reruns,started_at FROM native_background_jobs WHERE state='running' ORDER BY started_at LIMIT 100`,live);
+ }
  /** Conversations with a working terminal or detached job and no open run of their own (sub-agents are counted as such elsewhere). */
  async backgroundConversations():Promise<number>{
   const ids=[...await backgroundCounts(this.backgroundSource())].filter(([,work])=>work.jobs+work.terminals>0).map(([id])=>id);
@@ -5346,6 +5362,12 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /** Schedule approvals come from the scheduler ledger, never AsyncQuestions (full/auto mode may only answer ordinary cards). */
  automationApprovals?:AutomationService;
+ /** The automations whose approval card this conversation showed (the journal keeps 30 days); a refused one no longer exists or stays off. */
+ async automationsAskedIn(sessionId:string):Promise<string[]>{
+  const rows=await this.db.sql`SELECT DISTINCT json_extract(e.payload,'$.ask.automation.automationId') AS id FROM native_runs r JOIN native_events e ON e.run_id=r.id AND e.type='run.question'
+   WHERE r.session_id=${sessionId} AND json_extract(e.payload,'$.ask.automation.operation')='enable'`;
+  return rows.flatMap(row=>typeof row.id==='string'?[row.id]:[]);
+ }
  async showAutomationApproval(request:StoredApproval){
   const {card,origin}=request,question=approvalQuestion(card),home={id:origin.runId,sessionId:origin.sessionId,parentId:null,role:'main' as const};
   await this.emit(home,'run.question',{askId:card.id,state:'asked',toolCallId:card.id,ask:question});

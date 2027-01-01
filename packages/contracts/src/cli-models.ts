@@ -40,7 +40,8 @@ export type CliModelTierChange=z.infer<typeof CliModelTierChange>;
 export const CliTask=z.object({id:z.string().max(300),kind:z.enum(['agent','job']),state:z.enum(['queued','running','blocked','succeeded','failed','cancelled']),title:z.string().max(300),
  /** The conversation it belongs to (its main session) and, for an agent, its own session. */
  sessionId:z.string().max(100),sessionTitle:z.string().max(300),childSessionId:z.string().max(100).nullable(),runId:z.string().max(100).nullable(),
- model:z.string().max(256).nullable(),startedAt:z.string().nullable(),finishedAt:z.string().nullable(),detail:z.string().max(400).nullable()});
+ model:z.string().max(256).nullable(),startedAt:z.string().nullable(),finishedAt:z.string().nullable(),detail:z.string().max(400).nullable(),
+ /** A running job: why it does not go on, and the end of its output (a newer Control sends them). */waitsFor:z.string().max(300).nullable().optional(),output:z.string().max(2000).nullable().optional()});
 export type CliTask=z.infer<typeof CliTask>;
 export const CliTasks=z.object({items:z.array(CliTask).max(200)});
 export type CliTasks=z.infer<typeof CliTasks>;

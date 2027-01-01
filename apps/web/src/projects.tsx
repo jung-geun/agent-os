@@ -18,6 +18,7 @@ import {ago,checkChoices,checkLabel,intervalLabel,outcomeLabel,tokensLabel,usd} 
 import {ProjectCardView} from './project-card-view.tsx';
 import './projects.css';
 import {errorText} from './format.ts';
+import {ProjectAutomations,useAutomations} from './automation-brief.tsx';
 
 /*
  * 프로젝트 (docs/orchestrators.md §6.4, step O1): the projects with their state, latest activity and cost (API-equivalent, shown only:
@@ -30,6 +31,7 @@ import {errorText} from './format.ts';
  * project's own check interval (POST /api/projects/:id/check).
  * Report routes: the detail also shows and sets the project's default report route (POST /api/projects/:id/report-route), where its
  * automations (unless they name their own) and its notices report instead of the managers' DM.
+ * Automations: "자동화" opens those that belong to the project (automation-brief.tsx), with the count on the button.
  * Project TODOs: the sidebar's "프로젝트 TODO" shows the board every conversation of a project shares (project-todos.tsx); each card
  * says how many items are open and its "TODO" button opens that project's board.
  */
@@ -77,6 +79,7 @@ export function ProjectsPage(){
 
 function ProjectCard({item,onNotice,onError,onTodos}:{item:ProjectSummary;onNotice:(text:string)=>void;onError:(text:string)=>void;onTodos:(id:string)=>void}){
  const cache=useQueryClient(),desktop=useWebDesktop(),navigate=useNavigate(),[busy,setBusy]=useState(false),[details,setDetails]=useState(false),panel=useId();
+ const [scheduled,setScheduled]=useState(false),automations=useAutomations(null).data?.items.filter(entry=>entry.projectId===item.id).length;
  const open=()=>{requestChatSession(item.sessionId);if(desktop)desktop.openApp('task-console');else void navigate('/task-console');};
  const change=async(state:'active'|'paused'|'archived',done:string)=>{
   setBusy(true);
@@ -89,11 +92,13 @@ function ProjectCard({item,onNotice,onError,onTodos}:{item:ProjectSummary;onNoti
   <div className="projects-actions">
    <button type="button" onClick={open}>대화 열기</button>
    <button type="button" className="secondary" aria-expanded={details} aria-controls={panel} onClick={()=>setDetails(value=>!value)}>{details?'상세 닫기':'비용·점검'}</button>
+   <button type="button" className="secondary" aria-expanded={scheduled} aria-controls={panel+'automations'} onClick={()=>setScheduled(value=>!value)}>{scheduled?'자동화 닫기':'자동화'+(automations?' '+automations:'')}</button>
    <button type="button" className="secondary" onClick={()=>onTodos(item.id)}>TODO</button>
    {item.state==='active'&&<button type="button" className="secondary" disabled={busy} onClick={()=>void change('paused','"'+item.name+'"를 일시정지했습니다.')}>일시정지</button>}
    {item.state!=='active'&&<button type="button" className="secondary" disabled={busy} onClick={()=>void change('active','"'+item.name+'"를 다시 시작했습니다.')}>다시 시작</button>}
    {item.state!=='archived'&&<button type="button" className="danger" disabled={busy} onClick={()=>{if(window.confirm('"'+item.name+'" 프로젝트를 보관할까요? 대화 기록과 작업 폴더는 그대로 남고, 진행 중인 실행은 멈춥니다.'))void change('archived','"'+item.name+'"를 보관했습니다.');}}>보관</button>}
   </div>
+  {scheduled&&<div id={panel+'automations'} className="projects-details"><ProjectAutomations projectId={item.id}/></div>}
   {details&&<ProjectDetails id={panel} item={item} onNotice={onNotice} onError={onError}/>}
  </ProjectCardView>;
 }

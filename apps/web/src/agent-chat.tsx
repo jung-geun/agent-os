@@ -17,7 +17,7 @@ import {collectSources,composerRoute,threadState,isLiveState,originLabel,pending
 import {OpenQuestionsContext,QuestionsChip,useQuestionCount,useQuestionSessions} from './agent-chat-questions.tsx';
 import {useSessionGit} from './agent-chat-changes.tsx';
 import type {WorkTarget} from './agent-chat-work.tsx';
-import {QuietWakeGroup,WakeNotice} from './agent-chat-work.tsx';
+import {liveTokens,QuietWakeGroup,WakeNotice} from './agent-chat-work.tsx';
 import {useSideWidth} from './agent-chat-side-width.tsx';
 import {ChatSidePanel,SettingsLink,sideViews,type SideView} from './agent-chat-panel.tsx';
 import {subAgentTitle,subAgentViews,subsessionLive,taskSummary,visibleSubsessions} from './agent-chat-tasks.ts';
@@ -27,7 +27,8 @@ import {HarnessPicker,useHarness,type HarnessState} from './agent-chat-harness.t
 import {Recommendations,StartHead,withRecommendation} from './agent-chat-start.tsx';
 import {StartPicker} from './agent-chat-start-picker.tsx';
 import {cliConfirmCode,type ChatHarnessChoice} from '@agent-os/contracts/chat-start';
-import {BackgroundChip,rowBackground,useSessionBackground,type BackgroundView} from './agent-chat-background.tsx';
+import {rowBackground,useSessionBackground,type BackgroundView} from './agent-chat-background.tsx';
+import {activityEvents,activityKey,NowChip,useSessionActivity,type SessionFacts} from './agent-chat-now.tsx';
 import {useRunUsage} from './agent-chat-run-status.tsx';
 import {modelLabel} from '@agent-os/contracts/native-run-status';
 import {ChatHeader} from './agent-chat-header.tsx';
@@ -215,6 +216,7 @@ function AgentChat(){
   // A question asked, answered or closed (here, in a channel, by the agent): the queue is read again.
   if(event.type==='run.finished'||event.type==='run.worktree')void cache.invalidateQueries({queryKey:['native-agent','session-git',event.sessionId]});
   if(event.type==='run.question')void cache.invalidateQueries({queryKey:['native-agent','questions']});
+  if(activityEvents.has(event.type))void cache.invalidateQueries({queryKey:activityKey(event.sessionId)});
   // The waiting messages changed (sent, started, ended, steered in, edited or reordered elsewhere): the queue above the composer is read again.
   if(queueEvents.has(event.type))void cache.invalidateQueries({queryKey:['native-agent','queue',event.sessionId]});
   // The permission mode may have changed with that run: `/mode` or `/preset` typed here or in a channel, a plan approved (exit_plan_mode),
@@ -351,9 +353,12 @@ function AgentChat(){
  const branch:BranchActions|null=sessionId&&!subsession?{sessionId,busy,tree:tree.data,
   changed:()=>{void reload(sessionId).catch(()=>undefined);void refreshConversation(cache,sessionId,'branch');},
   forked:id=>{openSession(id);setNotice('분기한 새 대화를 열었습니다. 원래 대화는 그대로입니다.');},draft:setDraft}:null;
- // Sub-agents at work are shown once, by the header's 태스크 button (its live dot and count) and their cards in the conversation; the
- // composer's row keeps the questions waiting for an answer (a different thing) at its left end.
- const subsSlot:ReactNode=<><QuestionsChip count={questionCount} open={side.view==='questions'} onOpen={openQuestions}/><BackgroundChip work={work} open={side.view==='tasks'} onOpen={()=>side.toggle('tasks')}/></>;
+ // What runs and waits now and what the conversation is set to, for 진행 상황. A run at work says what it really uses.
+ const activity=useSessionActivity(sessionId,side.view==='now'||side.view==='work'),attempt=last&&isLiveState(last.run.state)?last.attempt:undefined;
+ const facts:SessionFacts={model:attempt?.model??(current??loaded)?.model??status.data?.config.model??null,effort:attempt?.effort??(status.data?status.data.config.effort==='auto'?'자동':status.data.config.effort:null),
+  project:currentProject?{id:currentProject.id,name:currentProject.name}:null,host:executionHost&&executionHost!=='local'?executionHost:null,usage:contextUsage(history),runTokens:last?liveTokens(last):0};
+ // The composer's row keeps at its left end the questions waiting for an answer and, beside them, the way to 진행 상황.
+ const subsSlot:ReactNode=<><QuestionsChip count={questionCount} open={side.view==='questions'} onOpen={openQuestions}/>{sessionId&&!subsession&&<NowChip items={activity.data?.items??[]} work={work} open={side.view==='now'} onOpen={()=>side.toggle('now')}/>}</>;
  return <OpenQuestionsContext.Provider value={subsession?null:openQuestions}><div className="agent-chat" ref={side.root} data-side={!dashboard&&side.view?'open':'closed'} data-narrow={side.narrow||undefined} data-list={listOpen?'open':'closed'} style={sideWidth.width?{'--chat-side-choice':sideWidth.width+'px'} as CSSProperties:undefined}>
   <SessionSidebar items={archiveView?archived.data?.items??[]:items} archiveView={archiveView} onArchiveView={()=>setArchiveView(value=>!value)} onImport={()=>setImporting(true)} onChanged={()=>{void cache.invalidateQueries({queryKey:['native-agent','sessions']});}} onDeleted={id=>{if(id===sessionId)open(null);void refreshConversation(cache,id,'send');void cache.invalidateQueries({queryKey:['native-agent','dashboard']});}} prompts={prompts} loading={archiveView?archived.isPending:sessions.isPending} selectedId={sessionId} nowMs={now} status={status.data} onPick={open} dashboard={dashboard} onDashboard={()=>{setDashboard(value=>!value);setListOpen(false);}} onClose={()=>setListOpen(false)}
    sidebar={archiveView?undefined:sidebar} onStartProject={(project,text)=>void startProject(project,text)} startingProject={startingProject} projectStartError={projectStartError}
@@ -396,7 +401,7 @@ function AgentChat(){
   {!dashboard&&<ChatSidePanel working={windowActive&&(busy||isLiveState(current?.lastState??null)||roots.some(view=>view.run.sessionId===sessionId&&isLiveState(view.run.state)))} onOpenTask={openChanges} view={side.view} overlay={side.narrow} onWidth={sideWidth.keep} onClose={side.close} onShow={view=>side.show(view)} focusRequest={side.focusRequest} status={status.data} sessionId={sessionId} subsession={subsession} nowMs={now}
    events={history?.events??[]} sources={sourceView?collectSources([sourceView]):allSources} sourcesScoped={sourceView!==undefined} sourcesKey={sourceRun??'all'} onShowAllSources={()=>setSourceRun(null)}
    work={shownWork?.sessionId===sessionId?shownWork.target:null} runs={allRuns} truncated={history?.truncated===true} onOpenWork={openWork}
-   tasks={tasks} jobs={jobs} terminals={background?.items.filter(item=>item.kind==='terminal')??[]} titleOf={titleOf} onOpenSession={openSession} onModelPicker={()=>modelPicker.current?.()??false} repoId={repoId} onPickRepo={pickRepo}
+   tasks={tasks} jobs={jobs} terminals={background?.items.filter(item=>item.kind==='terminal')??[]} titleOf={titleOf} onOpenSession={openSession} onModelPicker={()=>modelPicker.current?.()??false} repoId={repoId} onPickRepo={pickRepo} activity={activity} facts={facts}
    sessionTodos={dockTodos&&todoView?{todos:dockTodos,live:isLiveState(todoView.run.state),stopped:runStopped(todoView.run.state)}:null}/>}
  </div></OpenQuestionsContext.Provider>;
 }

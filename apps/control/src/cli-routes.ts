@@ -87,7 +87,7 @@ export interface CliRouteDeps {
  fast?:FastViews;
  /** Generation mode: also accept the token another generation wrote to the file since this one started. */
  sharedToken?:boolean;
- agent:Pick<NativeAgentService,'sessionAdmin'|'sharedExport'|'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'|'toolRules'|'queue'|'cancelQueued'|'clearQueue'|'branchTree'|'forkSession'|'rewindSession'|'switchBranch'>&Partial<Pick<NativeAgentService,'cliTierRouting'|'cliUsageStats'|'ownerTyped'|'autoMode'|'options'|'resumePipelineTask'>>;
+ agent:Pick<NativeAgentService,'sessionAdmin'|'sharedExport'|'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'stopJob'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'|'toolRules'|'queue'|'cancelQueued'|'clearQueue'|'branchTree'|'forkSession'|'rewindSession'|'switchBranch'>&Partial<Pick<NativeAgentService,'cliTierRouting'|'cliUsageStats'|'ownerTyped'|'autoMode'|'options'|'resumePipelineTask'>>;
  settings:Pick<AgentOSSettings,'entries'|'ownerSet'|'history'>;
  discord?:Pick<DiscordChannelService,'status'>|undefined;
  upgrade?:Pick<UpgradeService,'list'>|undefined;
@@ -229,6 +229,8 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
  // `agentos exec` / `-p`: one instruction run to its end, the result as JSON or (stream:true) JSON Lines (native-exec.ts serveExec).
  app.post('/api/cli/exec',async(request,reply)=>{local(request);if(!deps.exec)throw new AppError('service_unavailable','이 Control에는 exec 기능이 없습니다.',503);return serveExec(request,reply,deps.exec,{kind:'owner'});});
  app.post('/api/cli/runs/:id/cancel',async request=>{local(request);return deps.agent.cancel(Id.parse(request.params).id);});
+ // One background job or monitor of a conversation, as the web's 멈추기 (native-agent-routes.ts background/stop).
+ app.post('/api/cli/sessions/:id/background/stop',async request=>{local(request);return deps.agent.stopJob(Id.parse(request.params).id,request.body);});
  // The same replay-then-live stream as the web chat's /api/native-agent/sessions/:id/events (native-agent-routes.ts).
  app.get('/api/cli/sessions/:id/events',async(request,reply)=>{
   local(request);

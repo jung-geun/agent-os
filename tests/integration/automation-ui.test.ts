@@ -26,9 +26,10 @@ describe.skipIf(chrome===null)('자동화 window in real Chrome',()=>{
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();});
 
- async function open(calls:Call[],width=1100,pending=false,approval?:AutomationApprovalCard):Promise<Page>{
+ async function open(calls:Call[],width=1100,pending=false,approval?:AutomationApprovalCard,/** The project the morning briefing belongs to. */project?:{id:string;slug:string;name:string}):Promise<Page>{
   let approvals=approval?[approval]:[];
   const items=structuredClone((pending?automationDeferredList:automationList).items);
+  if(project)Object.assign(items.find(item=>item.id===ids.daily)!,{projectId:project.id,project});
   const page=await browser.newPage({viewport:{width:approval?width:1200,height:1000},locale:'ko-KR',timezoneId:'Asia/Seoul'});
   page.setDefaultTimeout(5000);
   await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>'}));
@@ -84,7 +85,8 @@ describe.skipIf(chrome===null)('자동화 window in real Chrome',()=>{
 
  it('lists hooks and cron jobs with Korean trigger summaries, built-in marks and the last run',async()=>{
   const page=await open([]);
-  expect(await page.getByRole('tab').allTextContents()).toEqual(['훅','크론','웹훅','메일','실행 기록']);
+  // Every tab says how many it holds.
+  expect(await page.getByRole('tab').allTextContents()).toEqual(['훅3','크론2','웹훅1','메일0','실행 기록']);
   const text=(await page.locator('.automation-list').textContent())??'';
   expect(text).toContain('업그레이드 성공 시');
   expect(text).toContain('메모리 90% 초과 5분 지속');
@@ -106,7 +108,7 @@ describe.skipIf(chrome===null)('자동화 window in real Chrome',()=>{
  it('shows and cancels a pending retry without changing the saved option',async()=>{
   const calls:Call[]=[],page=await open(calls,1100,true);
   try{
-   await page.getByRole('tab',{name:'크론',exact:true}).click();
+   await page.getByRole('tab',{name:/^크론/}).click();
    await page.getByText('재시도 예약',{exact:true}).waitFor();
    await page.getByRole('button',{name:'편집',exact:true}).first().click();
    expect(await page.getByRole('checkbox',{name:'한도가 초기화되면 다시 실행'}).isChecked()).toBe(true);
@@ -116,6 +118,22 @@ describe.skipIf(chrome===null)('자동화 window in real Chrome',()=>{
    await expect.poll(()=>page.getByRole('button',{name:'재시도 취소'}).count()).toBe(0);
    expect(await editor.getByLabel('이름',{exact:true}).inputValue()).toBe('저장하지 않은 이름');
    expect(calls).toContainEqual({method:'DELETE',url:'/api/automations/'+ids.daily+'/deferred',body:undefined});
+  }finally{await page.close();}
+ });
+ it('an empty tab says where the others are, and a project keeps to its own',async()=>{
+  const project='77777777-7777-4777-8777-777777777777',page=await open([],1100,false,undefined,{id:project,slug:'demo',name:'데모 프로젝트'});
+  try{
+   await page.getByRole('tab',{name:/^메일/}).click();
+   const empty=page.locator('.automation-empty');
+   expect(await empty.innerText()).toContain('등록된 메일 트리거가 없습니다. 다른 종류에는 있습니다.');
+   await empty.getByRole('button',{name:'크론 2개 보기'}).click();
+   expect(await page.locator('.automation-item').count()).toBe(2);
+   await page.getByRole('combobox',{name:/^프로젝트/}).selectOption(project);
+   await expect.poll(()=>page.locator('.automation-item').count()).toBe(1);
+   expect(await page.locator('.automation-item').innerText()).toMatch(/아침 일정 브리핑[\s\S]*데모 프로젝트/);
+   expect(await page.getByRole('tab').allTextContents()).toEqual(['훅0','크론1','웹훅0','메일0','실행 기록']);
+   await page.getByRole('tab',{name:'실행 기록'}).click();
+   await expect.poll(()=>page.locator('.automation-runs > li').count()).toBe(1);
   }finally{await page.close();}
  });
  it('switches an automation off with a PATCH',async()=>{
