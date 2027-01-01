@@ -31,6 +31,11 @@ import {containerLauncher,execSandboxHint,execSandboxSentence,resolveExecIsolati
 import {pathInside as inside} from './path-inside.ts';
 import {resolveNativePath} from './native-path.ts';
 import {applyPatch,openClawFileLimits,openClawWorkspaceTools,PatchInput,sniffImage} from './native-tools-openclaw/fs-tools.ts';
+import {hideSecrets} from './native-safety.ts';
+import {safety} from './safety-runtime.ts';
+
+/** The audit log keeps what ran, never the secrets typed into it; hidden before cutting so that no part of one survives the cut. */
+const auditCommand=(command:string)=>hideSecrets(command,safety.knownSecrets()).text.slice(0,500);
 
 export {resolveNativePath} from './native-path.ts';
 
@@ -207,7 +212,7 @@ async function remoteExec(context:NativeToolContext,host:string,input:{command:s
  // The relay's settings go in front of the command as exports (no credential among them); the audit and the output show the command alone.
  const plan=await dev.prepare(host,{command:(git?exportPrefix(git.env):'')+input.command,...input.cwd!==undefined?{cwd:input.cwd}:{}});
  signal?.throwIfAborted();
- await context.audit('native_agent.exec',{scope:context.scope,host,cwd:plan.cwd,command:input.command.slice(0,500)});
+ await context.audit('native_agent.exec',{scope:context.scope,host,cwd:plan.cwd,command:auditCommand(input.command)});
  plan.signal?.throwIfAborted();
  // stdin stays an open pipe that is never written: the remote wrapper stops the command when it closes (ssh ended).
  const link=execLink.getStore();
@@ -290,7 +295,7 @@ async function execCommandWith(context:NativeToolContext,input:{command:string;c
  const tmp=(scratch&&scratchTmpDir(scratch))||(context.scope==='workspace'?join(context.root,'.tmp'):process.env.TMPDIR||'/tmp');
  if(context.scope==='workspace'&&tmp!==scratch)await mkdir(tmp,{recursive:true});
  signal?.throwIfAborted();
- await context.audit('native_agent.exec',{scope:context.scope,cwd,command:input.command.slice(0,500)});
+ await context.audit('native_agent.exec',{scope:context.scope,cwd,command:auditCommand(input.command)});
  // Control's own environment carries credentials; the command gets a minimal one. In workspace scope HOME is the workspace.
  const env:Record<string,string>={PATH:process.env.PATH??'/usr/bin:/bin:/usr/sbin:/sbin',HOME:context.scope==='workspace'?context.root:homedir(),LANG:process.env.LANG??'en_US.UTF-8',TERM:'dumb',TMPDIR:tmp,...scratch?{AGENTOS_SCRATCH:scratch}:{},...hostEnv,...execLoadEnv()};
  // Git 소스: git config that sends the registered hosts through the relay on this machine's loopback (a container cannot reach it).
@@ -392,7 +397,7 @@ export function workspaceTools(context:NativeToolContext):AgentTool[]{
   return [nativeTool('exec','Run a command in the conversation’s remote persistent bash PTY.',ExecInput,async(input,signal)=>{
    if(input.host&&input.host!==box.alias)throw new AppError('forbidden','샌드박스 대화에서는 실행 위치를 바꿀 수 없습니다.',403);
    const refused=await context.devHosts?.refuse?.(input.command);if(refused)throw new AppError('ssh_connection_off',refused,403);
-   await context.audit('native_agent.exec',{host:box.alias,command:input.command.slice(0,500)});
+   await context.audit('native_agent.exec',{host:box.alias,command:auditCommand(input.command)});
    const git=context.git&&gitCommand.test(input.command)?await context.git.open(box.alias).catch(()=>null):null;
    let r:Awaited<ReturnType<typeof box.exec>>;try{r=await box.exec((git?exportPrefix(git.env):'')+input.command,input.cwd,input.timeoutMs??120000,signal);}finally{git?.close();}
    const out=await compactOutput(git?git.mask(r.output):r.output,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024});
