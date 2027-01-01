@@ -2,6 +2,10 @@ name: candidate-ci
 on:
   push:
     branches: ['ci/**']
+# One release verification at a time: a newer candidate replaces the older run.
+concurrency:
+  group: candidate-ci
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
