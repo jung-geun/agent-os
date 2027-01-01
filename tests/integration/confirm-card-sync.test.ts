@@ -116,13 +116,15 @@ describe('confirmation cards in step on every surface',()=>{
   const run=await agent.submit(session.id,{message:'문서 읽고',idempotencyKey:'web-race-'+phase});
   try{
    await Promise.race([entered.promise,agent.completion(run.runId,AbortSignal.timeout(15_000)).then(()=>{throw new Error('run finished before posting');})]);
+   // The channel is looked up at other times too: the gate is held until the question is journaled.
+   await until(async()=>(await eventsOf(session.id,'run.question')).some(event=>event.payload.state==='asked'),'the journaled question');
    const ask=(await eventsOf(session.id,'run.question')).find(event=>event.payload.state==='asked')!.payload;
    const question=ask.ask as NativeQuestion;
    await agent.submit(session.id,{message:answerOf(question,'한 번 허용'),idempotencyKey:'web-answer-'+phase});
    expect(await agent.askResolution(String(ask.askId))).toMatchObject({state:'answered',answer:'한 번 허용'});
    hold.resolve();
    await agent.completion(run.runId,AbortSignal.timeout(30_000));
-   if(phase==='during')await until(()=>discord!.edits.some(edit=>JSON.stringify(edit.body).includes('소유자: 한 번 허용')&&!((edit.body.components as unknown[]|undefined)?.length)),'in-flight card settled');
+   if(phase==='during')await until(()=>discord!.edits.some(edit=>JSON.stringify(edit.body).includes('✅ **소유자**: 한 번 허용')&&!((edit.body.components as unknown[]|undefined)?.length)),'in-flight card settled');
    else{
     await until(()=>discord!.requests.some(request=>request.method==='POST'&&JSON.stringify(request.body)?.includes('결과:')),'run posted its result');
     expect(discord!.requests.some(request=>request.method==='POST'&&JSON.stringify(request.body)?.includes(question.question.slice(0,40)))).toBe(false);
@@ -146,7 +148,7 @@ describe('confirmation cards in step on every surface',()=>{
   const restarted=await makeAgent();
   expect(await restarted.askResolution(String(ask.askId))).toMatchObject({state:'answered',answer:'한 번 허용'});
   await connect(restarted);
-  await until(()=>discord!.edits.some(edit=>edit.message===cardId&&JSON.stringify(edit.body).includes('소유자: 한 번 허용')&&!((edit.body.components as unknown[]|undefined)?.length)),'persisted buttons settled');
+  await until(()=>discord!.edits.some(edit=>edit.message===cardId&&JSON.stringify(edit.body).includes('✅ **소유자**: 한 번 허용')&&!((edit.body.components as unknown[]|undefined)?.length)),'persisted buttons settled');
  },60000);
 
  it('answered in the web console: the Discord card shows "✅ 소유자: 한 번 허용" without buttons, with where it comes from; the web card too',async()=>{

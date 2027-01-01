@@ -1,4 +1,3 @@
-import {requestedTodos} from './native-todo-intake.ts';
 import {FailureRecovery,recoveryCommand} from './failure-recovery.ts';
 import {backgroundDiagnosis} from './light-model.ts';
 import {archivePipelineFacts} from './native-task-pipeline.ts';
@@ -60,6 +59,7 @@ import type {NativeAskAnswered,NativeAskClosed,NativeAskResolution,NativeAskedRu
 import {nativeEnvironment} from './native-environment.ts';
 import {LoopGuard,pollingTools} from './native-loop-guard.ts';
 import {allWaiting,changesState,cliToolChanges,applyTodo,cliTodoPatch,FinishGate,idleTodos,mutateLedger,openTodos,readLedger,todoDigest,todoWakeIdleMs,verifyIdleTodo,wakeDue,type LedgerTodo} from './native-work-ledger.ts';
+import {requestedTodos} from './native-todo-intake.ts';
 import {compactToolResult,readToolOutputLimitKb,toolOutputLimits} from './native-tool-output.ts';
 import {webToolSet,type WebToolDeps} from './native-web-tools.ts';
 import {basePrompt,carriedToolNames,OptionalTools,isOptional,memoryGuide,readEagerTools,slimTool,startsLoaded,withNativePromptCacheBoundary,withoutHiddenTools} from './native-prompt.ts';
