@@ -25,8 +25,9 @@ export interface QuotaControlOptions {
 const invalid=(message:string)=>new AppError('invalid_input',message,422);
 const clip=(text:string,max:number)=>text.length>max?text.slice(0,max-1)+'…':text;
 const iso=(seconds:number|undefined)=>typeof seconds==='number'&&Number.isFinite(seconds)?new Date(seconds*1000).toISOString():null;
-type Shown=RouterConnection&{plan?:{email?:string}};
-const labelOf=(connection:Shown)=>clip(connection.plan?.email??connection.label??connection.id,200);
+type Shown=RouterConnection&{plan?:{email?:string;organization?:string}};
+// One e-mail can sign in to several organizations: the organization comes first so that the accounts can be told apart.
+const labelOf=(connection:Shown)=>clip([connection.plan?.organization,connection.plan?.email].filter(Boolean).join(' · ')||connection.label||connection.id,200);
 /** The accounts the controls are about: signed-in ones. The Antigravity CLI is listed to say why it has no switch. */
 const shown=(connection:RouterConnection)=>connection.status==='configured'&&!!connection.providerId&&!payPerUse(connection)&&connection.providerId!=='ollama'
  &&(connection.providerId==='antigravity-cli'||accountTier(connection)!=='api');
