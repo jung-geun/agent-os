@@ -6817,6 +6817,8 @@ export class NativeAgentService implements NativeChannelGateway {
   const redaction=await this.redactorFor(run.sessionId),approvedCalls=new Set<string>();
   // Calls of a risky tool that 전체 권한 let through without a card (guardCall): their tool.result says permissionMode 'full'.
   const fullCalls=new Set<string>(),permissionRefusals=new Set<string>();
+  // Calls whose open card the mode took over (closeModeCards): recorded as approved also when the mode alone would not note them.
+  const modeTook=new Set<string>();
   // Never expand the local conversation vault into SSH payloads (including background jobs).
   if(redaction&&!sandbox)for(let index=0;index<tools.length;index++)tools[index]=redaction.tool(tools[index]!);
   const eager=await readEagerTools(this.options.store);
@@ -7012,7 +7014,7 @@ export class NativeAgentService implements NativeChannelGateway {
     const checked=await fullReview(name,input,{root:sandbox?context.devHosts!.sandbox!.root:context.root,protectedRoots:context.protectedRoots,remote:!!sandbox||!!remote,readSecret:taint.readSecret,redacted:call.redacted===true||call.input.includes('⟪secret:')});
     if(secretLeaving||sendsSecrets(name,input))return stop('it could send a secret out of this machine.');
     if(checked.kind==='refuse')return stop(checked.reason);
-    const why=[hookAsk?'hook이 요청한 확인':'',verdict!=='allow'?'신뢰할 수 없는 내용을 읽은 뒤의 호출':'',remote?.outside?'개발 컴퓨터 작업 폴더 밖':'',projectCmd?'프로젝트 명령 템플릿':'',destructive?'삭제·덮어쓰기 가능':'',checked.kind==='approve'?checked.reason:''].filter(Boolean);
+    const why=[modeTook.has(toolCall.id)?'전환 전에 기다리던 확인 카드':'',hookAsk?'hook이 요청한 확인':'',verdict!=='allow'?'신뢰할 수 없는 내용을 읽은 뒤의 호출':'',remote?.outside?'개발 컴퓨터 작업 폴더 밖':'',projectCmd?'프로젝트 명령 템플릿':'',destructive?'삭제·덮어쓰기 가능':'',checked.kind==='approve'?checked.reason:''].filter(Boolean);
     if(why.length||needsCard){
      const request=await hookRun.permissionRequest(toolCall,args,[]).catch(error=>{this.options.onError?.(error);return null;});
      if(request?.behavior==='deny'){if(request.interrupt)this.abortFromCard(run,'hook');return stop('a PermissionRequest hook of the owner refused it'+(request.message?': '+request.message:'.'));}
@@ -7022,7 +7024,7 @@ export class NativeAgentService implements NativeChannelGateway {
      const answer=await this.confirmTaint(run,'전체 권한에서도 삭제·덮어쓰기 가능성이 있는 호출은 한 번 확인합니다.',name,toolCall.id,undefined,null,await report(call),args,signal,true);
      if(answer.state==='held')return {block:true,reason:answer.reason??heldCallNote};
      if(answer.state==='aborted'){this.abortFromCard(run,answer.by);return {block:true,reason:'The requester chose abort on the card: this call was not run and the run is cancelled.'};}
-     if(answer.switched)return guardCall(toolCall,args,hookAsk,false,signal);
+     if(answer.switched){modeTook.add(toolCall.id);return guardCall(toolCall,args,hookAsk,false,signal);}
      if(answer.state!=='approved')return stop((answer.state==='timeout'?'nobody approved this delete or overwrite in time.':'the requester did not approve this delete or overwrite.')+(answer.reason?' Their answer: "'+answer.reason+'"':''));
     }
     // The mode or the requester may have changed meanwhile (a switch, a member's message): the call is then judged by what holds now.
@@ -7076,7 +7078,7 @@ export class NativeAgentService implements NativeChannelGateway {
    // A user message came while the card waited (or before it): read first, the card stays open (confirmTaint).
    if(answer.state==='held')return {block:true,reason:answer.reason??heldCallNote};
    // The conversation went to a mode that answers by itself (closeModeCards): the same call, judged by that mode.
-   if(answer.switched)return guardCall(toolCall,args,hookAsk,false,signal);
+   if(answer.switched){modeTook.add(toolCall.id);return guardCall(toolCall,args,hookAsk,false,signal);}
    // 중단 (Codex's Abort): the call does not run and the whole run is cancelled – the conversation's run, and with it its children.
    if(answer.state==='aborted'){
     this.abortFromCard(run,answer.by);
