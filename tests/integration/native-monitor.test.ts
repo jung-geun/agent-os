@@ -170,7 +170,7 @@ describe('monitors of a conversation',()=>{
   const {runs}=await service.detail(session.id);
   expect(runs).toHaveLength(4);
   expect(runs.map(run=>run.wake?.kind)).toEqual([undefined,'monitor','monitor','monitor']);
-  expect(runs[1]!.wake!.name).toMatch(/^monitor "while/);
+  expect(runs[1]!.wake!.name).toMatch(/^monitor ".*watch-/);
   expect(runs[1]!.prompt).toContain('\nfirst\n');expect(runs[2]!.prompt).toContain('\nsecond\n');expect(runs[3]!.prompt).toContain('명령이 끝나 모니터도 끝났습니다 · 맞은 줄 2 · 전달 2');
   expect(model.requests).toHaveLength(5);
  },60_000);
