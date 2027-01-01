@@ -59,6 +59,12 @@ describe('durable background jobs',()=>{
   await service.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
   return service;
  }
+ /** The command as a script of the work folder: loops, groups and $(…) cannot be read by the shell check, which would ask on a card first (delete-guard). */
+ async function scripted(body:string){
+  const name='job-'+randomUUID().slice(0,8)+'.sh';
+  await writeFile(join(workspace,name),'#!/bin/sh\n'+body+'\n',{mode:0o755});
+  return './'+name;
+ }
  /** A Control in a process of its own (durable-jobs-child.ts), once it said `ready`. */
  async function separate(mode:'exec'|'wait'|'recover',command='',extra?:Record<string,unknown>,env=process.env){
   const child=spawn(process.execPath,['--import','tsx',join(import.meta.dirname,'durable-jobs-child.ts'),f.config.databasePath,f.config.privateDir,f.config.home,workspace,mode,command,...extra?[JSON.stringify(extra)]:[]],{env,stdio:['ignore','pipe','pipe']});
@@ -81,12 +87,13 @@ describe('durable background jobs',()=>{
 
  it('jobs wait does not hold a heavy slot: a short foreground command bypasses pressure and a waiting job starts on relief',async()=>{
   const {localCommands}=await import('../../apps/control/src/exec-observation.ts');
+  const queued=await scripted('echo once >> queued.log; echo finished-on-relief');
   let pressure=true,waiting=false,read='';const sensor=vi.mocked(commandHostPressure.read).mockImplementation(async()=>pressure);
   try{
    const model=scriptedModel((request):Turn=>{
     const results=toolResults(request),short=userTexts(request).some(text=>text.includes('short conversation'));
     if(short)return results.length?{text:'ready'}:{tools:[{name:'exec',args:{command:'echo quick >> short.log'}}]};
-    if(!results.length)return {tools:[{name:'exec',args:{command:'sh -c "echo once >> queued.log; echo finished-on-relief"',background:true,timeoutMs:1000}}]};
+    if(!results.length)return {tools:[{name:'exec',args:{command:queued,background:true,timeoutMs:1000}}]};
     const id=/j-[a-z0-9]+/.exec(results[0]!.text)?.[0];
     if(id&&!results.some(r=>r.name==='jobs')){waiting=true;return {tools:[{name:'jobs',args:{action:'wait',id}}]};}
     read=results.at(-1)?.text??'';return {text:'done'};
@@ -105,7 +112,7 @@ describe('durable background jobs',()=>{
   const unlock=await lockfile.lock(f.config.privateDir,{lockfilePath:join(f.config.privateDir,'.heavy-command-probe.lock')});
   let sessionId:string;
   try{
-   const first=await separate('exec','sh -c "echo started >> once.log"',{timeoutMs:3000});sessionId=first.sessionId;
+   const first=await separate('exec',await scripted('echo started >> once.log'),{timeoutMs:3000});sessionId=first.sessionId;
    await until(async()=>(await rows())[0]?.spec.queued,'the durable admission marker');
    await first.kill();const service=await control();await service.recoverJobs();
    await until(async()=>(await only()).recovered,'the successor to claim the waiting job');
@@ -119,7 +126,7 @@ describe('durable background jobs',()=>{
 
  it.skipIf(!jobRunnerAvailable(rustRunner)).each(['node','rust'])('adopts a %s job from a different runner generation',async(kind)=>{
   const from=kind==='node'?'node':rustRunner,to=kind==='node'?rustRunner:'node';
-  const first=await separate('exec','echo once >> mixed.log; while [ ! -f continue ]; do sleep 0.05; done; echo mixed-handoff',undefined,{...process.env,AGENTOS_TEST_JOB_RUNNER:from});
+  const first=await separate('exec',await scripted('echo once >> mixed.log; while [ ! -f continue ]; do sleep 0.05; done; echo mixed-handoff'),undefined,{...process.env,AGENTOS_TEST_JOB_RUNNER:from});
   await until(()=>lines('mixed.log'),'the predecessor command');
   const before=await only();
   // `separate` executes the same Control-side protocol in both modes; only its launcher changes.
@@ -137,7 +144,7 @@ describe('durable background jobs',()=>{
  },60_000);
 
  it('SIGKILL of Control: a command that survived is watched again and its result is delivered once, without running it twice',async()=>{
-  const first=await separate('exec','echo ran >> ran.log; for i in 1 2 3 4 5 6; do echo tick $i; sleep 0.5; done; echo the-end-marker');
+  const first=await separate('exec',await scripted('echo ran >> ran.log; for i in 1 2 3 4 5 6; do echo tick $i; sleep 0.5; done; echo the-end-marker'));
   await until(()=>lines('ran.log'),'the command');
   await first.kill();
   const before=await only();
@@ -424,7 +431,7 @@ describe('durable background jobs',()=>{
  },90_000);
 
  it('a long output: the notice keeps its last lines',async()=>{
-  const first=await separate('exec','echo ran >> ran.log; for i in $(seq 1 600); do echo filler line number $i; done; echo LAST-LINE-BEFORE-REBOOT; sleep 40');
+  const first=await separate('exec',await scripted('echo ran >> ran.log; for i in $(seq 1 600); do echo filler line number $i; done; echo LAST-LINE-BEFORE-REBOOT; sleep 40'));
   await savedBy('LAST-LINE-BEFORE-REBOOT');
   await first.kill();await reboot();
   const service=await control();await service.recoverJobs();
@@ -512,10 +519,11 @@ describe('durable background jobs',()=>{
  /** A background exec (onRestart "rerun") whose command holds a placeholder for `fakeValue`, lost to a reboot during a restart. */
  async function lostWithSecret(){
   let calls=0;
+  const once=await scripted('if [ $(grep -c ran ran.log) = 1 ]; then sleep 40; fi');
   const model=scriptedModel((request):Turn=>{
    if(calls++)return {text:'started'};
    const placeholder=/[^ =]{1,3}secret:[a-z0-9-]+:[0-9]+[^ ]/.exec(userTexts(request).join(' '))?.[0];
-   return {tools:[{name:'exec',args:{command:'echo ran >> ran.log; printf %s "'+placeholder+'" | wc -c; if [ $(grep -c ran ran.log) = 1 ]; then sleep 40; fi',background:true,onRestart:'rerun'}}]};
+   return {tools:[{name:'exec',args:{command:'echo ran >> ran.log; printf %s "'+placeholder+'" | wc -c; '+once,background:true,onRestart:'rerun'}}]};
   });
   const service=await control(model),session=await service.createSession({});
   const accepted=await service.submit(session.id,{message:'use this: '+secretName+'='+fakeValue,idempotencyKey:randomUUID()});
@@ -637,7 +645,7 @@ describe('durable background jobs',()=>{
  });
 
  it('a command that writes a lot after Control died is not blocked and goes on to its end',async()=>{
-  const first=await separate('exec','echo ran >> ran.log; sleep 1; for i in $(seq 1 60000); do echo noisy output line number $i; done; echo ran-to-the-end >> ran.log; echo the-last-line');
+  const first=await separate('exec',await scripted('echo ran >> ran.log; sleep 1; for i in $(seq 1 60000); do echo noisy output line number $i; done; echo ran-to-the-end >> ran.log; echo the-last-line'));
   await until(()=>lines('ran.log'),'the command');
   await first.kill();
   await until(async()=>await lines('ran.log')===2,'the end of the command',40_000);
@@ -790,7 +798,7 @@ describe('durable background jobs',()=>{
  },90_000);
 
  it('tarsus-test: orderly shutdown does not replay a state-changing command',async()=>{
-  const first=await separate('exec','echo ran >> ran.log; if [ $(grep -c ran ran.log) = 1 ]; then sleep 40; fi; echo second-time',{onRestart:'rerun'});
+  const first=await separate('exec',await scripted('echo ran >> ran.log; if [ $(grep -c ran ran.log) = 1 ]; then sleep 40; fi; echo second-time'),{onRestart:'rerun'});
   await until(()=>lines('ran.log'),'the command');
   await first.kill();
   const pid=(await only()).spec.pid!;
@@ -806,7 +814,7 @@ describe('durable background jobs',()=>{
 
  it('does not run an opted-in command again beside a part of it that ignored the signal',async()=>{
   // Exercise the runner's local process group, not a container that recovery removes before retrying.
-  const first=await separate('exec',"echo ran >> ran.log; (trap '' TERM; echo ready > survivor.ready; exec sleep 30 >/dev/null 2>&1) & sleep 40",{onRestart:'rerun'},{...process.env,AGENTOS_EXEC_SANDBOX:'os'});
+  const first=await separate('exec',await scripted("echo ran >> ran.log; (trap '' TERM; echo ready > survivor.ready; exec sleep 30 >/dev/null 2>&1) & sleep 40"),{onRestart:'rerun'},{...process.env,AGENTOS_EXEC_SANDBOX:'os'});
   await until(()=>lines('survivor.ready'),'the signal-ignoring child');
   // The native runner can produce the shell marker before Control's async SQL write.
   const row=await until(async()=>{const row=await only();return row.spec.pid?row:undefined;},'the recorded runner identity');

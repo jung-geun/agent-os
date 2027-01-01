@@ -437,7 +437,7 @@ function deleteShellPlan(parsed:ShellParse,base:string):DeleteImpactPlan|null{
   const operands=()=>{const boundary=values.indexOf('--');return values.filter((value,i)=>value!=='--'&&(boundary>=0&&i>boundary||!value.startsWith('-')));};
   if(['cd','pushd','popd'].includes(name)){cd=true;continue;}
   if(words.some(word=>word.expanded||word.glob)&&(['git','docker','podman','nerdctl','find','kubectl','helm'].includes(name)))mark(true);
-  if(head.expanded||head.glob||/[{}\n\r]/.test(head.text)||segment.assignments.some(item=>loaderVariable.test(item))||shellWrappers.has(name)||scriptRunner.test(name)&&(!/^(?:node|deno|bun|tsx|ts-node|python[\d.]*|pypy[\d.]*)$/.test(name)||inlineCode(words))||sqlClients.test(name)||/^(?:mkfs|newfs)[.-]/.test(name))mark(true);
+  if(head.expanded||head.glob||/[{}\n\r]/.test(head.text)||segment.assignments.some(item=>loaderVariable.test(item))||shellWrappers.has(name)&&!(/^(?:sh|bash|zsh|dash|ksh)$/.test(name)&&words[0]&&!words[0].expanded&&!words[0].glob&&!/^[-+]/.test(words[0].text))||scriptRunner.test(name)&&(!/^(?:node|deno|bun|tsx|ts-node|python[\d.]*|pypy[\d.]*)$/.test(name)||inlineCode(words))||sqlClients.test(name)||/^(?:mkfs|newfs)[.-]/.test(name))mark(true);
   if(commandRunners.test(name)&&values.some(value=>startsRemoval.test(basename(value))||sqlClients.test(basename(value)))||name==='fd'&&has(/^(?:-[xX]|--exec(?:-batch)?)$/)||name==='rg'&&has(/^--pre(?:=|$)/))mark(true);
   if(name!=='git'&&has(removalWord)&&!readOnlySegment({...segment,words:[head,...words]}))mark(true);
   if(name==='sort'&&has(/^(?:-\w*o|--output)/)||name==='openssl'&&has(/^-out$/)||name==='git'&&has(/^--output(?:=|$)/)||name==='sed'&&has(/(?:^|[;{}\/\d$])\s*[wW]\s+\S/))mark(true);
@@ -477,7 +477,8 @@ function deleteShellPlan(parsed:ShellParse,base:string):DeleteImpactPlan|null{
    else if(!gitReaders.has(sub)&&!gitKnown.has(sub))mark(true);
    else if(sub==='clean'||sub==='reset'&&flags(/^(?:--hard|--keep|--merge)$/)||sub==='branch'&&flags(/^(?:--delete|--move|--force|-\w*[dDMf]\w*)$/)||sub==='push'&&flags(/^(?:--(?:delete|force[\w-]*|mirror|prune)(?:=.*)?|-\w*[df]\w*|[+:].*)$/)||sub==='fetch'&&flags(/^(?:--(?:force|prune[\w-]*)|-\w*[fpP]\w*|\+.*)$/)||sub==='pull'&&flags(/^(?:--(?:force|prune[\w-]*)|-\w*[fp]\w*|\+.*)$/)||
     sub==='remote'&&/^(?:rm|remove|prune)$/.test(rest[0]??'')||sub==='remote'&&rest[0]==='update'&&flags(/^(?:-p|--prune)$/)||sub==='reflog'&&/^(?:expire|delete)$/.test(rest[0]??'')||['submodule','notes','lfs'].includes(sub)&&flags(/^(?:deinit|remove|prune)$/)||sub==='archive'&&flags(/^-o/)||
-    ['restore','checkout','switch','rebase','revert','filter-branch','gc','prune','update-ref','read-tree','checkout-index','rm','mv','apply'].includes(sub)||sub==='stash'&&!['list','show'].includes(rest[0]??'')||sub==='worktree'&&['remove','prune','move'].includes(rest[0]??'')||sub==='tag'&&flags(/^(?:--delete|--force|-\w*[df]\w*)$/)){
+    sub==='checkout'&&!(flags(/^-b$/)&&!flags(/^(?:-\w*[fBm]\w*|--force|--merge|--)$/))||sub==='switch'&&flags(/^(?:-\w*[fCm]\w*|--force\S*|--discard-changes|--merge|--conflict\S*)$/)||
+    ['restore','rebase','revert','filter-branch','gc','prune','update-ref','read-tree','checkout-index','rm','mv','apply'].includes(sub)||sub==='stash'&&!['list','show'].includes(rest[0]??'')||sub==='worktree'&&['remove','prune','move'].includes(rest[0]??'')||sub==='tag'&&flags(/^(?:--delete|--force|-\w*[df]\w*)$/)){
     mark(true);
     if(['clean','reset','restore','checkout','rm','apply'].includes(sub)&&!cd)add(gitBase);
    }
@@ -502,7 +503,9 @@ export function deleteImpactPlan(call:RuleCall):DeleteImpactPlan|null{
    return ops.length?{targets:ops.slice(0,32).map(op=>resolve(root,expandHome(op.path))),unknown:ops.length>32}:null;
   }catch{return {targets:[],unknown:true};}
  }
- if(call.tool==='code_execution'||['terminal','pane'].includes(call.tool)&&['open','start','send','write','input','run','create'].includes(String(args.action)))return {targets:[],unknown:true};
+ // A terminal made with a command runs it; what is typed into one reaches a shell nobody reads here. A pane may be a conversation (s:…).
+ if(call.tool==='terminal'&&args.action==='create')return typeof args.command==='string'?deleteShellPlan(parseShell(args.command),typeof args.cwd==='string'?resolve(root,expandHome(args.cwd)):root):null;
+ if(call.tool==='code_execution'||call.tool==='terminal'&&['send','keys'].includes(String(args.action))||call.tool==='pane'&&args.action==='send'&&/^t(?::|\d+$)/i.test(String(args.pane??'').trim()))return {targets:[],unknown:true};
  if(typeof args.sql==='string'||/(?:^|_)(?:sql|database|db|postgres(?:ql)?|sqlite|mysql|mongo(?:db)?|redis|supabase)(?:_|$)/i.test(call.tool)&&/(?:delete|drop|truncate|exec|query|run)/i.test(call.tool+' '+String(args.action??'')))return {targets:[],unknown:true};
  return null;
 }

@@ -8,4 +8,4 @@
 
 명령 이름과 인자로 판단합니다. 셸 래퍼(`sudo`, `xargs`, `bash`), 인라인 코드(`node -e`, `python -c`), 컨테이너 안에서 실행하는 삭제 명령, `aws s3 rm`·`terraform destroy`·`prisma migrate reset` 같은 도구의 삭제 동작도 확인합니다. `timeout 60 명령`이나 `FOO=1 명령`은 뒤의 명령으로 판단합니다.
 
-`pnpm test`, `make build`, `node scripts/build.mjs`처럼 스크립트 파일이나 프로젝트 작업을 실행하는 명령은 일반 명령으로 봅니다. 그 안에서 파일을 지우는지는 검사하지 않으므로, 항상 허용할 때 스크립트 내용을 확인하세요.
+`pnpm test`, `make build`, `node scripts/build.mjs`, `sh test.sh`처럼 스크립트 파일이나 프로젝트 작업을 실행하는 명령은 일반 명령으로 봅니다. 그 안에서 파일을 지우는지는 검사하지 않으므로, 항상 허용할 때 스크립트 내용을 확인하세요.

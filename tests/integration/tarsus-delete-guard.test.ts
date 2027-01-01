@@ -22,7 +22,7 @@ describe('tarsus-delete-guard',()=>{
   ['echo','echo "$(printf sample)"'],['echo','echo x > ../old'],['env','env FOO=1 /bin/rm a'],['busybox','busybox rm a'],['git','git "$SUBCOMMAND" arg'],
   ['git push','git push -uf origin x'],['git remote','git remote prune origin'],['git reflog','git reflog expire --all'],['git fetch','git fetch origin +a:b'],['git submodule','git submodule deinit -f x'],
   ['docker exec','docker exec db psql -c "drop table x"'],['npx','npx rimraf x'],['pnpm exec','pnpm exec prisma migrate reset'],['aws','aws s3 rm s3://example'],['gh repo','gh repo delete example'],['terraform','terraform destroy'],
-  ['timeout','timeout 60 nohup rm a'],['rm','FOO=1 rm a'],['ls','PATH=/tmp/x ls'],['ls','env LD_PRELOAD=x ls'],['node','node --import x y.mjs'],['python3','python3 -c "x"'],['fd','fd -x rm'],['rg','rg --pre rm x'],['sed','sed -n "w out" f'],['sort','sort -o a a'],
+  ['bash','bash -c "rm a"'],['sh','sh -s'],['git checkout','git checkout -- a'],['git checkout','git checkout -B main'],['git checkout','git checkout -f -b x'],['git switch','git switch --discard-changes main'],['timeout','timeout 60 nohup rm a'],['rm','FOO=1 rm a'],['ls','PATH=/tmp/x ls'],['ls','env LD_PRELOAD=x ls'],['node','node --import x y.mjs'],['python3','python3 -c "x"'],['fd','fd -x rm'],['rg','rg --pre rm x'],['sed','sed -n "w out" f'],['sort','sort -o a a'],
 
  ])('ignores legacy %s allow rules: %s',(prefix,command)=>{
   const call=shell(command),legacy=[rule('exec',prefix),rule('exec',command,'allow',true)];
@@ -31,8 +31,15 @@ describe('tarsus-delete-guard',()=>{
   expect(suggestRule(call,{...options,rules:legacy})).toBeNull();
   expect(autoModeEligible({enabled:true,role:'owner',mode:'auto',mustAsk:false,tainted:false,readSecret:false,...call})).toBe(false);
  });
- it.each(['pnpm test','FOO=1 pnpm test','timeout 60 pnpm exec tsc','npm install','make build','node scripts/build.mjs','python3 -m pytest tests','git fetch origin','git commit -m delete','git log --grep delete','grep -rn delete src','docker compose up -d','echo x >> log','pnpm test 2>&1'])('leaves ordinary work alone: %s',command=>{
+ it.each(['pnpm test','FOO=1 pnpm test','timeout 60 pnpm exec tsc','npm install','make build','node scripts/build.mjs','sh test.sh','git checkout -q -b topic','git switch main','python3 -m pytest tests','git fetch origin','git commit -m delete','git log --grep delete','grep -rn delete src','docker compose up -d','echo x >> log','pnpm test 2>&1'])('leaves ordinary work alone: %s',command=>{
   expect(deleteImpactPlan(shell(command))).toBeNull();
+ });
+ it('guards what is typed into a shell, not messages between conversations',()=>{
+  const plan=(tool:string,args:Record<string,unknown>)=>deleteImpactPlan({tool,args,root});
+  for(const args of [{action:'send',terminal:'t1',text:'rm a'},{action:'keys',terminal:'t1',keys:['r','m']},{action:'create',command:'rm a'}])expect(plan('terminal',args)).not.toBeNull();
+  for(const args of [{action:'list'},{action:'read',terminal:'t1'},{action:'open',terminal:'t1'},{action:'create'},{action:'create',command:'pnpm dev'}])expect(plan('terminal',args)).toBeNull();
+  for(const pane of ['t:t1','t1',' T:t1'])expect(plan('pane',{action:'send',pane,text:'rm a'})).not.toBeNull();
+  expect(plan('pane',{action:'send',pane:'s:1a2b3c4d',text:'please finish'})).toBeNull();
  });
  it('keeps the file name of a long path',async()=>{
   const work=await realpath(await mkdtemp(join(tmpdir(),'tarsus-delete-long-')));
