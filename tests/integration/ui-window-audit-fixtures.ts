@@ -22,6 +22,7 @@ import {activityStatus,activitySummary} from './activity-ui-fixtures.ts';
 import {fakeFsAnswer} from './disk-explorer-ui-fixtures.ts';
 import {projectDetail,projectDiscordView,projectList,projectTodoClosed,projectTodoDetail,projectTodoList,sessionTodoBoard} from './projects-ui-fixtures.ts';
 import {remoteGitAnswer} from './remote-git-ui-fixtures.ts';
+import type {NativeActivityItem} from '@agent-os/contracts/session-activity';
 import {automationDeferredList,automationList,historyOf as automationHistoryOf} from './automation-ui-fixtures.ts';
 import {fakeVanishingVaultFolder,fakeVaultFolder,vaultGraph,vaultGraphUploadAnswer} from './agent-vault-ui-fixtures.ts';
 import {remoteAccessStatus,remoteSessions} from './remote-access-ui-fixtures.ts';
@@ -911,6 +912,7 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/knowledge\/diagnostics$/,()=>({items:[{id:'d1',path:'Projects/agent-os/Release process.md',record_id:wikiPages[0]!.id,code:'frontmatter_invalid',details:{line:3,message:'expected a list for "aliases"'}}]})],
  [/^\/api\/knowledge\/wiki\/log$/,()=>wikiLog],
  [/^\/api\/automations$/,()=>automationList],
+ [/^\/api\/native-agent\/sessions\/[^/]+\/activity$/,()=>({at:new Date().toISOString(),items:[]})],
  [/^\/api\/automations\/([^/]+)\/history$/,()=>automationHistoryOf(automationList.items[3]!.id)],
  [/^\/api\/owner\/session$/,()=>({csrfToken:null})],
  [/^\/api\/agent-vault\/status$/,()=>agentVaultStatus],
@@ -1281,7 +1283,7 @@ export const auditWindows:AuditWindow[]=[
  {id:'task-console-subagents',path:'/task-console',prepare:async page=>{for(const history of await page.locator('.chat-run-history:not([open]) > summary').all())await history.click({timeout:5000});const folded=page.locator('.chat-work-head[aria-expanded="false"]');while(await folded.count())await folded.first().click({timeout:5000});await page.locator('.chat-tool .chat-thread-card').first().waitFor({timeout:5000});await page.waitForTimeout(200);}},
  // The answer is over but work it started still runs: row, header, answer, chip; then the 태스크 panel with task graphs in every state; then under a failed run.
  {id:'task-console-background',path:'/task-console',answer:backgroundAnswer,prepare:async page=>{await page.locator('.chat-background li').first().waitFor({timeout:8000});await page.waitForTimeout(300);}},
- {id:'task-console-background-tasks',path:'/task-console',answer:taskGraphAnswer,prepare:async page=>{await page.locator('.chat-background-chip').click({timeout:8000});await page.getByRole('region',{name:'작업 중인 터미널 2개'}).waitFor({timeout:5000});await page.getByRole('region',{name:'작업 그래프 3개'}).waitFor({timeout:5000});await page.waitForTimeout(300);}},
+ {id:'task-console-background-tasks',path:'/task-console',answer:taskGraphAnswer,prepare:async page=>{await page.locator('.chat-background-chip').waitFor({timeout:8000});await clickTab(/^태스크/,'button')(page);await page.getByRole('region',{name:'작업 중인 터미널 2개'}).waitFor({timeout:5000});await page.getByRole('region',{name:'작업 그래프 3개'}).waitFor({timeout:5000});await page.waitForTimeout(300);}},
  {id:'task-console-background-failed',path:'/task-console',answer:backgroundAnswer,prepare:async page=>{await pickResumeSession(page);await page.locator('.chat-background li').first().waitFor({timeout:8000});}},
  {id:'task-console-tasks',path:'/task-console',answer:taskBoardAnswer,prepare:async page=>{await clickTab(/^태스크/,'button')(page);await page.getByRole('region',{name:'작업 보드'}).waitFor();}},
  {id:'task-console-project-todo',path:'/task-console',prepare:async page=>{
@@ -1589,7 +1591,26 @@ const panelUnfold=async(page:Page)=>{
 };
 const windowView=(id:string)=>{const {path,answer:own,prepare}=auditWindows.find(spec=>spec.id===id)!;return {path,...own?{answer:own}:{},...prepare?{prepare}:{}};};
 const panelView=(id:string,prepare:NonNullable<AuditWindow['prepare']>,own?:AuditWindow['answer']):AuditWindow=>({id:'tarsus-panel-'+id,path:'/task-console',panel:true,prepare,...own?{answer:own}:{}});
+/** 진행 상황: every kind of item, what each waits for, long names and output; every kind of automation, one waiting for approval. */
+const nowItem=(kind:NativeActivityItem['kind'],id:string,label:string,extra:Partial<NativeActivityItem>={}):NativeActivityItem=>({kind,id:kind+':'+id,label,state:'running',startedAt:iso(12),waitsFor:null,step:null,output:null,runId:null,jobId:null,sessionId:null,host:null,stoppable:false,until:null,attach:null,...extra});
+export const nowItems:NativeActivityItem[]=[
+ nowItem('run','main','이 대화의 실행',{state:'waiting',waitsFor:'하위 에이전트가 끝나기를 기다립니다.',step:'wait_agent',runId:uuid(820),stoppable:true}),
+ nowItem('agent','child',panelTitle,{step:'exec · pnpm vitest run tests/integration/'+panelWord+'.test.ts',runId:uuid(824),sessionId:uuid(804),stoppable:true}),
+ nowItem('job','slot','~/neo-run.sh ./agent-os test tests/integration/'+panelWord+'.test.ts',{state:'waiting',waitsFor:'[neo-run] 다른 작업이 끝나기를 기다립니다',output:'sending incremental file list\n'+panelWord+'\n[neo-run] 다른 작업이 끝나기를 기다립니다',runId:uuid(820),jobId:'j-0000a1',host:'neo',stoppable:true}),
+ nowItem('job','build','pnpm vite build --config apps/web/vite.config.ts',{output:Array.from({length:12},(_,index)=>(index+1)+'번째 묶음을 만들었습니다 · '+(index%5?'12.4 kB':panelWord)).join('\n'),runId:uuid(820),jobId:'j-0000a2',stoppable:true}),
+ nowItem('monitor','log','tail -n0 -F /var/log/build.log',{until:new Date(Date.now()+300_000).toISOString(),output:'DONE step 3/9',runId:uuid(820),jobId:'j-0000a3',stoppable:true}),
+ nowItem('graph','graph','작업 그래프 2026.12 릴리스 준비 · 2/5',{state:'waiting',waitsFor:'시작 전 확인 카드의 답을 기다립니다.'}),
+ nowItem('terminal','t2s','small-b4-rounds',{startedAt:iso(151),attach:'hc attach t2s'}),
+ nowItem('card','q-1','pnpm publish 를 실행할까요? '+panelWord,{state:'waiting',waitsFor:'실행해도 되는지 확인을 기다립니다.'}),
+];
+const nowAnswer=(method:string,pathname:string):Answer|null=>method!=='GET'?null:pathname===sessionUrl+'/activity'?{body:{at:new Date().toISOString(),items:nowItems}}
+ :pathname==='/api/automations'?{body:{...automationList,items:automationList.items.map((item,index)=>index===1?{...item,name:item.name+' '+panelWord}:item),approvals:auditAutomationApprovals.flatMap(({question})=>question.automation?[{...question.automation,automationId:automationList.items[0]!.id}]:[]).slice(0,1),madeHere:[automationList.items[1]!.id]}}:null;
+const nowOpen=async(page:Page)=>{await page.locator('.chat-now-chip,.chat-background-chip').first().click({timeout:8000});await page.locator('#chat-side-panel[data-view="now"] .chat-now').waitFor({timeout:8000});await page.waitForTimeout(400);};
 export const panelViews=():AuditWindow[]=>[
+ panelView('now',nowOpen,nowAnswer),
+ panelView('now-open',async page=>{await nowOpen(page);const panel=page.locator('#chat-side-panel');await panel.getByRole('button',{name:'출력 더 보기'}).first().click({timeout:5000});await panel.getByRole('button',{name:'승인 검토'}).first().click({timeout:5000});await page.waitForTimeout(200);},nowAnswer),
+ panelView('now-empty',nowOpen,(method,pathname)=>pathname==='/api/automations'&&method==='GET'?{body:{...automationList,items:[],history:[]}}:null),
+ panelView('now-error',async page=>{await nowOpen(page);await page.locator('#chat-side-panel [role=alert]').first().waitFor({timeout:5000});},panelFails(/\/activity$|\/api\/automations$/)),
  panelView('work',panelWork('제목이 세로로'),panelAnswer),
  panelView('work-open',async page=>{await panelWork('제목이 세로로')(page);await panelUnfold(page);},panelAnswer),
  panelView('job',panelWork('pnpm vitest'),panelAnswer),

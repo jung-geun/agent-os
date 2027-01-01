@@ -58,12 +58,3 @@ export function BackgroundLine({work,nowMs,onOpenSession}:{work:BackgroundView;n
   {items.length>0&&more>0&&<span>외 {more}개</span>}
  </section>;
 }
-
-/** The composer's bottom row: how much still runs; opens the 태스크 panel, where it is listed. */
-export function BackgroundChip({work,open,onOpen}:{work:BackgroundView|null;open:boolean;onOpen:()=>void}){
- if(!work)return null;
- const total=work.counts.jobs+work.counts.agents+work.counts.terminals,text=backgroundLabel(work.counts);
- return <button type="button" className="chat-background-chip" aria-controls="chat-side-panel" aria-pressed={open} aria-label={text+' · 태스크 열기'} title={text+' · 누르면 태스크'} onClick={onOpen}>
-  <i className="chat-background-ring" aria-hidden="true"/><span>백그라운드</span><b>{total}</b>
- </button>;
-}

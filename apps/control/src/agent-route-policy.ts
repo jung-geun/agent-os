@@ -659,6 +659,8 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/native-agent/sessions','deny'],
  ['GET','/api/native-agent/sessions/:id','deny'],
  ['GET','/api/native-agent/sessions/:id/background','deny'],
+ // Command output of the owner's conversation: never an agent's to read.
+ ['GET','/api/native-agent/sessions/:id/activity','deny'],
  ['POST','/api/native-agent/sessions/:id/background/stop','deny'],
  ['POST','/api/native-agent/sessions/:id/child-message','deny'],
  ['GET','/api/native-agent/sessions/:id/task-graphs','deny'],
@@ -890,6 +892,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/cli/sessions/:id/rewind','deny'],
  ['POST','/api/cli/sessions/:id/branch','deny'],
  ['POST','/api/cli/runs/:id/cancel','deny'],
+ ['POST','/api/cli/sessions/:id/background/stop','deny'],
  ['GET','/api/cli/settings','deny'],
  ['PUT','/api/cli/settings/:key','deny'],
  ['GET','/api/cli/auto-mode','deny'],

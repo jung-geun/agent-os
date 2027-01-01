@@ -156,6 +156,8 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.get('/api/native-agent/sessions',async request=>{await owner(request);const query=SessionListQuery.parse(request.query??{});return agent.listSessions(query.archived,{background:query.background==='1',projects:query.projects==='1'});});
  // Work the conversation started that still runs after its last run (native-background.ts); the open conversation polls it while there is any.
  app.get('/api/native-agent/sessions/:id/background',async request=>{await owner(request);return agent.sessionBackground(Id.parse(request.params).id);});
+ // What it runs or waits for right now, with the end of each command's output (session-activity.ts): the chat's 진행 상황 panel. Read-only.
+ app.get('/api/native-agent/sessions/:id/activity',async request=>{await owner(request);return agent.sessionActivity(Id.parse(request.params).id);});
  // Its task graphs (native-task-graph.ts): the 태스크 panel shows every task with its state, dependencies and sub-agent.
  app.post('/api/native-agent/sessions/:id/background/stop',async request=>{await owner(request,true);return agent.stopJob(Id.parse(request.params).id,request.body);});
  app.post('/api/native-agent/sessions/:id/child-message',{bodyLimit:64*1024},async(request,reply)=>{await owner(request,true);return reply.code(202).send(await agent.ownerChildMessage(Id.parse(request.params).id,request.body));});

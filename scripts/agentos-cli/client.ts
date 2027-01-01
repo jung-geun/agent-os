@@ -101,6 +101,8 @@ export class ControlClient {
  /** The conversation's waiting messages (and those already steered into its working run). */
  queue(id:string){return this.call('GET','/api/cli/sessions/'+encodeURIComponent(id)+'/queue',NativeQueue);}
  cancel(runId:string){return this.call('POST','/api/cli/runs/'+encodeURIComponent(runId)+'/cancel',z.unknown());}
+ /** Stops one background job or monitor, as the web's 멈추기. */
+ stopJob(id:string,runId:string,jobId:string){return this.call('POST','/api/cli/sessions/'+encodeURIComponent(id)+'/background/stop',z.object({stopped:z.boolean()}),{runId,jobId});}
  resume(id:string,note?:string,expectedRunId?:string){return this.call('POST','/api/cli/sessions/'+encodeURIComponent(id)+'/resume',z.unknown(),{...note?{note}:{},...expectedRunId?{expectedRunId}:{}});}
  /** Conversation branches (native-branch.ts): the numbered messages, and a fork up to one of them (all without). */
  branches(id:string){return this.call('GET','/api/cli/sessions/'+encodeURIComponent(id)+'/branches',NativeBranchTree);}

@@ -41,7 +41,7 @@ export type MonitorDelivery='steered'|'woke'|'lost'|/** The conversation was wok
 const clip=(text:string,max:number)=>text.length>max?text.slice(0,max-1)+'…':text;
 // Colour codes and other terminal control sequences, and a line redrawn in place (its last state counts).
 // eslint-disable-next-line no-control-regex
-const plain=(line:string)=>line.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g,'').replace(/\r+$/,'').split('\r').at(-1)!.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g,'').trimEnd();
+export const plainLine=(line:string)=>line.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g,'').replace(/\r+$/,'').split('\r').at(-1)!.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g,'').trimEnd();
 
 /** A model's own regular expression, run with a time limit: a pattern that never ends must not stop Control. */
 export function lineFilter(pattern:string|undefined):(lines:string[])=>string[]{
@@ -96,7 +96,7 @@ export class MonitorFeed implements ExecWatch {
   this.take(lines);
  }
  private take(raw:string[]){
-  let lines=raw.map(line=>clip(plain(line),2000)).filter(line=>line.trim());
+  let lines=raw.map(line=>clip(plainLine(line),2000)).filter(line=>line.trim());
   if(!lines.length)return;
   try{lines=this.keep(lines);}
   catch(error){this.closed=true;clearTimeout(this.timer);this.host.onError(error);this.host.stop('monitor.filter 정규식이 너무 오래 걸려 모니터를 멈췄습니다. 더 단순한 필터로 다시 시작하세요.');return;}

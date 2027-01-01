@@ -1,0 +1,31 @@
+/* The short automation list (automation-brief.tsx): one column at any width; the panel and the project detail give it its room. */
+.automation-brief{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.automation-brief ul{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin:0;padding:0;list-style:none}
+.automation-brief-item{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0;padding:10px 12px;border:1px solid var(--border);border-radius:var(--card-r,8px);background:light-dark(#fff,var(--surface))}
+.automation-brief-top{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.automation-brief-top strong{display:-webkit-box;flex:1;min-width:0;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;font-size:13px;font-weight:600}
+.automation-brief-item[data-enabled=false] strong{color:var(--muted)}
+.automation-brief-kind{flex:none;padding:0 7px;border-radius:999px;background:light-dark(#e8edf3,#29313a);color:light-dark(#33475b,#c3ccd6);font-size:11.5px;font-weight:600;line-height:20px}
+.automation-brief-switch{display:inline-flex;flex:none;align-items:center;gap:6px;min-height:24px;font-size:12px;white-space:nowrap;cursor:pointer}
+.automation-brief-switch input{width:18px;height:18px;min-height:0;margin:0;accent-color:var(--accent)}
+.automation-brief p{margin:0}
+.automation-brief-marks{display:flex;flex-wrap:wrap;gap:4px}
+.automation-brief-marks span{padding:0 7px;border-radius:999px;font-size:11.5px;font-weight:600;line-height:20px;background:light-dark(#e3edf9,#1f2b3c);color:light-dark(#16427f,#93bcfd)}
+.automation-brief-marks [data-mark="approval"]{background:light-dark(#fff0cc,#3a2f12);color:light-dark(#6b4300,#ecc97a)}
+.automation-brief-marks [data-mark="project"]{background:light-dark(#e6f1ec,#1d2f27);color:light-dark(#1f5a41,#9ad1b6)}
+.automation-brief-when,.automation-brief-result,.automation-brief-empty,.automation-brief-said{color:light-dark(#4a5866,#b2bbc5);font-size:12.5px}
+.automation-brief-empty{margin:0;font-size:12.5px;line-height:1.55}
+.automation-brief-result{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.automation-brief-item dl{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;margin:2px 0 0;font-size:12.5px}
+.automation-brief-item dl div{display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px;align-items:baseline}
+.automation-brief-item dt{color:light-dark(#4a5866,#b2bbc5)}
+.automation-brief-item dd{margin:0;min-width:0;font-variant-numeric:tabular-nums}
+.automation-brief-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.automation-brief-actions button,.automation-brief .automation-brief-more{min-height:0;height:var(--control-h-sm);padding:0 10px;border:1px solid var(--border-strong);border-radius:var(--control-r);background:var(--surface);color:var(--accent-text);font-size:12.5px;font-weight:500;cursor:pointer}
+.automation-brief .automation-brief-more{justify-self:start}
+.automation-brief-actions button:hover:not(:disabled),.automation-brief .automation-brief-more:hover{background:var(--accent-soft)}
+.automation-brief-actions button:disabled{color:var(--muted);cursor:default}
+.automation-brief button:focus-visible,.automation-brief input:focus-visible{outline:2px solid var(--focus,#1266dc);outline-offset:2px}
+.project-automations{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+.project-automations h3,.project-automations-link{margin-bottom:0}
+@media(pointer:coarse){.automation-brief-actions button,.automation-brief .automation-brief-more{height:36px}.automation-brief-switch{min-height:36px}.automation-brief-switch input{width:22px;height:22px}}
