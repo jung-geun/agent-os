@@ -1457,6 +1457,7 @@ export class NativeAgentService implements NativeChannelGateway {
   * (confirmTaint `switched`). Cards only a person answers stay: an artifact's delivery, AgentOS settings, a paid model, and in 전체 권한
   * a delete or overwrite (fullDeleteApproval).
   */
+ private readonly modeClosed=new WeakSet<AsyncAsk>();
  private async closeModeCards(sessionId:string,mode:'full'|'dontAsk'):Promise<void>{
   for(const ask of this.questions.open(sessionId)){
    if(ask.state!=='waiting'||!isConfirmCard(ask.question)||ask.formOnly||ask.question.call?.tool===studioDeliveryCardTool)continue;
@@ -1464,6 +1465,7 @@ export class NativeAgentService implements NativeChannelGateway {
    const asker=this.active.get(ask.askerRunId??ask.runId);
    if(!asker||mode==='full'&&!['owner','manager'].includes(this.runRole(asker)))continue;
    const home=ask.home??this.rootRun(asker);
+   this.modeClosed.add(ask);
    await this.closeAsk(home,ask,mode==='full'?'⏩ 전체 권한으로 전환하여 카드 없이 이 호출을 다시 판단합니다':'⏹ 허용된 도구만 모드로 전환하여 카드 없이 이 호출을 다시 판단합니다');
   }
  }
@@ -5344,7 +5346,7 @@ export class NativeAgentService implements NativeChannelGateway {
    await this.closeAsk(root,ask,ended?endedNote(ended.reason):'⏹ 시간 안에 답이 없어 실행하지 않았습니다');
   }
   await this.emit(run,'safety.taint_confirm',{state,tool,askId:ask.id,...mode?{mode}:{},...choice?{choice:choice.choice==='always'?'always:'+choice.scope:choice.choice}:{}}).catch(error=>this.options.onError?.(error));
-  const switched=state==='timeout'&&!ending.some(signal=>signal.aborted)&&!!await this.modeAnswer(run);
+  const switched=state==='timeout'&&this.modeClosed.has(ask)&&!ending.some(signal=>signal.aborted);
   return {state,...choice?.choice==='always'?{always:choice.scope}:{},...choice?.choice==='refuse'&&choice.reason?{reason:choice.reason}:{},...choice?.by?{by:choice.by}:{},...switched?{switched}:{}};
  }
  /** A tool's own confirmation (an MCP server marked "승인 필요", a message to send), answered by the mode before anybody is asked; null: ask. */
@@ -7007,7 +7009,7 @@ export class NativeAgentService implements NativeChannelGateway {
    if(full){
     const stop=async(reason:string)=>{await this.safetyBlocked(run,role,name,'full');return {block:true as const,reason:fullRefused(reason)};};
     const call=callDetail(name,args,safety.knownSecrets());
-    const checked=await fullReview(name,input,{root:policyRoot,protectedRoots:context.protectedRoots,remote:!!sandbox||!!remote,readSecret:taint.readSecret,redacted:call.redacted===true||call.input.includes('⟪secret:')});
+    const checked=await fullReview(name,input,{root:sandbox?context.devHosts!.sandbox!.root:context.root,protectedRoots:context.protectedRoots,remote:!!sandbox||!!remote,readSecret:taint.readSecret,redacted:call.redacted===true||call.input.includes('⟪secret:')});
     if(secretLeaving||sendsSecrets(name,input))return stop('it could send a secret out of this machine.');
     if(checked.kind==='refuse')return stop(checked.reason);
     const why=[hookAsk?'hook이 요청한 확인':'',verdict!=='allow'?'신뢰할 수 없는 내용을 읽은 뒤의 호출':'',remote?.outside?'개발 컴퓨터 작업 폴더 밖':'',projectCmd?'프로젝트 명령 템플릿':'',destructive?'삭제·덮어쓰기 가능':'',checked.kind==='approve'?checked.reason:''].filter(Boolean);

@@ -456,7 +456,7 @@ export function agoText(ms:number){
  * children, thinking), how long it has run and how long ago it last did anything, so a quiet but healthy run is told from a stuck one.
  * `waiting`: the children still working, named when the agent waits for them.
  */
-/** Said in the live view of a run in 전체 권한 (unattended safety checks). */
+/** Said in the live view of a run in 전체 권한 (calls are approved without asking). */
 export const fullAccessMark='⚠ 전체 권한';
 export function liveState(fold:RunFold,now:number,waiting=0){
  if(fold.state!=='running')return stateLine(fold);

@@ -69,6 +69,7 @@ const Task=z.object({id:z.uuid(),createdAt:z.string(),outputSchema:z.record(z.st
 const ClientRecord=z.object({
  id:z.string().regex(/^[A-Za-z0-9_-]{12}$/),name:z.string().max(80),access:McpAccess,trust:McpTrust,
  allowedRoots:z.array(z.string()).nullable(),allowedModes:z.array(McpMode).min(1),
+ /** In the file only: the list as chosen when it names a mode older Controls do not know; `allowedModes` then holds what they may use (splitMode). */modeChoices:z.array(McpMode).min(1).optional().catch(undefined),
  rateLimitPerMinute:z.number().int().min(1),maxConcurrent:z.number().int().min(1),
  salt:z.string().min(16).max(64),hash:z.string().regex(/^[a-f0-9]{64}$/),
  createdAt:z.string(),expiresAt:z.string().nullable(),revokedAt:z.string().nullable(),lastUsedAt:z.string().nullable(),
@@ -76,6 +77,15 @@ const ClientRecord=z.object({
  oauth:z.object({resource:z.string(),clientId:z.string()}).optional(),
 });
 type ClientRecord=z.infer<typeof ClientRecord>;
+const olderModes=(modes:readonly McpMode[])=>[...new Set(modes.map(mode=>McpMode.parse(splitMode(mode).mode)))];
+function storedModes(client:ClientRecord):ClientRecord{
+ const older=olderModes(client.allowedModes);
+ return older.join()===client.allowedModes.join()?client:{...client,allowedModes:older,modeChoices:client.allowedModes};
+}
+/** The list as chosen, unless an older Control changed it since. */
+function chosenModes({modeChoices,...client}:ClientRecord):ClientRecord{
+ return modeChoices&&olderModes(modeChoices).join()===client.allowedModes.join()?{...client,allowedModes:modeChoices}:client;
+}
 const StoreFile=z.object({version:z.literal(1),enabled:z.boolean(),clients:z.array(ClientRecord)});
 type StoreFile=z.infer<typeof StoreFile>;
 /** Who is calling: the verified client, as every tool sees it. */
@@ -127,7 +137,7 @@ export class McpClientService {
    if(text===undefined)return {version:1 as const,enabled:false,clients:[]};
    const parsed=StoreFile.safeParse((()=>{try{return JSON.parse(text) as unknown;}catch{return null;}})());
    if(!parsed.success)throw new AppError('internal_error','외부 에이전트('+this.label+') 저장 파일을 읽지 못했습니다 (private/'+this.is.file+'). 파일을 확인하세요.',500);
-   return parsed.data;
+   return {...parsed.data,clients:parsed.data.clients.map(chosenModes)};
   })();
   try{this.data=await this.loading;return this.data;}finally{this.loading=undefined;}
  }
@@ -135,7 +145,7 @@ export class McpClientService {
   const next=this.writing.then(async()=>{
    const current=structuredClone(await this.load());
    const result=change(current);
-   await this.deps.store.set(this.is.file,JSON.stringify(current,null,1));
+   await this.deps.store.set(this.is.file,JSON.stringify({...current,clients:current.clients.map(storedModes)},null,1));
    this.data=current;
    return result;
   });
@@ -336,7 +346,7 @@ export const McpToolInputs={
   cwd:z.string().trim().min(1).max(4096).optional().describe('작업 폴더(이 컴퓨터의 절대 경로). 소유자가 허용한 폴더 안이어야 합니다.'),
   model:z.string().trim().min(1).max(200).optional().describe('모델 이름 또는 등급(/model이 받는 형식). 생략하면 AgentOS 기본.'),
   effort:NativeEffort.optional(),
-  mode:McpMode.optional().describe('권한 모드: acceptEdits | manual | plan | auto(신뢰 클라이언트만). 생략하면 토큰의 기본.'),
+  mode:McpMode.optional().describe('권한 모드: acceptEdits | manual | plan | dontAsk(허용된 도구만) | auto(신뢰 클라이언트만). 생략하면 토큰의 기본.'),
   outputSchema:z.record(z.string(),z.unknown()).optional().describe('최종 답을 이 JSON Schema에 맞는 JSON으로 받습니다 (status/result의 output).'),
   idempotencyKey:z.string().trim().min(1).max(120).optional().describe('같은 키로 다시 부르면 새 태스크를 만들지 않고 처음 것을 돌려줍니다.'),
   ...Wait,

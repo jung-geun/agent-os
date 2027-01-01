@@ -35,7 +35,7 @@ const table:Row[]=[
  ['message','network','A','CC','CC','H'],['tts','network','A','CC','CC','H'],['image_generate','network','A','CC','CC','H'],
  ['unclassified_plugin_tool',null,'A','CC','CC','H'],
 ];
-const letter:Record<ModeDecision,string>={allow:'A',confirm:'C',hide:'H'};
+const letter:Record<ModeDecision,string>={allow:'A',confirm:'C',hide:'H',refuse:'R'};
 const at=(mode:Mode,tool:string,risk:PluginRisk|null,inWorkspace?:boolean,readOnlyAction?:boolean)=>letter[modeDecision(mode,{tool,risk,inWorkspace,readOnlyAction})];
 
 describe('permission modes',()=>{

@@ -13,7 +13,7 @@ export const modeEvents:ReadonlySet<string>=new Set(['run.started','run.finished
 
 /*
  * The tool permission mode of a conversation (packages/contracts/src/permission-mode.ts) as a small chip under the composer ("자동");
- * a click opens a popover: "권한 모드", the four modes with their description, a check on the one in use and the digit (1-4) that
+ * a click opens a popover: "권한 모드", the modes with their description, a check on the one in use and the digit (1-6) that
  * picks it while the popover is open, and a link to the safety settings. Before the first message (no session) it changes the
  * owner's default for new conversations (agent.permissionMode). The composer places it (agent-chat-status.tsx `modeSlot`).
  * 전체 권한 (full) is orange: picking it opens a confirmation dialog (what it lets through, how long: 4h … 무기한, 12 hours by default),
@@ -39,12 +39,13 @@ export function FullAccessConfirm({isDefault,duration,saving=false,error='',onDu
  const titleId=useId();
  return <form method="dialog" className="perm-full-form" aria-labelledby={titleId} onSubmit={event=>{event.preventDefault();onConfirm();}}>
   <h2 id={titleId}><span aria-hidden="true">⚠ </span>전체 권한 켜기</h2>
-  <p>{isDefault?'새 대화 전부가':'이 대화와 하위 에이전트가'} <strong>일상 작업을 확인 카드 없이</strong> 실행합니다. 보호 경로와 위험한 도구 호출은 안전 검사를 받습니다.</p>
+  <p>{isDefault?'새 대화 전부가':'이 대화와 하위 에이전트가'} <strong>확인이 필요한 도구 호출까지 묻지 않고</strong> 실행합니다. 자동 승인한 호출은 기록에 남습니다.</p>
   <ul className="perm-full-notes">
-   {!isDefault&&<li>열려 있는 도구 확인 카드는 자동 승인하지 않습니다.</li>}
+   <li>삭제·덮어쓰기 가능성이 있는 호출은 한 번씩 확인합니다.</li>
+   {!isDefault&&<li>열려 있는 도구 확인 카드도 닫고 같은 기준으로 바로 처리합니다.</li>}
    <li>게스트·멤버의 메시지가 섞인 작업에는 적용되지 않습니다(자동 모드로 판단).</li>
-   <li>보호 경로 쓰기, 비밀 전송, 강제 푸시, 운영 배포 등은 명시적 승인 없이는 실행하지 않습니다.</li>
-   <li>분류기가 위험한 호출을 승인할 수 없거나 별도 확인이 필요하면 기다리지 않고 차단합니다.</li>
+   <li>거부 규칙, 훅의 거부, 보호된 AgentOS 상태, 비밀값 전송은 계속 막습니다.</li>
+   <li>게시·배포·설정 변경처럼 되돌리기 어려운 작업도 묻지 않고 실행할 수 있습니다.</li>
   </ul>
   {isDefault
    ?<p className="perm-full-warn" role="note">기본값으로 켜면 기한이 없습니다. 밤새 돌릴 대화에서만 켜는 것을 권장합니다.</p>

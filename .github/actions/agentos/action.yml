@@ -31,7 +31,7 @@ inputs:
     required: false
     default: ''
   permission-mode:
-    description: auto, manual, acceptEdits or plan (full is refused for API tokens). A confirmation card ends the run as blocked.
+    description: auto, manual, acceptEdits, plan or dontAsk (full is refused for API tokens). A confirmation card ends the run as blocked.
     required: false
     default: ''
   max-turns:

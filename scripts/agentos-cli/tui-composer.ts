@@ -176,7 +176,7 @@ export function statusBar(facts:ComposerFacts,width:number,paint:Paint):string{
 
 const effortGlyphs:Record<string,string>={none:'○',off:'○',minimal:'○',low:'◔',medium:'◑',high:'◕',xhigh:'●',max:'●'};
 const effortTones:Record<string,Tone>={none:'muted',off:'muted',minimal:'muted',low:'muted',medium:'info',high:'accent',xhigh:'warn',max:'warn'};
-const modeTones:Record<PermissionMode,Tone>={auto:'ok',manual:'info',acceptEdits:'accent',plan:'warn',full:'error'};
+const modeTones:Record<PermissionMode,Tone>={auto:'ok',manual:'info',acceptEdits:'accent',plan:'warn',full:'error',dontAsk:'info'};
 
 /** The model and effort the line names: the working run's own, else what the conversation's next run uses, else the last run's. */
 export function modelNow(facts:Pick<ComposerFacts,'server'|'run'|'working'|'defaultModel'|'nextEffort'|'nextModel'>):{name:string;effort:string|null;replaced?:string|null}|null{
