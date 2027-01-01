@@ -2,6 +2,13 @@ name: candidate-ci
 on:
   push:
     branches: ['ci/**']
+  # Every pull request into dev runs the same checks, so a break is found before it is merged, not at release time.
+  pull_request:
+    branches: [dev]
+    types: [opened, synchronize, reopened, ready_for_review]
+concurrency:
+  group: candidate-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
