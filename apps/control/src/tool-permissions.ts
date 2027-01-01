@@ -384,11 +384,42 @@ function matchesCall(rule:Pick<ToolRule,'tool'|'pattern'>,call:RuleCall):boolean
 
 /** Candidate paths are hints for the local impact scan, never authorization or a complete shell evaluation. */
 export interface DeleteImpactPlan {targets:string[];unknown:boolean;copies?:{destination:string;sources:string[]}[]}
-const removeCommands=new Set(['rm','rmdir','unlink','shred','truncate','gtruncate','grm','gunlink','gshred','grmdir','trash','trash-put','wipe','srm','dd','tee','rsync','install','mv','cp','gcp','gmv','patch','sponge','fallocate','wipefs','mkfs','newfs']);
+const removeCommands=new Set(['rm','rmdir','unlink','shred','truncate','gtruncate','grm','gunlink','gshred','grmdir','trash','trash-put','wipe','srm','dd','tee','rsync','rclone','ditto','scp','install','mv','cp','gcp','gmv','patch','sponge','rimraf','del-cli','fallocate','wipefs','mkfs','newfs']);
 const gitKnown=new Set(['add','am','apply','archive','bisect','bundle','checkout','checkout-index','cherry-pick','clean','clone','commit','config','difftool','fetch','filter-branch','format-patch','gc','init','lfs','merge','mergetool','mv','notes','prune','pull','push','read-tree','rebase','remote','repack','reset','restore','revert','rm','send-email','sparse-checkout','submodule','switch','update-index','update-ref','worktree']);
 const sqlClients=/^(?:sqlite3?|psql|pg_restore|dropdb|mysql|mariadb|mysqlsh|sqlcmd|sqlplus|mongosh?|redis-cli|duckdb|clickhouse(?:-client)?|bq)$/i;
-const shellWrappers=new Set(['sudo','doas','su','env','xargs','eval','exec','source','.','command','builtin','nohup','nice','time','timeout','watch','sh','bash','zsh','fish','dash','ksh','csh','tcsh','osascript','open','parallel','ssh','powershell','pwsh','cmd','busybox','toybox','stdbuf','chroot','unshare','nsenter','setsid','flock','screen','tmux','make','ninja','trap','zmodload','enable']);
+const shellWrappers=new Set(['sudo','doas','su','env','xargs','eval','exec','source','.','command','builtin','nohup','nice','time','timeout','watch','sh','bash','zsh','fish','dash','ksh','csh','tcsh','osascript','open','parallel','ssh','powershell','pwsh','cmd','busybox','toybox','stdbuf','chroot','unshare','nsenter','setsid','flock','screen','tmux','trap','zmodload','enable','ed','ex']);
 const scriptRunner=/^(?:node|deno|bun|tsx|ts-node|python[\d.]*|pypy[\d.]*|perl|ruby|php|lua|tclsh|expect)$/;
+/** Runs its remaining words as a command, here or in a container: what it starts is looked for among them. */
+const commandRunners=/^(?:docker|podman|nerdctl|kubectl|npx|bunx|pnpx|pnpm|npm|yarn|corepack|uvx?|poetry|mise|direnv|fd|rg|entr)$/;
+const startsRemoval=/^(?:rm|rmdir|unlink|shred|truncate|mv|cp|dd|rimraf|del-cli|sh|bash|zsh|dash)$/;
+/** Words that name a removal in command-line tools (aws s3 rm, terraform destroy, prisma migrate reset, gh repo delete). */
+const removalWord=/^(?:-{0,2}(?:delete|remove|prune|purge)|rm|rmi|rb|drop|destroy|erase\w*|reset|uninstall|unpublish|flushall|flushdb|deinit|down)$/i;
+/** Environment that changes which program runs or what it loads first. */
+const loaderVariable=/^(?:PATH|IFS|ENV|BASH_ENV|SHELLOPTS|BASHOPTS|ZDOTDIR|EDITOR|VISUAL|PAGER|NODE_OPTIONS|NODE_PATH|RUBYOPT|PYTHON\w*|PERL5\w*|LD_\w*|DYLD_\w*|GIT_\w*)\+?=/;
+/** An interpreter given a script file or module runs like any other program; inline code, its input and unknown options are not read here. */
+function inlineCode(words:readonly ShellWord[]):boolean{
+ const [first,second]=words;
+ if(!first||first.expanded||first.glob)return true;
+ if(first.text==='-m')return !second||!plainWord.test(second.text);
+ return first.text.startsWith('-')&&!/^(?:--version|-v|-V|--test|--check)$/.test(first.text)||/^(?:eval|repl)$/.test(first.text);
+}
+/** The command behind a plain prefix (`FOO=1 x`, `env FOO=1 x`, `timeout 60 x`, `nohup x`); any option of the prefix leaves it as it is. */
+function behindPrefix(words:readonly ShellWord[]):readonly ShellWord[]{
+ let rest=words;
+ for(let depth=0;depth<8;depth++){
+  const [head,...after]=rest;
+  if(!head||head.expanded||head.glob)return rest;
+  const name=basename(head.text);
+  let index=0;
+  if(name==='env')while(after[index]&&!after[index]!.expanded&&/^[A-Za-z_]\w*=/.test(after[index]!.text)&&!loaderVariable.test(after[index]!.text))index++;
+  else if(name==='timeout'){if(!/^\d+(?:\.\d+)?[smhd]?$/.test(after[0]?.text??''))return rest;index=1;}
+  else if(!['nohup','time','nice','command'].includes(name))return rest;
+  const next=after[index];
+  if(!next||next.text.startsWith('-')||/^[A-Za-z_]\w*=/.test(next.text))return rest;
+  rest=after.slice(index);
+ }
+ return rest;
+}
 const dynamicPath=(text:string)=>/[\u0000-\u001f\u007f$*?{}[\]\\]/.test(text)||text.startsWith('~')&&!/^~(?:\/|$)/.test(text);
 function deleteShellPlan(parsed:ShellParse,base:string):DeleteImpactPlan|null{
  if(!parsed.ok)return {targets:[],unknown:true};
@@ -399,14 +430,17 @@ function deleteShellPlan(parsed:ShellParse,base:string):DeleteImpactPlan|null{
  const add=(text:string)=>{const path=asPath(text);if(!path||targets.length>=32){unknown=true;return;}targets.push(path);};
  for(const segment of parsed.segments){
   for(const {op,target} of segment.redirects)if(target!==null&&op.includes('>')&&!op.includes('>>')&&target!=='/dev/null'){mark();add(target);}
-  const [head,...words]=segment.words;
-  if(!head)continue;
+  const [head,...words]=behindPrefix(segment.words);
+  if(!head){if(segment.assignments.some(item=>loaderVariable.test(item)))mark(true);continue;}
   const name=basename(head.text),values=words.map(word=>word.text);
   const has=(pattern:RegExp)=>values.some(value=>pattern.test(value));
   const operands=()=>{const boundary=values.indexOf('--');return values.filter((value,i)=>value!=='--'&&(boundary>=0&&i>boundary||!value.startsWith('-')));};
   if(['cd','pushd','popd'].includes(name)){cd=true;continue;}
   if(words.some(word=>word.expanded||word.glob)&&(['git','docker','podman','nerdctl','find','kubectl','helm'].includes(name)))mark(true);
-  if(head.expanded||head.glob||/[{}\n\r]/.test(head.text)||segment.assignments.length||shellWrappers.has(name)||scriptRunner.test(name)||sqlClients.test(name)||/^(?:mkfs|newfs)[.-]/.test(name))mark(true);
+  if(head.expanded||head.glob||/[{}\n\r]/.test(head.text)||segment.assignments.some(item=>loaderVariable.test(item))||shellWrappers.has(name)||scriptRunner.test(name)&&(!/^(?:node|deno|bun|tsx|ts-node|python[\d.]*|pypy[\d.]*)$/.test(name)||inlineCode(words))||sqlClients.test(name)||/^(?:mkfs|newfs)[.-]/.test(name))mark(true);
+  if(commandRunners.test(name)&&values.some(value=>startsRemoval.test(basename(value))||sqlClients.test(basename(value)))||name==='fd'&&has(/^(?:-[xX]|--exec(?:-batch)?)$/)||name==='rg'&&has(/^--pre(?:=|$)/))mark(true);
+  if(name!=='git'&&has(removalWord)&&!readOnlySegment({...segment,words:[head,...words]}))mark(true);
+  if(name==='sort'&&has(/^(?:-\w*o|--output)/)||name==='openssl'&&has(/^-out$/)||name==='git'&&has(/^--output(?:=|$)/)||name==='sed'&&has(/(?:^|[;{}\/\d$])\s*[wW]\s+\S/))mark(true);
   if(removeCommands.has(name)){
    const paths=operands();
    if(/^(?:cp|mv|gcp|gmv|install)$/.test(name)){
@@ -441,7 +475,8 @@ function deleteShellPlan(parsed:ShellParse,base:string):DeleteImpactPlan|null{
    const sub=values[i],rest=values.slice(i+1),flags=(p:RegExp)=>rest.some(word=>p.test(word));
    if(indirect||!sub||/[${}*?]/.test(sub))mark(true);
    else if(!gitReaders.has(sub)&&!gitKnown.has(sub))mark(true);
-   else if(sub==='clean'||sub==='reset'&&flags(/^(?:--hard|--keep|--merge)$/)||sub==='branch'&&flags(/^(?:--delete|--move|--force|-\w*[dDMf]\w*)$/)||sub==='push'&&flags(/^(?:--(?:delete|force[\w-]*|mirror|prune)(?:=|$)|-\w*[df]\w*|[+:].*)$/)||
+   else if(sub==='clean'||sub==='reset'&&flags(/^(?:--hard|--keep|--merge)$/)||sub==='branch'&&flags(/^(?:--delete|--move|--force|-\w*[dDMf]\w*)$/)||sub==='push'&&flags(/^(?:--(?:delete|force[\w-]*|mirror|prune)(?:=.*)?|-\w*[df]\w*|[+:].*)$/)||sub==='fetch'&&flags(/^(?:--(?:force|prune[\w-]*)|-\w*[fpP]\w*|\+.*)$/)||sub==='pull'&&flags(/^(?:--(?:force|prune[\w-]*)|-\w*[fp]\w*|\+.*)$/)||
+    sub==='remote'&&/^(?:rm|remove|prune)$/.test(rest[0]??'')||sub==='remote'&&rest[0]==='update'&&flags(/^(?:-p|--prune)$/)||sub==='reflog'&&/^(?:expire|delete)$/.test(rest[0]??'')||['submodule','notes','lfs'].includes(sub)&&flags(/^(?:deinit|remove|prune)$/)||sub==='archive'&&flags(/^-o/)||
     ['restore','checkout','switch','rebase','revert','filter-branch','gc','prune','update-ref','read-tree','checkout-index','rm','mv','apply'].includes(sub)||sub==='stash'&&!['list','show'].includes(rest[0]??'')||sub==='worktree'&&['remove','prune','move'].includes(rest[0]??'')||sub==='tag'&&flags(/^(?:--delete|--force|-\w*[df]\w*)$/)){
     mark(true);
     if(['clean','reset','restore','checkout','rm','apply'].includes(sub)&&!cd)add(gitBase);

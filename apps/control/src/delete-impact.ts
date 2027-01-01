@@ -26,8 +26,10 @@ export async function deleteImpactReport(plan:DeleteImpactPlan,options:Options):
  const stop=()=>controller.abort(),alive=()=>!controller.signal.aborted&&!options.signal?.aborted&&Date.now()<end;
  options.signal?.addEventListener('abort',stop,{once:true});
  const hidden=(path:string)=>isSecretPath(path)||sensitive.test(path)||options.protectedRoots.some(root=>pathInside(root,path));
- const safe=(value:string)=>hideSecrets(value,options.known).text.replace(/[\p{Cc}\p{Cf}]/gu,'�').slice(0,104);
- const pathLabel=(path:string)=>hidden(path)?'[가림]':safe(path);
+ const safe=(value:string)=>hideSecrets(value,options.known).text.replace(/[\p{Cc}\p{Cf}]/gu,'�');
+ const clip=(text:string,max:number)=>text.length<=max?text:text.slice(0,Math.floor(max/3))+'…'+text.slice(text.length-(max-Math.floor(max/3)-1)); // The file name at the end stays.
+ const pathLabel=(path:string,max=160)=>hidden(path)?'[가림]':clip(safe(path),max);
+ let base='';
  const lines:string[]=[];
  const categories=['대상 경로','파일 수·크기','Git 추적·미커밋','작업 폴더 참조','심볼릭 링크','하드 링크','프로젝트','자동화'];
  const empty=()=>categories.map(name=>name+': '+unknown).join('\n');
@@ -36,7 +38,7 @@ export async function deleteImpactReport(plan:DeleteImpactPlan,options:Options):
  const roots=new Set<string>(),realTargets=new Set<string>(),counted=new Set<string>(),inodes=new Map<string,number>();
  const fileSamples:string[]=[],matches:string[]=[],sym:string[]=[],hard:string[]=[];
  let refs=0,syms=0,hards=0,refsPartial=false,linksPartial=false;
- const sample=(into:string[],path:string)=>{if(into.length<limits.shown)into.push(pathLabel(path));};
+ const sample=(into:string[],path:string)=>{if(into.length<limits.shown)into.push(hidden(path)?pathLabel(path):clip(safe(base&&pathInside(base,path)?relative(base,path)||'.':path),104));};
  const markFile=(path:string,info:Stats)=>{
   if(!info.isFile()||counted.has(path))return;
   counted.add(path);files++;bytes+=info.size;
@@ -67,6 +69,7 @@ export async function deleteImpactReport(plan:DeleteImpactPlan,options:Options):
   if(options.remote||!alive()||!plan.targets.length&&!plan.copies?.length)return empty();
   const root=await realpath(options.root).catch(()=>null);
   if(!root||hidden(root)||!alive())return empty();
+  base=root;
   const candidates=[...plan.targets];
   for(const {destination,sources} of plan.copies??[]){
    if(!alive()||hidden(destination))break;
@@ -115,7 +118,7 @@ export async function deleteImpactReport(plan:DeleteImpactPlan,options:Options):
        const actual=await realpath(path).catch(()=>null);
        if(actual){if(related(actual))match=true;}else missing=true;
       }
-      if(match){count++;if(project&&item.id)projects.add(item.id);if(names.length<limits.shown)names.push(safe(item.name));}
+      if(match){count++;if(project&&item.id)projects.add(item.id);if(names.length<limits.shown)names.push(clip(safe(item.name),104));}
      }
      return rows(count,names)+(missing?' · 나머지 '+unknown:'');
     };
