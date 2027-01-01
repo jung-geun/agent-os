@@ -229,7 +229,7 @@ describe('input during a run is taken in at once and shown so',()=>{
 
  it('Discord: a click on a confirmation card gets no "입력이 전달되었습니다" reply; its footer says ▶ 실행됨 or ⏹ 거절됨',async()=>{
   expect(answeredCardTail({question:'[안전 확인 abcdef] exec'},'한 번 허용')).toBe('▶ 실행됨');
-  expect(answeredCardTail({question:'[안전 확인 abcdef] exec'},'항상 허용 · 이 대화')).toBe('▶ 실행됨');
+  expect(answeredCardTail({question:'[안전 확인 abcdef] exec',options:[{label:'항상 허용 · 이 대화'}]},'항상 허용 · 이 대화')).toBe('▶ 실행됨');
   expect(answeredCardTail({question:'[안전 확인 abcdef] exec'},'거절')).toBe('⏹ 거절됨');
   expect(answeredCardTail({question:'[안전 확인 abcdef] exec'},'위험해 보여요')).toBe('⏹ 거절됨');
   expect(answeredCardTail({question:'[안전 확인 abcdef] exec'},'중단')).toBe('⏹ 중단됨');

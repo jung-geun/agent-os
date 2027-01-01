@@ -183,16 +183,39 @@ export type ConfirmAnswer={choice:'once'}|{choice:'always';scope:ToolRuleScope}|
  * What an answer to the card chose. Only the exact choices approve (한 번 허용, the older 실행 허용, 항상 허용 · <offered scope>);
  * 중단 aborts the run; anything else refuses, and typed text is passed on as the reason. `by` is the name a chat card adds ("답한 사람: …").
  */
-export function confirmAnswer(answer:string|undefined,offered:readonly ToolRuleScope[]=[]):ConfirmAnswer&{by?:string}{
+export function confirmAnswer(answer:string|undefined,offered:readonly ToolRuleScope[]=[],question?:string):ConfirmAnswer&{by?:string}{
  if(!answer)return {choice:'refuse'};
- const by=/^답한 사람:\s*(.+)$/m.exec(answer)?.[1]?.trim();
- const line=/^답변:[ \t]*([\s\S]*?)(?:\n답한 사람:[\s\S]*)?$/m.exec(answer)?.[1]??/^메시지:[ \t]*([\s\S]*)$/m.exec(answer)?.[1]??answer;
- const chosen=line.trim(),who=by?{by}:{};
+ const message=answer.replace(/\r\n/g,'\n');
+ const header=question===undefined?null:'질문: '+question.replace(/\r\n/g,'\n')+'\n';
+ let chosen:string,by:string|undefined;
+ const card=header!==null?(message.startsWith(header)?message.slice(header.length):null):/^질문: [^\n]*\n([\s\S]*)$/.exec(message)?.[1];
+ const reply=/^답변:[ \t]*([\s\S]*)$/.exec(card??'')?.[1];
+ if(reply!==undefined){
+  // Keep the complete value; a first line that looks like a choice is not enough.
+  const footer=/\n답한 사람:[ \t]*([^\n]+)$/.exec(reply);
+  by=footer?.[1]?.trim();
+  chosen=(footer?reply.slice(0,footer.index):reply).trim();
+ }else if(header!==null){
+  // Chat's typed-reply wrapper names the same question, followed by its option list and the actual message.
+  const preface=/^\[(?:Discord|채팅)에서 직전 질문에 버튼 대신 직접 답한 메시지일 수 있습니다\]\n/.exec(message)?.[0];
+  const rest=preface&&message.startsWith(preface+header)?message.slice(preface.length+header.length):'';
+  chosen=(/^(?:선택지:\n(?:[0-9]+\. [^\n]*\n)+)?\n메시지:[ \t]*([\s\S]*)$/.exec(rest)?.[1]??'').trim();
+ }else chosen=(message.startsWith('질문:')?'':message).trim();
+ const who=by?{by}:{};
  if(chosen===permissionChoice.once||chosen===confirmChoices.approve)return {choice:'once',...who};
  for(const scope of offered)if(chosen===alwaysChoiceLabel(scope))return {choice:'always',scope,...who};
  if(chosen===permissionChoice.abort)return {choice:'abort',...who};
  if(chosen===permissionChoice.refuse||!chosen)return {choice:'refuse',...who};
  return {choice:'refuse',reason:chosen.slice(0,500),...who};
+}
+
+/** The same decision, as a card's answered event. Never summarize only the first line of a refusal. */
+export function confirmAnswerSummary(answer:ConfirmAnswer):string{
+ if(answer.choice==='once')return permissionChoice.once;
+ if(answer.choice==='always')return alwaysChoiceLabel(answer.scope);
+ if(answer.choice==='abort')return permissionChoice.abort;
+ const reason=answer.reason;
+ return !reason?permissionChoice.refuse:reason.length>200?reason.slice(0,199)+'…':reason;
 }
 
 const nonceKey=randomBytes(32);
