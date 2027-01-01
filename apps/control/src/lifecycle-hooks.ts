@@ -1,3 +1,6 @@
+import {classifyFailure,failureRecoveryLimits,recoveryCommand,waitForFailureRetry,type FailureRecovery} from './failure-recovery.ts';
+import type {AutomationFailureKind} from '@agent-os/contracts/automation';
+import {maskDestinationText} from './content-destinations.ts';
 import {createHash} from 'node:crypto';
 import {realpathSync,type Stats} from 'node:fs';
 import {lstat,mkdir,readFile,rename,writeFile} from 'node:fs/promises';
@@ -37,7 +40,7 @@ const pathTools=new Set(['write_file','edit_file','read_file','list_dir']);
 export type HookFileStatus='active'|'pending'|'changed'|'refused'|'invalid'|'missing';
 /** `extended`: it uses event, type or field names versions before 0.1.52 skipped; `disablesAll`: its disableAllHooks is on. */
 export interface HookFileView {path:string;kind:HookSourceKind;status:HookFileStatus;hash:string|null;problem?:string;handlers:HookHandler[];unsupported:string[];extended?:boolean;disablesAll?:boolean}
-export interface HookRunRecord {at:string;event:HookEvent;type:HookType;background?:boolean;source:HookSourceKind;file:string;hookId:string;command:string;matcher:string;tool?:string;sessionId?:string;exitCode:number|null;timedOut:boolean;durationMs:number;outcome:string;message:string}
+export interface HookRunRecord {failure?:AutomationFailureKind;attempt?:number;diagnosis?:string;at:string;event:HookEvent;type:HookType;background?:boolean;source:HookSourceKind;file:string;hookId:string;command:string;matcher:string;tool?:string;sessionId?:string;exitCode:number|null;timedOut:boolean;durationMs:number;outcome:string;message:string}
 export interface HookListing {off:boolean;globalPath:string;files:HookFileView[];recent:HookRunRecord[];events:readonly HookEvent[];types:readonly HookType[];/** Background hooks running now. */background:number;/** The owner's list of HTTP hook URLs (null: none given) and the names of the header variables. */http:{urls:string[]|null;env:string[]}}
 interface Store {trusted:Record<string,string>;/** Approvals given by a version that shows new types and fields; older versions drop it when they write, so those files wait again. */reviewed:Record<string,string>;disabled:string[];off:boolean}
 /** Who and where an event happens; the functions are read only when a hook is about to run (no cost for a run without hooks). */
@@ -133,6 +136,8 @@ export class LifecycleHooks {
  private readonly modelSlots=new Slots(hookLimits.modelHooks);
  /** Background hooks by conversation; they end with it. */
  private readonly background=new Map<string,Set<AbortController>>();
+ private readonly recoveryWaiting=new Map<string,{sessionId:string;controller:AbortController}>();
+ recovery?:FailureRecovery;
  /** What background hooks (and a model change) have to say to a conversation's next request, by what said it. */
  private readonly pending=new Map<string,Map<string,string>>();
  private readonly wakes=new Map<string,number>();
@@ -398,19 +403,24 @@ export class LifecycleHooks {
  }
  private backgroundCount(){return [...this.background.values()].reduce((sum,set)=>sum+set.size,0);}
  /** Starts an `async` hook: it steers nothing, is bounded in number and time, and ends with its conversation. */
- private startBackground(handler:HookHandler,input:string,context:HookContext,tool?:string){
-  const running=this.background.get(context.sessionId)??new Set<AbortController>();
+ private hookReplay(handler:HookHandler){
+  return handler.source==='global'&&handler.background==='async'&&handler.retryOnFailure===true?recoveryCommand(handler.command,handler.args):null;
+ }
+ private startBackground(handler:HookHandler,input:string,context:HookContext,tool?:string,attempt=0){
+  const running=this.background.get(context.sessionId)??new Set<AbortController>(),safe=this.hookReplay(handler);
+  if(attempt&&!safe)return;
   if(running.size>=hookLimits.asyncPerSession||this.backgroundCount()>=hookLimits.asyncTotal){
-   this.record(handler.event,{handler,exitCode:null,timedOut:false,durationMs:0,stdout:'',stderr:'',error:'백그라운드 훅이 이미 '+running.size+'개 실행 중이라 시작하지 않았습니다.'},context,tool);
+   const row=this.record(handler.event,{handler,exitCode:null,timedOut:false,durationMs:0,stdout:'',stderr:'',error:'백그라운드 훅 대기열 포화'},context,tool,attempt,'queue_full');
+   if(row.failure==='queue_full')this.scheduleHookRecovery(handler,context,tool,attempt);
    return;
   }
   const controller=new AbortController();
   running.add(controller);this.background.set(context.sessionId,running);
-  void runHookCommand(handler,input,context.cwd,controller.signal,context.projectDir??context.cwd).then(async result=>{
-   running.delete(controller);
-   if(!running.size&&this.background.get(context.sessionId)===running)this.background.delete(context.sessionId);
-   this.record(handler.event,result,context,tool);
+  void runHookCommand(safe?{...handler,command:safe.file,args:safe.args}:handler,attempt?'':input,context.cwd,controller.signal,context.projectDir??context.cwd).then(async result=>{
+   const row=this.record(handler.event,{...result,handler},context,tool,attempt);
    if(controller.signal.aborted)return;
+   if(result.timedOut&&row.failure==='connection')this.scheduleHookRecovery(handler,context,tool,attempt);
+   if(attempt)return; // A recheck never contributes output, context, permissions, or a conversation wake.
    if(handler.background==='rewake'&&result.exitCode===2){
     const text=hookWakePrefix+' ('+clip(oneLine(hookLabel(handler)),80)+', 종료 코드 2):\n'+longHookText(result.stderr.trim()||result.stdout.trim()||'(내용 없음)',null);
     const count=this.wakes.get(context.sessionId)??0;
@@ -420,7 +430,23 @@ export class LifecycleHooks {
    }
    const said=readAsyncOutput(result.stdout),text=[said.message,said.context].filter(Boolean).join('\n');
    if(text)this.later(context.sessionId,handler.id+(handler.event==='SessionStart'?'':':'+Date.now()),text);
-  }).catch(error=>this.options.onError?.(error));
+  }).catch(error=>this.options.onError?.(error)).finally(()=>{
+   running.delete(controller);
+   if(!running.size&&this.background.get(context.sessionId)===running)this.background.delete(context.sessionId);
+  });
+ }
+ private scheduleHookRecovery(handler:HookHandler,context:HookContext,tool:string|undefined,attempt:number){
+  if(!this.hookReplay(handler)||attempt>=failureRecoveryLimits.delaysMs.length||this.recoveryWaiting.has(handler.id)||this.recoveryWaiting.size>=hookLimits.asyncTotal)return;
+  const controller=new AbortController();this.recoveryWaiting.set(handler.id,{sessionId:context.sessionId,controller});
+  void (async()=>{
+   await waitForFailureRetry(attempt,controller.signal);
+   const list=await this.listing();
+   const current=list.files.filter(file=>file.kind==='global'&&file.status==='active').flatMap(file=>file.handlers).find(item=>item.id===handler.id&&!item.disabled);
+   this.recoveryWaiting.delete(handler.id);
+   if(!list.off&&!list.files.some(file=>file.kind==='global'&&file.disablesAll)&&current&&!controller.signal.aborted&&this.hookReplay(current))this.startBackground(current,'',context,tool,attempt+1);
+  })().catch(error=>{if(!controller.signal.aborted)this.options.onError?.(error);}).finally(()=>{
+   if(this.recoveryWaiting.get(handler.id)?.controller===controller)this.recoveryWaiting.delete(handler.id);
+  });
  }
  /** Keeps something for the next request of a conversation; a newer word of the same `key` replaces it. */
  later(sessionId:string,key:string,text:string){
@@ -436,19 +462,31 @@ export class LifecycleHooks {
  /** The conversation is over (cleared or deleted): its background hooks end and what they had to say is dropped. */
  endSession(sessionId:string){
   for(const controller of this.background.get(sessionId)??[])controller.abort();
+  for(const waiting of this.recoveryWaiting.values())if(waiting.sessionId===sessionId)waiting.controller.abort();
   this.pending.delete(sessionId);this.wakes.delete(sessionId);
  }
  /** AgentOS stops: no background hook outlives it. */
- close(){for(const sessionId of [...this.background.keys()])this.endSession(sessionId);}
- private record(event:HookEvent,result:HookExecution,context:HookContext,tool?:string){
+ close(){for(const waiting of this.recoveryWaiting.values())waiting.controller.abort();for(const sessionId of [...this.background.keys()])this.endSession(sessionId);}
+ private record(event:HookEvent,result:HookExecution,context:HookContext,tool?:string,attempt=0,detail?:string){
   const one=foldHookResults(event,[result]),{handler}=result;
-  const failed=result.timedOut||result.exitCode===null&&!result.aborted;
+  const failed=!result.aborted&&(result.timedOut||result.exitCode!==0);
   const outcome=result.aborted?'cancelled':result.timedOut?'timeout':result.exitCode===null?'error':result.exitCode===2?'block':one.permission?.behavior??one.decision??(one.block?'block':one.stop?'stop':one.messages.length&&!one.notices.length?'warning':'ok');
   const message=clip(oneLine(this.mask(result.aborted?'취소됨':result.timedOut?'시간 초과':result.error??(one.block||one.permission?.message||one.reason||one.context||one.stop||one.messages[0]||(result.exitCode===0?'':result.stderr)))),hookLimits.messagePreview);
   const at=new Date().toISOString();
-  this.recentRuns.push({at,event,type:handler.type,...handler.background?{background:true}:{},source:handler.source,file:handler.file,hookId:handler.id,command:clip(this.mask(hookLabel(handler)),hookLimits.commandPreview),matcher:handler.matcher,...tool?{tool}:{},sessionId:context.sessionId,exitCode:result.exitCode,timedOut:result.timedOut,durationMs:result.durationMs,outcome,message});
+  const appropriate=outcome==='deny'||outcome==='block'&&result.exitCode===2&&handler.background!=='rewake';
+  const failure=(!result.aborted&&(failed||appropriate)&&!(handler.background==='rewake'&&result.exitCode===2))?classifyFailure({detail:detail??(appropriate?'approval_refused':result.timedOut?'timeout':undefined),exitCode:result.exitCode,
+   httpStatus:handler.type==='http'?Number(/^HTTP (\d{3})\b/.exec(result.error??'')?.[1])||undefined:undefined,text:result.error??result.stderr}):undefined;
+  const row:HookRunRecord={at,event,type:handler.type,...handler.background?{background:true}:{},source:handler.source,file:handler.file,hookId:handler.id,command:clip(this.mask(hookLabel(handler)),hookLimits.commandPreview),matcher:handler.matcher,...tool?{tool}:{},sessionId:context.sessionId,exitCode:result.exitCode,timedOut:result.timedOut,durationMs:result.durationMs,outcome,message,...attempt?{attempt}:{},...failure?{failure:failure.kind}:{}};
+  this.recentRuns.push(row);
+  if(context.sessionId!=='hook-test'){
+   const key='hook:'+handler.id;
+   if(failure?.kind==='approval_refused'||failure?.kind==='auth_expired')this.recoveryWaiting.get(handler.id)?.controller.abort();
+   if(failure)this.recovery?.observe(key,{source:'hook',kind:failure.kind,attempt,exitCode:result.exitCode??undefined,text:maskDestinationText(message)},text=>{row.diagnosis=maskDestinationText(text).slice(0,2000);});
+   else if(!result.aborted&&result.exitCode===0&&(attempt||!this.recoveryWaiting.has(handler.id)))this.recovery?.recovered(key);
+  }
   this.usageObserver?.(handler.id,at,failed||outcome==='warning');
   if(this.recentRuns.length>hookLimits.recent)this.recentRuns.splice(0,this.recentRuns.length-hookLimits.recent);
+  return row;
  }
  /** Fire-and-forget events (Notification, SessionEnd): nothing they say steers the agent. */
  async notify(context:HookContext&{message:string;type:string}){

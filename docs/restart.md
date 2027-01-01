@@ -56,9 +56,10 @@ Control 종료·강제 종료(SIGKILL)·재부팅 뒤에는 다음 Control이 �
   받는 즉시 작업을 내려놓고, runner는 자신이 보내지 않은 종료 신호로 명령이 끝났는지를 기록한다. 신호를 무시한 하위 프로세스가 아직 남아
   있으면 `onRestart:"rerun"`이어도 다시 실행하지 않고 알린다.
 - **자동 다시 실행**은 `web_search`·`web_fetch`·`memory_search`·`wait_agent`와, `exec`에 `onRestart:"rerun"`을 준 호출(이 컴퓨터에서
-  실행한 것만)에 한한다. 작업 하나당 최대 3번이며 감사 로그(`native_agent.job_rerun`)에 남는다. 지금의 권한 모드에서 확인이 필요하거나,
+  실행한 읽기 전용 고정 명령만)에 한한다. 작업 하나당 최대 3번이며 감사 로그(`native_agent.job_rerun`)에 남는다. 지금의 권한 모드에서 확인이 필요하거나,
   거부 규칙·PreToolUse 훅이 걸리거나, 처음에 확인 카드를 거쳤거나, 비밀값을 밖으로 보내거나 되살릴 수 없으면 다시 실행하지 않고
   알린다. 게스트·멤버의 실행은 다시 실행하지 않는다.
+- 작업이 실제로 실패했을 때의 분류·재시도와 읽기 전용 진단은 [자동화 실패 복구](failure-recovery.md)를 참고한다.
 - 그 밖의 도구(`browser`, `session_search`, `read_pdf`, `read_document`, `dev_sync`)는 `중단됨`으로 알린다. 전경에서 실행 중이던
   호출(작업이 아닌 것)은 예전처럼 실행과 함께 멈춘다. 작업으로 넘어갈 수 있던 전경 `exec`는 Control이 강제 종료돼도 runner가 멈춘다.
 - 대화 `/stop`, 실행 중단, 보관·삭제, `agentos restart --no-resume`은 작업을 멈추고 알리지 않는다. 기록은 7일 뒤 지운다.

@@ -1,3 +1,5 @@
+import {classifyFailure,failureFacts,recoveryCommand,type FailureFacts,type FailureRecovery} from './failure-recovery.ts';
+import {maskDestinationText} from './content-destinations.ts';
 import {randomBytes} from 'node:crypto';
 import {rm} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -18,8 +20,8 @@ import {readRequester} from './native-requester.ts';
  * reboot the next Control takes it over:
  *  - an exec whose runner still works (Rust or Node, found by pid and the job's token) is watched again, and its result
  *    is delivered to the same conversation once;
- *  - work that is gone is run again only when that is safe (web_search, web_fetch, memory_search, wait_agent; exec only when the
- *    call said onRestart:"rerun"), at most `jobLimits.reruns` times, each recorded;
+ *  - work that is gone is run again only when that is safe (web_search, web_fetch, memory_search, wait_agent; exec only for fixed readers that
+ *    opted into onRestart:"rerun"), at most `jobLimits.reruns` times, each recorded;
  *  - everything else is reported as interrupted, with the output kept so far, and the conversation decides.
  * Arguments and results are stored with secrets as placeholders.
  */
@@ -27,7 +29,7 @@ import {readRequester} from './native-requester.ts';
 export const jobLimits={leaseMs:30_000,sweepMs:3_000,pollMs:500,reruns:3,resultChars:32_000,tailChars:4000,
  /** A job recorded without a process id this recently may still be starting. */startingMs:10_000,
  /** Records are removed this long after they were delivered; older undelivered ones are no longer announced. */keepMs:7*24*3600_000} as const;
-/** Read-only or idempotent tools a lost job runs again on its own; exec needs the call's onRestart:"rerun". */
+/** Read-only or idempotent tools a lost job runs again on its own; exec needs both a fixed reader and onRestart:"rerun". */
 export const rerunTools:ReadonlySet<string>=new Set(['web_search','web_fetch','memory_search','wait_agent']);
 
 export type StoredJobState='running'|'succeeded'|'failed'|'cancelled'|'interrupted';
@@ -46,6 +48,7 @@ export interface JobDelivery {
 }
 export interface DurableHost {
  db:Database;
+ recovery?:FailureRecovery;
  /** Where job folders live (private state). */
  dir:string;
  /** Whether this process may take over jobs now (the active generation, not draining or closing). */
@@ -197,6 +200,7 @@ export class DurableJobs {
  recorder(context:RecorderContext):JobRecorder{
   // Leases are renewed from the first job on, also before (or without) a takeover.
   this.start();
+  const attempted=new Set<string>();
   const links=new WeakMap<ExecLink,{info?:ProcessInfo;saved?:(info:ProcessInfo)=>void}>(),ids=new WeakMap<BackgroundJob,string>(),specs=new Map<string,JobSpec>(),sources=new Map<string,string>();
   const write=(job:BackgroundJob,change:(id:string)=>Promise<unknown>)=>{const id=ids.get(job);return id?this.write(id,()=>change(id)):Promise.resolve();};
   return {
@@ -225,10 +229,42 @@ export class DurableJobs {
     if(state)state.saved=info=>{specs.set(id,processSpec(info));void this.write(id,()=>this.sql`UPDATE native_background_jobs SET spec=${JSON.stringify(specs.get(id))} WHERE id=${id} AND owner=${this.instance}`).catch(error=>this.host.onError(error));};
     if(link?.keep)link.queueState=this.queueTransition(id,spec);
    },
-   ended:job=>{
+   retry:async(job,attempt,facts)=>{
+    const id=ids.get(job),failure=classifyFailure(facts);
+    // Only tools already on the read-only list. Never replay exec or a call approved once.
+    if(!id||!failure?.transient||!rerunTools.has(job.tool)||job.tool==='wait_agent'||!this.host.active()||context.exiting())return false;
+    const [record]=await this.sql`SELECT * FROM native_background_jobs WHERE id=${id} AND owner=${this.instance} AND state='running'`;
+    if(!record)return false;
+    const row=rowOf(record);
+    if(!row.requester||!this.host.allowed(row.requester)||row.spec.confirmed||!row.spec.exact||!await this.host.conversationOpen(row.conversationId))return false;
+    if(attempt===0){
+     this.observeFailure(row,failure.kind,facts,job.reruns??0);
+     return true;
+    }
+    // Re-check present-day permissions and approval hooks, then account for the attempt in the same row.
+    if(!this.host.active()||context.exiting()||row.reruns>=jobLimits.reruns)return false;
+    const call=await this.host.prepare(row);
+    if(typeof call!=='function'||!this.host.active()||context.exiting())return false;
+    const history=[...row.history,{at:iso(Date.now()),why:'복구 재시도 '+attempt+' · '+failure.kind}];
+    const mine=await this.sql`UPDATE native_background_jobs SET history=${JSON.stringify(history)},reruns=reruns+1 WHERE id=${id} AND owner=${this.instance} AND state='running' AND reruns=${row.reruns} RETURNING id`;
+    if(!mine.length)return false;
+    attempted.add(id);job.reruns=row.reruns+1;return call;
+   },
+   ended:(job,facts)=>{
     const state:StoredJobState=job.state,text=job.text===undefined?null:clip(context.mask(job.text,sources.get(ids.get(job)??'')??''),jobLimits.resultChars),at=iso(job.finishedAt??Date.now());
     void write(job,async id=>{
      const mine=await this.sql`UPDATE native_background_jobs SET state=${state},result=${text},finished_at=${at},delivered_at=${state==='cancelled'?at:null} WHERE id=${id} AND owner=${this.instance} AND state='running' RETURNING id`;
+     if(mine.length&&this.host.recovery){
+      const [saved]=await this.sql`SELECT * FROM native_background_jobs WHERE id=${id}`;
+      if(saved){
+       const row=rowOf(saved),failure=state==='failed'?classifyFailure(facts??{text}):undefined;
+       if(failure){
+        await this.appendRecovery(id,'실패 분류 · '+failure.kind);
+        this.observeFailure(row,failure.kind,facts??{text},row.reruns,job);
+       }else if(state==='succeeded'&&attempted.has(id))this.host.recovery.recovered(this.failureKey(row));
+      }
+      attempted.delete(id);
+     }
      // Another Control has the record now: what the runner left in the folder is its to read.
      const dir=specs.get(id)?.dir;if(mine.length&&dir)await rm(dir,{recursive:true,force:true});
     }).catch(error=>this.host.onError(error));
@@ -236,6 +272,20 @@ export class DurableJobs {
    read:job=>{void write(job,id=>this.sql`UPDATE native_background_jobs SET delivered_at=${iso(Date.now())} WHERE id=${id} AND delivered_at IS NULL AND state<>'running'`).catch(error=>this.host.onError(error));},
    release:job=>{void write(job,id=>this.sql`UPDATE native_background_jobs SET owner=NULL,lease_until=NULL WHERE id=${id} AND owner=${this.instance} AND state='running'`).catch(error=>this.host.onError(error));},
   };
+ }
+ private failureKey(row:JobRow){return 'job:'+row.conversationId+':'+row.tool;}
+ private async appendRecovery(id:string,why:string){
+  const entry=JSON.stringify({at:iso(Date.now()),why});
+  await this.sql`UPDATE native_background_jobs SET history=json_insert(history,'$[#]',json(${entry})) WHERE id=${id}`;
+ }
+ private observeFailure(row:JobRow,kind:NonNullable<ReturnType<typeof classifyFailure>>['kind'],facts:FailureFacts,attempt:number,job?:BackgroundJob){
+  if(!row.requester||!this.host.allowed(row.requester))return;
+  this.host.recovery?.observe(this.failureKey(row),{source:'job',kind,attempt,exitCode:facts.exitCode??undefined,
+   // No command arguments, output data or secrets are sent from arbitrary conversations.
+   text:maskDestinationText(row.tool).slice(0,80)},text=>{
+   const diagnosis=maskDestinationText(text).slice(0,1800);
+   void this.appendRecovery(row.id,'읽기 전용 진단 · '+diagnosis).then(()=>{if(job)return this.journal({...job,diagnosis},row,'');}).catch(error=>this.host.onError(error));
+  });
  }
  /** No PID is not proof of non-execution. Only this fenced marker, cleared before launch,
   * permits a first start without the caller opting into reruns. Never launch after losing ownership. */
@@ -334,9 +384,9 @@ export class DurableJobs {
  private async gone(row:JobRow,job:BackgroundJob,allowed:boolean,cut=''){
   // Its container does not end with the local processes: not left running, least of all beside a second run.
   if(row.spec.remove)await removeLeftover(row.spec.remove);
-  const safe=row.tool==='exec'?(row.spec.queued===true||row.onRestart==='rerun')&&!row.spec.host&&!!row.spec.root:rerunTools.has(row.tool);
-  if(!safe)return this.interrupted(row,job,cut);
   if(row.spec.confirmed)return this.interrupted(row,job,'확인 카드를 거쳐 실행한 호출은 그 답으로 다시 실행하지 않습니다.');
+  const safe=row.tool==='exec'?(row.spec.queued===true||row.onRestart==='rerun'&&!!recoveryCommand(String(row.args.command??'')))&&!row.spec.host&&!!row.spec.root:rerunTools.has(row.tool);
+  if(!safe)return this.interrupted(row,job,cut);
   if(!allowed)return this.interrupted(row,job,'이 요청자의 작업은 자동으로 다시 실행하지 않습니다.');
   if(!row.spec.exact)return this.interrupted(row,job,'저장된 인자로 원래 호출을 되살릴 수 없어 다시 실행하지 않았습니다.');
   if(!row.spec.queued&&row.reruns>=jobLimits.reruns)return this.interrupted(row,job,'이미 '+row.reruns+'번 다시 실행해 더 하지 않습니다.');
@@ -366,11 +416,11 @@ export class DurableJobs {
   job.done=(async()=>{
    // Masked again: what became known as a secret after that run started is not in its runner's list.
    await this.journal(job,row,output?'이전 실행 출력:\n'+tailOf(mask.text(output),300):why);
-   let text:string,failed=false;
-   try{const result=await execLink.run(link,()=>call(controller.signal));text=textOf(result)||'(빈 결과)';failed=result.isError===true;}
-   catch(error){text=error instanceof Error?error.message:String(error);failed=true;}
+   let text:string,failed=false,facts:FailureFacts|undefined;
+   try{const result=await execLink.run(link,()=>call(controller.signal));text=textOf(result)||'(빈 결과)';const details=result.details as {exitCode?:number;timedOut?:boolean}|null;facts={text,exitCode:details?.exitCode,detail:details?.timedOut?'timeout':undefined};failed=result.isError===true||details?.timedOut===true||!!details?.exitCode;}
+   catch(error){facts=failureFacts(error);text=error instanceof Error?error.message:String(error);failed=true;}
    if(released||controller.signal.aborted)return;
-   await this.end(row,job,failed?'failed':'succeeded',mask.text(text),'');
+   await this.end(row,job,failed?'failed':'succeeded',mask.text(text),'',facts);
   })().catch(error=>this.failed(row.id,error));
  }
  /** A runner that survived: watched until it records how the command ended, or disappears. */
@@ -438,7 +488,7 @@ export class DurableJobs {
   const output=await readOutput(row.spec.dir!),failed=exit.timedOut||exit.code!==0;
   const status=exit.timedOut?'timed out after '+row.spec.timeoutMs+' ms':exit.signal?'killed by '+exit.signal:'exit code '+exit.code;
   const mask=await this.host.mask(row);
-  await this.end(row,job,failed?'failed':'succeeded',mask.text('$ '+(row.spec.command??'').slice(0,300)+'\n'+tailOf(output,jobLimits.resultChars-600)+(row.spec.host?'':workerAdvice(row.spec.command??'',row.spec.remove?Math.min(2,execWorkers()):undefined))+'\n['+status+'; recovered after a restart]'),'');
+  await this.end(row,job,failed?'failed':'succeeded',mask.text('$ '+(row.spec.command??'').slice(0,300)+'\n'+tailOf(output,jobLimits.resultChars-600)+(row.spec.host?'':workerAdvice(row.spec.command??'',row.spec.remove?Math.min(2,execWorkers()):undefined))+'\n['+status+'; recovered after a restart]'),'',{detail:exit.timedOut?'timeout':'exit_code',exitCode:exit.code,text:output});
  }
  private async interrupted(row:JobRow,job:BackgroundJob,why:string){
   const output=row.spec.dir?await readOutput(row.spec.dir):'';
@@ -447,7 +497,7 @@ export class DurableJobs {
   const masked=(await this.host.mask(row)).text(text);
   await this.end(row,job,'interrupted',masked,masked);
  }
- private async end(row:JobRow,job:BackgroundJob,state:Exclude<StoredJobState,'running'|'cancelled'>,text:string,note:string){
+ private async end(row:JobRow,job:BackgroundJob,state:Exclude<StoredJobState,'running'|'cancelled'>,text:string,note:string,facts?:FailureFacts){
   const at=iso(Date.now()),result=clip(text,jobLimits.resultChars);
   await this.#writes.get(row.id)?.catch(()=>undefined);
   // Conditional on ownership: a Control whose lease was taken writes nothing and says nothing.
@@ -455,6 +505,10 @@ export class DurableJobs {
   this.#held.delete(row.id);
   if(!mine.length)return;
   job.state=state==='interrupted'?'failed':state;if(state==='interrupted')job.interrupted=true;job.finishedAt=Date.now();job.text=result;
+  if(state==='failed'&&this.host.recovery){
+   const failure=classifyFailure(facts??{text:result});
+   if(failure){job.failure=failure.kind;await this.appendRecovery(row.id,'실패 분류 · '+failure.kind);this.observeFailure(row,failure.kind,facts??{text:result},row.reruns,job);}
+  }else if(state==='succeeded'&&row.reruns)this.host.recovery?.recovered(this.failureKey(row));
   await this.journal(job,row,result);
   await this.report(job,{...row,state,result,finishedAt:at},note||tailOf(result,1200));
   if(row.spec.dir)await rm(row.spec.dir,{recursive:true,force:true});
