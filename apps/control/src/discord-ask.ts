@@ -108,8 +108,9 @@ export function callFile(call:NativeQuestionCall){return {name:callFileName,cont
 function permissionDescription(question:NativeQuestion,lead:string,after:string){
  if(!question.call)return {description:joinDescription(lead,after),attached:false};
  const room=limits.embedDescription-[lead,after].filter(Boolean).join('\n\n').length-4;
- const call=callMarkdown(question.call,room);
- return {description:joinDescription(lead,call.text,after),attached:call.attached};
+ const impact=question.call.impact?'**삭제 영향 (서버 확인)**\n'+fence+'\n'+escapeFence(question.call.impact)+'\n'+fence:'';
+ const call=callMarkdown(question.call,room-impact.length-(impact?2:0));
+ return {description:joinDescription(lead,impact,call.text,after),attached:call.attached};
 }
 
 /**

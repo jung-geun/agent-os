@@ -1,3 +1,4 @@
+import {deleteImpactReport,type ImpactRegistry} from './delete-impact.ts';
 import {FailureRecovery,recoveryCommand} from './failure-recovery.ts';
 import {backgroundDiagnosis} from './light-model.ts';
 import {archivePipelineFacts} from './native-task-pipeline.ts';
@@ -55,10 +56,11 @@ import {isContextOverflow,policyCut,readCompactionPolicy,trackFiles} from './nat
 import {NativeSessionAdmin} from './native-session-admin.ts';
 import {NativeShares,sharedExport} from './native-share.ts';
 import type {PrivateStore} from './config.ts';
-import type {NativeAskAnswered,NativeAskClosed,NativeAskedRun,NativeChannelGateway,NativeChildMessage,NativeResumeChoice,NativeResumeSwitch,NativeTitled,NativeCompletion as Completion} from './native-channel.ts';
+import type {NativeAskAnswered,NativeAskClosed,NativeAskResolution,NativeAskedRun,NativeChannelGateway,NativeChildMessage,NativeResumeChoice,NativeResumeSwitch,NativeTitled,NativeCompletion as Completion} from './native-channel.ts';
 import {nativeEnvironment} from './native-environment.ts';
 import {LoopGuard,pollingTools} from './native-loop-guard.ts';
 import {allWaiting,changesState,cliToolChanges,applyTodo,cliTodoPatch,FinishGate,idleTodos,mutateLedger,openTodos,readLedger,todoDigest,todoWakeIdleMs,verifyIdleTodo,wakeDue,type LedgerTodo} from './native-work-ledger.ts';
+import {requestedTodos} from './native-todo-intake.ts';
 import {compactToolResult,readToolOutputLimitKb,toolOutputLimits} from './native-tool-output.ts';
 import {webToolSet,type WebToolDeps} from './native-web-tools.ts';
 import {basePrompt,carriedToolNames,OptionalTools,isOptional,memoryGuide,readEagerTools,slimTool,startsLoaded,withNativePromptCacheBoundary,withoutHiddenTools} from './native-prompt.ts';
@@ -130,7 +132,7 @@ import {guestSessionKey,routeIncoming} from './channel-guest.ts';
 import {normalizeInput,suspectInjection} from './output-guard.ts';
 import {LlmRedaction,SecretVault,redactedStream,redactionPromptLine,secretSendRefused,secretSendText,sendsSecrets,type Redactor} from './llm-redaction.ts';
 import {safety,trustedFetch} from './safety-runtime.ts';
-import {boundaryLine,routedRole,callDetail,closedAnswerNote,confirmAnswer,confirmQuestion,endedNote,type ConfirmOffer,guardText,newCanary,navigationBlockedBy,newTaintTracker,hideSecrets,pathInWorkspace,readsSecretFile,RunOutputGuard,secretReadRefused,sessionNonce,taintRiskOf,taintSourceOf,unwrapToolText} from './native-safety.ts';
+import {boundaryLine,routedRole,callDetail,closedAnswerNote,confirmAnswer,confirmAnswerSummary,confirmQuestion,endedNote,type ConfirmOffer,guardText,newCanary,navigationBlockedBy,newTaintTracker,hideSecrets,pathInWorkspace,readsSecretFile,RunOutputGuard,secretReadRefused,sessionNonce,taintRiskOf,taintSourceOf,unwrapToolText} from './native-safety.ts';
 import {resolveExecIsolation} from './native-exec-sandbox.ts';
 import {parseFullDuration,parseModeCommand,permissionModeLabel,permissionModePromptLine,PermissionModeUpdate,type PermissionMode} from '@agent-os/contracts/permission-mode';
 import {readInterimSettings} from './interim-messages.ts';
@@ -155,7 +157,7 @@ import {ToolRules,rulesListText,shellTools} from './tool-permission-store.ts';
 import {fullRefused,fullReview} from './full-mode.ts';
 import {AutoMode,autoModeCommand,autoModeEligible,autoModeSummary} from './auto-mode.ts';
 import {isAutoModeCommand} from '@agent-os/contracts/auto-mode';
-import {neverAllowedByRule,suggestRule,type RuleScopeIds} from './tool-permissions.ts';
+import {deleteImpactPlan,neverAllowedByRule,suggestRule,type RuleScopeIds} from './tool-permissions.ts';
 import {permissionCardChoices,permissionChoice,toolRuleText,type ToolRuleScope} from '@agent-os/contracts/tool-permissions';
 import {dropQuietLine,isQuietWake,makeWake,NativeWake,quietLineStart,quietReply,quietWakeInstruction,wakeOf} from '@agent-os/contracts/native-wake';
 import {monitorHead,type MonitorBatch,type MonitorDelivery,type MonitorTimes} from './native-monitor.ts';
@@ -752,6 +754,7 @@ export class NativeAgentService implements NativeChannelGateway {
  /** Why the call would not run now without asking anybody (permission mode, deny rules, PreToolUse hooks), or null. */
  private async rerunRefusal(row:JobRow,args:Record<string,unknown>):Promise<string|null>{
   const name=row.tool,root=row.spec.root??this.options.workspaceRoot,role=this.requesterRole(row.requester);
+  if(deleteImpactPlan({tool:name,args,root}))return '삭제·덮어쓰기 가능성이 있는 호출은 자동으로 다시 실행하지 않습니다.';
   const {mode}=await this.permissionMode(row.sessionId),full=mode==='full'&&(role==='owner'||role==='manager');
   if(full&&(await fullReview(name,args,{root,protectedRoots:this.toolContext().protectedRoots})).kind!=='routine')return '전체 권한에서 안전 검사가 필요한 호출은 자동으로 다시 실행하지 않습니다.';
   if(!full&&modeCall(mode==='full'?'auto':mode,name,args,{root}).decision!=='allow')return '지금의 권한 모드에서는 확인 없이 실행할 수 없어 다시 실행하지 않았습니다.';
@@ -1190,6 +1193,7 @@ export class NativeAgentService implements NativeChannelGateway {
   type Item={runId:string;sessionId:string;parentId:string|null;role:NativeRole;state:string;toolCallId:string;question:Question;askedAt:number;asker:string|null;source?:string};
   const open=new Map<string,Item>(),closed=new Map<string,Item&{note:string}>();
   let answeredLater:{ask:AsyncAsk;item:Item}[]|undefined;
+  const resolved=new Map<string,NativeAskResolution>();
   for(const row of rows){
    let payload:Record<string,unknown>;
    try{payload=(typeof row.payload==='string'?JSON.parse(row.payload):row.payload) as Record<string,unknown>;}catch{continue;}
@@ -1198,9 +1202,14 @@ export class NativeAgentService implements NativeChannelGateway {
    if(payload.state==='asked'){
     const question=NativeQuestion.safeParse(payload.ask);
     if(question.success&&!question.data.automation&&typeof payload.toolCallId==='string')open.set(askId,{runId:String(row.run_id),sessionId:String(row.session_id),parentId:nullable(row.parent_run_id),role:NativeRole.parse(row.role),state:String(row.state),toolCallId:payload.toolCallId,question:question.data,askedAt:Date.parse(iso(row.created_at)),asker:typeof payload.askerRunId==='string'?payload.askerRunId:null,...typeof payload.source==='string'?{source:payload.source}:{}});
-   }else if(payload.state==='answered'){open.delete(askId);closed.delete(askId);}
+   }else if(payload.state==='answered'){
+    open.delete(askId);closed.delete(askId);
+    resolved.set(askId,{state:'answered',...this.answeredEvent(askId,String(row.run_id),String(row.session_id),payload)});
+    if(resolved.size>500)resolved.delete(resolved.keys().next().value!);
+   }
    else if(payload.state==='closed'){const item=open.get(askId);open.delete(askId);if(item)closed.set(askId,{...item,note:typeof payload.note==='string'&&payload.note?payload.note:'⏹ 작업이 끝나 더 이상 필요 없음'});}
   }
+  for(const item of resolved.values())if(item.state==='answered')this.rememberAnswered(item);
   // The run whose call waits for each open confirmation card, and how it stands now.
   const cards=[...open.entries()].filter(([,item])=>isConfirmCard(item.question));
   const unnamed=cards.filter(([,item])=>!item.asker).map(([id])=>id);
@@ -2481,6 +2490,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const taken=this.questions.answer(ask,message,via);
   // A typed message names no one in it: who answered is who sent it.
   const chosen=answerSummary(message),by=ask.answeredBy=answererName(via?'':message,requester,sender);
+  this.rememberAnswered({askId:ask.id,runId:asker.id,sessionId:ask.sessionId,answer:chosen,by,...via?{via}:{}});
   await this.emit(asker,'run.question',{askId:ask.id,state:'answered',delivered:into?'run':'next',...into?{intoRunId:into}:{},answer:chosen,answeredBy:by,...via?{via}:{}}).catch(error=>this.options.onError?.(error));
   await this.pipelineDecision(asker,ask.id,ask.question,chosen,requester);
   this.tellAskAnswered({askId:ask.id,runId:asker.id,sessionId:ask.sessionId,answer:chosen,by,...via?{via}:{}});
@@ -2507,6 +2517,7 @@ export class NativeAgentService implements NativeChannelGateway {
    ask.answeredBy=by;
    taken=this.questions.answer(ask,verdict.answer,'chat')||taken;
    const shown=preview(verdict.kind==='partial'?partialShown(verdict):ask.question.kind==='survey'?verdict.got:verdict.answer,200);
+   this.rememberAnswered({askId:ask.id,runId:home.id,sessionId:ask.sessionId,answer:shown,by,via:'chat'});
    await this.emit(home,'run.question',{askId:ask.id,state:'answered',delivered:into?'run':'next',...into?{intoRunId:into}:{},answer:shown,answeredBy:by,via:'chat'}).catch(error=>this.options.onError?.(error));
    await this.pipelineDecision(home,ask.id,ask.question,shown,requester);
    this.tellAskAnswered({askId:ask.id,runId:home.id,sessionId:ask.sessionId,answer:shown,by,via:'chat'});
@@ -3365,7 +3376,7 @@ export class NativeAgentService implements NativeChannelGateway {
    const payload=event.payload as Record<string,unknown>,run={id:event.runId,sessionId:event.sessionId};
    if(event.type==='run.question'&&payload.state==='closed'&&typeof payload.askId==='string')this.tellAskClosed({askId:payload.askId,runId:event.runId,sessionId:event.sessionId,note:typeof payload.note==='string'?payload.note:'⏹ 작업이 끝나 더 이상 필요 없음'});
    // Answered there (its call took it): the cards here show who chose what and lose their buttons.
-   if(event.type==='run.question'&&payload.state==='answered'&&typeof payload.askId==='string')this.tellAskAnswered({askId:payload.askId,runId:event.runId,sessionId:event.sessionId,answer:typeof payload.answer==='string'?payload.answer:'',by:typeof payload.answeredBy==='string'?payload.answeredBy:'소유자',...payload.via==='chat'?{via:'chat' as const}:{}});
+   if(event.type==='run.question'&&payload.state==='answered'&&typeof payload.askId==='string')this.tellAskAnswered(this.answeredEvent(payload.askId,event.runId,event.sessionId,payload));
    if(event.type==='run.question'&&payload.state==='asked'&&typeof payload.askId==='string'&&this.askedListeners.size){
     const ask=NativeQuestion.safeParse(payload.ask);
     // A confirmation card is shown where its conversation is (a worker's card may be journaled in its sub-session).
@@ -4648,6 +4659,22 @@ export class NativeAgentService implements NativeChannelGateway {
   if(text)await this.markPrivateProjectContext(run.sessionId);
   return text?'\n\n'+text:'';
  }
+ /** A bounded, server-authored fallback at the end of a real owner/manager run. No model retry or wake is created. */
+ private async registerMissingTodos(run:ActiveRun,prompt:string){
+  if(run.role!=='main'||run.quotaRetry||run.quietWake||run.controller.signal.aborted||this.heldRuns.has(run.id))return;
+  const trusted=()=>{const role=this.runRole(run);return role==='owner'||role==='manager';};
+  if(!trusted())return;
+  const requested=requestedTodos(prompt);
+  if(!requested.length||(await this.permissionMode(run.sessionId)).mode==='plan')return;
+  const candidates=requested.map(item=>({...item,content:hideSecrets(item.content,safety.knownSecrets()).text.slice(0,120)}));
+  const deferred=new Set(candidates.filter(item=>item.deferred).map(item=>item.content));
+  await this.db.tx(async sql=>{
+   if(!trusted()||run.controller.signal.aborted)return;
+   const [live]=await sql`SELECT 1 FROM native_runs WHERE id=${run.id} AND state='running' AND rewound_at IS NULL`;
+   if(!live||!trusted()||run.controller.signal.aborted)return;
+   await mutateLedger(sql,run,{action:'add',items:candidates.map(({content})=>({content}))},{requester:this.todoRequester(run),intake:{deferred}});
+  });
+ }
  private async execute(run:ActiveRun,prompt:string){
   let outcome:Outcome,attempt=1,tokens=0,turns=0,note='',slotted=false;
   // A conversation's first message names it right away, before the answer (see titleFirst).
@@ -4742,6 +4769,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(run.parentId&&run.taint?.readSecret)await this.boards.rememberWorkerSecret(this.db.sql,run.sessionId);
   // Completion wakes inside settle. An idle barrier there must also see follow-up work registered below.
   this.track(run.done);
+  if(outcome.state==='succeeded')await this.registerMissingTodos(run,prompt).catch(error=>this.options.onError?.(error));
   await this.settle(run,outcome);
   // StopFailure and Interrupt hooks of a conversation's run (lifecycle-hooks.ts); not when AgentOS itself stops.
   if(run.role==='main'&&!this.closed&&(outcome.state==='failed'||outcome.state==='cancelled')){
@@ -5210,6 +5238,14 @@ export class NativeAgentService implements NativeChannelGateway {
   * the run read untrusted content (docs/guest-safety.md §4.2). Only the approve choice approves; no answer in time refuses; 중단
   * (aborted) refuses and the caller cancels the run.
   */
+ private async deleteImpactRegistry():Promise<ImpactRegistry>{
+  const projects=(await this.db.sql`SELECT id,name,work_dir,charter FROM projects ORDER BY id LIMIT 101`).map(row=>({id:String(row.id),name:String(row.name),paths:[String(row.work_dir)],text:[String(row.charter)]}));
+  const automations=this.automationApprovals?.list().items.slice(0,101).map(item=>({
+   name:item.name,...item.projectId?{projectId:item.projectId}:{},
+   ...item.action.type==='command'?{paths:[item.action.cwd??homedir()],text:[item.action.command]}:item.action.type==='agent'?{text:[item.action.prompt]}:item.action.type==='skill'?{text:[item.action.task]}:{},
+  }));
+  return {projects,...automations?{automations}:{}};
+ }
  private async confirmTaint(run:ActiveRun,text:string,tool:string,toolCallId:string,mode?:PermissionMode,offer?:ConfirmOffer|null,call?:NativeQuestionCall|null,args?:unknown,signal?:AbortSignal,fullConsent?:boolean):Promise<{state:'approved'|'refused'|'aborted'|'timeout'|'held';always?:ToolRuleScope;reason?:string;by?:string}>{
   const root=this.rootRun(run);
   if(!fullConsent&&['owner','manager'].includes(this.runRole(run))&&(await this.permissionMode(run.sessionId)).mode==='full')return {state:'refused',reason:fullRefused('This action requires explicit approval.')};
@@ -5222,7 +5258,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const kept=same?run.heldCards?.get(same):undefined;
   if(kept)run.heldCards!.delete(same!);
   if(kept?.state==='answered'){
-   const choice=confirmAnswer(kept.answer,offer?.scopes??[]),state=choice.choice==='refuse'?'refused':choice.choice==='abort'?'aborted':'approved';
+   const choice=confirmAnswer(kept.answer,offer?.scopes??[],kept.question.question),state=choice.choice==='refuse'?'refused':choice.choice==='abort'?'aborted':'approved';
    await this.emit(run,'safety.taint_confirm',{state,tool,askId:kept.id,held:true,...mode?{mode}:{},choice:choice.choice==='always'?'always:'+choice.scope:choice.choice}).catch(error=>this.options.onError?.(error));
    return {state,...choice.choice==='always'?{always:choice.scope}:{},...choice.choice==='refuse'&&choice.reason?{reason:choice.reason}:{},...choice.by?{by:choice.by}:{}};
   }
@@ -5269,7 +5305,7 @@ export class NativeAgentService implements NativeChannelGateway {
    await this.emit(run,'safety.taint_confirm',{state:'held',tool,askId:ask.id,...mode?{mode}:{}}).catch(error=>this.options.onError?.(error));
    return {state:'held',reason:heldCallNote};
   }
-  const choice=answered.length?confirmAnswer(ask.answer,offer?.scopes??[]):undefined;
+  const choice=answered.length?confirmAnswer(ask.answer,offer?.scopes??[],ask.question.question):undefined;
   const state=!choice?'timeout':choice.choice==='refuse'?'refused':choice.choice==='abort'?'aborted':'approved';
   // Closed when nobody answered, so a late click is taken neither for this call nor as a new request: its cards say why.
   if(ask.state==='waiting'){
@@ -5434,6 +5470,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(!this.questions.close(ask,note))return;
   // Journaled where the card is (a confirmation card under its conversation's run), whoever closes it.
   const home=ask.home??asker;
+  this.rememberClosed({askId:ask.id,runId:home.id,sessionId:ask.sessionId,note});
   await this.emit(home,'run.question',{askId:ask.id,state:'closed',toolCallId:ask.toolCallId,note}).catch(error=>this.options.onError?.(error));
   this.tellAskClosed({askId:ask.id,runId:home.id,sessionId:ask.sessionId,note});
  }
@@ -5468,13 +5505,38 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /** Channels told when a question is answered anywhere (see onAskAnswered). */
  private readonly askAnsweredListeners=new Set<(item:NativeAskAnswered)=>void>();
- private tellAskAnswered(item:NativeAskAnswered){for(const listener of this.askAnsweredListeners){try{listener(item);}catch(error){this.options.onError?.(error);}}}
+ private readonly recentAnswered=new Map<string,{item:NativeAskAnswered;at:number}>();
+ private rememberAnswered(item:NativeAskAnswered){
+  this.recentAnswered.delete(item.askId);
+  this.recentAnswered.set(item.askId,{item,at:Date.now()});
+  if(this.recentAnswered.size>500)this.recentAnswered.delete(this.recentAnswered.keys().next().value!);
+ }
+ private answeredEvent(askId:string,runId:string,sessionId:string,payload:Record<string,unknown>):NativeAskAnswered{
+  return {askId,runId,sessionId,answer:typeof payload.answer==='string'?payload.answer:'',by:typeof payload.answeredBy==='string'?payload.answeredBy:'소유자',...payload.via==='chat'?{via:'chat' as const}:{}};
+ }
+ async askResolution(askId:string):Promise<NativeAskResolution|null>{
+  const cached=()=>{
+   const answered=this.recentAnswered.get(askId)?.item;
+   if(answered)return {...answered,state:'answered' as const};
+   const closed=this.recentClosed.find(item=>item.askId===askId);
+   return closed?{...closed,state:'closed' as const}:null;
+  };
+  const known=cached();if(known)return known;
+  const since=new Date(Date.now()-asyncLimits.questionTtlMs).toISOString();
+  const [row]=await this.db.sql`SELECT run_id,session_id,payload FROM native_events WHERE type='run.question' AND created_at>=${since} AND json_extract(payload,'$.askId')=${askId} AND json_extract(payload,'$.state') IN ('answered','closed') ORDER BY seq DESC LIMIT 1`;
+  if(!row)return cached(); // The local answer may have arrived over the await.
+  const payload=(typeof row.payload==='string'?JSON.parse(row.payload):row.payload) as Record<string,unknown>;
+  const runId=String(row.run_id),sessionId=String(row.session_id);
+  return payload.state==='answered'?{state:'answered',...this.answeredEvent(askId,runId,sessionId,payload)}:{state:'closed',askId,runId,sessionId,note:typeof payload.note==='string'?payload.note:'⏹ 작업이 끝나 더 이상 필요 없음'};
+ }
+ private tellAskAnswered(item:NativeAskAnswered){this.rememberAnswered(item);for(const listener of this.askAnsweredListeners){try{listener(item);}catch(error){this.options.onError?.(error);}}}
  /**
   * A chat channel turns its cards of a question answered anywhere else (the web console, the CLI, another chat channel) into the
   * answer and drops their buttons (NativeChannelGateway.onAskAnswered); the card clicked in the channel itself is already shown so.
   */
  onAskAnswered(listener:(item:NativeAskAnswered)=>void){
   this.askAnsweredListeners.add(listener);
+  for(const {item,at} of this.recentAnswered.values())if(Date.now()-at<asyncLimits.questionTtlMs){try{listener(item);}catch(error){this.options.onError?.(error);}}
   return ()=>{this.askAnsweredListeners.delete(listener);};
  }
  /** One line saying where a confirmation card comes from: its conversation, and the sub-agent (title, run id) or the run that asked. */
@@ -5526,7 +5588,11 @@ export class NativeAgentService implements NativeChannelGateway {
    throw new AppError('forbidden',ask.ownerOnly?'이 설정 승인에는 소유자만 답할 수 있습니다.':'이 확인 카드에는 이 작업을 요청한 사람(또는 소유자)만 답할 수 있습니다.',403);
   }
   const taken=this.questions.answer(ask,message);ask.answerKey=key;
-  const chosen=answerSummary(message),by=ask.answeredBy=answererName(message,requester,sender);
+  const choices=permissionCardChoices(ask.question);
+  const decision=choices?confirmAnswer(message,choices.always.map(item=>item.scope),ask.question.question):null;
+  const chosen=decision?confirmAnswerSummary(decision):answerSummary(message);
+  const by=ask.answeredBy=decision?(decision.by??answererName('',requester,sender)):answererName(message,requester,sender);
+  this.rememberAnswered({askId:ask.id,runId:home.id,sessionId:ask.sessionId,answer:chosen,by});
   await this.emit(home,'run.question',{askId:ask.id,state:'answered',delivered:'run',intoRunId:askerId,answer:chosen,answeredBy:by}).catch(error=>this.options.onError?.(error));
   await this.pipelineDecision(home,ask.id,ask.question,chosen,requester);
   this.tellAskAnswered({askId:ask.id,runId:home.id,sessionId:ask.sessionId,answer:chosen,by});
@@ -5542,7 +5608,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private lateCardAnswer(ask:AsyncAsk){
   const run=this.active.get(ask.askerRunId??ask.runId);
   if(!run||run.closing||run.cancelled)return;
-  const choice=confirmAnswer(ask.answer,permissionCardChoices(ask.question)?.always.map(item=>item.scope)??[]);
+  const choice=confirmAnswer(ask.answer,permissionCardChoices(ask.question)?.always.map(item=>item.scope)??[],ask.question.question);
   if(choice.choice==='abort'){this.abortFromCard(run,choice.by);return;}
   const label='[AgentOS] 보류했던 확인 카드 '+ask.id+'('+(ask.question.call?.tool??'도구')+' 호출)에 ';
   const text=choice.choice==='refuse'
@@ -5658,7 +5724,7 @@ export class NativeAgentService implements NativeChannelGateway {
      card.options=[{label:permissionChoice.once,description:'이 링크를 한 번 보냅니다'},{label:permissionChoice.refuse}];
      card.allowOther=false;delete card.placeholder;
      const answer=await this.askForMcp(run,card,toolCallId,signal);
-     return answer!==null&&confirmAnswer(answer).choice==='once';
+     return answer!==null&&confirmAnswer(answer,[],card.question).choice==='once';
     },
    }:{},
   };
@@ -6858,9 +6924,11 @@ export class NativeAgentService implements NativeChannelGateway {
    // terminals, and never for sending after a secret path was read (the exfiltration rule of run-taint.ts).
    const secretLeaving=risk.risk==='network'&&taint.readSecret;
    const outboundA2a=name===a2aToolName;
-   const projectCmd=name==='exec'&&!!cmdLimit?.guarded.includes(String(input.command??'').trim()),needsCard=outboundA2a||projectCmd||!!hookAsk||(moded.decision==='confirm'||verdict!=='allow'||!!remote?.outside),trusted=role==='owner'||role==='manager';
    const ruleCall={tool:name,args:input,root:policyRoot},ruleIds=this.ruleScope(run);
-   const exfil=taint.readSecret,locked=outboundA2a||projectCmd||!!remote?.outside||risk.risk==='admin'||neverAllowedByRule(name)||risk.risk==='network'&&taint.readSecret;
+   const destructive=deleteImpactPlan(ruleCall);
+   const report=async(call:ReturnType<typeof callDetail>)=>destructive?{...call,impact:await deleteImpactReport(destructive,{root:context.root,protectedRoots:context.protectedRoots,known:safety.knownSecrets(),remote:!!sandbox||!!remote,signal,registry:()=>this.deleteImpactRegistry()})}:call;
+   const projectCmd=name==='exec'&&!!cmdLimit?.guarded.includes(String(input.command??'').trim()),needsCard=!!destructive||outboundA2a||projectCmd||!!hookAsk||(moded.decision==='confirm'||verdict!=='allow'||!!remote?.outside),trusted=role==='owner'||role==='manager';
+   const exfil=taint.readSecret,locked=!!destructive||outboundA2a||projectCmd||!!remote?.outside||risk.risk==='admin'||neverAllowedByRule(name)||risk.risk==='network'&&taint.readSecret;
    const pauseShell=trusted&&needsCard&&!locked&&shellTools.has(name)&&await this.autoMode.pausesShellRules(moded.mode);
    const judge=(call:typeof ruleCall)=>this.toolRules.judge(call,ruleIds,{trusted:trusted&&needsCard&&!locked,readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil,pauseShell}).catch(error=>{this.options.onError?.(error);if(full)throw new AppError('forbidden',fullRefused('Tool permission rules could not be checked.'),403);return {effect:'none'} as const;});
    let judged=await judge(ruleCall);
@@ -6876,6 +6944,7 @@ export class NativeAgentService implements NativeChannelGateway {
    }
    const delayBlocked=delayRefusal(jobs.host.foreground,name,input);
    if(delayBlocked)return {block:true,reason:delayBlocked};
+   if(destructive&&!trusted){await this.safetyBlocked(run,role,name,'delete-guard');return {block:true,reason:'삭제·덮어쓰기 가능성이 있는 호출은 소유자 또는 관리자의 일회 승인이 필요합니다.'};}
    if(full){
     const stop=async(reason:string)=>{await this.safetyBlocked(run,role,name,'full');return {block:true as const,reason:fullRefused(reason)};};
     if(hookAsk||projectCmd||outboundA2a||remote?.outside||secretLeaving||sendsSecrets(name,input)){
@@ -6885,13 +6954,18 @@ export class NativeAgentService implements NativeChannelGateway {
     }
     const call=callDetail(name,args,safety.knownSecrets());
     const checked=await fullReview(name,input,{root:sandbox?context.devHosts!.sandbox!.root:context.root,protectedRoots:context.protectedRoots,remote:!!sandbox||!!remote,readSecret:taint.readSecret,redacted:call.redacted===true||call.input.includes('⟪secret:')});
-    if(checked.kind==='block'){
+    if(checked.kind==='block'||destructive){
+     if(destructive){
+      const hook=await hookRun.permissionRequest(toolCall,args,[]).catch(error=>{this.options.onError?.(error);return null;});
+      if(hook?.behavior==='deny'){if(hook.interrupt)this.abortFromCard(run,'hook');return stop('A PermissionRequest hook refused this call.');}
+     }
+     const reason=checked.kind==='block'?checked.reason:'삭제·덮어쓰기 가능성이 있는 호출입니다.';
      // The owner may allow one shell call the check would not clear; sub-agents, secrets and forced git updates stay refused.
-     if(!checked.ask||name!=='exec'||run.role!=='main'||!trusted||taint.readSecret||call.redacted===true||call.input.includes('\u27easecret:'))return stop(checked.reason);
-     const answer=await this.confirmTaint(run,'전체 권한 안전 검사: '+checked.reason+'\n이 호출을 한 번만 허용할지 확인합니다.',name,toolCall.id,undefined,null,call,args,signal,true);
+     if((checked.kind==='block'&&(!checked.ask||name!=='exec'&&!destructive))||run.role!=='main'||!trusted||taint.readSecret||call.redacted===true||call.input.includes('\u27easecret:'))return stop(reason);
+     const answer=await this.confirmTaint(run,'전체 권한 안전 검사: '+reason+'\n이 호출을 한 번만 허용할지 확인합니다.',name,toolCall.id,undefined,null,await report(call),args,signal,true);
      if(answer.state==='held')return {block:true,reason:answer.reason??heldCallNote};
      if(answer.state==='aborted'){this.abortFromCard(run,answer.by);return {block:true,reason:'The requester chose abort on the card: this call was not run and the run is cancelled.'};}
-     if(answer.state!=='approved')return stop(checked.reason+(answer.reason?' Their answer: "'+answer.reason+'"':''));
+     if(answer.state!=='approved')return stop(reason+(answer.reason?' Their answer: "'+answer.reason+'"':''));
      if(this.runRole(run)!==role||this.heldRuns.has(run.id))return stop('The requester changed while the card waited.');
      approvedCalls.add(toolCall.id);fullCalls.add(toolCall.id);
      return undefined;
@@ -6917,7 +6991,7 @@ export class NativeAgentService implements NativeChannelGateway {
    const suggestion=trusted&&!locked&&!hookAsk&&!pauseShell?suggestRule(ruleCall,{rules:await this.toolRules.applicable(ruleIds).catch(()=>[]),readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil}):null;
    const offer=suggestion?{rules:suggestion.patterns.map(item=>toolRuleText({tool:suggestion.tool,...item})).join(', '),scopes:(['session',...ruleIds.projectId?['project' as const]:[],'global'] as ToolRuleScope[])}:null;
    const ruleCard=(moded.decision==='confirm'?modeConfirmText(moded,verdict==='allow'?undefined:verdict.confirm):verdict!=='allow'?verdict.confirm:'')||(projectCmd?'프로젝트 파일('+cmdLimit!.guardedFrom+')의 명령 템플릿이 요구한 명령입니다.':'')||(remote?.outside?'개발 컴퓨터 '+remote.host+': '+remote.outside:'')||(outboundA2a?'등록된 외부 A2A 에이전트에 카드의 본문을 보냅니다.':'');
-   const explanation=hookAsk?hookAsk+(ruleCard?'\n'+ruleCard:''):ruleCard;
+   const explanation=[destructive?'삭제·덮어쓰기 가능성이 있는 호출입니다. 한 번만 승인할 수 있습니다.':'',hookAsk,ruleCard].filter(Boolean).join('\n');
    const cardText=pin?.fingerprint?'실행 위치: SSH '+pin.alias+'\n'+explanation:explanation;
    // PermissionRequest hooks: a refusal counts for every card. An allow stands in for the owner only where the permission mode alone asks:
    // never for plan mode, outside input, secrets, another machine, admin tools, a command template or another hook's question.
@@ -6938,12 +7012,12 @@ export class NativeAgentService implements NativeChannelGateway {
    }
    // The auto mode classifier (auto-mode.ts, off by default) may answer in the card's place; whatever is not a clear answer is this card.
    const eligible=async()=>autoModeEligible({enabled:(await this.autoMode.settings()).enabled,role:this.runRole(run),mode:(await this.permissionMode(run.sessionId)).mode,mustAsk:outboundA2a||projectCmd||!!hookAsk||moded.decision==='confirm',tainted:taint.tainted||verdict!=='allow',readSecret:taint.readSecret,tool:name,args:input});
-   if(role==='owner'&&sessionMode==='auto'&&await eligible()){
+   if(!destructive&&role==='owner'&&sessionMode==='auto'&&await eligible()){
     const review=await this.autoMode.review({run:{id:run.id,sessionId:run.sessionId},conversation:await this.mainSession(run.sessionId),toolCallId:toolCall.id,tool:name,args,call:callDetail(name,args,safety.knownSecrets()),why:cardText,signal:signal??run.controller.signal,current:eligible});
     if(review.kind==='allow')return undefined;
     if(review.kind==='block')return {block:true,reason:review.reason};
    }
-   const answer=await this.confirmTaint(run,cardText,name,toolCall.id,moded.decision==='confirm'?moded.mode:undefined,offer,callDetail(name,args,safety.knownSecrets()),args,signal);
+   const answer=await this.confirmTaint(run,cardText,name,toolCall.id,moded.decision==='confirm'?moded.mode:undefined,offer,await report(callDetail(name,args,safety.knownSecrets())),args,signal);
    if(answer.state==='approved'){
     approvedCalls.add(toolCall.id);this.autoMode.resume(await this.mainSession(run.sessionId).catch(()=>run.sessionId));
     if(answer.always&&suggestion)await this.addCardRules(run,suggestion,answer.always,answer.by);

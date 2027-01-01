@@ -43,9 +43,11 @@ function delta(todo:LedgerTodo,now:string):TaskChange{
 
 /** One mutation, applied to the latest snapshot inside the existing ledger transaction. */
 export async function mutateLedger(sql:Database['sql'],run:{id:string;sessionId:string},command:TodoCommand,
- options:{canRemove?:boolean;auto?:boolean;requester?:NativeRequester|null;wake?:'auto'|'owner';validate?:(before:LedgerTodo[],after:LedgerTodo[])=>Promise<string|null>}={}):Promise<LedgerTodo[]>{
+ options:{canRemove?:boolean;auto?:boolean;requester?:NativeRequester|null;wake?:'auto'|'owner';validate?:(before:LedgerTodo[],after:LedgerTodo[])=>Promise<string|null>;intake?:{deferred:ReadonlySet<string>}}={}):Promise<LedgerTodo[]>{
  const {todos:before}=await readLedger({sql},run.sessionId);
- const todos=applyTodo(before,run.sessionId,command,options);
+ if(options.intake&&before.length)return before;
+ const next=applyTodo(before,run.sessionId,command,options);
+ const todos=options.intake?next.map(todo=>options.intake!.deferred.has(todo.content)?{...todo,phase:'deferred' as const,reason:'요청자가 나중으로 미뤘습니다.',autoEligible:false}:todo):next;
  if(todos===before||JSON.stringify(todos)===JSON.stringify(before))return before;
  const refused=await options.validate?.(before,todos);
  if(refused)invalid(refused);

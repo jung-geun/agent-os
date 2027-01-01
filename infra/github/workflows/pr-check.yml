@@ -1,0 +1,42 @@
+name: pr-check
+# Pull requests into dev: types, build and tests on Linux, so no macOS runner is taken from a release verification (candidate-ci).
+# The window audit stays in candidate-ci only: it is the slowest part and the release runs it anyway.
+on:
+  pull_request:
+    branches: [dev]
+    types: [opened, synchronize, reopened, ready_for_review]
+concurrency:
+  group: pr-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  tests:
+    if: ${{ !github.event.pull_request.draft }}
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [1, 2, 3, 4, 5]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CANDIDATE_CHROME: /usr/bin/google-chrome
+      LANG: C.UTF-8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.1'
+      - id: install
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+          sudo mkdir -p /run/sshd
+      - if: ${{ matrix.lane == 1 }}
+        run: bash scripts/candidate-suite.sh typecheck
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bash scripts/candidate-suite.sh build
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bash scripts/candidate-suite.sh verify ${{ matrix.lane }}

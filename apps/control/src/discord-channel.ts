@@ -653,7 +653,8 @@ export class DiscordChannelService {
   // A conversation's title (a model's, or one chosen in the web or by the agent) is shown on its forum post or thread.
   this.#untitled??=this.agent.onTitled?.(item=>{if(item.channel==='discord'&&item.externalRef&&/^\d{5,25}$/.test(item.externalRef))this.#titlePost(item.externalRef,item.title);});
   // Polls and surveys left open by the last run of Control keep counting, and close once connected when their time ran out.
-  void this.forms.load();
+  if(this.agent.askResolution)void this.forms.restoreAsks(id=>this.agent.askResolution!(id));
+  else void this.forms.load();
   return this.#serial.run(async()=>{
    if(this.#closed||this.#connection)return;
    try{await this.#load();}catch{this.#fail('Discord 연결 설정을 읽지 못했습니다.');return;}
@@ -1572,9 +1573,9 @@ export class DiscordChannelService {
   const requester=who?.requester?.kind==='discord'&&who.requester.userId?{id:who.requester.userId,name:who.sender?.slice(0,100)??null}:null;
   try{
    const report=this.#reportRuns.get(runId);
-   await this.forms.post({channelId,guild,guildId,runId,question,requester,...live?{live:true,askId:key}:{},...report?{sessionId:report.sessionId}:{},...source?{source}:{},send:body=>poster.send(channelId,JSON.parse(redact(JSON.stringify(body))) as Record<string,unknown>)});
+   await this.forms.post({channelId,guild,guildId,runId,question,requester,...live?{live:true,askId:key,resolution:async()=>await this.agent.askResolution?.(key)??null}:{},...report?{sessionId:report.sessionId}:{},...source?{source}:{},send:body=>poster.send(channelId,JSON.parse(redact(JSON.stringify(body))) as Record<string,unknown>)});
   }catch{
-   if(connection.controller.signal.aborted)return;
+   if(connection.controller.signal.aborted||live&&await this.agent.askResolution?.(key).catch(()=>true))return;
    this.#report('Discord에 선택지 버튼을 올리지 못해 질문을 글로 보냅니다.');
    let first=true;
    for(const content of replyChunks(redact(fallback))){
@@ -1589,6 +1590,7 @@ export class DiscordChannelService {
  /** The forms of this channel: their cards go out and are answered through the connection of the moment. */
  get forms():DiscordForms{
   return this.#formsValue??=new DiscordForms(this.store,{
+   ...this.agent.askResolution?{resolve:id=>this.agent.askResolution!(id)}:{},
    ready:()=>!this.#closed&&this.#state==='ready'&&!!this.#connection,
    send:(channelId,body)=>{const connection=this.#connection;if(!connection)return Promise.reject(new Error('Discord에 연결되어 있지 않습니다.'));return this.#poster(connection).send(channelId,body);},
    // A card closed before the gateway is up (questions closed at start reach the channel as it starts) is edited once it is.

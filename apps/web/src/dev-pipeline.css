@@ -1,11 +1,8 @@
 .dev-pipeline {
  container:dev-pipeline/inline-size;
- padding:14px 16px;
- margin:0 auto;
- max-width:100rem;
+ min-width:0;
 }
-.dev-pipeline>header h1 {margin:0;font-size:18px;line-height:1.3;letter-spacing:-.02em}
-.dev-pipeline header p {margin:.35rem 0;overflow-wrap:anywhere}
+.dev-pipeline-intro {margin:.35rem 0;overflow-wrap:anywhere}
 .dev-pipeline-controls,.dev-pipeline-links {display:flex;align-items:end;flex-wrap:wrap;gap:.5rem}
 .dev-pipeline-controls {margin-block:1rem}
 .dev-pipeline-controls label {display:grid;gap:.25rem;min-inline-size:0;font-size:.8125rem}

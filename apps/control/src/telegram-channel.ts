@@ -126,7 +126,7 @@ export class TelegramChannelService implements ChatTransport {
    allowedGroup:chatId=>this.#config.allowedChats.some(item=>item.chatId===chatId),
    download:(fileId,limit,signal)=>this.#download(this.#live(),fileId,limit,signal),
   });
-  this.core=new ChatCore(agent,this,{liveTickMs:options.liveTickMs,...options.pairing?{pairing:{service:options.pairing,isManager:userId=>this.isManager(userId)}}:{},failures:this.failures,interim:async()=>(await readInterimSettings(store)).channels,retry:(target,messageId,user)=>this.#retry(target,messageId,user.id)});
+  this.core=new ChatCore(agent,this,{askStore:store,liveTickMs:options.liveTickMs,...options.pairing?{pairing:{service:options.pairing,isManager:userId=>this.isManager(userId)}}:{},failures:this.failures,interim:async()=>(await readInterimSettings(store)).channels,retry:(target,messageId,user)=>this.#retry(target,messageId,user.id)});
   this.sightings=new ChatSightings(store,seenFile);
   this.reactions=new StateReactions({
    apply:async(target,messageId,_previous,next)=>{
@@ -290,6 +290,7 @@ export class TelegramChannelService implements ChatTransport {
  }
  async close(){
   this.#closed=true;
+  await this.core.stopAskSync();
   this.#unresumed?.();this.#unresumed=undefined;
   this.#unoutside?.();this.#unoutside=undefined;
   this.#unpaired?.();this.#unpaired=undefined;
@@ -356,12 +357,13 @@ export class TelegramChannelService implements ChatTransport {
      const me=Me.parse(await this.#call(connection,'getMe'));
      connection.botId=me.id;connection.username=me.username;
      this.#discoverGroups(connection);
-     this.#botName='@'+me.username;this.#state='ready';this.#error=null;this.#deliveryWake?.();
+     this.#botName='@'+me.username;this.#state='ready';this.#error=null;this.#deliveryWake?.();void this.core.restoreAsks();
      void this.#call(connection,'setMyCommands',{commands:telegramCommands}).catch(()=>{if(!signal.aborted)this.#report('Telegram 명령 메뉴를 등록하지 못했습니다.');});
     }
     const timeout=this.options.pollTimeoutSec??25;
     const updates=z.array(Update).parse(await this.#call(connection,'getUpdates',{offset:connection.offset,timeout,allowed_updates:['message','callback_query']},{timeoutMs:(timeout+15)*1000}));
     if(signal.aborted)return;
+    if(this.#state!=='ready')void this.core.restoreAsks();
     this.#state='ready';this.#error=null;this.#deliveryWake?.();attempts=0;
     for(const update of updates){
      connection.offset=Math.max(connection.offset,update.update_id+1);
