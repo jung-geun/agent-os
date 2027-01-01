@@ -91,7 +91,9 @@ describe('activity of a conversation',()=>{
   expect(items.find(item=>item.kind==='run')).toMatchObject({runId,stoppable:true,sessionId:null});
   expect(items.find(item=>item.kind==='run')!.waitsFor).toContain('답을 기다립니다');
   await service.cancel(runId);
-  await until(id,list=>list.length===0);
+  // The question of a cancelled run stays open (a later answer starts a new run), so its card stays listed.
+  const left=await until(id,list=>!list.some(item=>item.kind==='run'));
+  expect(left.map(item=>item.kind)).toEqual(['card']);
  },60_000);
 
  it('refuses an unknown conversation, and no agent reaches the new routes',async()=>{
