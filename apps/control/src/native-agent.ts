@@ -130,7 +130,7 @@ import {guestSessionKey,routeIncoming} from './channel-guest.ts';
 import {normalizeInput,suspectInjection} from './output-guard.ts';
 import {LlmRedaction,SecretVault,redactedStream,redactionPromptLine,secretSendRefused,secretSendText,sendsSecrets,type Redactor} from './llm-redaction.ts';
 import {safety,trustedFetch} from './safety-runtime.ts';
-import {boundaryLine,routedRole,callDetail,closedAnswerNote,confirmAnswer,confirmQuestion,endedNote,type ConfirmOffer,guardText,newCanary,navigationBlockedBy,newTaintTracker,hideSecrets,pathInWorkspace,readsSecretFile,RunOutputGuard,secretReadRefused,sessionNonce,taintRiskOf,taintSourceOf,unwrapToolText} from './native-safety.ts';
+import {boundaryLine,routedRole,callDetail,closedAnswerNote,confirmAnswer,confirmAnswerSummary,confirmQuestion,endedNote,type ConfirmOffer,guardText,newCanary,navigationBlockedBy,newTaintTracker,hideSecrets,pathInWorkspace,readsSecretFile,RunOutputGuard,secretReadRefused,sessionNonce,taintRiskOf,taintSourceOf,unwrapToolText} from './native-safety.ts';
 import {resolveExecIsolation} from './native-exec-sandbox.ts';
 import {parseFullDuration,parseModeCommand,permissionModeLabel,permissionModePromptLine,PermissionModeUpdate,type PermissionMode} from '@agent-os/contracts/permission-mode';
 import {readInterimSettings} from './interim-messages.ts';
@@ -5222,7 +5222,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const kept=same?run.heldCards?.get(same):undefined;
   if(kept)run.heldCards!.delete(same!);
   if(kept?.state==='answered'){
-   const choice=confirmAnswer(kept.answer,offer?.scopes??[]),state=choice.choice==='refuse'?'refused':choice.choice==='abort'?'aborted':'approved';
+   const choice=confirmAnswer(kept.answer,offer?.scopes??[],kept.question.question),state=choice.choice==='refuse'?'refused':choice.choice==='abort'?'aborted':'approved';
    await this.emit(run,'safety.taint_confirm',{state,tool,askId:kept.id,held:true,...mode?{mode}:{},choice:choice.choice==='always'?'always:'+choice.scope:choice.choice}).catch(error=>this.options.onError?.(error));
    return {state,...choice.choice==='always'?{always:choice.scope}:{},...choice.choice==='refuse'&&choice.reason?{reason:choice.reason}:{},...choice.by?{by:choice.by}:{}};
   }
@@ -5269,7 +5269,7 @@ export class NativeAgentService implements NativeChannelGateway {
    await this.emit(run,'safety.taint_confirm',{state:'held',tool,askId:ask.id,...mode?{mode}:{}}).catch(error=>this.options.onError?.(error));
    return {state:'held',reason:heldCallNote};
   }
-  const choice=answered.length?confirmAnswer(ask.answer,offer?.scopes??[]):undefined;
+  const choice=answered.length?confirmAnswer(ask.answer,offer?.scopes??[],ask.question.question):undefined;
   const state=!choice?'timeout':choice.choice==='refuse'?'refused':choice.choice==='abort'?'aborted':'approved';
   // Closed when nobody answered, so a late click is taken neither for this call nor as a new request: its cards say why.
   if(ask.state==='waiting'){
@@ -5526,7 +5526,10 @@ export class NativeAgentService implements NativeChannelGateway {
    throw new AppError('forbidden',ask.ownerOnly?'이 설정 승인에는 소유자만 답할 수 있습니다.':'이 확인 카드에는 이 작업을 요청한 사람(또는 소유자)만 답할 수 있습니다.',403);
   }
   const taken=this.questions.answer(ask,message);ask.answerKey=key;
-  const chosen=answerSummary(message),by=ask.answeredBy=answererName(message,requester,sender);
+  const choices=permissionCardChoices(ask.question);
+  const decision=choices?confirmAnswer(message,choices.always.map(item=>item.scope),ask.question.question):null;
+  const chosen=decision?confirmAnswerSummary(decision):answerSummary(message);
+  const by=ask.answeredBy=decision?(decision.by??answererName('',requester,sender)):answererName(message,requester,sender);
   await this.emit(home,'run.question',{askId:ask.id,state:'answered',delivered:'run',intoRunId:askerId,answer:chosen,answeredBy:by}).catch(error=>this.options.onError?.(error));
   await this.pipelineDecision(home,ask.id,ask.question,chosen,requester);
   this.tellAskAnswered({askId:ask.id,runId:home.id,sessionId:ask.sessionId,answer:chosen,by});
@@ -5542,7 +5545,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private lateCardAnswer(ask:AsyncAsk){
   const run=this.active.get(ask.askerRunId??ask.runId);
   if(!run||run.closing||run.cancelled)return;
-  const choice=confirmAnswer(ask.answer,permissionCardChoices(ask.question)?.always.map(item=>item.scope)??[]);
+  const choice=confirmAnswer(ask.answer,permissionCardChoices(ask.question)?.always.map(item=>item.scope)??[],ask.question.question);
   if(choice.choice==='abort'){this.abortFromCard(run,choice.by);return;}
   const label='[AgentOS] 보류했던 확인 카드 '+ask.id+'('+(ask.question.call?.tool??'도구')+' 호출)에 ';
   const text=choice.choice==='refuse'
@@ -5658,7 +5661,7 @@ export class NativeAgentService implements NativeChannelGateway {
      card.options=[{label:permissionChoice.once,description:'이 링크를 한 번 보냅니다'},{label:permissionChoice.refuse}];
      card.allowOther=false;delete card.placeholder;
      const answer=await this.askForMcp(run,card,toolCallId,signal);
-     return answer!==null&&confirmAnswer(answer).choice==='once';
+     return answer!==null&&confirmAnswer(answer,[],card.question).choice==='once';
     },
    }:{},
   };

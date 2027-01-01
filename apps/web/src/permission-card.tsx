@@ -1,6 +1,6 @@
 import {useEffect,useId,useRef,useState,type FormEvent,type ReactNode} from 'react';
 import type {NativeQuestion,NativeQuestionCall} from '@agent-os/contracts/native-agent';
-import {permissionChoice,toolRuleScopeLabels,type PermissionCardChoices} from '@agent-os/contracts/tool-permissions';
+import {toolRuleScopeLabels,type PermissionCardChoices} from '@agent-os/contracts/tool-permissions';
 import {answerText} from './agent-chat-model.ts';
 import './permission-card.css';
 
@@ -14,7 +14,7 @@ export function cardVerdict(choices:PermissionCardChoices,result:CardResult):Car
  if(result.state==='closed')return {tone:'closed',text:(result.note?result.note.replace('더 이상 필요 없음','닫힘'):'⏹ 작업이 끝나 닫힘').slice(0,80)};
  const answer=(result.answer??'').trim(),by=' ('+(result.by??'소유자')+')';
  if(answer===choices.once.label||answer==='실행 허용')return {tone:'allow',text:'✅ 한 번 허용'+by};
- if(answer.startsWith(permissionChoice.alwaysPrefix))return {tone:'allow',text:'✅ '+answer+by};
+ if(choices.always.some(choice=>answer===choice.label))return {tone:'allow',text:'✅ '+answer+by};
  if(choices.abort&&answer===choices.abort.label)return {tone:'refuse',text:'⛔ 중단'+by};
  if(!answer||answer===choices.refuse.label)return answer?{tone:'refuse',text:'⛔ 거절'+by}:{tone:'allow',text:'✅ 답변함'+by};
  return {tone:'refuse',text:'⛔ 거절: '+(answer.length>40?answer.slice(0,40)+'…':answer)+by};
