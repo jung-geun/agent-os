@@ -47,6 +47,7 @@ type Form=z.infer<typeof Form>;
 
 /** What the forms need from the Discord channel. */
 export interface FormsHost {
+ resolve?(askId:string):Promise<NativeAskResolution|null>;
  /** Connected and able to post and deliver. */
  ready():boolean;
  send(channelId:string,body:Record<string,unknown>):Promise<string>;
@@ -94,7 +95,7 @@ export class DiscordForms {
  }
  #save(){
   const body=JSON.stringify([...this.#forms.values()]);
-  this.#saving=this.#saving.then(()=>this.store.set(formsFile,body)).catch(()=>this.host.report('Discord 질문 상태를 저장하지 못했습니다.'));
+  this.#saving=this.#saving.then(()=>this.store.setAtomic(formsFile,body)).catch(()=>this.host.report('Discord 질문 상태를 저장하지 못했습니다.'));
   return this.#saving;
  }
  /** Settles once every change so far is on disk. */
@@ -142,7 +143,7 @@ export class DiscordForms {
   const body=audience==='private'?privateCard(form.token,requester!.id):mentionCard({...this.#view(form),allowed_mentions:{parse:[]}},requester&&!collecting(form)&&!sessionId&&question.audience!=='everyone'?[requester.id]:[]);
   // No await other than the send itself between the last state check and the API call.
   const terminal=await resolution?.();
-  if(terminal&&(!collecting(form)||terminal.state==='answered'&&terminal.via==='chat'))return;
+  if(terminal)return;
   form.messageId=await(send?send(body):this.host.send(channelId,body));
   this.#forms.set(form.token,form);
   // The oldest one-answer questions make room; open polls and surveys are kept until they close.
@@ -200,8 +201,10 @@ export class DiscordForms {
   await this.load();
   for(const form of [...this.#forms.values()]){
    if(form.askId!==askId)continue;
+   if(form.closed)continue;
    this.#remember(form.token,closedAnswerNote);
-   this.expire(form.token,note);
+   if(collecting(form)){this.#drop(form.token);this.#edit(form,withSource(closedMessage(form.question,note),form.source));}
+   else this.expire(form.token,note);
   }
  }
  /**
@@ -216,9 +219,8 @@ export class DiscordForms {
  async answerAsk(askId:string,answer:string,by:string,via?:'chat'){
   await this.load();
   for(const form of [...this.#forms.values()]){
-   // A survey being collected here is settled by its own close, unless a chat message answered it (native-chat-answer.ts): then it
-   // closes too, or its result would later come in as an answer to a question already answered.
-   if(form.askId!==askId||collecting(form)&&via!=='chat')continue;
+   // A poll this channel already closed keeps the counted result it sent as the answer.
+   if(form.askId!==askId||collecting(form)&&form.closed)continue;
    this.#forms.delete(form.token);
    this.#remember(form.token,answeredAnswerNote);
    const shown=via==='chat'?chatAnswerShown(answer):answer;
@@ -240,6 +242,13 @@ export class DiscordForms {
   const form=this.#forms.get(id.token);
   if(!form&&this.#ended.has(id.token)){await note(this.#ended.get(id.token)!);return;}
   if(!form||form.channelId!==interaction.channel_id||form.closed){await note(expiredNote);return;}
+  if(form.askId&&this.host.resolve){
+   const result=await this.host.resolve(form.askId).catch(()=>undefined);
+   if(result?.state==='answered'){void this.answerAsk(result.askId,result.answer,result.by,result.via);await note(answeredAnswerNote);return;}
+   if(result?.state==='closed'){void this.closeAsk(result.askId,result.note);await note(closedAnswerNote);return;}
+   if(result===undefined){await note('질문 상태를 확인하지 못했습니다. 다시 시도해 주세요.');return;}
+   if(!this.#forms.has(id.token)||form.closed){await note(this.#ended.get(id.token)??expiredNote);return;}
+  }
   // A report route's card: the channel only gets the report, so only managers answer (or close) it.
   if(form.sessionId&&!this.host.manager(user)){await note('이 질문은 자동화 보고용이라 관리자만 답할 수 있습니다.');return;}
   const only=form.audience!=='everyone'&&form.requester&&form.requester.id!==user?form.requester:null;

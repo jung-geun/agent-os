@@ -1590,6 +1590,7 @@ export class DiscordChannelService {
  /** The forms of this channel: their cards go out and are answered through the connection of the moment. */
  get forms():DiscordForms{
   return this.#formsValue??=new DiscordForms(this.store,{
+   ...this.agent.askResolution?{resolve:id=>this.agent.askResolution!(id)}:{},
    ready:()=>!this.#closed&&this.#state==='ready'&&!!this.#connection,
    send:(channelId,body)=>{const connection=this.#connection;if(!connection)return Promise.reject(new Error('Discord에 연결되어 있지 않습니다.'));return this.#poster(connection).send(channelId,body);},
    // A card closed before the gateway is up (questions closed at start reach the channel as it starts) is edited once it is.
