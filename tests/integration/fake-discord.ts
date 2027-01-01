@@ -18,6 +18,8 @@ export class FakeDiscord {
  /** Flush response headers, but never finish the response body. */
  hangBodyOnce?: (method:string,path:string)=>boolean;
  hungBodiesClosed=0;
+ /** Test-controlled gate between receipt of a REST request and its dispatch. */
+ beforeRest?: (method:string,path:string,body:Record<string,unknown>|undefined)=>Promise<void>;
  /** Apply an edit once, but return 500 instead of acknowledging it. */
  loseEditOnce?: (content:string)=>boolean;
  /** Return a long retry_after once, without actually blocking other endpoints. */
@@ -198,6 +200,7 @@ export class FakeDiscord {
    const hits=[...(this.members.get(search[1]!)??[])].flatMap(([id,entry])=>{const user=this.userInfo.get(id);return user&&[user.username,user.global_name,entry.nick].some(value=>value?.toLowerCase().startsWith(needle))?[{user:{id,...user},nick:entry.nick??null,roles:[]}]:[];});
    this.json(response,200,hits.slice(0,Number(params.get('limit')??1)));return;
   }
+  if(this.beforeRest)await this.beforeRest(method,url,body);
   let info=/^\/channels\/(\d+)$/.exec(url);
   // A forum's tags (available_tags): new ones get ids, as Discord gives them.
   if(info&&method==='PATCH'&&Array.isArray(body?.available_tags)){

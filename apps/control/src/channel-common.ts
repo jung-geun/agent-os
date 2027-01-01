@@ -14,7 +14,7 @@ import {answeredCardTail} from '@agent-os/contracts/tool-permissions';
 import {isSideCommand,parseNativeCommand,type NativeEvent,type NativeOrigin,NativeQuestion,type NativeQuestionCall,type NativeRunState} from '@agent-os/contracts/native-agent';
 import type {NativeChatPlatform,NativeChatSighting} from '@agent-os/contracts/native-chat-channels';
 import {RunStatusSource} from './run-status-source.ts';
-import type {NativeChannelGateway,NativeCompletion} from './native-channel.ts';
+import type {NativeAskResolution,NativeChannelGateway,NativeCompletion} from './native-channel.ts';
 import type {IncomingAttachment} from './native-attachments.ts';
 import {documentsOnlyMessage} from './native-documents.ts';
 import {activeChildren,activityIcons,clip,InterimBatcher,InterimReplies,oneLine,renderLive,RunFold,stateLine,statusSubtext,type ChildLink,type InterimReply} from './discord-live.ts';
@@ -399,6 +399,12 @@ export interface PendingChatAsk {requesterId?:string|undefined;token:string;targ
  /** The message asking for a typed answer (Telegram ForceReply), whose reply is the answer. */promptId?:string|undefined;
  /** A file posted under the card with the whole call (Telegram). */fileId?:string|undefined}
 
+const SavedChatAsk=z.object({
+ requesterId:z.string().optional(),token:z.string(),runId:z.string(),askId:z.string(),question:NativeQuestion,
+ target:z.object({chatId:z.string(),threadId:z.string().optional(),ref:z.string(),dm:z.boolean()}),
+ messageId:z.string(),selected:z.array(z.number()).max(8),live:z.boolean().optional(),promptId:z.string().optional(),fileId:z.string().optional(),
+});
+
 /** What a channel does on its platform; everything here takes Markdown and converts it itself. */
 export interface ChatSendOptions {replyTo?:string|undefined;retry?:string|undefined;silent?:boolean;mentionUserId?:string|undefined;signal?:AbortSignal}
 
@@ -468,7 +474,7 @@ export class ChatCore {
  /** Runs started from each conversation (ref) that are not finished, for `/stop`. */
  #byRef=new Map<string,Set<string>>();
  readonly budget:ReplyBudget;
- constructor(readonly agent:NativeChannelGateway,readonly transport:ChatTransport,readonly options:{liveTickMs?:number|undefined;
+ constructor(readonly agent:NativeChannelGateway,readonly transport:ChatTransport,readonly options:{liveTickMs?:number|undefined;askStore?:Pick<PrivateStore,'get'|'setAtomic'>;
   /** `/pairing` for managers (in a direct chat). */pairing?:{service:ChannelPairing;isManager:(userId:string)=>boolean}|undefined;
   /** Ceiling of automatic answers per chat (default 8 per 60 s). */replyLimit?:{limit:number;ms:number}|undefined;
   /** Failed owner messages (kept for the retry button and /retry), and `/retry [message id]` itself (the channel reads the message again). */
@@ -912,42 +918,87 @@ export class ChatCore {
 
  /** Posts a question with its buttons; when that fails, as numbered text. Closes the question waiting in the same conversation. */
  /** An answered card shows the answer and then leaves the chat (AgentOS keeps the record); one the platform keeps stays without buttons. */
- async #settleAsk(ask:PendingChatAsk,change:{answer:string}){
+ async #settleAsk(ask:PendingChatAsk,change:{answer?:string;note?:string}){
   await this.transport.lane(ask.target.chatId).run(async()=>{
-   await this.transport.updateAsk(ask,change).catch(()=>undefined);
-   for(const id of [ask.messageId,ask.promptId,ask.fileId])if(id)await this.transport.remove?.(ask.target,id).catch(()=>undefined);
-  }).catch(()=>undefined);
+   try{await this.transport.updateAsk(ask,change);}catch(error){if(!(error instanceof DeliveryMessageMissing))throw error;}
+   if(change.answer!==undefined)for(const id of [ask.messageId,ask.promptId,ask.fileId])if(id)await this.transport.remove?.(ask.target,id).catch(()=>undefined);
+   this.#retained.delete(ask.token);await this.#saveAsks();
+  }).catch(()=>undefined); // Keep failed edits on disk for the next connection.
  }
- /** Cards whose question closed with its run (closeAsk): a late click is told the work is over. */
  #ended=new Map<string,string>();
+ #resolutions=new Map<string,NativeAskResolution>();
  #unclosed:(()=>void)|undefined;
  #unanswered:(()=>void)|undefined;
  #approvalTrials:(()=>void)|undefined;
- /**
-  * The question `askId` was answered somewhere else (the web console, the CLI, Discord, another chat): its cards here show the answer
-  * and who chose it, without buttons; a late click hears it was answered already.
-  */
- answerAsk(askId:string,answer:string,by:string,via?:'chat'){
-  for(const ask of [...this.#asks.values()]){
+ #retained=new Map<string,PendingChatAsk>();
+ #loadingAsks:Promise<void>|undefined;
+ #savingAsks:Promise<void>=Promise.resolve();
+ #postingAsks=new Set<string>();
+ #askFile(){return this.transport.platform+'-question-cards.json';}
+ #loadAsks(){
+  return this.#loadingAsks??=(async()=>{
+   const text=await this.options.askStore?.get(this.#askFile());
+   if(!text)return;
+   const rows:unknown=JSON.parse(text);
+   if(!Array.isArray(rows))return;
+   for(const row of rows.slice(-200)){
+    const saved=SavedChatAsk.safeParse(row);
+    if(saved.success&&saved.data.target.ref.startsWith(this.transport.platform+':')){
+     const ask=saved.data;this.#retained.set(ask.token,ask);this.#rememberAsk(ask);
+    }
+   }
+  })().catch(()=>undefined);
+ }
+ #saveAsks(){
+  const store=this.options.askStore;
+  if(!store)return Promise.resolve();
+  return this.#savingAsks=this.#savingAsks.catch(()=>undefined).then(()=>store.setAtomic(this.#askFile(),JSON.stringify([...this.#retained.values()]))).catch(()=>undefined);
+ }
+ #listenAsks(){
+  this.#unclosed??=this.agent.onAskClosed?.(item=>this.closeAsk(item.askId,item.note));
+  this.#unanswered??=this.agent.onAskAnswered?.(item=>this.answerAsk(item.askId,item.answer,item.by,item.via));
+ }
+ async restoreAsks(){
+  await this.#loadAsks();this.#listenAsks();
+  for(const askId of new Set([...this.#retained.values()].flatMap(ask=>ask.askId?[ask.askId]:[]))){
+   const resolution=await this.#resolution(askId).catch(()=>null);
+   if(resolution)this.#applyResolution(resolution);
+  }
+ }
+ async stopAskSync(){
+  this.#unclosed?.();this.#unclosed=undefined;this.#unanswered?.();this.#unanswered=undefined;
+  this.#approvalTrials?.();this.#approvalTrials=undefined;
+  await this.#savingAsks;
+  this.#loadingAsks=undefined;
+ }
+ async #resolution(askId:string){
+  const known=this.#resolutions.get(askId);if(known)return known;
+  const found=await this.agent.askResolution?.(askId);
+  return found??this.#resolutions.get(askId)??null;
+ }
+ #applyResolution(resolution:NativeAskResolution){
+  const {askId}=resolution;
+  this.#resolutions.set(askId,resolution);
+  if(this.#resolutions.size>500)this.#resolutions.delete(this.#resolutions.keys().next().value!);
+  const cards=new Map([...this.#retained,...this.#asks]);
+  for(const ask of cards.values()){
    if(ask.askId!==askId)continue;
    this.#asks.delete(ask.token);
    if(this.#askByRef.get(ask.target.ref)===ask.token)this.#askByRef.delete(ask.target.ref);
-   this.#ended.set(ask.token,answeredAnswerNote);
+   this.#ended.set(ask.token,resolution.state==='answered'?answeredAnswerNote:closedAnswerNote);
    if(this.#ended.size>200)this.#ended.delete(this.#ended.keys().next().value!);
-   // Answered by a typed message (native-chat-answer.ts): the card says so, with what was said.
+   if(!ask.messageId)continue;
+   if(resolution.state==='closed'){void this.#settleAsk(ask,{note:resolution.note});continue;}
+   const {answer,by,via}=resolution;
    const shown=via==='chat'?chatAnswerShown(clip(oneLine(answer),200))+' · '+by:by+': '+clip(oneLine(answer),200);
-   if(ask.messageId)void this.#settleAsk(ask,{answer:ask.live?shown+' · '+answeredCardTail(ask.question,answer):shown});
+   const label=ask.question.audience==='private'?by+' · 답변함':ask.live?shown+' · '+answeredCardTail(ask.question,answer):shown;
+   void this.#settleAsk(ask,{answer:label});
   }
  }
- /** The question `askId` closed without an answer (its run ended or timed out): its card loses its buttons and shows `note`. */
- closeAsk(askId:string,note:string){
-  for(const ask of [...this.#asks.values()]){
-   if(ask.askId!==askId)continue;
-   this.#ended.set(ask.token,closedAnswerNote);
-   if(this.#ended.size>200)this.#ended.delete(this.#ended.keys().next().value!);
-   this.#expire(ask.token,note);
-  }
+ answerAsk(askId:string,answer:string,by:string,via?:'chat'){
+  this.#applyResolution({state:'answered',askId,answer,by,runId:'',sessionId:'',...via?{via}:{}});
  }
+ closeAsk(askId:string,note:string){this.#applyResolution({state:'closed',askId,note,runId:'',sessionId:''});}
  async postAsk(target:ChatTarget,runId:string,asked:NativeQuestion,fallback:string,live=false,askId?:string){
   if(asked.automation&&askId){
    if([...this.#asks.values()].some(item=>item.askId===askId&&item.target.ref===target.ref))return;
@@ -955,8 +1006,7 @@ export class ChatCore {
     for(const ask of this.#asks.values())if(ask.askId===item.askId&&!this.transport.askNotice?.(ask.question))void this.reply(ask.target,item.note,ask.messageId??undefined).catch(()=>undefined);
    });
   }
-  if(askId)this.#unclosed??=this.agent.onAskClosed?.(item=>this.closeAsk(item.askId,item.note));
-  if(askId)this.#unanswered??=this.agent.onAskAnswered?.(item=>this.answerAsk(item.askId,item.answer,item.by,item.via));
+  if(askId){await this.#loadAsks();this.#listenAsks();}
   // A poll or survey is collected from several people only in Discord; here it takes one answer: a choice, or text for a survey.
   const t=this.transport,webNotice=t.askNotice?.(asked);
   const question=webNotice?asked:singleAnswerQuestion(asked);
@@ -965,15 +1015,31 @@ export class ChatCore {
   if(earlier)this.#expire(earlier,'새 질문이 아래에 있습니다.');
   const requesterId=asked.kind==='poll'||asked.kind==='survey'||asked.audience==='everyone'?undefined:this.#requesters.get(runId)??await this.agent.requesterOf?.(runId).then(who=>{const requester=who.requester;return requester?.kind===t.platform?requester.userId:undefined;}).catch(()=>undefined);
   const ask:PendingChatAsk={requesterId,token:newAskToken(),target,runId,question,messageId:null,selected:[],...live?{live:true}:{},...askId?{askId}:{}};
+  const key=askId?target.ref+'\n'+askId:null;
+  if(key&&(this.#postingAsks.has(key)||[...this.#retained.values(),...this.#asks.values()].some(item=>item.askId===askId&&item.target.ref===target.ref)))return;
+  if(key)this.#postingAsks.add(key);
   try{
-   ask.messageId=await t.lane(target.chatId).run(()=>t.postAsk(ask));
+   const messageId=await t.lane(target.chatId).run(async()=>{
+    if(askId&&await this.#resolution(askId))return null;
+    return t.postAsk(ask);
+   });
+   if(!messageId)return;
+   ask.messageId=messageId;
    this.#rememberAsk(ask);
+   if(askId){
+    this.#retained.set(ask.token,ask);
+    if(this.#retained.size>200)this.#retained.delete(this.#retained.keys().next().value!);
+    await this.#saveAsks();
+    const after=await this.#resolution(askId).catch(()=>null);
+    if(after)this.#applyResolution(after);
+   }
   }catch{
-   if(t.signal().aborted)return;
+   if(t.signal().aborted||askId&&await this.#resolution(askId).catch(()=>true))return;
    t.report(webNotice?'질문 알림을 다시 보냅니다.':'선택지 버튼을 올리지 못해 질문을 글로 보냅니다.');
    await this.reply(target,webNotice??fallback,undefined,undefined,false,!requesterId,requesterId).catch(()=>undefined);
-  }
+  }finally{if(key)this.#postingAsks.delete(key);}
  }
+
  #rememberAsk(ask:PendingChatAsk){
   this.#asks.set(ask.token,ask);
   if(!ask.live&&!this.transport.askNotice?.(ask.question))this.#askByRef.set(ask.target.ref,ask.token);
@@ -987,7 +1053,7 @@ export class ChatCore {
   if(!ask)return;
   this.#asks.delete(token);
   if(this.#askByRef.get(ask.target.ref)===token)this.#askByRef.delete(ask.target.ref);
-  if(ask.messageId)void this.transport.lane(ask.target.chatId).run(()=>this.transport.updateAsk(ask,{note})).catch(()=>undefined);
+  if(ask.messageId)void this.#settleAsk(ask,{note});
  }
  /**
   * A click on a question's button (or a typed answer to its prompt) from an allowed user (the caller checks who). Answers the
@@ -995,7 +1061,8 @@ export class ChatCore {
   * channel to show a text input, `ticked` means the ticks changed (the channel redraws them).
   */
   async askAction(token:string,chatId:string,user:{id:string;name?:string|undefined},action:AskAction,key:string):Promise<{note:string}|{open:PendingChatAsk}|{ticked:PendingChatAsk}|{answered:string}>{
-  const ask=this.#asks.get(token);
+  let ask=this.#asks.get(token);
+  if(ask?.askId){const terminal=await this.#resolution(ask.askId).catch(()=>null);if(terminal)this.#applyResolution(terminal);ask=this.#asks.get(token);}
   if(!ask&&this.#ended.has(token))return {note:this.#ended.get(token)!};
   if(!ask||ask.target.chatId!==chatId)return {note:'이 질문은 이미 답했거나 만료되었습니다(AgentOS가 다시 시작됐을 수 있습니다). 메시지로 답해 주세요.'};
   if(ask.question.automation){

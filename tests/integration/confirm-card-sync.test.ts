@@ -15,7 +15,7 @@ import {DiscordChannelService} from '../../apps/control/src/discord-channel.ts';
 import {ControlGeneration} from '../../apps/control/src/control-generation.ts';
 import {PrivateStore} from '../../apps/control/src/config.ts';
 import {ChatCore,type ChatTarget,type ChatTransport,type PendingChatAsk} from '../../apps/control/src/channel-common.ts';
-import type {NativeAskAnswered,NativeAskClosed,NativeChannelGateway} from '../../apps/control/src/native-channel.ts';
+import type {NativeAskAnswered,NativeAskClosed,NativeAskResolution,NativeChannelGateway} from '../../apps/control/src/native-channel.ts';
 import {answeredAnswerNote,closedAnswerNote} from '../../apps/control/src/native-ask.ts';
 import {callDetail,confirmQuestion} from '../../apps/control/src/native-safety.ts';
 import {safety} from '../../apps/control/src/safety-runtime.ts';
@@ -102,6 +102,32 @@ describe('confirmation cards in step on every surface',()=>{
   if(results.length===1)return {tools:[{name:'exec',args:{command}}]};
   return {text:'결과: '+results.at(-1)!.text.slice(0,80)};
  };
+
+ it.each(['before','during'] as const)('tarsus-discord-card: web answers %s posting the buttons',async phase=>{
+  script=readThenRun('npm test');
+  const agent=await makeAgent();await connect(agent);
+  const session=await conversation(agent),hold=Promise.withResolvers<void>(),entered=Promise.withResolvers<void>();
+  discord!.beforeRest=async(method,path,body)=>{
+   if(phase==='before'?method==='GET'&&path==='/channels/'+CHANNEL:method==='POST'&&path==='/channels/'+CHANNEL+'/messages'&&JSON.stringify(body).includes('[안전 확인 ')){
+    entered.resolve();await hold.promise;
+   }
+  };
+  const run=await agent.submit(session.id,{message:'문서 읽고',idempotencyKey:'web-race-'+phase});
+  try{
+   await Promise.race([entered.promise,agent.completion(run.runId,AbortSignal.timeout(15_000)).then(()=>{throw new Error('run finished before posting');})]);
+   const ask=(await eventsOf(session.id,'run.question')).find(event=>event.payload.state==='asked')!.payload;
+   const question=ask.ask as NativeQuestion;
+   await agent.submit(session.id,{message:answerOf(question,'한 번 허용'),idempotencyKey:'web-answer-'+phase});
+   expect(await agent.askResolution(String(ask.askId))).toMatchObject({state:'answered',answer:'한 번 허용'});
+   hold.resolve();
+   await agent.completion(run.runId,AbortSignal.timeout(30_000));
+   if(phase==='during')await until(()=>discord!.edits.some(edit=>JSON.stringify(edit.body).includes('소유자: 한 번 허용')&&!((edit.body.components as unknown[]|undefined)?.length)),'in-flight card settled');
+   else{
+    await until(()=>discord!.requests.some(request=>request.method==='POST'&&JSON.stringify(request.body).includes('결과:')),'run posted its result');
+    expect(discord!.requests.some(request=>request.method==='POST'&&JSON.stringify(request.body)?.includes(question.question.slice(0,40)))).toBe(false);
+   }
+  }finally{hold.resolve();discord!.beforeRest=undefined;}
+ },60000);
 
  it('answered in the web console: the Discord card shows "✅ 소유자: 한 번 허용" without buttons, with where it comes from; the web card too',async()=>{
   script=readThenRun('npm test');
@@ -320,6 +346,26 @@ describe('confirmation cards in step on every surface',()=>{
   expect(updates.map(item=>item.change)).toEqual([{answer:'소유자: 한 번 허용 · ▶ 실행됨'},{note:'⏹ 작업이 끝나 더 이상 필요 없음'}]);
   expect(await core.askAction(updates[0]!.token,'chat-1',{id:'u1'},{kind:'option',index:0},'k1')).toEqual({note:answeredAnswerNote});
   expect(await core.askAction(updates[1]!.token,'chat-1',{id:'u1'},{kind:'option',index:0},'k2')).toEqual({note:closedAnswerNote});
+ });
+
+ it.each(['slack','telegram'] as const)('tarsus-%s-card: skips an answered send, settles an in-flight send, and restores after restart',async platform=>{
+  const saved=new Map<string,string>(),store={get:async(name:string)=>saved.get(name),setAtomic:async(name:string,value:string)=>{saved.set(name,value);}};
+  const answers=new Map<string,NativeAskResolution>(),listeners=new Set<(item:NativeAskAnswered)=>void>();
+  const agent={askResolution:async(id:string)=>answers.get(id)??null,onAskAnswered:(listener:(item:NativeAskAnswered)=>void)=>{listeners.add(listener);return ()=>listeners.delete(listener);}} as unknown as NativeChannelGateway;
+  const target={chatId:'test-chat',ref:platform+':test-chat',dm:true},runId=randomUUID(),question=confirmQuestion('test?','tarsus-chat');
+  const resolve=(askId:string,emit=false)=>{const item={state:'answered' as const,askId,runId,sessionId:randomUUID(),answer:'한 번 허용',by:'소유자'};answers.set(askId,item);if(emit)for(const listener of listeners)listener(item);};
+  const hold=Promise.withResolvers<void>(),entered=Promise.withResolvers<void>(),posts:string[]=[],edits:string[]=[];
+  const transport={platform,signal:()=>new AbortController().signal,lane:()=>({run:<T>(job:()=>Promise<T>)=>job()}),postAsk:async(ask:PendingChatAsk)=>{
+   posts.push(ask.askId!);if(ask.askId==='in-flight'){entered.resolve();await hold.promise;}return 'm-'+ask.askId;
+  },updateAsk:async(ask:PendingChatAsk,change:{answer?:string})=>{edits.push(ask.messageId+':'+change.answer);},report:noop,redact:(value:string)=>value} as unknown as ChatTransport;
+  const core=new ChatCore(agent,transport,{askStore:store});
+  resolve('before');await core.postAsk(target,runId,question,'',true,'before');expect(posts).toEqual([]);
+  const pending=core.postAsk(target,runId,question,'',true,'in-flight');await entered.promise;
+  resolve('in-flight',true);hold.resolve();await pending;
+  expect(edits).toContain('m-in-flight:소유자: 한 번 허용 · ▶ 실행됨');
+  await core.postAsk(target,runId,question,'',true,'restart');await core.stopAskSync();
+  resolve('restart');await new ChatCore(agent,transport,{askStore:store}).restoreAsks();
+  expect(posts).toEqual(['in-flight','restart']);expect(edits).toContain('m-restart:소유자: 한 번 허용 · ▶ 실행됨');
  });
 
  it('web: a settled card has no buttons; an event after a sub-agent ended does not make it "작업 중" again',()=>{

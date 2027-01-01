@@ -214,7 +214,7 @@ export class SlackChannelService implements ChatTransport {
    download:(url,limit)=>this.#download(this.#live(),url,limit),
    plain:text=>slackPlain(text,this.#connection?.botUserId),
   });
-  this.core=new ChatCore(agent,this,{liveTickMs:options.liveTickMs,...options.pairing?{pairing:{service:options.pairing,isManager:userId=>this.isManager(userId)}}:{},failures:this.failures,interim:async()=>(await readInterimSettings(store)).channels,retry:(target,messageId,user)=>this.#retry(target,messageId,user.id)});
+  this.core=new ChatCore(agent,this,{askStore:store,liveTickMs:options.liveTickMs,...options.pairing?{pairing:{service:options.pairing,isManager:userId=>this.isManager(userId)}}:{},failures:this.failures,interim:async()=>(await readInterimSettings(store)).channels,retry:(target,messageId,user)=>this.#retry(target,messageId,user.id)});
   this.sightings=new ChatSightings(store,seenFile);
   this.reactions=new StateReactions({
    apply:async(target,messageId,previous,next)=>{
@@ -358,6 +358,7 @@ export class SlackChannelService implements ChatTransport {
  }
  async close(){
   this.#closed=true;
+  await this.core.stopAskSync();
   this.#unresumed?.();this.#unresumed=undefined;
   this.#unoutside?.();this.#unoutside=undefined;
   this.#unpaired?.();this.#unpaired=undefined;
@@ -491,7 +492,7 @@ export class SlackChannelService implements ChatTransport {
     alive=true;
     let envelope:z.infer<typeof Envelope>;
     try{envelope=Envelope.parse(JSON.parse(String(data)));}catch{return;}
-    if(envelope.type==='hello'){this.#state='ready';this.#error=null;this.#deliveryWake?.();onHello();return;}
+    if(envelope.type==='hello'){this.#state='ready';this.#error=null;this.#deliveryWake?.();void this.core.restoreAsks();onHello();return;}
     if(envelope.type==='disconnect'){finish(envelope.reason==='link_disabled'?'disabled':'refresh');return;}
     if(!envelope.envelope_id)return;
     // Acknowledged first (Slack waits three seconds), then handled.

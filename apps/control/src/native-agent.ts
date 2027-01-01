@@ -1,3 +1,4 @@
+import {requestedTodos} from './native-todo-intake.ts';
 import {FailureRecovery,recoveryCommand} from './failure-recovery.ts';
 import {backgroundDiagnosis} from './light-model.ts';
 import {archivePipelineFacts} from './native-task-pipeline.ts';
@@ -4654,6 +4655,22 @@ export class NativeAgentService implements NativeChannelGateway {
   if(text)await this.markPrivateProjectContext(run.sessionId);
   return text?'\n\n'+text:'';
  }
+ /** A bounded, server-authored fallback at the end of a real owner/manager run. No model retry or wake is created. */
+ private async registerMissingTodos(run:ActiveRun,prompt:string){
+  if(run.role!=='main'||run.quotaRetry||run.quietWake||run.controller.signal.aborted||this.heldRuns.has(run.id))return;
+  const trusted=()=>{const role=this.runRole(run);return role==='owner'||role==='manager';};
+  if(!trusted())return;
+  const requested=requestedTodos(prompt);
+  if(!requested.length||(await this.permissionMode(run.sessionId)).mode==='plan')return;
+  const candidates=requested.map(item=>({...item,content:hideSecrets(item.content,safety.knownSecrets()).text.slice(0,120)}));
+  const deferred=new Set(candidates.filter(item=>item.deferred).map(item=>item.content));
+  await this.db.tx(async sql=>{
+   if(!trusted()||run.controller.signal.aborted)return;
+   const [live]=await sql`SELECT 1 FROM native_runs WHERE id=${run.id} AND state='running' AND rewound_at IS NULL`;
+   if(!live||!trusted()||run.controller.signal.aborted)return;
+   await mutateLedger(sql,run,{action:'add',items:candidates.map(({content})=>({content}))},{requester:this.todoRequester(run),intake:{deferred}});
+  });
+ }
  private async execute(run:ActiveRun,prompt:string){
   let outcome:Outcome,attempt=1,tokens=0,turns=0,note='',slotted=false;
   // A conversation's first message names it right away, before the answer (see titleFirst).
@@ -4748,6 +4765,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(run.parentId&&run.taint?.readSecret)await this.boards.rememberWorkerSecret(this.db.sql,run.sessionId);
   // Completion wakes inside settle. An idle barrier there must also see follow-up work registered below.
   this.track(run.done);
+  if(outcome.state==='succeeded')await this.registerMissingTodos(run,prompt).catch(error=>this.options.onError?.(error));
   await this.settle(run,outcome);
   // StopFailure and Interrupt hooks of a conversation's run (lifecycle-hooks.ts); not when AgentOS itself stops.
   if(run.role==='main'&&!this.closed&&(outcome.state==='failed'||outcome.state==='cancelled')){
