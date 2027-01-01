@@ -5,7 +5,7 @@ import {oldWidths,readAllowed,shellFiles,stylesheets,widthConditions} from './ui
 
 /** docs/ui-tokens.md "적응형 레이아웃": width steps only, and no screen width inside a window. The document's table lists what is left to move. */
 const root=fileURLToPath(new URL('../..',import.meta.url)),sheets=stylesheets(root+'apps/web/src'),allowed=readAllowed(readFileSync(root+'docs/ui-tokens.md','utf8'));
-const panelFiles=['agent-chat-panel.css','agent-chat-work.css','agent-chat-changes.css','agent-chat-repos.css','agent-chat-questions.css','agent-chat-task-graph.css','agent-chat-task-board.css','agent-chat-worktree.css','agent-chat-resume.css','project-todos.css'];
+const panelFiles=['agent-chat-panel.css','agent-chat-work.css','agent-chat-changes.css','agent-chat-repos.css','agent-chat-questions.css','agent-chat-now.css','agent-chat-task-graph.css','agent-chat-task-board.css','agent-chat-worktree.css','agent-chat-resume.css','project-todos.css'];
 
 describe('adaptive layout: the width steps of docs/ui-tokens.md',()=>{
  it('reads every way of writing a width condition, and only width conditions',()=>{

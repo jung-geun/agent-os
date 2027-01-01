@@ -1,3 +1,4 @@
+import {withPipelineAnswerChannel} from './dev-pipeline.ts';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
@@ -65,9 +66,9 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.get('/api/native-agent/sessions/:id/neon',async request=>agent.neon.view(await neonOf(request)));
  app.put('/api/native-agent/sessions/:id/neon',async request=>agent.neon.setEnabled(await neonOf(request,true),request.body,byOwner));
  app.post('/api/native-agent/sessions/:id/neon/plan',{bodyLimit:32*1024},async(request,reply)=>{const id=await neonOf(request,true);await agent.neon.start(id,request.body,byOwner);return reply.code(202).send(await agent.neon.view(id));});
- app.put('/api/native-agent/sessions/:id/neon/plan',{bodyLimit:256*1024},async request=>agent.neon.edit(await neonOf(request,true),request.body,byOwner));
- app.post('/api/native-agent/sessions/:id/neon/plan/run',async(request,reply)=>{const id=await neonOf(request,true);return reply.code(202).send(await agent.neon.run(id,request.body,byOwner));});
- app.post('/api/native-agent/sessions/:id/neon/plan/discard',async request=>agent.neon.discard(await neonOf(request,true),request.body,byOwner));
+ app.put('/api/native-agent/sessions/:id/neon/plan',{bodyLimit:256*1024},async request=>{const id=await neonOf(request,true);return withPipelineAnswerChannel('web',()=>agent.neon.edit(id,request.body,byOwner));});
+ app.post('/api/native-agent/sessions/:id/neon/plan/run',async(request,reply)=>{const id=await neonOf(request,true);return reply.code(202).send(await withPipelineAnswerChannel('web',()=>agent.neon.run(id,request.body,byOwner)));});
+ app.post('/api/native-agent/sessions/:id/neon/plan/discard',async request=>{const id=await neonOf(request,true);return withPipelineAnswerChannel('web',()=>agent.neon.discard(id,request.body,byOwner));});
  // User-defined commands, prompt templates and skills for the input box's "/" list (custom-commands.ts); read-only.
  app.get('/api/native-agent/commands',async request=>{await owner(request);return agent.customCommands();});
  app.get('/api/native-agent/permission-mode',async request=>{await owner(request);return {mode:await agent.defaultPermissionMode(),own:false};});
@@ -148,13 +149,15 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
   return {results};
  };
  app.get('/api/native-agent/questions',async request=>{await owner(request);return agent.questionQueue.list((request.query as {scope?:string}|undefined)?.scope);});
- app.post('/api/native-agent/questions/answer',async(request,reply)=>{await owner(request,true);return queueReply(reply,await agent.questionQueue.answer(request.body));});
+ app.post('/api/native-agent/questions/answer',async(request,reply)=>{await owner(request,true);return queueReply(reply,await withPipelineAnswerChannel('web',()=>agent.questionQueue.answer(request.body)));});
  app.post('/api/native-agent/questions/dismiss',async(request,reply)=>{await owner(request,true);return queueReply(reply,await agent.questionQueue.dismiss(request.body));});
  // The 닫기 of question cards in one conversation (the given ones, or every open one): closed without an answer, the agent told so.
  app.post('/api/native-agent/sessions/:id/questions/close',async(request,reply)=>{await owner(request,true);return queueReply(reply,await agent.questionQueue.closeIn(Id.parse(request.params).id,request.body));});
  app.get('/api/native-agent/sessions',async request=>{await owner(request);const query=SessionListQuery.parse(request.query??{});return agent.listSessions(query.archived,{background:query.background==='1',projects:query.projects==='1'});});
  // Work the conversation started that still runs after its last run (native-background.ts); the open conversation polls it while there is any.
  app.get('/api/native-agent/sessions/:id/background',async request=>{await owner(request);return agent.sessionBackground(Id.parse(request.params).id);});
+ // What it runs or waits for right now, with the end of each command's output (session-activity.ts): the chat's 진행 상황 panel. Read-only.
+ app.get('/api/native-agent/sessions/:id/activity',async request=>{await owner(request);return agent.sessionActivity(Id.parse(request.params).id);});
  // Its task graphs (native-task-graph.ts): the 태스크 panel shows every task with its state, dependencies and sub-agent.
  app.post('/api/native-agent/sessions/:id/background/stop',async request=>{await owner(request,true);return agent.stopJob(Id.parse(request.params).id,request.body);});
  app.post('/api/native-agent/sessions/:id/child-message',{bodyLimit:64*1024},async(request,reply)=>{await owner(request,true);return reply.code(202).send(await agent.ownerChildMessage(Id.parse(request.params).id,request.body));});
@@ -198,7 +201,7 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
   const {body,contentType,filename}=await exportConversation(await agent.transcript(Id.parse(request.params).id),format);
   return reply.header('content-type',contentType).header('content-disposition',`attachment; filename="chat.${format}"; filename*=UTF-8''${encodeURIComponent(filename)}`).send(body);
  });
- app.post('/api/native-agent/sessions/:id/messages',async(request,reply)=>{await owner(request,true);const {id}=Id.parse(request.params);agent.ownerTyped(id,request.body);return reply.code(202).send(await agent.submit(id,request.body));});
+ app.post('/api/native-agent/sessions/:id/messages',async(request,reply)=>{await owner(request,true);const {id}=Id.parse(request.params);agent.ownerTyped(id,request.body);return reply.code(202).send(await withPipelineAnswerChannel('web',()=>agent.submit(id,request.body)));});
  // A picture or file sent to the agent, for the conversation view. Only the owner reads it. Pictures are served as the image type they were checked
  // to be; any other file only as a download (plain text as text, everything else as opaque bytes), never as something a browser would run.
  app.get('/api/native-agent/attachments/:id',async(request,reply)=>{

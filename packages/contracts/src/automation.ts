@@ -212,6 +212,8 @@ export const AutomationOverlap=z.enum(['skip','queue']);
 export const AutomationDeferred=z.object({at:z.string(),reason:z.string()}).strict();
 export const Automation=z.object({
  retryAfterQuotaReset:z.boolean().optional(),
+ /** Owner opt-in; never sufficient by itself to replay a command. */
+ retryOnFailure:z.boolean().optional(),
  id:z.uuid(),
  name:z.string().trim().min(1).max(120),
  enabled:z.boolean(),
@@ -235,6 +237,8 @@ export type Automation=z.infer<typeof Automation>;
 /** What the owner (or the agent) sends to create one. */
 export const AutomationInput=z.object({
  retryAfterQuotaReset:z.boolean().optional(),
+ /** Owner opt-in; never sufficient by itself to replay a command. */
+ retryOnFailure:z.boolean().optional(),
  name:z.string().trim().min(1).max(120),
  enabled:z.boolean().default(true),
  trigger:AutomationTrigger,
@@ -246,7 +250,7 @@ export const AutomationInput=z.object({
 export type AutomationInput=z.input<typeof AutomationInput>;
 /** PATCH: any part; notify null removes the notice, report null the own route (the project's or the DM again), projectId null the project. trigger and action are replaced whole. */
 export const AutomationPatch=z.object({
- retryAfterQuotaReset:z.boolean(),
+ retryAfterQuotaReset:z.boolean(),retryOnFailure:z.boolean(),
  name:z.string().trim().min(1).max(120),enabled:z.boolean(),trigger:AutomationTrigger,action:AutomationAction,notify:AutomationNotify.nullable(),overlap:AutomationOverlap,
  report:ReportRoute.nullable(),forwardTo:ForwardDestination.nullable(),contextSource:AutomationContextSource.nullable(),projectId:z.uuid().nullable(),
 }).partial().strict();
@@ -258,6 +262,9 @@ export type AutomationRunStatus=z.infer<typeof AutomationRunStatus>;
 export const automationStatusLabels:Record<AutomationRunStatus,string>={running:'실행 중',ok:'성공',failed:'실패',skipped:'건너뜀'};
 export const AutomationRunDetail=z.enum(['timeout','cancelled','exit_code','error','overlap','rate_limited','queue_full','unavailable','filtered']);
 export type AutomationRunDetail=z.infer<typeof AutomationRunDetail>;
+export const AutomationFailureKind=z.enum(['connection','exit_code','queue_full','approval_refused','auth_expired','configuration']);
+export type AutomationFailureKind=z.infer<typeof AutomationFailureKind>;
+export const automationFailureLabels:Record<AutomationFailureKind,string>={connection:'접속 실패·시간 초과',exit_code:'종료 코드 오류',queue_full:'대기열 포화',approval_refused:'승인 거절',auth_expired:'인증 만료·실패',configuration:'설정·스크립트 오류'};
 export const AutomationHistoryEntry=z.object({
  id:z.string(),automationId:z.uuid(),
  /** What started it: the schedule, a hook event, the owner (or agent) with "run now", or a run missed during downtime. */
@@ -273,6 +280,10 @@ export const AutomationHistoryEntry=z.object({
  depth:z.number().int().min(1).max(10).optional(),
  exitCode:z.number().int().optional(),
  delivery:AutomationDelivery.optional(),
+ failure:AutomationFailureKind.optional(),
+ /** A retry is a separate history entry linked to the original run. */
+ recovery:z.object({originalId:z.string(),attempt:z.number().int().min(1)}).strict().optional(),
+ diagnosis:z.string().max(2000).optional(),
 }).strict();
 export type AutomationHistoryEntry=z.infer<typeof AutomationHistoryEntry>;
 export const automationLimits={historyPerAutomation:200,perHour:30,webhookPerHour:300,concurrency:4,maxDepth:2,maxAutomations:200,maxQueued:5,excerptChars:4000,tickMs:20_000,monitorMs:60_000,upgradePollMs:30_000} as const;
@@ -280,7 +291,7 @@ export const automationLimits={historyPerAutomation:200,perHour:30,webhookPerHou
 export const AutomationView=Automation.extend({deferred:AutomationDeferred.optional(),nextRun:z.string().nullable(),/** Where its reports go now (its own route, its project's, or the DM). */reportRoute:ReportRouteInEffect.optional(),/** The project it belongs to (absent: none, or the project is gone). */project:z.object({id:z.uuid(),slug:z.string(),name:z.string()}).nullable().optional(),last:AutomationHistoryEntry.nullable(),running:z.boolean(),/** Webhook triggers: whether a secret is set (never the secret itself). */webhook:z.object({hasSecret:z.boolean()}).optional(),/** Email triggers: whether a password is set, and the last check (never the password). */email:z.object({hasPassword:z.boolean(),lastCheckAt:z.string().nullable(),lastError:z.string().nullable()}).optional()});
 export type AutomationView=z.infer<typeof AutomationView>;
 /** GET /api/automations (with ?history=1 also `history`, the latest runs of all automations, newest first). */
-export const AutomationList=z.object({approvals:z.array(AutomationApprovalCard).optional(),destinations:z.array(DestinationMetadata).optional(),items:z.array(AutomationView),timezone:z.string(),events:z.array(AutomationEventName),history:z.array(AutomationHistoryEntry).optional(),/** The configured public HTTPS origin (webhook URLs are built from it); absent: use the page's own origin. */publicOrigin:z.string().optional()}).strict();
+export const AutomationList=z.object({approvals:z.array(AutomationApprovalCard).optional(),destinations:z.array(DestinationMetadata).optional(),items:z.array(AutomationView),timezone:z.string(),events:z.array(AutomationEventName),history:z.array(AutomationHistoryEntry).optional(),/** With ?session=<id>: the automations made in that conversation, or whose approval was asked from it. */madeHere:z.array(z.uuid()).optional(),/** The configured public HTTPS origin (webhook URLs are built from it); absent: use the page's own origin. */publicOrigin:z.string().optional()}).strict();
 export type AutomationList=z.infer<typeof AutomationList>;
 /** GET /api/automations/:id/history, newest first. */
 export const AutomationHistory=z.object({items:z.array(AutomationHistoryEntry)}).strict();

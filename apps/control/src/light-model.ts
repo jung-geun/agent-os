@@ -77,6 +77,15 @@ export async function backgroundSummary(host:LightModelHost,system:string,conten
  return result.text;
 }
 
+/** One tool-free diagnostic call, never a failover or an authentication retry. */
+export async function backgroundDiagnosis(host:LightModelHost,system:string,content:string,signal:AbortSignal):Promise<string>{
+ const {config}=await host.status();
+ if(config.enabled===false||signal.aborted)return '';
+ const model=await backgroundLightModel(host.options.models,host.options.store,config.connectionId);
+ if(!model||signal.aborted)return '';
+ return (await request(host.options.models,model.connectionId,model.spec,system,content,{maxTokens:600,timeoutMs:30_000,signal},host.options.store)).text;
+}
+
 /** The models to try, best first: the light tier of the default model's family, the cheapest small-looking model, the default model. */
 export async function lightCandidates(host:LightModelHost):Promise<{connectionId:string;spec:Spec}[]>{
  const {config}=await host.status();

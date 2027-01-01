@@ -1,3 +1,4 @@
+import {listDevPipeline} from '../../apps/control/src/dev-pipeline.ts';
 import Fastify,{type FastifyInstance} from 'fastify';
 import {mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -90,6 +91,9 @@ describe('question queue API',()=>{
   const again=await call<{results:NativeQueueResult[]}>('POST','/api/native-agent/questions/answer',{items:[{askId:a!.askId,answer:'운영'}]});
   expect(again.status).toBe(409);
   expect(again.body.results[0]).toMatchObject({ok:false,status:409,code:'question_answered'});
+  const timeline=await listDevPipeline(f.db,{}),decisions=timeline.lanes.find(lane=>lane.sessionId===one.id)?.events.filter(event=>event.kind==='decision');
+  expect(decisions).toMatchObject([{actor:{kind:'human',role:'owner',channel:'web'},question:a!.question.question,
+   answer:a!.question.kind==='single'?'스테이징':'30일'}]);
   expect(b).toBeTruthy();
  });
 

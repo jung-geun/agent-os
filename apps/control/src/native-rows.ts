@@ -92,7 +92,7 @@ export class NativeRunRows {
  /** A session's newest run. */
  newest(sessionId:unknown){return this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} ORDER BY created_at DESC,rowid DESC LIMIT 1`;}
  /** A run's state, answer and error message. */
- result(id:unknown){return this.db.sql`SELECT state,final_text,error_message FROM native_runs WHERE id=${id}`;}
+ result(id:unknown){return this.db.sql`SELECT state,final_text,error_message,error_code FROM native_runs WHERE id=${id}`;}
  /** A conversation's running main run owned by another generation. */
  runningMainElsewhere(sessionId:unknown,generation:unknown){return this.db.sql`SELECT id,owner_generation FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state='running' AND owner_generation IS NOT NULL AND owner_generation<>${generation} ORDER BY started_at DESC LIMIT 1`;}
  /** How many queued runs a generation owns. */

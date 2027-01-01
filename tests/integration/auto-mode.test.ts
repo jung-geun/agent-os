@@ -1,3 +1,4 @@
+import {listDevPipeline} from '../../apps/control/src/dev-pipeline.ts';
 import Fastify from 'fastify';
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
@@ -202,6 +203,10 @@ describe('the classifier in the agent',()=>{
   expect(ran).toEqual(['mkdir -p /srv/scratch','mkdir -p /srv/scratch','ls']);
   expect(await cards(session.id)).toEqual([]);expect(asked).toEqual([connectionId+' claude-haiku-4-5']);
   expect(await notes(session.id)).toEqual(['allowed:none','allowed:none']);
+  expect((await listDevPipeline(f.db,{})).lanes.find(lane=>lane.sessionId===session.id)?.events).toMatchObject([
+   {kind:'decision',actor:{kind:'agent',model:'claude-haiku-4-5'},answer:'허용'},
+   {kind:'decision',actor:{kind:'agent',model:'claude-haiku-4-5'},answer:'허용'},
+  ]);
   const usage=(await eventsOf(session.id,'model.usage')).filter(item=>item.origin==='auto-mode');
   expect(usage).toEqual([expect.objectContaining({source:'side',model:'claude-haiku-4-5',connectionId})]);
   // A source every older version and open page knows, listed under its own name.
@@ -230,6 +235,11 @@ describe('the classifier in the agent',()=>{
   // Approved: the conversation is told; another input does not profit, the same one runs once, and is judged again afterwards.
   script=calls(outsideCall('rm -r /srv/other'),outsideCall('rm -r /srv/old'),outsideCall('rm -r /srv/old'));
   expect((await a.autoMode.approve(item!.id,'test')).state).toBe('approved');
+  const decisions=(await listDevPipeline(f.db,{})).lanes.find(lane=>lane.sessionId===session.id)?.events;
+  expect(decisions).toEqual(expect.arrayContaining([
+   expect.objectContaining({actor:expect.objectContaining({kind:'rule'}),answer:'거절'}),
+   expect.objectContaining({actor:expect.objectContaining({kind:'human',role:'owner'}),answer:'한 번 허용'}),
+  ]));
   for(let wait=0;wait<500&&(await a.autoMode.blocked()).length<3;wait++)await new Promise(resolve=>setTimeout(resolve,20));
   expect(ran).toEqual(['rm -r /srv/old']);
   expect(model.requests.flatMap(userTexts).join('\n')).toContain('소유자가 승인했습니다');

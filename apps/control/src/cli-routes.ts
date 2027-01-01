@@ -1,3 +1,6 @@
+import {withPipelineAnswerChannel} from './dev-pipeline.ts';
+import type {DevPipelineForks} from './dev-pipeline-fork.ts';
+import {registerDevPipelineCli} from './dev-pipeline-routes.ts';
 import {continuePipeline,listPipeline} from './native-task-pipeline.ts';
 import {registerMeetCliRoutes} from './meet-cli-routes.ts';
 import type {MeetCalendar} from './meet-calendar.ts';
@@ -77,13 +80,14 @@ const After=z.object({after:z.coerce.number().int().nonnegative().default(0)});
 const Message=z.object({message:z.string().trim().max(32000),idempotencyKey:z.string().min(1).max(200),queueMode:z.enum(['steer','followUp']).optional()}).strict();
 
 export interface CliRouteDeps {
+ pipelineForks?:DevPipelineForks;
  diskScanStatus?:()=>Promise<NonNullable<CliOverview['diskScan']>>;
  /** `agentos kube` (kubernetes-routes.ts); the owner CLI token only. */
  kubernetes?:KubernetesService|undefined;
  fast?:FastViews;
  /** Generation mode: also accept the token another generation wrote to the file since this one started. */
  sharedToken?:boolean;
- agent:Pick<NativeAgentService,'sessionAdmin'|'sharedExport'|'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'|'toolRules'|'queue'|'cancelQueued'|'clearQueue'|'branchTree'|'forkSession'|'rewindSession'|'switchBranch'>&Partial<Pick<NativeAgentService,'cliTierRouting'|'cliUsageStats'|'ownerTyped'|'autoMode'|'options'|'resumePipelineTask'>>;
+ agent:Pick<NativeAgentService,'sessionAdmin'|'sharedExport'|'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'stopJob'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'|'toolRules'|'queue'|'cancelQueued'|'clearQueue'|'branchTree'|'forkSession'|'rewindSession'|'switchBranch'>&Partial<Pick<NativeAgentService,'cliTierRouting'|'cliUsageStats'|'ownerTyped'|'autoMode'|'options'|'resumePipelineTask'>>;
  settings:Pick<AgentOSSettings,'entries'|'ownerSet'|'history'>;
  discord?:Pick<DiscordChannelService,'status'>|undefined;
  upgrade?:Pick<UpgradeService,'list'>|undefined;
@@ -170,6 +174,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
  registerCliComposerRoutes(app,{local,agent:deps.agent,models:deps.models});
  // Its panel of sub-agents and background jobs (← ←).
  registerCliTaskRoutes(app,{local,agent:deps.agent});
+ registerDevPipelineCli(app,deps.agent.db,local,deps.pipelineForks);
  if(deps.workspaces)registerCliWorkspaceRoutes(app,{local,...deps.workspaces});
  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/cli/'))reply.header('cache-control','no-store');return payload;});
 
@@ -208,7 +213,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
  app.delete('/api/cli/sessions/:id',async request=>{local(request);const {confirm}=z.object({confirm:z.enum(['1','true']).optional()}).parse(request.query??{});return deps.agent.sessionAdmin.delete(Id.parse(request.params).id,{confirm:confirm!==undefined});});
  app.post('/api/cli/sessions/import',async request=>{local(request);return deps.agent.sessionAdmin.importFrom(request.body,{anywhere:true});});
  app.get('/api/cli/sessions/:id/export',async request=>{local(request);const {format}=z.object({format:z.enum(['md','html']).default('md')}).parse(request.query??{});const page=await deps.agent.sharedExport(Id.parse(request.params).id,format);return {body:page.body,filename:page.filename};});
- app.post('/api/cli/sessions/:id/messages',async(request,reply)=>{local(request);const body=Message.parse(request.body),{id}=Id.parse(request.params);deps.agent.ownerTyped?.(id,body);return reply.code(202).send(await deps.agent.submit(id,body,{kind:'owner'}));});
+ app.post('/api/cli/sessions/:id/messages',async(request,reply)=>{local(request);const body=Message.parse(request.body),{id}=Id.parse(request.params);deps.agent.ownerTyped?.(id,body);return reply.code(202).send(await withPipelineAnswerChannel('cli',()=>deps.agent.submit(id,body,{kind:'owner'})));});
  app.post('/api/cli/sessions/:id/resume',async(request,reply)=>{local(request);return reply.code(202).send(await deps.agent.resumeSession(Id.parse(request.params).id,request.body??{},{kind:'owner'}));});
  // The CLI prints the text; its strict answer schema may be older than NativeUsageAccount.stored, so that field never goes out here.
  app.post('/api/cli/side',async request=>{local(request);const answer=await deps.agent.sideCommand(request.body,undefined,true);return answer.usages?{...answer,usages:withoutStored(answer.usages,Date.now())}:answer;});
@@ -224,6 +229,8 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
  // `agentos exec` / `-p`: one instruction run to its end, the result as JSON or (stream:true) JSON Lines (native-exec.ts serveExec).
  app.post('/api/cli/exec',async(request,reply)=>{local(request);if(!deps.exec)throw new AppError('service_unavailable','이 Control에는 exec 기능이 없습니다.',503);return serveExec(request,reply,deps.exec,{kind:'owner'});});
  app.post('/api/cli/runs/:id/cancel',async request=>{local(request);return deps.agent.cancel(Id.parse(request.params).id);});
+ // One background job or monitor of a conversation, as the web's 멈추기 (native-agent-routes.ts background/stop).
+ app.post('/api/cli/sessions/:id/background/stop',async request=>{local(request);return deps.agent.stopJob(Id.parse(request.params).id,request.body);});
  // The same replay-then-live stream as the web chat's /api/native-agent/sessions/:id/events (native-agent-routes.ts).
  app.get('/api/cli/sessions/:id/events',async(request,reply)=>{
   local(request);

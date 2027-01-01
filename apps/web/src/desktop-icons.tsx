@@ -8,6 +8,7 @@ const icons:Record<DesktopIconName,ReactNode>={
  'external-agents':<><circle cx="16" cy="8" r="4"/><circle cx="7" cy="25" r="4"/><circle cx="25" cy="25" r="4"/><path d="m14 12-5 9m9-9 5 9M11 25h10"/></>,
  'agent-screen':computerIcon,
  'task-pipeline':<path d="M11 8h15M11 16h15M11 24h15M5 8h1M5 16h1M5 24h1"/>,
+ 'dev-pipeline':<><path d="M5 9h23M5 17h23M5 25h23"/><circle cx="11" cy="9" r="2.5" fill="var(--icon-knob, #fff)"/><circle cx="20" cy="17" r="2.5" fill="var(--icon-knob, #fff)"/><circle cx="25" cy="25" r="2.5" fill="var(--icon-knob, #fff)"/></>,
  'task-console':<><path d="M5 6h22a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H15l-6 5v-5H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M9 12h14M9 17h9"/></>,
  'control-panel':<><path d="M5 8h22M5 16h22M5 24h22"/><rect x="9" y="5" width="5" height="6" rx="1" fill="var(--icon-knob, #fff)"/><rect x="20" y="13" width="5" height="6" rx="1" fill="var(--icon-knob, #fff)"/><rect x="11" y="21" width="5" height="6" rx="1" fill="var(--icon-knob, #fff)"/></>,
  library:<><rect x="4" y="5" width="6" height="23" rx="1.5" fill="currentColor" fillOpacity=".12"/><rect x="12" y="5" width="6" height="23" rx="1.5"/><path d="m21 7 5-1 4 21-5 1ZM6 10h2m6 0h2M6 23h2m6 0h2"/></>,

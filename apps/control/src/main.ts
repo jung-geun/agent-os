@@ -222,6 +222,10 @@ import {reportRoutes} from './report-routes.ts';
 import {DevHostService} from './dev-hosts.ts';
 import {gitRepoSources,registerGitRepoRoutes} from './git-repos-routes.ts';
 import {RemoteWatch,discoverRemotes} from './remote-watch.ts';
+import {recordPipelinePoll,recordPipelineRequest} from './dev-pipeline-remote.ts';
+import {recordPipelineDecision} from './dev-pipeline.ts';
+import {DevPipelineForks} from './dev-pipeline-fork.ts';
+import {registerDevPipelineRoutes} from './dev-pipeline-routes.ts';
 import {RemoteGitWorkspaces,remoteGitProjects} from './remote-git-workspace.ts';
 import {registerRemoteGitRoutes} from './remote-git-routes.ts';
 import {registerDevHostRoutes} from './dev-hosts-routes.ts';
@@ -518,7 +522,8 @@ app.addHook('onReady',async()=>{void arena.collect();arenaTimer=setInterval(()=>
 app.addHook('preClose',async()=>{clearInterval(arenaTimer);await arena.abort();});
 
 // MCP servers the owner connects (mcp-servers.ts): owner-only routes, and their tools in every native run.
-const mcpServers=await installMcpServers(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,origin:config.origin,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'MCP servers reported a problem')});
+const mcpServers=await installMcpServers(nativeAgent,{approval:{decision:({id,runId,sessionId,server,tool,answer,actor,at})=>recordPipelineDecision(db.sql,
+ {id:'mcp:'+id,runId,sessionId,at,actor,question:server+' / '+tool+' MCP 호출을 허용할까요?',options:['한 번 허용','이 세션 동안 허용','거절'],answer},safety.knownSecrets())},app,auth:ownerAuth,store:hostPrivate,origin:config.origin,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'MCP servers reported a problem')});
 const meetConnectors=mcpServers.connectors!;
 const meetCalendar=new MeetCalendar({command:()=>meetConnectors.meetGog(),run:(file,args,options)=>meetConnectors.meetGogRun(file,args,options),connectors:()=>meetConnectors.meetCalendarConnections(),approvals:mcpServers.approvals!,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}});
 registerMeetRoutes(app,{auth,calendar:meetCalendar});
@@ -629,13 +634,19 @@ const remoteWatch=await new RemoteWatch({
     WHERE w.on_control=1 AND s.worktree_state='ready' AND s.worktree_path IS NOT NULL AND p.state!='archived'`;
   return discoverRemotes(agentWorkspace,roots.map(row=>String(row.root)));
  },
+ timeline:poll=>recordPipelinePoll(db,poll,safety.knownSecrets()),
  wake:(sessionId,key,text)=>nativeAgent.wakeForRemoteGit(sessionId,key,text),
  onError:()=>app.log.warn('Git 원격 감시 상태 확인 또는 알림 실패'),
 }).start();
 app.addHook('preClose',async()=>remoteWatch.close());
+const pipelineForks=new DevPipelineForks(db,nativeAgent,()=>app.log.warn('개발 타임라인 Git 분기에 실패했습니다.'));
+registerDevPipelineRoutes(app,db,auth,pipelineForks);
 registerGitSourceRoutes(app,{gitSources,remoteWatch,auth:ownerAuth});installGitSources(nativeAgent,gitSources,devHosts);
 // 저장소를 프로젝트로 열기 (remote-git-*.ts, docs/git-sources.md): clones of the owner's GitHub/GitLab repositories as projects, and their PR/MR.
-const remoteGit=await new RemoteGitWorkspaces({sources:gitSources,workspaceRoot:agentWorkspace,scratchRoot:join(config.privateDir,'remote-git'),projects:remoteGitProjects(db,projects,workspaceProjects),requestCreated:(...origin)=>remoteWatch.bind(...origin),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}}).start();
+const remoteGit=await new RemoteGitWorkspaces({sources:gitSources,workspaceRoot:agentWorkspace,scratchRoot:join(config.privateDir,'remote-git'),projects:remoteGitProjects(db,projects,workspaceProjects),requestCreated:async(host,repository,provider,number,sessionId,head)=>{
+ await recordPipelineRequest(db,{host,repository,provider},number,sessionId,safety.knownSecrets(),undefined,head).catch(()=>app.log.warn('개발 타임라인 PR 기록 실패'));
+ await remoteWatch.bind(host,repository,provider,number,sessionId);
+},audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}}).start();
 registerRemoteGitRoutes(app,{remoteGit,auth:ownerAuth});
 // 초기화권 (reset-passes.ts, docs/reset-passes.md): the subscriptions' limit reset passes — shown, told about, and used by the owner's mode.
 const resetPasses=new ResetPassService({store:hostPrivate,models,notifyOwner:text=>automations.notifyOwner(text),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Reset passes reported a problem')}).start();
@@ -739,7 +750,7 @@ const externalOwners={mcp:externalAgentOwner(mcpClients,externalAccess,externalT
 const nativeExec=new NativeExecService({agent:nativeAgent,store:hostPrivate,tokens:{ownsSession:(id,sessionId)=>apiTokens.ownsSession(id,sessionId),rememberSession:(id,sessionId)=>apiTokens.rememberSession(id,sessionId)},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'agentos exec reported a problem')});
 const ownVersion=generationIdentity?.version??sourceVersion;
 const kubernetes=new KubernetesService();
-await registerCliRoutes(app,{diskScanStatus,mcpServers,meetCalendar,mcpCallbackOrigin:config.origin,kubernetes,quotaControl,remoteWatch,gitSources:()=>gitSources,security:()=>({security,reviews:securityReviews,fixes:securityFixes,schedule:securitySchedule}),exec:nativeExec,external:externalOwners,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,projectDiscord,workspaces:{workspaces:workspaceProjects,hostId:controlHostId},
+await registerCliRoutes(app,{pipelineForks,diskScanStatus,mcpServers,meetCalendar,mcpCallbackOrigin:config.origin,kubernetes,quotaControl,remoteWatch,gitSources:()=>gitSources,security:()=>({security,reviews:securityReviews,fixes:securityFixes,schedule:securitySchedule}),exec:nativeExec,external:externalOwners,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,projectDiscord,workspaces:{workspaces:workspaceProjects,hostId:controlHostId},
  ollama,
  fast:{explorer,protectedRoots,diskScan:diskScanRuntime,metrics:()=>metrics.status(),status:async()=>{
   const [state,release,stored,runs]=await Promise.all([readUpdateState(config.home),releases?.status(),hostPrivate.get('native-agent.json'),db.sql`SELECT count(*) AS n FROM native_runs WHERE state='running'`]);

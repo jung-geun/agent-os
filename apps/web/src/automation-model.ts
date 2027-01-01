@@ -103,7 +103,7 @@ export function runDuration(entry:Pick<AutomationHistoryEntry,'startedAt'|'ended
 export type TriggerKind='event'|'cron'|'monitor'|'webhook'|'email';
 export type ActionKind=AutomationAction['type'];
 export interface Draft {
- id:string|null;original:(Automation&{deferred?:{at:string;reason:string}})|null;retryAfterQuotaReset:boolean;name:string;enabled:boolean;notify:'off'|'always'|'failure'|'success';notifyTarget:'dm'|'origin';overlap:'skip'|'queue';kind:TriggerKind;
+ id:string|null;original:(Automation&{deferred?:{at:string;reason:string}})|null;retryAfterQuotaReset:boolean;retryOnFailure:boolean;name:string;enabled:boolean;notify:'off'|'always'|'failure'|'success';notifyTarget:'dm'|'origin';overlap:'skip'|'queue';kind:TriggerKind;
  /** Report route (report-route.ts): '' — the project's route or the managers' DM; `dm`, `discord:<서버>/<채널>[/<스레드>]`, `telegram:<id>`, `slack:<id>`. */
  report:string;
  forwardTo:string;
@@ -118,7 +118,7 @@ export interface Draft {
  command:string;cwd:string;timeoutSec:string;url:string;method:'POST'|'PUT';message:string;
 }
 export const emptyDraft=(kind:TriggerKind,timezone:string):Draft=>({
- id:null,original:null,retryAfterQuotaReset:false,name:'',enabled:true,notify:'off',notifyTarget:'dm',overlap:'skip',kind,report:'',forwardTo:'',contextSource:'',
+ id:null,original:null,retryAfterQuotaReset:false,retryOnFailure:false,name:'',enabled:true,notify:'off',notifyTarget:'dm',overlap:'skip',kind,report:'',forwardTo:'',contextSource:'',
  event:'upgrade.succeeded',filters:[],cooldownSec:'',expr:'0 9 * * *',timezone,missed:'skip',metric:'memory',compare:'gt',threshold:'90',durationMin:'5',hookToken:true,hookSignature:'none',
  mailHost:'imap.gmail.com',mailUser:'',mailPassword:'',mailHasPassword:false,mailFolder:'INBOX',mailFrom:'',mailSubject:'',mailRegex:'',mailInterval:'5',
  backupFreq:'daily',backupTime:'03:00',backupDay:'0',backupKeep:'7',backupDir:'',backupExternal:'',
@@ -126,7 +126,7 @@ export const emptyDraft=(kind:TriggerKind,timezone:string):Draft=>({
 });
 
 export function draftOf(item:Automation&{email?:{hasPassword:boolean}},timezone:string):Draft{
- const draft:Draft={...emptyDraft(item.trigger.type==='cron'?'cron':item.trigger.type==='webhook'?'webhook':item.trigger.type==='email'?'email':'event',timezone),id:item.id,original:item,forwardTo:item.forwardTo??'',contextSource:item.contextSource??'',retryAfterQuotaReset:!!item.retryAfterQuotaReset,name:item.name,enabled:item.enabled,notify:item.notify?.when??'off',notifyTarget:item.notify?.target??'dm',overlap:item.overlap,report:item.report??''};
+ const draft:Draft={...emptyDraft(item.trigger.type==='cron'?'cron':item.trigger.type==='webhook'?'webhook':item.trigger.type==='email'?'email':'event',timezone),id:item.id,original:item,forwardTo:item.forwardTo??'',contextSource:item.contextSource??'',retryAfterQuotaReset:!!item.retryAfterQuotaReset,retryOnFailure:!!item.retryOnFailure,name:item.name,enabled:item.enabled,notify:item.notify?.when??'off',notifyTarget:item.notify?.target??'dm',overlap:item.overlap,report:item.report??''};
  const trigger=item.trigger;
  if(trigger.type==='cron'){draft.expr=trigger.expr;draft.timezone=trigger.timezone;draft.missed=trigger.missed;}
  else if(trigger.type==='email'){
@@ -214,7 +214,7 @@ export function bodyOf(draft:Draft):{body:Record<string,unknown>}|{problem:strin
  }else if(draft.action==='webhook'){if(!draft.url.trim())return {problem:'웹훅 주소를 입력하세요.'};action={...old,type:'webhook',url:draft.url.trim(),method:draft.method,timeoutSec:Number(draft.timeoutSec)||30};}
  else{if(!draft.message.trim())return {problem:'알림 내용을 입력하세요.'};action={type:'notify',message:draft.message};}
  if(draft.action==='agent'||draft.action==='skill'){delete action.timeoutSec;}
- return {body:{name:draft.name.trim(),enabled:draft.enabled,...draft.retryAfterQuotaReset||draft.original?.retryAfterQuotaReset?{retryAfterQuotaReset:(draft.action==='agent'||draft.action==='skill')&&draft.sessionMode!=='fixed'&&draft.retryAfterQuotaReset}:{},trigger,action,notify:draft.notify==='off'?(draft.id?null:undefined):{when:draft.notify,target:draft.notifyTarget},overlap:draft.overlap,...report}};
+ return {body:{name:draft.name.trim(),enabled:draft.enabled,...draft.retryOnFailure||draft.original?.retryOnFailure?{retryOnFailure:draft.action==='command'&&draft.retryOnFailure}:{},...draft.retryAfterQuotaReset||draft.original?.retryAfterQuotaReset?{retryAfterQuotaReset:(draft.action==='agent'||draft.action==='skill')&&draft.sessionMode!=='fixed'&&draft.retryAfterQuotaReset}:{},trigger,action,notify:draft.notify==='off'?(draft.id?null:undefined):{when:draft.notify,target:draft.notifyTarget},overlap:draft.overlap,...report}};
 }
 export {automationEventLabels};
 

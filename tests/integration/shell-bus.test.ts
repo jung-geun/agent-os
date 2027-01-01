@@ -43,7 +43,7 @@ test('all production registrars are classified, including dynamic and inline rou
   for(const declaration of source.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g)){
    const names=declaration[1]!.split(',').map(name=>name.trim()).filter(name=>/^register\w+Routes$/.test(name));if(!names.length)continue;
    const module=await import(new URL(declaration[2]!,mainUrl).href);
-   for(const name of names){const register=module[name] as (...args:any[])=>unknown;assert.equal(typeof register,'function',name);await(name==='registerArtifactRoutes'?register(app,unused,unused):register(app,services));registrarCount++;}
+   for(const name of names){const register=module[name] as (...args:any[])=>unknown;assert.equal(typeof register,'function',name);await(name==='registerArtifactRoutes'?register(app,unused,unused):name==='registerDevPipelineRoutes'?register(app,f.db,unused,unused):register(app,services));registrarCount++;}
   }
   assert.ok(found.has('GET /api/dev-hosts/connections'));
   assert.ok(found.has('GET /api/git-sources')&&found.has('POST /api/git-sources/:id/test')&&found.has('GET /api/cli/git-sources'),'Git 소스 routes must be registered and classified');
