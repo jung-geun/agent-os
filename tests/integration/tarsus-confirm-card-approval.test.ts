@@ -50,3 +50,21 @@ test('typed chat reply reads the message after the complete question and options
  deepStrictEqual(confirmAnswer(typedAnswerText(question,'실행 허용'),[],question.question),{choice:'once'});
  deepStrictEqual(confirmAnswer(typedAnswerText(question,'실행 허용\n하지 마세요'),[],question.question),{choice:'refuse',reason:'실행 허용\n하지 마세요'});
 });
+test('spacing changed on the way (a question cut at 300 characters ends with a space, trimmed by the event) keeps the decision',()=>{
+ const cut=confirmQuestion('가'.repeat(284)+'  끝 '.repeat(5),'call');
+ const spaced={...cut,question:cut.question.slice(0,299)+' '},shown={...spaced,question:spaced.question.replace(/\s+/g,' ').trim()};
+ for(const write of [(label:string)=>answerText(shown,[],label),(label:string)=>typedAnswerText(shown,label)]){
+  deepStrictEqual(confirmAnswer(write(permissionChoice.once),[],spaced.question),{choice:'once'});
+  deepStrictEqual(confirmAnswer(write(permissionChoice.refuse),[],spaced.question),{choice:'refuse'});
+  deepStrictEqual(confirmAnswer(write('한 번 허용 하지 마세요'),[],spaced.question),{choice:'refuse',reason:'한 번 허용 하지 마세요'});
+ }
+});
+test('an answer that names another question never approves',()=>{
+ const other=confirmQuestion('다른 명령을 실행할까요?','other-call');
+ deepStrictEqual(confirmAnswer(answerText(other,[permissionChoice.once],''),[],question.question),{choice:'refuse'});
+});
+test('a question that ends with a line break is read whole',()=>{
+ const broken={...question,question:question.question+'\n'};
+ deepStrictEqual(confirmAnswer(queueAnswerMessage({question:broken},{answer:permissionChoice.once}),[],broken.question),{choice:'once'});
+ deepStrictEqual(confirmAnswer(typedAnswerText({...broken,options:undefined},permissionChoice.once),[],broken.question),{choice:'once'});
+});

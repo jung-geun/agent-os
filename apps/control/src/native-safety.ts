@@ -186,9 +186,11 @@ export type ConfirmAnswer={choice:'once'}|{choice:'always';scope:ToolRuleScope}|
 export function confirmAnswer(answer:string|undefined,offered:readonly ToolRuleScope[]=[],question?:string):ConfirmAnswer&{by?:string}{
  if(!answer)return {choice:'refuse'};
  const message=answer.replace(/\r\n/g,'\n');
- const header=question===undefined?null:'질문: '+question.replace(/\r\n/g,'\n')+'\n';
+ // The question as the card wrote it. Only its spacing may differ (events trim it), as in namesQuestion (native-async.ts).
+ const header=question===undefined?null:'질문:\\s*'+question.trim().split(/\s+/).map(word=>word.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('\\s+')+'\\s*\\n';
+ const after=(text:string)=>{const found=header===null?null:new RegExp('^'+header).exec(text)?.[0];return found===undefined||found===null?null:text.slice(found.length);};
  let chosen:string,by:string|undefined;
- const card=header!==null?(message.startsWith(header)?message.slice(header.length):null):/^질문: [^\n]*\n([\s\S]*)$/.exec(message)?.[1];
+ const card=header!==null?after(message):/^질문: [^\n]*\n([\s\S]*)$/.exec(message)?.[1];
  const reply=/^답변:[ \t]*([\s\S]*)$/.exec(card??'')?.[1];
  if(reply!==undefined){
   // Keep the complete value; a first line that looks like a choice is not enough.
@@ -198,8 +200,8 @@ export function confirmAnswer(answer:string|undefined,offered:readonly ToolRuleS
  }else if(header!==null){
   // Chat's typed-reply wrapper names the same question, followed by its option list and the actual message.
   const preface=/^\[(?:Discord|채팅)에서 직전 질문에 버튼 대신 직접 답한 메시지일 수 있습니다\]\n/.exec(message)?.[0];
-  const rest=preface&&message.startsWith(preface+header)?message.slice(preface.length+header.length):'';
-  chosen=(/^(?:선택지:\n(?:[0-9]+\. [^\n]*\n)+)?\n메시지:[ \t]*([\s\S]*)$/.exec(rest)?.[1]??'').trim();
+  const rest=preface?after(message.slice(preface.length))??'':'';
+  chosen=(/^(?:선택지:\n(?:[0-9]+\. [^\n]*\n)+)?\n?메시지:[ \t]*([\s\S]*)$/.exec(rest)?.[1]??'').trim();
  }else chosen=(message.startsWith('질문:')?'':message).trim();
  const who=by?{by}:{};
  if(chosen===permissionChoice.once||chosen===confirmChoices.approve)return {choice:'once',...who};
