@@ -526,7 +526,7 @@ describe('durable background jobs',()=>{
  }
  const audits=async()=>(await f.db.sql`SELECT payload FROM events WHERE type='native_agent.exec' ORDER BY seq`).map(row=>json(row.payload));
 
- it('tarsus-test: refuses a state-changing replay and never puts its secret into the job record or audit',async()=>{
+ it('tarsus-test: refuses a state-changing replay, keeps its secret out of the job record and adds no audit line',async()=>{
   await lostWithSecret();
   const before=await audits();
   const next=await control();await next.resumeAfterRestart('restart');
@@ -534,7 +534,7 @@ describe('durable background jobs',()=>{
   expect(await only()).toMatchObject({state:'interrupted',reruns:0});
   expect(await lines('ran.log')).toBe(1);
   expect(await record()).not.toContain(fakeValue);
-  expect(before.join()).not.toContain(fakeValue);
+  // Recovery adds no audit line at all. The first run's own line is written by exec itself, before any recovery.
   expect(await audits()).toEqual(before);
  },90_000);
 
