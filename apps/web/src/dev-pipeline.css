@@ -51,7 +51,7 @@
 .dev-pipeline-event-detail p {margin:.25rem 0}
 .dev-pipeline-event-detail time {font-size:.8125rem;color:var(--muted)}
 
-@container dev-pipeline (width < 800px) {
+@container dev-pipeline (max-width:719px) {
  .dev-pipeline-axis-row,.dev-pipeline-pins-wide {display:none}
  .dev-pipeline-lane {display:block;padding-inline-end:0}
  .dev-pipeline-track {margin:1.5rem .5rem;block-size:23rem}

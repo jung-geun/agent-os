@@ -1,3 +1,4 @@
+import {automationFailureLabels,type AutomationFailureKind} from '@agent-os/contracts/automation';
 import {useId,useState} from 'react';
 import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api} from './api.ts';
@@ -15,7 +16,7 @@ type Status='active'|'pending'|'changed'|'refused'|'invalid'|'missing';
 type HookType='command'|'http'|'mcp_tool'|'prompt'|'agent';
 interface Handler {id:string;event:string;matcher:string;command:string;timeoutSec:number;source:'global'|'project';file:string;disabled:boolean;type?:HookType;args?:string[];condition?:string;background?:'async'|'rewake';statusMessage?:string;onFailure?:'block';headers?:Record<string,string>;allowedEnvVars?:string[];input?:Record<string,unknown>;model?:string;continueOnBlock?:boolean}
 interface FileView {path:string;kind:'global'|'project';status:Status;hash:string|null;problem?:string;handlers:Handler[];unsupported:string[];disablesAll?:boolean}
-interface RunRecord {type?:HookType;background?:boolean;at:string;event:string;source:string;file:string;hookId:string;command:string;matcher:string;tool?:string;exitCode:number|null;timedOut:boolean;durationMs:number;outcome:string;message:string}
+interface RunRecord {failure?:AutomationFailureKind;attempt?:number;diagnosis?:string;type?:HookType;background?:boolean;at:string;event:string;source:string;file:string;hookId:string;command:string;matcher:string;tool?:string;exitCode:number|null;timedOut:boolean;durationMs:number;outcome:string;message:string}
 interface Listing {off:boolean;globalPath:string;files:FileView[];recent:RunRecord[];events:string[];types?:HookType[];background?:number;http?:{urls:string[]|null;env:string[]}}
 
 export const hooksQuery=queryOptions({queryKey:['agent-hooks'],queryFn:()=>api<Listing>('/api/agent-hooks')});
@@ -210,9 +211,10 @@ export function LifecycleHooksSettings(){
     ?<ol className="hooks-runs">{data.recent.map((item,index)=><li key={item.at+index} data-outcome={item.outcome}>
      <span className="hooks-run-outcome" data-outcome={item.outcome}>{outcomeLabel[item.outcome]??item.outcome}</span>
      <strong>{item.event}{item.tool?' · '+item.tool:''}</strong>
-     <span className="hooks-kind">{typeLabel[item.type??'command']}{item.background?' · 백그라운드':''}</span>
+     <span className="hooks-kind">{typeLabel[item.type??'command']}{item.background?' · 백그라운드':''}{item.attempt?' · 복구 재시도 '+item.attempt+'회':''}{item.failure?' · '+automationFailureLabels[item.failure]:''}</span>
      <code className="hooks-command">{item.command}</code>
      <small>{when(item.at,{empty:'',style:shortDateSeconds})} · {item.timedOut?'시간 초과':item.exitCode===null?'종료 코드 없음':'종료 코드 '+item.exitCode} · {(item.durationMs/1000).toFixed(1)}초{item.source==='project'?' · 프로젝트 ':' · 전역 '}<code className="hooks-source">{item.file}</code></small>
+     {item.diagnosis&&<p className="hooks-run-message">읽기 전용 진단: {item.diagnosis}</p>}
      {item.message&&<p className="hooks-run-message">{item.message}</p>}
     </li>)}</ol>
     :<p className="hooks-empty">아직 실행 기록이 없습니다 (AgentOS가 다시 시작하면 비워집니다).</p>}

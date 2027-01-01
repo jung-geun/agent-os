@@ -7,7 +7,7 @@ import type {NativeEvent,NativeOrigin,NativeQuestion,NativeRequester,NativeRunSt
 /** What an external chat channel (Discord) may do with the native agent: submit text, follow the run and await the reply. Nothing else. */
 /** How a run ended. `question` is the question it ended on as plain text, for a channel that cannot show choices. */
 /** `ask` is the same question with its choices, so a channel that can show buttons does (absent from older records). */
-export interface NativeCompletion {state:NativeRunState;finalText:string|null;quiet?:boolean;errorMessage:string|null;question:string|null;ask?:NativeQuestion|null}
+export interface NativeCompletion {state:NativeRunState;finalText:string|null;quiet?:boolean;errorCode?:string|null;errorMessage:string|null;question:string|null;ask?:NativeQuestion|null}
 export interface NativeChannelGateway {
  mainWaiting?(sessionId:string):{waitReason?:string};
  readonly delivery?:ChannelDelivery|undefined;
