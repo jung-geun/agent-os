@@ -13,7 +13,7 @@ import {readRequester} from './native-requester.ts';
 import {clipMiddle,hideSecrets} from './native-safety.ts';
 import {answeredQuestion} from './native-async.ts';
 import {isSecretPath} from './run-taint.ts';
-import {neverAllowedByRule} from './tool-permissions.ts';
+import {deleteImpactPlan,neverAllowedByRule} from './tool-permissions.ts';
 import {commandNamesOf,draftEnvironment} from './auto-mode-setup.ts';
 
 /*
@@ -74,7 +74,7 @@ export interface EligibleInput {
 /** Whether the classifier may answer instead of the card. Everything else keeps its card. */
 export function autoModeEligible(input:EligibleInput):boolean{
  if(!input.enabled||input.mode!=='auto'||input.role!=='owner')return false;
- if(input.mustAsk||input.tainted||input.readSecret||neverAllowedByRule(input.tool))return false;
+ if(input.mustAsk||input.tainted||input.readSecret||neverAllowedByRule(input.tool)||deleteImpactPlan({...input,root:'/'}))return false;
  return !isSecretPath(JSON.stringify(input.args))&&!Object.values(input.args).some(value=>typeof value==='string'&&(isSecretPath(value)||value.split(/[\s"'=<>|;&()]+/).some(isSecretPath)));
 }
 

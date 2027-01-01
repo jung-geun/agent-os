@@ -396,13 +396,14 @@ function deleteShellPlan(parsed:ShellParse,base:string):DeleteImpactPlan|null{
  const mark=(uncertain=false)=>{guarded=true;unknown||=uncertain;};
  const add=(text:string)=>{if(!text||dynamicPath(text)||cd||targets.length>=32){unknown=true;return;}targets.push(resolve(base,expandHome(text)));};
  for(const segment of parsed.segments){
-  for(const {op,target} of segment.redirects)if(target!==null&&op.includes('>')&&target!=='/dev/null'){mark();add(target);}
+  for(const {op,target} of segment.redirects)if(target!==null&&op.includes('>')&&!op.includes('>>')&&target!=='/dev/null'){mark();add(target);}
   const [head,...words]=segment.words;
   if(!head)continue;
   const name=basename(head.text),values=words.map(word=>word.text);
   const has=(pattern:RegExp)=>values.some(value=>pattern.test(value));
   const operands=()=>{const boundary=values.indexOf('--');return values.filter((value,i)=>value!=='--'&&(boundary>=0&&i>boundary||!value.startsWith('-')));};
-  if(name==='cd'){cd=true;continue;}
+  if(['cd','pushd','popd'].includes(name)){cd=true;continue;}
+  if(words.some(word=>word.expanded||word.glob)&&(['git','docker','podman','nerdctl','find','kubectl','helm'].includes(name)))mark(true);
   if(head.expanded||head.glob||/[{}\n\r]/.test(head.text)||segment.assignments.length||shellWrappers.has(name)||scriptRunner.test(name)||sqlClients.test(name)||/^(?:mkfs|newfs)[.-]/.test(name))mark(true);
   if(removeCommands.has(name)){
    const paths=operands();
@@ -443,7 +444,7 @@ function deleteShellPlan(parsed:ShellParse,base:string):DeleteImpactPlan|null{
    }
   }
   if(/^(?:docker|podman|nerdctl|docker-compose|kubectl|helm)$/.test(name)&&has(/^(?:rm|rmi|remove|prune|down|delete|uninstall|replace)$/))mark(true);
-  if((name==='sed'||name==='gsed')&&has(/^(?:-\w*i|--in-place)/)||name==='awk'||name==='gawk'||name==='sftp'||name==='ftp'||name==='curl'&&has(/^(?:-[A-Za-z]*[oOK]|--(?:output|remote-name|config)|DELETE$)/)||name==='wget'||['unzip','tar','bsdtar','7z'].includes(name))mark(true);
+  if((name==='sed'||name==='gsed')&&has(/^(?:-\w*i|--in-place)/)||name==='awk'||name==='gawk'||name==='sftp'||name==='ftp'||name==='curl'&&has(/^(?:-[A-Za-z]*[oOK]|--(?:output|remote-name|config)|DELETE$)/)||name==='wget'||name==='ln'&&has(/^(?:-\w*f|--force)$/)||['unzip','tar','bsdtar','7z'].includes(name))mark(true);
  }
  return guarded?{targets:[...new Set(targets)],unknown}:null;
 }
@@ -462,8 +463,8 @@ export function deleteImpactPlan(call:RuleCall):DeleteImpactPlan|null{
    return ops.length?{targets:ops.slice(0,32).map(op=>resolve(root,expandHome(op.path))),unknown:ops.length>32}:null;
   }catch{return {targets:[],unknown:true};}
  }
- if(call.tool==='code_execution'||call.tool==='terminal'&&['open','start','send','write','input'].includes(String(args.action)))return {targets:[],unknown:true};
- if(/(?:^|_)(?:sql|database|db)(?:_|$)/i.test(call.tool)&&(/(?:delete|drop|truncate|exec|query|run)/i.test(call.tool+' '+String(args.action??''))||typeof args.sql==='string'))return {targets:[],unknown:true};
+ if(call.tool==='code_execution'||['terminal','pane'].includes(call.tool)&&['open','start','send','write','input','run','create'].includes(String(args.action)))return {targets:[],unknown:true};
+ if(typeof args.sql==='string'||/(?:^|_)(?:sql|database|db)(?:_|$)/i.test(call.tool)&&/(?:delete|drop|truncate|exec|query|run)/i.test(call.tool+' '+String(args.action??'')))return {targets:[],unknown:true};
  return null;
 }
 

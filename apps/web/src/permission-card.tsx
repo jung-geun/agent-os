@@ -94,6 +94,7 @@ export function CallBlock({call}:{call:NativeQuestionCall}){
  const copy=()=>{void navigator.clipboard?.writeText(call.input).then(()=>setCopied(true),()=>undefined);};
  return <div className="perm-card-call">
   <p className="perm-card-tool"><span>도구: <code>{call.tool}</code></span><button type="button" className="perm-card-copy" onClick={copy}>{copied?'복사됨':'복사'}</button></p>
+  {call.impact&&<section aria-label="서버 확인 삭제 영향"><strong>삭제 영향 (서버 확인)</strong><pre className="perm-card-input" tabIndex={0}>{call.impact}</pre></section>}
   <pre className="perm-card-input" tabIndex={0} aria-label={call.tool+' 입력 원문'}>{call.input}</pre>
   {call.redacted&&<p className="perm-card-note">🔒 비밀값으로 보이는 부분은 [가림]으로 바꿔 보여 줍니다 (실행은 원래 값으로).</p>}
   {call.truncated&&<p className="perm-card-note">✂️ 입력이 너무 길어 가운데를 생략해 보여 줍니다.</p>}

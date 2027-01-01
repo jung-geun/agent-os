@@ -1,3 +1,4 @@
+import {deleteImpactReport,type ImpactRegistry} from './delete-impact.ts';
 import {FailureRecovery,recoveryCommand} from './failure-recovery.ts';
 import {backgroundDiagnosis} from './light-model.ts';
 import {archivePipelineFacts} from './native-task-pipeline.ts';
@@ -752,6 +753,7 @@ export class NativeAgentService implements NativeChannelGateway {
  /** Why the call would not run now without asking anybody (permission mode, deny rules, PreToolUse hooks), or null. */
  private async rerunRefusal(row:JobRow,args:Record<string,unknown>):Promise<string|null>{
   const name=row.tool,root=row.spec.root??this.options.workspaceRoot,role=this.requesterRole(row.requester);
+  if(deleteImpactPlan({tool:name,args,root}))return '삭제·덮어쓰기 가능성이 있는 호출은 자동으로 다시 실행하지 않습니다.';
   const {mode}=await this.permissionMode(row.sessionId),full=mode==='full'&&(role==='owner'||role==='manager');
   if(full&&(await fullReview(name,args,{root,protectedRoots:this.toolContext().protectedRoots})).kind!=='routine')return '전체 권한에서 안전 검사가 필요한 호출은 자동으로 다시 실행하지 않습니다.';
   if(!full&&modeCall(mode==='full'?'auto':mode,name,args,{root}).decision!=='allow')return '지금의 권한 모드에서는 확인 없이 실행할 수 없어 다시 실행하지 않았습니다.';
@@ -5210,6 +5212,14 @@ export class NativeAgentService implements NativeChannelGateway {
   * the run read untrusted content (docs/guest-safety.md §4.2). Only the approve choice approves; no answer in time refuses; 중단
   * (aborted) refuses and the caller cancels the run.
   */
+ private async deleteImpactRegistry():Promise<ImpactRegistry>{
+  const projects=(await this.db.sql`SELECT id,name,work_dir,charter FROM projects ORDER BY id LIMIT 101`).map(row=>({id:String(row.id),name:String(row.name),paths:[String(row.work_dir)],text:[String(row.charter)]}));
+  const automations=this.automationApprovals?.list().items.slice(0,101).map(item=>({
+   name:item.name,...item.projectId?{projectId:item.projectId}:{},
+   ...item.action.type==='command'?{paths:[item.action.cwd??homedir()],text:[item.action.command]}:item.action.type==='agent'?{text:[item.action.prompt]}:item.action.type==='skill'?{text:[item.action.task]}:{},
+  }));
+  return {projects,...automations?{automations}:{}};
+ }
  private async confirmTaint(run:ActiveRun,text:string,tool:string,toolCallId:string,mode?:PermissionMode,offer?:ConfirmOffer|null,call?:NativeQuestionCall|null,args?:unknown,signal?:AbortSignal,fullConsent?:boolean):Promise<{state:'approved'|'refused'|'aborted'|'timeout'|'held';always?:ToolRuleScope;reason?:string;by?:string}>{
   const root=this.rootRun(run);
   if(!fullConsent&&['owner','manager'].includes(this.runRole(run))&&(await this.permissionMode(run.sessionId)).mode==='full')return {state:'refused',reason:fullRefused('This action requires explicit approval.')};
@@ -6860,6 +6870,7 @@ export class NativeAgentService implements NativeChannelGateway {
    const outboundA2a=name===a2aToolName;
    const ruleCall={tool:name,args:input,root:policyRoot},ruleIds=this.ruleScope(run);
    const destructive=deleteImpactPlan(ruleCall);
+   const report=async(call:ReturnType<typeof callDetail>)=>destructive?{...call,impact:await deleteImpactReport(destructive,{root:context.root,protectedRoots:context.protectedRoots,known:safety.knownSecrets(),remote:!!sandbox||!!remote,signal,registry:()=>this.deleteImpactRegistry()})}:call;
    const projectCmd=name==='exec'&&!!cmdLimit?.guarded.includes(String(input.command??'').trim()),needsCard=!!destructive||outboundA2a||projectCmd||!!hookAsk||(moded.decision==='confirm'||verdict!=='allow'||!!remote?.outside),trusted=role==='owner'||role==='manager';
    const exfil=taint.readSecret,locked=!!destructive||outboundA2a||projectCmd||!!remote?.outside||risk.risk==='admin'||neverAllowedByRule(name)||risk.risk==='network'&&taint.readSecret;
    const pauseShell=trusted&&needsCard&&!locked&&shellTools.has(name)&&await this.autoMode.pausesShellRules(moded.mode);
@@ -6888,10 +6899,14 @@ export class NativeAgentService implements NativeChannelGateway {
     const call=callDetail(name,args,safety.knownSecrets());
     const checked=await fullReview(name,input,{root:sandbox?context.devHosts!.sandbox!.root:context.root,protectedRoots:context.protectedRoots,remote:!!sandbox||!!remote,readSecret:taint.readSecret,redacted:call.redacted===true||call.input.includes('⟪secret:')});
     if(checked.kind==='block'||destructive){
+     if(destructive){
+      const hook=await hookRun.permissionRequest(toolCall,args,[]).catch(error=>{this.options.onError?.(error);return null;});
+      if(hook?.behavior==='deny'){if(hook.interrupt)this.abortFromCard(run,'hook');return stop('A PermissionRequest hook refused this call.');}
+     }
      const reason=checked.kind==='block'?checked.reason:'삭제·덮어쓰기 가능성이 있는 호출입니다.';
      // The owner may allow one shell call the check would not clear; sub-agents, secrets and forced git updates stay refused.
-     if(checked.kind==='block'&&(!checked.ask||name!=='exec')||run.role!=='main'||!trusted||taint.readSecret||call.redacted===true||call.input.includes('\u27easecret:'))return stop(reason);
-     const answer=await this.confirmTaint(run,'전체 권한 안전 검사: '+reason+'\n이 호출을 한 번만 허용할지 확인합니다.',name,toolCall.id,undefined,null,call,args,signal,true);
+     if((checked.kind==='block'&&(!checked.ask||name!=='exec'&&!destructive))||run.role!=='main'||!trusted||taint.readSecret||call.redacted===true||call.input.includes('\u27easecret:'))return stop(reason);
+     const answer=await this.confirmTaint(run,'전체 권한 안전 검사: '+reason+'\n이 호출을 한 번만 허용할지 확인합니다.',name,toolCall.id,undefined,null,await report(call),args,signal,true);
      if(answer.state==='held')return {block:true,reason:answer.reason??heldCallNote};
      if(answer.state==='aborted'){this.abortFromCard(run,answer.by);return {block:true,reason:'The requester chose abort on the card: this call was not run and the run is cancelled.'};}
      if(answer.state!=='approved')return stop(reason+(answer.reason?' Their answer: "'+answer.reason+'"':''));
@@ -6946,7 +6961,7 @@ export class NativeAgentService implements NativeChannelGateway {
     if(review.kind==='allow')return undefined;
     if(review.kind==='block')return {block:true,reason:review.reason};
    }
-   const answer=await this.confirmTaint(run,cardText,name,toolCall.id,moded.decision==='confirm'?moded.mode:undefined,offer,callDetail(name,args,safety.knownSecrets()),args,signal);
+   const answer=await this.confirmTaint(run,cardText,name,toolCall.id,moded.decision==='confirm'?moded.mode:undefined,offer,await report(callDetail(name,args,safety.knownSecrets())),args,signal);
    if(answer.state==='approved'){
     approvedCalls.add(toolCall.id);this.autoMode.resume(await this.mainSession(run.sessionId).catch(()=>run.sessionId));
     if(answer.always&&suggestion)await this.addCardRules(run,suggestion,answer.always,answer.by);
