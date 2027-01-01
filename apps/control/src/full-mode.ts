@@ -129,7 +129,7 @@ async function reach(tool:string,input:Record<string,unknown>,context:FullContex
   for(const segment of parsed.segments){
    const [head,...args]=segment.words,words=args.map(word=>word.text),name=basename(head?.text??'');
    if(!head||head.expanded||head.glob||opaque.has(name))return '내용을 확인할 수 없는 셸 명령';
-   if(readOnlyQuery(name,words))continue;
+   if(!segment.assignments.length&&readOnlyQuery(name,words))continue;
    const readOnly=readOnlySegment({...segment,redirects:[]});
    if(!readOnly&&(sendsData(segment)||externalCli.has(name)||words.some(word=>deployWord.test(word))))return '외부 변경(게시·배포·원격 작업)';
    if(name==='git'&&!readOnly&&words[0]!=='add'&&(words[0]!=='commit'||words.includes('--amend')))return 'Git 기록·저장소 변경';

@@ -1828,7 +1828,7 @@ export class NativeAgentService implements NativeChannelGateway {
   return row&&typeof row.id==='string'?row.id:null;
  }
  private async sessionRow(id:string,sql=this.db.sql){
-  const [row]=await sql`SELECT s.*,(SELECT title FROM native_sessions WHERE id=s.forked_from_session_id) AS forked_title,coalesce(${sql.unsafe(storedModeSql('s'))},(SELECT ${sql.unsafe(storedModeSql('p'))} FROM native_sessions p WHERE p.id=s.parent_session_id)) AS mode_now,(CASE WHEN s.parent_session_id IS NULL THEN s.full_access_until ELSE (SELECT p.full_access_until FROM native_sessions p WHERE p.id=s.parent_session_id) END) AS full_now,(SELECT json_extract(o.payload,'$.origin') FROM native_events o WHERE o.session_id=s.id AND o.type IN ('run.queued','run.steered') AND json_extract(o.payload,'$.origin') IS NOT NULL ORDER BY o.seq DESC LIMIT 1) AS origin FROM native_sessions s WHERE s.id=${z.uuid().parse(id)}`;
+  const [row]=await sql.unsafe(`SELECT s.*,(SELECT title FROM native_sessions WHERE id=s.forked_from_session_id) AS forked_title,coalesce(${storedModeSql('s')},(SELECT ${storedModeSql('p')} FROM native_sessions p WHERE p.id=s.parent_session_id)) AS mode_now,(CASE WHEN s.parent_session_id IS NULL THEN s.full_access_until ELSE (SELECT p.full_access_until FROM native_sessions p WHERE p.id=s.parent_session_id) END) AS full_now,(SELECT json_extract(o.payload,'$.origin') FROM native_events o WHERE o.session_id=s.id AND o.type IN ('run.queued','run.steered') AND json_extract(o.payload,'$.origin') IS NOT NULL ORDER BY o.seq DESC LIMIT 1) AS origin FROM native_sessions s WHERE s.id=$1`,[z.uuid().parse(id)]);
   if(!row)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
   return row;
  }

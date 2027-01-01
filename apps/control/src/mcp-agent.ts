@@ -13,6 +13,7 @@ import {
  McpAccess,McpClientCreate,McpClientUpdate,McpMode,McpTrust,a2aEndpointPath,a2aTokenPattern,a2aTokenPrefix,mcpResourceMetadataPath,mcpDefaultModes,mcpEndpointPath,mcpLimits,mcpScopeOf,mcpTokenPattern,mcpTokenPrefix,mcpResponseHeader,
  type ExternalAgentKind,type ExternalAgentTestResult,type McpAuditEntry,type McpClientCreated,type McpClientView,type McpStatus,type McpTaskState,
 } from '@agent-os/contracts/mcp-agent';
+import {splitMode} from './native-permission-mode.ts';
 import {NativeEffort,nativeTerminalStates,type NativeEvent,type NativeRequester,type NativeRunState} from '@agent-os/contracts/native-agent';
 import {toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
 import {OutputSchemaError,checkStructuredAnswer,compileOutputSchema,execLimits,structuredInstruction,workdirNote} from '@agent-os/contracts/native-exec';
