@@ -66,7 +66,7 @@ function expanding(text:string,inner:string[]):string|null{
 /** One level: the command without its structure, and the commands its substitutions run. */
 function flatten(text:string):{flat:string;inner:string[]}|null{
  const inner:string[]=[],heredocs:{word:string;tabs:boolean;literal:boolean}[]=[];
- let out='';
+ let out='',groups=0;
  for(let i=0;i<text.length;i++){
   const char=text[i]!,next=text[i+1];
   if(char==='\\'){out+=text.slice(i,i+2);i++;continue;}
@@ -113,9 +113,12 @@ function flatten(text:string):{flat:string;inner:string[]}|null{
     const body=text.slice(i+1,end),arithmetic=next==='('&&body.endsWith(')')&&closing(body,0)===body.length-1;
     if(/=$/.test(out)||arithmetic){if(expanding(body,inner)===null)return null;out+=arithmetic?' true ':'__ARRAY';i=end;continue;}
    }
-   out+=' ';continue;
+   groups++;out+=' ';continue;
   }
-  if(char===')'){out+=/^\s*(?:[&|;<>)\n]|\d*[<>]|$)/.test(text.slice(i+1))?' ;true ':' ;true; ';continue;}
+  if(char===')'){
+   // No group is open: the end of a case pattern. One with wildcards (`*)`) is no command named by a glob.
+   if(groups)groups--;else out=out.replace(/(^|[;\n]|\bin\s)(\s*)[^\s;'"$\\]*[*?[][^\s;'"$\\]*$/,'$1$2');
+   out+=/^\s*(?:[&|;<>)\n]|\d*[<>]|$)/.test(text.slice(i+1))?' ;true ':' ;true; ';continue;}
   if(char===';'&&(next===';'||next==='&')){while(text[i+1]===';'||text[i+1]==='&')i++;out+=';';continue;}
   out+=char;
  }

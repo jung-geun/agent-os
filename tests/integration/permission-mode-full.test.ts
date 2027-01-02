@@ -160,11 +160,11 @@ describe('전체 권한 (full) in the agent',()=>{
   expect(main,'prompt line').toBeDefined();
  },90000);
 
- it('asks the owner once for a command the check cannot clear, and runs it only when allowed',async()=>{
+ it('asks the owner once before a whole work folder is removed, and runs it only when allowed; an overwrite it cannot read runs at once',async()=>{
   const a=await makeAgent({taintConfirmMs:20_000}),session=await a.createSession({title:'consent'});
   await a.setSessionPermissionMode(session.id,{mode:'full'});
   for(const [answer,file,allowed] of [['한 번 허용','yes.txt',true],['거절','no.txt',false]] as const){
-   script=request=>toolResults(request,true).length?{text:'done'}:{tools:[{name:'exec',args:{command:'echo $(pwd) > '+file}}]};
+   script=request=>toolResults(request,true).length?{text:'done'}:{tools:[{name:'exec',args:{command:'rmdir . ; echo x > '+file}}]};
    const run=await a.submit(session.id,{message:'써줘',idempotencyKey:randomUUID()});
    let card:Record<string,unknown>|undefined;
    await until(async()=>{card=(await eventsOf(session.id,'run.question')).filter(event=>event.payload.state==='asked').find(event=>JSON.stringify(event.payload).includes(file))?.payload;return !!card;},'consent card');
@@ -173,6 +173,10 @@ describe('전체 권한 (full) in the agent',()=>{
    await a.completion(run.runId,AbortSignal.timeout(20_000));
    expect(await exists(join(workspace,file))).toBe(allowed);
   }
+  const asked=async()=>(await eventsOf(session.id,'run.question')).filter(event=>event.payload.state==='asked').length,before=await asked();
+  script=request=>toolResults(request,true).length?{text:'done'}:{tools:[{name:'exec',args:{command:'echo $(pwd) > at-once.txt'}}]};
+  await a.completion((await a.submit(session.id,{message:'써줘',idempotencyKey:randomUUID()})).runId,AbortSignal.timeout(20_000));
+  expect(await exists(join(workspace,'at-once.txt'))).toBe(true);expect(await asked()).toBe(before);
  },90000);
 
  it('runs commands at once, without asking the auto mode classifier',async()=>{

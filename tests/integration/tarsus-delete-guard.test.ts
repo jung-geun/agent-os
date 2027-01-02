@@ -40,7 +40,7 @@ describe('tarsus-delete-guard',()=>{
   expect(deleteImpactPlan(shell(command))).toBeNull();
  });
  it.each(['echo "$(rm a)"','echo `rm a`','for f in a b; do rm "$f"; done','if true; then rm a; fi','while true; do rm a; done','(cd sub && rm a)','f() { rm a; }; f','function f { rm a; }','case x in a) rm a;; esac','echo "$(case x in x) rm a;; esac)"','cat <(rm a)',
-  'cat <<EOF\n$(rm a)\nEOF','bash <<EOF\nrm a\nEOF','python3 - <<EOF\nimport os\nEOF','x=(a $(rm b))','! rm a','{ rm a; } 2>&1','if true; then echo x > a; fi','echo "$(echo "$(rm a)")"','$(echo rm) a','[ -f a ] && rm a','echo "unterminated','((x)) ; rm a',"ls | awk '{print > \"a\"}'",'git "$sub" a','echo a # b\nrm a','echo \\`rm a\\`; rm b',
+  'cat <<EOF\n$(rm a)\nEOF','bash <<EOF\nrm a\nEOF','python3 - <<EOF\nimport os\nEOF','x=(a $(rm b))','! rm a','case x in *) rm a;; esac','(case x in a) true;; esac; rm b)','[ -f a ]; rm a','{ rm a; } 2>&1','if true; then echo x > a; fi','echo "$(echo "$(rm a)")"','$(echo rm) a','[ -f a ] && rm a','echo "unterminated','((x)) ; rm a',"ls | awk '{print > \"a\"}'",'git "$sub" a','echo a # b\nrm a','echo \\`rm a\\`; rm b',
  ])('still asks about a removal inside shell structure: %s',command=>{
   expect(deleteImpactPlan(shell(command))).not.toBeNull();
  });
