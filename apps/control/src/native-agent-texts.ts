@@ -2,6 +2,7 @@
  * Fixed texts of the native agent (native-agent.ts): notes it adds to runs, messages a run ends with when AgentOS restarts, and the
  * reminder about open todo items. Moved here unchanged from native-agent.ts, which re-exports the exported ones.
  */
+import type {StallStep} from './native-work-ledger.ts';
 import type {NativeTodo} from '@agent-os/contracts/native-agent';
 
 /** agentos-settings.ts managerOnly (not imported: that module pulls in the whole settings catalogue). */
@@ -19,6 +20,12 @@ const todoLines=(open:readonly NativeTodo[])=>open.map(todo=>'- ['+todo.status+(
 /** Joins the message of a new run whose conversation still has open items; `stopped`: the owner stopped that work. */
 export const openWorkNote=(digest:string,stopped:boolean)=>digest?'\n\n[AgentOS] Open items of your todo list in this conversation (saved notes, not a new request):\n'+digest+(stopped?'\nThe owner stopped this work: continue it only if the message asks for it.':''):'';
 /** Ends the answer of a run that stopped getting anywhere with these items open (native-work-ledger.ts). */
-export const stalledNote=(open:readonly NativeTodo[])=>'(할 일 '+open.length+'개가 남았지만 진전이 없어 멈췄습니다: '+open.map(todo=>todo.content).join(', ')+')';
+export const stalledNote=(open:readonly NativeTodo[])=>'(할 일 '+open.length+'개가 남았습니다. 다른 방법과 상위 모델까지 시도했지만 더 진행하지 못했습니다: '+open.map(todo=>todo.content).join(', ')+')';
+const stepAdvice:Record<StallStep,string>={
+ continue:'Continue with the next item. ',
+ change:'Nothing changed since the last reminder. Do not repeat what you tried: take another item that waits for nothing, or name in one line what failed and use a different approach. ',
+ escalate:'Still no progress. If the difficulty is the cause, hand the hard part to a child agent with spawn_agent, one tier above what was tried (tier heavy), with what you tried and why it failed. If not, take the next item, or end with what you tried, what blocks it and what would unblock it. ',
+};
+const blockedAdvice='Never repeat, bypass or delegate a call that was refused or waits for approval. ';
 /** Sent as the next message when the agent stops with todo items open: it goes on, or says why it cannot. `keeps`: a main agent, whose list stays with the conversation. */
-export const todoReminder=(open:readonly NativeTodo[],keeps:boolean,readsAll:boolean)=>'[AgentOS] Your todo list still has open items:\n'+todoLines(open)+'\nContinue with the next item. '+(keeps?'If one waits for the owner (ask_user) or for a running job or child, set its waitingOn; defer one you are not working on, with the reason. If you are blocked, say by what. ':'If an item cannot or should not be done, update the list with todo_write (defer it or mark it completed) and say why. ')+(readsAll?'The person has already read your answer above: do not repeat or rephrase it. Write only what is new since then; if nothing can be done now, one short sentence is enough.':'Only your last message is delivered as your answer, so end with the complete final answer, not just a status line.');
+export const todoReminder=(open:readonly NativeTodo[],keeps:boolean,readsAll:boolean,step:StallStep='continue')=>'[AgentOS] Your todo list still has open items:\n'+todoLines(open)+'\n'+stepAdvice[step]+(keeps?'If one waits for the owner (ask_user) or for a running job or child, set its waitingOn; defer one you are not working on, with the reason. If you are blocked, say by what. '+(step==='continue'?'':blockedAdvice):'If an item cannot or should not be done, update the list with todo_write (defer it or mark it completed) and say why. ')+(readsAll?'The person has already read your answer above: do not repeat or rephrase it. Write only what is new since then; if nothing can be done now, one short sentence is enough.':'Only your last message is delivered as your answer, so end with the complete final answer, not just a status line.');

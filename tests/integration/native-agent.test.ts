@@ -587,7 +587,7 @@ describe('native Pi agent service',()=>{
    :call===1?{tools:[{name:'todo_write',args:{todos:[{content:'a',status:'in_progress'}]}}]}:finalAnswer('못 끝냈습니다'));
   const service=await make(model),session=await service.createSession({});
   const result=await finish(service,(await send(service,session.id,'해줘')).runId);
-  expect(result.state).toBe('succeeded');expect(result.finalText).toMatch(/^못 끝냈습니다\n\n\(할 일 1개가 남았지만 .*: a\)$/);
+  expect(result.state).toBe('succeeded');expect(result.finalText).toMatch(/^못 끝냈습니다\n\n\(할 일 1개가 남았습니다.*: a\)$/);
   // One refused list, one saved list, then the stop (with the saved list as progress) and two continuations.
   expect(model.requests).toHaveLength(5);
   const results=(await events(service,session.id)).filter(event=>event.type==='tool.result').map(event=>event.payload);

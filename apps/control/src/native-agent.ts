@@ -59,7 +59,7 @@ import type {PrivateStore} from './config.ts';
 import type {NativeAskAnswered,NativeAskClosed,NativeAskResolution,NativeAskedRun,NativeChannelGateway,NativeChildMessage,NativeResumeChoice,NativeResumeSwitch,NativeTitled,NativeCompletion as Completion} from './native-channel.ts';
 import {nativeEnvironment} from './native-environment.ts';
 import {LoopGuard,pollingTools} from './native-loop-guard.ts';
-import {allWaiting,changesState,cliToolChanges,applyTodo,cliTodoPatch,FinishGate,idleTodos,mutateLedger,openTodos,readLedger,todoDigest,todoWakeIdleMs,verifyIdleTodo,wakeDue,type LedgerTodo} from './native-work-ledger.ts';
+import {actionable,changesState,cliToolChanges,applyTodo,cliTodoPatch,FinishGate,idleTodos,mutateLedger,openTodos,readLedger,todoDigest,todoWakeIdleMs,verifyIdleTodo,wakeDue,type LedgerTodo} from './native-work-ledger.ts';
 import {requestedTodos} from './native-todo-intake.ts';
 import {compactToolResult,readToolOutputLimitKb,toolOutputLimits} from './native-tool-output.ts';
 import {webToolSet,type WebToolDeps} from './native-web-tools.ts';
@@ -7531,9 +7531,13 @@ export class NativeAgentService implements NativeChannelGateway {
      const now={owner:this.questions.open(run.sessionId).length>0,work:await this.workGoesOn(run,jobs)};
      // A wake with nothing to tell stays silent while something still goes on: each send-back brought out a report nobody needs.
      const silent=endedQuiet&&!!run.quietWake&&!run.personSteered&&(now.owner||now.work);
-     if(!silent&&!allWaiting(open,now)&&!controller.signal.aborted){
-      if(gate.goesOn()){agent.followUp({role:'user',content:[{type:'text',text:todoReminder(open,true,readsAll(run))}],timestamp:Date.now()});return;}
-      stalled=open;
+     // The owner was told what is needed by this answer or by an open question: asking the model again brings nothing until they answer.
+     const said=!!run.quietWake||message.content.some(block=>block.type==='text'&&!/^\s*(?:NO_REPLY)?\s*$/.test(block.text));
+     const left=actionable(open,{...now,owner:now.owner||said});
+     if(!silent&&left.length&&!controller.signal.aborted){
+      const step=gate.next();
+      if(step){agent.followUp({role:'user',content:[{type:'text',text:todoReminder(left,true,readsAll(run),step)}],timestamp:Date.now()});return;}
+      stalled=left;
      }
     }
     // A child's items that wait for work still going on (a job, a monitor, a child) are no reason to go back: its end wakes the conversation. Each

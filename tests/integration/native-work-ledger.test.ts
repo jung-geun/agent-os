@@ -7,7 +7,7 @@ import {TodoCommand,TodoInput} from '@agent-os/contracts/native-agent';
 import {appendEvent} from '@agent-os/db';
 import {classifyMigration} from '../../apps/control/src/migration-compat.ts';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
-import {allWaiting,applyTodo,changesState,cliTodoPatch,FinishGate,idleTodos,openTodos,readLedger,todoWakeIdleMs,wakeDue} from '../../apps/control/src/native-work-ledger.ts';
+import {actionable,applyTodo,changesState,cliTodoPatch,FinishGate,idleTodos,openTodos,readLedger,todoWakeIdleMs,wakeDue} from '../../apps/control/src/native-work-ledger.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolResults,userTexts,type Turn} from './native-model.ts';
 
@@ -61,19 +61,19 @@ describe('work ledger rules',()=>{
   expect([todoWakeIdleMs(undefined),todoWakeIdleMs('0'),todoWakeIdleMs('30')]).toEqual([2*hour,2*hour,hour/2]);
   expect(TodoInput.safeParse({action:'remove',id,category:'obsolete',reason:'x',authorized:true}).success).toBe(false);
  });
- it('accepts a waiting mark only for what is really there, and on every open item',()=>{
+ it('leaves out only items waiting for what is really there',()=>{
   const owner=item('a','pending','owner'),work=item('b','pending','work');
-  expect(allWaiting([owner,work],{owner:true,work:true})).toBe(true);
-  expect(allWaiting([owner],{owner:false,work:true})).toBe(false);
-  expect(allWaiting([work],{owner:true,work:false})).toBe(false);
-  expect(allWaiting([work,item('c')],{owner:true,work:true})).toBe(false);
+  expect(actionable([owner,work],{owner:true,work:true})).toEqual([]);
+  expect(actionable([owner],{owner:false,work:true})).toEqual([owner]);
+  expect(actionable([work],{owner:true,work:false})).toEqual([work]);
+  expect(actionable([work,item('c')],{owner:true,work:true})).toEqual([item('c')]);
  });
- it('stops after two continuations without progress; a list seen before is none',()=>{
+ it('takes a different step each time without progress, then ends; a list seen before is no progress',()=>{
   const a=[item('a')],b=[item('a','pending')],gate=new FinishGate(a);
-  expect([gate.goesOn(),gate.goesOn(),gate.goesOn()]).toEqual([true,true,false]);
-  gate.written(b);expect(gate.goesOn()).toBe(true);
-  gate.written(a);gate.written(b);expect([gate.goesOn(),gate.goesOn()]).toEqual([true,false]);
-  gate.acted();expect(gate.goesOn()).toBe(true);
+  expect([gate.next(),gate.next(),gate.next(),gate.next()]).toEqual(['continue','change','escalate',null]);
+  gate.written(b);expect(gate.next()).toBe('continue');
+  gate.written(a);gate.written(b);expect([gate.next(),gate.next(),gate.next()]).toEqual(['change','escalate',null]);
+  gate.acted();expect(gate.next()).toBe('continue');
  });
  it('tells changes from reading',()=>{
   const changes=(name:string,args:unknown,details?:unknown)=>changesState(name,args,'/w',details);
@@ -133,7 +133,7 @@ describe('finish gate in the agent loop',()=>{
   const script:Turn[]=[{tools:[todo([item('첫째','completed'),item('둘째'),item('셋째','pending')])]},{text:'멈춤'},{text:'멈춤'},{text:'멈춤'},
    {tools:[todo([item('새 일')])]},{tools:[todo([item('둘째','completed')])]},{tools:[todo([item('셋째','completed')])]},{tools:[todo([item('새 일','completed')])]},{text:'끝'},{text:'안녕하세요'}];
   const {model,session,say}=await make((_request,call)=>script[call]!);
-  expect((await say('시작')).finalText).toMatch(/할 일 2개가 남았지만 .*: 둘째, 셋째/);
+  expect((await say('시작')).finalText).toMatch(/할 일 2개가 남았습니다.*: 둘째, 셋째/);
   expect(last(model.requests[0]!)).not.toContain(note);
   expect((await readLedger(f.db,session.id)).todos.map(todo=>todo.content)).toEqual(['첫째','둘째','셋째']);
   expect((await say('다른 이야기')).finalText).toBe('끝');
@@ -217,12 +217,23 @@ describe('finish gate in the agent loop',()=>{
 
  it('counts reading as no progress',async()=>{
   const {model,say}=await make((_request,call)=>call===0?{tools:[todo([item('조사')])]}:call%2?{text:'아직'}:{tools:[{name:'list_dir',args:{path:'.'}}]});
-  expect((await say('해줘')).finalText).toMatch(/^아직\n\n\(할 일 1개가 남았지만/);
-  expect(model.requests).toHaveLength(6);
+  expect((await say('해줘')).finalText).toMatch(/^아직\n\n\(할 일 1개가 남았습니다/);
+  expect(model.requests).toHaveLength(8);
+  const sent=model.requests.map(last).filter(text=>text.startsWith(reminder));
+  expect(sent).toHaveLength(3);expect(sent[1]).toContain('use a different approach');expect(sent[2]).toContain('spawn_agent');
+  for(const text of sent.slice(1))expect(text).toContain('Never repeat, bypass or delegate a call that was refused');
  });
 
- it('ends while an open question holds the item, not on the mark alone',async()=>{
-  const {model,service,session,say}=await make((_request,call)=>call===0?{tools:[todo([item('배포','in_progress','owner')])]}:call===1?{text:'어디에 배포할까요?'}
+ it('tarsus: an item that waits for the owner ends the run once the answer says so; only the other items are pushed on',async()=>{
+  const {model,say}=await make((_request,call)=>call===0?{tools:[todo([item('배포','pending','owner'),item('문서','pending')])]}:call===1?{text:'배포 위치를 알려 주세요'}
+   :call===2?{tools:[todo([item('문서','completed')])]}:{text:'문서를 마쳤고, 배포 위치를 기다립니다'});
+  const result=await say('둘 다 해줘');
+  expect(result.finalText).toBe('문서를 마쳤고, 배포 위치를 기다립니다');expect(model.requests).toHaveLength(4);
+  expect(last(model.requests[2]!)).toContain('문서');expect(last(model.requests[2]!)).not.toContain('] 배포');
+ });
+
+ it('ends while an open question holds the item, not on a silent mark',async()=>{
+  const {model,service,session,say}=await make((_request,call)=>call===0?{tools:[todo([item('배포','in_progress','owner')])]}:call===1?{text:'NO_REPLY'}
    :call===2?{tools:[{name:'ask_user',args:{question:'어디에 배포할까요?',kind:'text',wait:false}}]}:{text:'답을 기다립니다'});
   const result=await say('배포해줘');
   expect(result.state).toBe('succeeded');expect(result.finalText).toContain('답을 기다립니다');expect(result.finalText).not.toContain('할 일');
