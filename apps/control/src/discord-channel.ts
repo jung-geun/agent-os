@@ -940,6 +940,7 @@ export class DiscordChannelService {
       // A click on a question's button or menu, or its submitted form; no intent is needed for these.
       const interaction=Interaction.safeParse(d);
       if(interaction.success)void this.#interact(connection,interaction.data).catch(()=>{if(!connection.controller.signal.aborted)this.#report('Discord 선택지 응답을 처리하지 못했습니다.');});
+      else if([3,5].includes(Number((d as {type?:unknown}|null)?.type)))this.#report('Discord 선택지 응답의 형식을 읽지 못했습니다.');
      }else if(op===0&&t==='MESSAGE_REACTION_ADD'&&connection.session){
       const reaction=ReactionAdd.safeParse(d);
       if(reaction.success)void this.#reacted(connection,connection.session.botId,reaction.data).catch(()=>{if(!connection.controller.signal.aborted)this.#report('Discord 반응을 처리하지 못했습니다.');});

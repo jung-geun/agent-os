@@ -244,7 +244,8 @@ export class DiscordForms {
   if(!form&&this.#ended.has(id.token)){await note(this.#ended.get(id.token)!);return;}
   if(!form||form.channelId!==interaction.channel_id||form.closed){await note(expiredNote);return;}
   if(form.askId&&this.host.resolve){
-   const result=await this.host.resolve(form.askId).catch(()=>undefined);
+   // Discord drops a click that is not answered within three seconds: a slow check is not waited for, the agent itself refuses a late answer.
+   const result=await Promise.race([this.host.resolve(form.askId).catch(()=>undefined),new Promise<null>(done=>{setTimeout(()=>done(null),1_500).unref?.();})]);
    if(result?.state==='answered'){void this.answerAsk(result.askId,result.answer,result.by,result.via);await note(answeredAnswerNote);return;}
    if(result?.state==='closed'){void this.closeAsk(result.askId,result.note);await note(closedAnswerNote);return;}
    if(result===undefined){await note('질문 상태를 확인하지 못했습니다. 다시 시도해 주세요.');return;}

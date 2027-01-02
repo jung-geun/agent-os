@@ -8,12 +8,12 @@ import {confirmQuestion} from '../../apps/control/src/native-safety.ts';
 /** A click on a confirmation card in Discord either reaches the agent or leaves the card open: never neither. */
 const askId='q-abc123',channelId='100',user='200';
 const answered:NativeAskResolution={state:'answered',askId,runId:'r',sessionId:'s',answer:'한 번 허용',by:'owner'} as NativeAskResolution;
-async function setup(options:{respondFails?:boolean;deliver?:()=>boolean;confirmMs?:number}={}){
+async function setup(options:{respondFails?:boolean;deliver?:()=>boolean;confirmMs?:number;slowMs?:number}={}){
  const saved=new Map<string,string>(),notes:string[]=[],sent:string[]=[],edits:Record<string,unknown>[]=[],removed:string[]=[],delivered:string[]=[];
  let resolution:NativeAskResolution|null=null,card:Record<string,unknown>={};
  const store={get:async(name:string)=>saved.get(name)??null,setAtomic:async(name:string,body:string)=>{saved.set(name,body);}} as unknown as PrivateStore;
  const host:FormsHost={
-  resolve:async()=>resolution,ready:()=>true,
+  resolve:async()=>{if(options.slowMs)await new Promise(done=>setTimeout(done,options.slowMs));return resolution;},ready:()=>true,
   send:async(_channel,body)=>{if(body.content)sent.push(String(body.content));return '300';},
   edit:async(_channel,_message,body)=>{edits.push(body);},
   remove:async(_channel,message)=>{removed.push(message);return true;},
@@ -46,6 +46,12 @@ describe('tarsus: an answer clicked in Discord is not lost',()=>{
   await vi.waitFor(()=>expect(t.removed).toEqual(['300']),{timeout:4_000});
   await t.click();
   expect(t.notes.at(-1)).toContain('이미 답한');
+  t.forms.stop();
+ });
+ it('answers Discord within its three seconds although the state of the question is slow to look up',async()=>{
+  const t=await setup({slowMs:10_000}),start=Date.now();
+  await t.click();
+  expect(Date.now()-start).toBeLessThan(2_500);expect(t.delivered).toHaveLength(1);
   t.forms.stop();
  });
  it('keeps the card when the answer cannot be handed over; the next click works',async()=>{
