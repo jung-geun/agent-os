@@ -1187,7 +1187,8 @@ export class NativeAgentService implements NativeChannelGateway {
   if(runIds){
    const ids=[...new Set(runIds)];
    if(!ids.length)return;
-   const found=await this.db.sql`SELECT DISTINCT json_extract(payload,'$.askId') AS ask_id FROM native_events WHERE created_at>=${since} AND ((type='run.question' AND (run_id IN ${this.db.sql(ids)} OR json_extract(payload,'$.askerRunId') IN ${this.db.sql(ids)})) OR (type='safety.taint_confirm' AND run_id IN ${this.db.sql(ids)}))`;
+   const found=await this.db.sql`SELECT json_extract(payload,'$.askId') AS ask_id FROM native_events WHERE type='run.question' AND created_at>=${since} AND (run_id IN ${this.db.sql(ids)} OR json_extract(payload,'$.askerRunId') IN ${this.db.sql(ids)})
+    UNION SELECT json_extract(payload,'$.askId') FROM native_events WHERE type='safety.taint_confirm' AND run_id IN ${this.db.sql(ids)} AND created_at>=${since}`;
    const askIds=found.map(row=>row.ask_id).filter((id):id is string=>typeof id==='string'&&id.length>0);
    if(!askIds.length)return;
    rows=await select(askIds);
