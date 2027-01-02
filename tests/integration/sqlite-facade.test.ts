@@ -256,6 +256,15 @@ describe('SQLite contention diagnostics',()=>{
   expect(warnings()).toHaveLength(2);
  });
 
+ it('names the caller of a statement that blocked the process, and stays quiet about fast ones',async()=>{
+  open({slowStatementMs:40});
+  await db.sql`SELECT x FROM t`;
+  expect(lines).toEqual([]);
+  const rows=await db.sql`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2000000) SELECT count(*) AS total FROM n`;
+  expect(Number(rows[0]!.total)).toBe(2_000_000);
+  expect(lines).toEqual([{level:40,time:expect.any(Number),msg:'sqlite statement blocked the process',ranMs:expect.any(Number),callSite:expect.stringMatching(inTestFile)}]);
+ });
+
  it.each(['statement','transaction'] as const)('keeps the event loop live and completes a blocked %s once',async(kind)=>{
   open({busyTimeoutMs:1500,slowTransactionMs:500,slowWaitMs:500});
   const other=new DatabaseSync(join(dir,'diag.db'));other.exec('BEGIN IMMEDIATE');
