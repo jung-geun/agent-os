@@ -1,7 +1,8 @@
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import type {NativeRequester} from '@agent-os/contracts/native-agent';
-import {answeredQuestion,isConfirmCard,type AsyncAsk} from './native-async.ts';
+import {permissionChoice} from '@agent-os/contracts/tool-permissions';
+import {answeredQuestion,confirmCardLine,isConfirmCard,mayAnswer,type AsyncAsk} from './native-async.ts';
 import {documentsOnlyMessage} from './native-documents.ts';
 
 /*
@@ -18,6 +19,7 @@ import {documentsOnlyMessage} from './native-documents.ts';
  *   message while only one question is open (no model call: it is that question's answer), the rule of `latest` applies.
  * - Mode `latest` (the rule before): the newest open question of the conversation, the one the agent just asked (the one on screen);
  *   older ones stay open and keep their cards.
+ * - A short approval or refusal of a tool card ("승인할게", "실행 0b12495d 승인") is its button (typedCardAnswer); otherwise:
  * - Never a confirmation card (a tool call, the plan approval: only their buttons decide), an MCP server's elicitation (its answer
  *   goes to a third-party server) or a poll (votes of several people; a typed message is no vote). A survey takes it as text.
  * - Which messages: anything typed, short ones ("ㅇㅋ", "잠깐") included; not a form answer ("질문: …"), a `/command` (or `/btw`),
@@ -97,6 +99,29 @@ export function chatSender(ask:Pick<AsyncAsk,'requester'>,by:NativeRequester|nul
  const owner=ask.requester?.kind==='orchestrator'?ask.requester.on:ask.requester;
  if(owner&&owner.kind===by.kind&&owner.userId===by.userId)return 'answer';
  return by.manager&&(!owner||owner.kind==='owner'||owner.kind==='automation')?'answer':'refused';
+}
+
+const cardYes=new Set(['승인','승인해','승인해요','승인해줘','승인해주세요','승인할게','승인할게요','승인합니다','승인함','허용','허용해','허용해줘','허용해주세요','허용할게','허용할게요','허용합니다','한번허용','한번허용해','한번허용해줘','한번만허용','approve','approved','allow','allowonce']);
+const cardNo=new Set(['거절','거절해','거절해줘','거절해주세요','거절할게','거절할게요','거절합니다','거절함','deny','reject','refuse']);
+const cardFiller=new Set(['실행','카드','명령','안전','확인','이','그','이거','그거','해당','방금']);
+/**
+ * A short, unmistakable approval or refusal typed in the chat while a tool call waits on its card (#113): the message its button would
+ * send, or null. Only whole messages made of such words count, never one that says more. A number (of the card, "[안전 확인 9e50d4]",
+ * or of its run, "실행 0b12495d") must name exactly one card; without one the card must be the only thing open, or the words could be
+ * meant for something else. "항상 허용", high-cost models, plans, settings and owner-only cards stay with their buttons.
+ */
+export function typedCardAnswer(open:readonly AsyncAsk[],message:string,by:NativeRequester|null):string|null{
+ const text=message.trim().toLowerCase();
+ if(text.length>60||text.includes('\n'))return null;
+ const words=text.replace(/[.!~,\[\]()"'`]+/g,' ').split(/\s+/).filter(Boolean),isId=(word:string)=>/^(?:[0-9a-f]{6}|[0-9a-f]{8})$/.test(word);
+ const ids=words.filter(isId),said=words.filter(word=>!isId(word)&&!cardFiller.has(word)).join('');
+ const choice=cardYes.has(said)?permissionChoice.once:cardNo.has(said)?permissionChoice.refuse:null;
+ if(!choice||ids.length>1)return null;
+ const waiting=open.filter(ask=>ask.state==='waiting'),cards=waiting.filter(ask=>confirmCardLine.test(ask.question.question)&&ask.question.options?.some(option=>option.label===permissionChoice.once));
+ const named=ids.length?cards.filter(ask=>ask.question.question.startsWith('[안전 확인 '+ids[0]+']')||(ask.askerRunId??ask.runId).startsWith(ids[0]!)):waiting.length===1?cards:[];
+ const [card]=named;
+ if(!card||named.length>1||card.ownerOnly||card.formOnly||['frontier_model','plan'].includes(card.question.call?.tool??'')||chatSender(card,by)!=='answer'||!mayAnswer(card,by))return null;
+ return '질문: '+card.question.question+'\n답변: '+choice;
 }
 
 const line=(value:string,max:number)=>{const text=value.replace(/\s+/g,' ').trim();return text.length>max?text.slice(0,max-1)+'…':text;};

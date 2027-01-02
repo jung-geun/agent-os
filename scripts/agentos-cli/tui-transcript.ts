@@ -123,7 +123,7 @@ export function renderTranscript(model:ChatModel,options:TranscriptOptions):stri
      if(item.name==='spawn_agent')for(const sub of children(run.id))if(!shownChildren.has(sub.id)){child(sub,indent+'  ');break;}
      break;
     }
-    case 'notice':for(const row of wrapSpans([{text:item.text,tones:[item.tone]}],width,paint,{first:indent+'  ',rest:indent+'  '}))out.push(row);break;
+    case 'notice':if(item.brief!==null)for(const row of wrapSpans([{text:item.brief??item.text,tones:[item.tone]}],width,paint,{first:indent+'  ',rest:indent+'  '}))out.push(row);break;
    }
   }
   for(const sub of children(run.id))if(!shownChildren.has(sub.id))child(sub,indent+'  ');

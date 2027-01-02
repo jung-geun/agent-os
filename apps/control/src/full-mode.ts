@@ -11,14 +11,9 @@ import {parseShell,readOnlySegment,sendsData} from './tool-permissions.ts';
 /*
  * 전체 권한 (the permission mode `full`): a call that would put up a card is approved at once and recorded (native-agent.ts guardCall).
  * Two things are decided here: what is refused all the same – protected AgentOS state, and secrets leaving this machine – and what
- * the record says about a call that reaches further than ordinary work. Deny rules and hooks are judged before, in guardCall.
+ * the record says about a call that reaches further than ordinary work. A delete or overwrite is approved like every other call; only
+ * the removal of a whole root, home or work folder asks (critical-removal.ts). Deny rules and hooks are judged before, in guardCall.
  */
-
-/**
- * The one switch for calls that can delete or overwrite (the delete guard, tool-permissions.ts deleteImpactPlan) in 전체 권한:
- * 'card' asks once for each such call, 'approve' approves them like every other call.
- */
-export const fullDeleteApproval:'card'|'approve'='card';
 
 /** `routine`: nothing to note. `approve`: approved, and `reason` goes into the record. `refuse`: never run in 전체 권한. */
 export type FullReview={kind:'routine'}|{kind:'approve';reason:string}|{kind:'refuse';reason:string};

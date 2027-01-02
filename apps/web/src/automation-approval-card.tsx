@@ -7,8 +7,8 @@ import './automation-approval.css';
 type Decision=AutomationApprovalDecision['decision'];
 export function AutomationApprovalCard({card,closed,disabled=false,trial,onDecision}:{card:Card;closed?:string|undefined;disabled?:boolean;trial?:string|undefined;onDecision?:(decision:Decision,reason?:string)=>Promise<void>|void}){
  const [reason,setReason]=useState(''),[asking,setAsking]=useState<'refuse'|'revise'|null>(null),[busy,setBusy]=useState(false),[result,setResult]=useState<AutomationApprovalResult|null>(null),[error,setError]=useState('');
- const heading=useId(),cache=useQueryClient(),expired=Date.parse(card.expiresAt)<=Date.now();
- const settled=closed??(result&&!result.waiting?result.message:expired?'승인 요청이 만료되었습니다.':null);
+ const heading=useId(),cache=useQueryClient();
+ const settled=closed??(result&&!result.waiting?result.message:null);
  const run=async(decision:Decision)=>{
   if(busy||disabled||settled)return;
   setBusy(true);setError('');
@@ -28,7 +28,7 @@ export function AutomationApprovalCard({card,closed,disabled=false,trial,onDecis
   <header><strong id={heading}>{card.name}</strong><span>{settled?'처리됨':'승인 대기'} · {card.operation==='delete'?'삭제':card.operation==='change'?'변경':'켜기'}</span></header>
   <pre tabIndex={0} aria-label="승인할 자동화 정의">{card.details}</pre>
   {!settled&&<>
-   <small>만료: <time dateTime={card.expiresAt}>{new Date(card.expiresAt).toLocaleString('ko-KR')}</time></small>
+   <small>결정할 때까지 기다립니다.</small>
    <div className="automation-approval-actions">
     <button type="button" disabled={busy||disabled} onClick={()=>void run('approve')}>{card.operation==='delete'?choices.delete:choices.enable}</button>
     {card.operation!=='delete'&&<button type="button" disabled={busy||disabled} onClick={()=>void run('trial')}>{choices.trial}</button>}

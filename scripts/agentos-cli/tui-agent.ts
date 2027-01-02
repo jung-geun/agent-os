@@ -7,6 +7,7 @@ import type {NativeEffortSetting,NativeEffortView,NativeQuestion,NativeQueueMode
 import {modelLabel} from '@agent-os/contracts/native-run-status';
 import {permissionModeArg,permissionModeInfo,PermissionMode} from '@agent-os/contracts/permission-mode';
 import {permissionCardChoices,permissionChoice} from '@agent-os/contracts/tool-permissions';
+import {callSummary,impactLine,impactSummary} from '@agent-os/contracts/approval-summary';
 import {activeRun,openAsks,pendingQuestion,type ChatAsk,type ChatRun} from './chat-model.ts';
 import {ChatSession,defaultSession,unusedSession} from './chat-session.ts';
 import {ControlError} from './client.ts';
@@ -119,7 +120,7 @@ export class AgentScreen implements Screen {
  private opening=false;private problem:string|null=null;private sending=false;
  private popupClosedFor:string|null=null;private popupSelected=0;
  private cardKey='';private cardSelected=0;
- private approvalPage=0;private marked=new Set<string>();
+ private approvalPage=0;/** The card shows its whole call and report, a page at a time. */private cardDetail=false;private marked=new Set<string>();
  private lastEscape=0;private lastInterrupt=0;
  private defaultModel:string|null=null;private setupOffered=false;
  /** The first transcript row shown while scrolled up; null: at the end, following new output. */
@@ -241,7 +242,7 @@ export class AgentScreen implements Screen {
   if(ask)card={ask,question:ask.question,confirm:Boolean(ask.question.call||permissionCardChoices(ask.question))};
   else if(!activeRun(model)){const question=pendingQuestion(model);if(question)card={ask:null,question,confirm:false};}
   const key=card?(card.ask?.askId??'')+JSON.stringify(card.question):'';
-  if(key!==this.cardKey){this.cardKey=key;this.cardSelected=0;this.approvalPage=0;this.marked=new Set();}
+  if(key!==this.cardKey){this.cardKey=key;this.cardSelected=0;this.approvalPage=0;this.cardDetail=false;this.marked=new Set();}
   return card;
  }
  /** The choices shown on a card: a confirmation card offers 한 번 허용 · 거절 · 중단 (항상 허용 is chosen on the web card). */
@@ -591,12 +592,13 @@ export class AgentScreen implements Screen {
   }
   const card=this.card();
   if(card&&!this.editor.text){
-   if(card.question.automation&&key.name==='char'&&(key.text==='['||key.text===']')){
+   if(card.question.call&&key.name==='char'&&/^[dDㅇ]$/.test(key.text??'')){this.cardDetail=!this.cardDetail;this.approvalPage=0;return true;}
+   if((card.question.automation||this.cardDetail)&&key.name==='char'&&(key.text==='['||key.text===']')){
     this.approvalPage=Math.max(0,this.approvalPage+(key.text===']'?1:-1));return true;
    }
    const options=this.cardOptions(card);
-   if(key.name==='up'&&options.length){this.cardSelected=Math.max(0,this.cardSelected-1);return true;}
-   if(key.name==='down'&&options.length){this.cardSelected=Math.min(options.length-1,this.cardSelected+1);return true;}
+   if((key.name==='up'||card.confirm&&key.name==='left')&&options.length){this.cardSelected=Math.max(0,this.cardSelected-1);return true;}
+   if((key.name==='down'||card.confirm&&key.name==='right')&&options.length){this.cardSelected=Math.min(options.length-1,this.cardSelected+1);return true;}
    if(key.name==='char'&&key.text===' '&&card.question.kind==='multi'&&options[this.cardSelected]){const label=options[this.cardSelected]!.label;if(this.marked.has(label))this.marked.delete(label);else this.marked.add(label);return true;}
    if(key.name==='char'&&/^[1-9]$/.test(key.text??'')&&Number(key.text)<=options.length){
     this.cardSelected=Number(key.text)-1;
@@ -648,7 +650,7 @@ export class AgentScreen implements Screen {
   const shown=layout.rows.slice(first,first+maxInput);
   const input=shown.map((row,index)=>(index+first===0?paint('accent',ui('❯ ')):'  ')+row);
   const card=this.card();
-  if(!this.editor.text)input[0]=paint('accent',ui('❯ '))+paint('muted',clip(this.sending?ui('보내는 중…'):card?(card.confirm?ui('y 허용 · n 거절 · ↑↓ Enter 고르기 · 이유를 적으면 거절과 함께 전달'):ui('↑↓ Enter 고르기 · 직접 답을 입력해도 됩니다')):this.child?ui('하위 에이전트의 기록 (읽기 전용) · Esc 원래 대화로'):run?ui('작업 중에도 보낼 수 있습니다 (Enter 기본 방식 · Alt+Enter 다른 방식)'):ui('메시지를 입력하세요 · / 명령 · @ 파일'),width-3));
+  if(!this.editor.text)input[0]=paint('accent',ui('❯ '))+paint('muted',clip(this.sending?ui('보내는 중…'):card?(card.confirm?ui('이유를 적으면 거절과 함께 전달합니다'):ui('↑↓ Enter 고르기 · 직접 답을 입력해도 됩니다')):this.child?ui('하위 에이전트의 기록 (읽기 전용) · Esc 원래 대화로'):run?ui('작업 중에도 보낼 수 있습니다 (Enter 기본 방식 · Alt+Enter 다른 방식)'):ui('메시지를 입력하세요 · / 명령 · @ 파일'),width-3));
   const panel:string[]=[];
   if(card)panel.push(...this.renderCard(card,width));
   else if(run){
@@ -698,6 +700,7 @@ export class AgentScreen implements Screen {
  private renderCard(card:Card,width:number):string[]{
   const paint=this.ctx.paint,inner=Math.max(10,width-4),out:string[]=[];
   const options=this.cardOptions(card);
+  if(card.confirm&&card.question.call)return this.renderCallCard(card,width);
   const title=card.question.automation?ui('자동화 승인 대기'):card.confirm?ui('🛡 확인이 필요합니다'):'? 질문';
   out.push(paint('accent',ui('╭─ '))+paint('bold',title)+paint('accent',' '+ui('─').repeat(Math.max(0,width-textWidth(title)-5))));
   const side=(text:string)=>paint('accent',ui('│ '))+text;
@@ -710,11 +713,6 @@ export class AgentScreen implements Screen {
    if(last)out.push(side(paint('muted',`[ / ] 상세 ${page+1}/${last+1}`)));
    if(card.ask?.trial)out.push(side(paint('muted',clip(card.ask.trial,inner))));
   }
-  if(card.question.call){
-   out.push(side(paint('muted','도구: '+card.question.call.tool+(card.question.call.redacted?ui(' · 비밀값은 [가림]'):''))));
-   if(card.question.call.impact){out.push(side('삭제 영향 (서버 확인)'));for(const row of card.question.call.impact.split('\n'))out.push(side(paint('muted',clip(row,inner))));}
-   for(const row of card.question.call.input.split('\n').slice(0,4))out.push(side(paint('muted',clip(row,inner))));
-  }
   options.forEach((option,index)=>{
    const mark=card.question.kind==='multi'?(this.marked.has(option.label)?'[x] ':'[ ] '):'';
    const label=(index===this.cardSelected?ui('▶ '):'  ')+mark+(index+1)+'. '+option.label;
@@ -723,6 +721,40 @@ export class AgentScreen implements Screen {
   });
   const help=card.question.automation?ui('↑↓ Enter 선택 · 거절/수정은 이유 입력 · [ ] 상세'):card.confirm?ui('y 한 번 허용 · n 거절 · 숫자/↑↓+Enter · 중단은 작업 전체를 멈춥니다 · 항상 허용은 웹 카드에서'):(options.length?ui('↑↓ 고르기')+(card.question.kind==='multi'?ui(' · Space 표시'):'')+ui(' · Enter 답하기 · 직접 입력해도 됩니다'):'답을 입력하고 Enter');
   out.push(paint('accent',ui('╰ '))+paint('muted',clip(help,width-3)));
+  return out;
+ }
+ /**
+  * A tool call to approve: what runs, why it asks, what it affects, the choices on one row. Nothing left out goes unsaid: rows that
+  * do not fit are counted, an effect that could not be checked says so, and d shows the whole call and report.
+  */
+ private renderCallCard(card:Card,width:number):string[]{
+  const paint=this.ctx.paint,inner=Math.max(10,width-4),call=card.question.call!,{command,settings}=callSummary(call),out:string[]=[];
+  const title=clip([ui('🛡 승인 필요'),call.tool,...settings].join(ui(' · ')),Math.max(10,width-5));
+  out.push(paint('accent',ui('╭─ '))+paint('bold',title)+paint('accent',' '+ui('─').repeat(Math.max(0,width-textWidth(title)-5))));
+  const side=(text:string)=>paint('accent',ui('│ '))+text;
+  const question=card.question.question.replace(/^\[안전 확인 [0-9a-f]+\]\s*/,'');
+  const pageSize=10;
+  let help:string;
+  if(this.cardDetail){
+   const rows=[question,'',...call.impact?[call.impact,'']:[],call.input].flatMap(text=>wrap(text,inner));
+   const last=Math.max(0,Math.ceil(rows.length/pageSize)-1),page=this.approvalPage=Math.min(last,this.approvalPage);
+   for(const row of rows.slice(page*pageSize,(page+1)*pageSize))out.push(side(row));
+   help=(last?`[ ] ${page+1}/${last+1}쪽 · `:'')+'d 간단히';
+  }else{
+   const rows=wrap(command.trim(),inner),shown=rows.length>5?rows.slice(0,4):rows,why=wrap(question,inner);
+   for(const row of shown)out.push(side(paint('bold',row)));
+   if(rows.length>shown.length)out.push(side(paint('warn',ui('… ')+(rows.length-shown.length)+ui('줄 더 있습니다 · d 전체 보기'))));
+   why.slice(0,2).forEach((row,index)=>out.push(side(paint('muted',index===1&&why.length>2?clip(row,inner-2)+ui(' …'):row))));
+   const impact=impactLine(call.impact),part=impactSummary(call.impact)?.why;
+   if(part)out.push(side(paint('warn',clip(ui('⚠ ')+part,inner))));
+   if(impact)out.push(side(paint(part?'muted':'warn',clip(ui('⚠ ')+impact,inner))));
+   help=ui('d 전체 보기');
+  }
+  const options=this.cardOptions(card),cells=options.map((option,index)=>(index===this.cardSelected?ui('▶ '):'  ')+(index+1)+' '+option.label);
+  const cell=(text:string,index:number)=>index===this.cardSelected?paint('selected',text):text;
+  if(textWidth(cells.join('  '))<=inner)out.push(side(cells.map(cell).join('  ')));
+  else cells.forEach((text,index)=>out.push(side(cell(clip(text,inner),index))));
+  out.push(paint('accent',ui('╰ '))+paint('muted',clip(ui('y 한 번 허용 · n 거절 · ')+help+(options[this.cardSelected]?.label===permissionChoice.abort?ui(' · 중단: 이 작업 전체를 멈춥니다'):ui(' · ←→ Enter 고르기')),width-3)));
   return out;
  }
  hints(){

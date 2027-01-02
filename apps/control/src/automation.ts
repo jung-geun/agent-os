@@ -1,5 +1,5 @@
 import {FailureRecovery,classifyFailure,failureFacts,failureRecoveryLimits,recoveryCommand,waitForFailureRetry,type FailureFacts} from './failure-recovery.ts';
-import {approvalFile,ApprovalLedger,defaultApprovalCwd,isOwnerReviewed,makeApproval,proposedHash,refusalHash,revisionHash,type ApprovalOrigin,type StoredApproval} from './automation-approval.ts';
+import {approvalFile,ApprovalLedger,defaultApprovalCwd,isOwnerReviewed,makeApproval,needsApproval,proposedHash,refusalHash,revisionHash,type ApprovalOrigin,type StoredApproval} from './automation-approval.ts';
 import {AutomationApprovalDecision,type AutomationApprovalOperation,type AutomationApprovalResult} from '@agent-os/contracts/automation-approval';
 import {AutomationContextSource,AutomationDelivery} from '@agent-os/contracts/automation';
 import {ForwardDestination,sessionDestinationId} from '@agent-os/contracts/report-route';
@@ -16,7 +16,7 @@ import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {
  Automation,AutomationHistoryEntry,AutomationInput,AutomationPatch,AutomationPreviewInput,automationEvents,automationLimits,
- cronPreview,defaultTimezone,filterMatches,isMonitorEvent,nextCronRun,ownerReviewedActions,ownerReviewedTriggers,parseCron,regexProblem,renderTemplate,skillPrompt,validTimezone,
+ cronPreview,defaultTimezone,filterMatches,isMonitorEvent,nextCronRun,approvedActions,ownerReviewedTriggers,parseCron,regexProblem,renderTemplate,skillPrompt,validTimezone,
  type AutomationAction,type AutomationTrigger,type WebhookTrigger,type EmailTrigger,emailLimits,webhookPath,type AutomationList,type AutomationRunDetail,type AutomationRunStatus,type AutomationView,
 } from '@agent-os/contracts/automation';
 import {checkMailbox,backoffMs,type ImapOptions,type MailCheck,type MailboxState,type MailSummary} from './imap-watch.ts';
@@ -256,7 +256,7 @@ export class AutomationService {
  }
  private fresh(item:StoredApproval){
   const current=this.items.find(row=>row.id===item.card.automationId);
-  return Date.parse(item.card.expiresAt)>+this.now()&&!!current&&revisionHash(current,this.routeOf(current))===item.base&&proposedHash(item.card.operation,item.candidate,this.routeOf(item.candidate))===item.card.hash;
+  return !!current&&revisionHash(current,this.routeOf(current))===item.base&&proposedHash(item.card.operation,item.candidate,this.routeOf(item.candidate))===item.card.hash;
  }
  pendingApprovals(){return this.approvalLedger.pending.filter(item=>this.fresh(item));}
  private async approvalModel(item:Automation):Promise<string>{
@@ -296,7 +296,7 @@ export class AutomationService {
   return this.edit(async()=>{
    if(!id){
     const value=AutomationInput.parse(input),{item,password}=await this.prepareCreate(value,'agent');
-    if(value.enabled&&isOwnerReviewed(item)){
+    if(value.enabled&&needsApproval(item)){
      const candidate={...item,enabled:true},fingerprint=refusalHash('enable',candidate,this.routeOf(candidate));
      const same=(other:Automation)=>refusalHash('enable',{...other,enabled:true},this.routeOf(other))===fingerprint;
      const pending=this.pendingApprovals().find(request=>request.card.operation==='enable'&&request.origin.sessionId===origin.sessionId&&same(request.candidate));
@@ -313,6 +313,8 @@ export class AutomationService {
    }
    const {current,merged,password,patch}=await this.prepareUpdate(id,input,'agent');
    const changed=proposedHash('change',{...current,enabled:true},this.routeOf(current))!==proposedHash('change',{...merged,enabled:true},this.routeOf(merged));
+   // A notification changes nothing: no approval, before and after the edit.
+   if(!needsApproval(current)&&!needsApproval(merged))return {saved:await this.applyUpdate(current,merged,'agent')} as const;
    // An explicit OFF is immediate, but it cannot amend the contents of a live schedule without approval.
    if(patch.enabled===false&&current.enabled){
     const off=await this.applyUpdate(current,{...current,enabled:false,updatedAt:this.nextRevision(current)},'agent');
@@ -618,8 +620,8 @@ export class AutomationService {
   }
   return out;
  }
- /** What the agent may save: commands and webhooks stay off until the owner switches them on. */
- private reviewed(action:AutomationAction,enabled:boolean,by:'owner'|'agent',trigger?:AutomationTrigger){return by==='agent'&&(ownerReviewedActions.includes(action.type)||trigger&&ownerReviewedTriggers.includes(trigger.type))?false:enabled;}
+ /** What the agent may save: whatever can change something stays off until it is approved; a notification is on at once. */
+ private reviewed(action:AutomationAction,enabled:boolean,by:'owner'|'agent',trigger?:AutomationTrigger){return by==='agent'&&(approvedActions.includes(action.type)||trigger&&ownerReviewedTriggers.includes(trigger.type))?false:enabled;}
  private newSecret(){return 'whsec_'+randomBytes(32).toString('base64url');}
  private newHookId(){return randomBytes(24).toString('base64url');}
  private async saveSecrets(){await this.persist(files.secrets,()=>this.secrets);}
@@ -701,8 +703,8 @@ export class AutomationService {
  }
  async update(id:string,input:unknown,by:'owner'|'agent'='owner'){return this.edit(async()=>{
   const {current,merged,password}=await this.prepareUpdate(id,input,by);
-  if(by==='agent'&&isOwnerReviewed(merged)&&merged.enabled){
-   if(current.enabled&&isOwnerReviewed(current))throw new AppError('forbidden','이 자동화의 변경은 소유자 승인 요청이 필요합니다.',403);
+  if(by==='agent'&&needsApproval(merged)&&merged.enabled){
+   if(current.enabled&&needsApproval(current))throw new AppError('forbidden','이 자동화의 변경은 소유자 승인 요청이 필요합니다.',403);
    merged.enabled=false;
   }
   return this.applyUpdate(current,merged,by,password);

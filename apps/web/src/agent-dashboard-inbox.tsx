@@ -6,6 +6,7 @@ import {api} from './api.ts';
 import {QuestionsPanel,type InboxApproval} from './agent-chat-questions.tsx';
 import {ApprovalCard,decideMcpApproval,mcpApprovalsQuery,mcpApprovalOriginText} from './mcp-approvals.tsx';
 import {Card as PlanCard} from './neon-plan.tsx';
+import {ReviewInbox} from './review-inbox.tsx';
 
 const Plans=z.object({items:z.array(z.object({sessionId:z.string(),title:z.string(),card:NeonPlanCard}))});
 export function DashboardInbox({now,onOpen}:{now:number;onOpen:(id:string)=>void}){
@@ -38,5 +39,6 @@ export function DashboardInbox({now,onOpen}:{now:number;onOpen:(id:string)=>void
   <h3>승인·질문 대기</h3>
   {(mcp.isError||plans.isError)&&<p role="alert">{[mcp.isError&&'MCP',plans.isError&&'계획'].filter(Boolean).join('·')} 승인 목록을 불러오지 못했습니다.</p>}
   <QuestionsPanel sessionId={null} nowMs={now} onOpenSession={onOpen} approvals={extra} dashboard/>
+  <ReviewInbox/>
  </article>;
 }

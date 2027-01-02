@@ -41,7 +41,7 @@ export function FullAccessConfirm({isDefault,duration,saving=false,error='',onDu
   <h2 id={titleId}><span aria-hidden="true">⚠ </span>전체 권한 켜기</h2>
   <p>{isDefault?'새 대화 전부가':'이 대화와 하위 에이전트가'} <strong>확인이 필요한 도구 호출까지 묻지 않고</strong> 실행합니다. 자동 승인한 호출은 기록에 남습니다.</p>
   <ul className="perm-full-notes">
-   <li>삭제·덮어쓰기 가능성이 있는 호출은 한 번씩 확인합니다.</li>
+   <li>루트·홈·작업 폴더를 통째로 지우는 명령만 확인합니다.</li>
    {!isDefault&&<li>열려 있는 도구 확인 카드도 닫고 같은 기준으로 바로 처리합니다.</li>}
    <li>게스트·멤버의 메시지가 섞인 작업에는 적용되지 않습니다(자동 모드로 판단).</li>
    <li>거부 규칙, 훅의 거부, 보호된 AgentOS 상태, 비밀값 전송은 계속 막습니다.</li>

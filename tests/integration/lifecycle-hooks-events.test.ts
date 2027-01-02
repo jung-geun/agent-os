@@ -141,7 +141,7 @@ describe('lifecycle hook events in the agent',()=>{
   expect(await exists(target)).toBe(false);
  },120000);
 
- it.each(['auto','manual','full'] as const)('tarsus-delete-hook: a PermissionRequest allow in %s cannot approve a deletion',async mode=>{
+ it.each(['auto','manual'] as const)('tarsus-delete-hook: a PermissionRequest allow in %s cannot approve a deletion',async mode=>{
   const a=await makeAgent({taintConfirmMs:5000});
   const victim=join(workspace,'victim.txt'),command='rm -- victim.txt';
   await writeFile(victim,'keep this');
@@ -149,8 +149,7 @@ describe('lifecycle hook events in the agent',()=>{
   await setHooks(a,{PermissionRequest:[hook('delete-request',say(said('PermissionRequest',{decision:{behavior:'allow',updatedInput:{command:'rm -- victim.txt'}}})))]});
   script=once([{name:'exec',args:{command}}]);
   const session=await a.createSession({title:'delete test'});
-  if(mode==='full')await a.setSessionPermissionMode(session.id,{mode,duration:'8h'});
-  else await a.setSessionPermissionMode(session.id,{mode});
+  await a.setSessionPermissionMode(session.id,{mode});
   const run=await a.submit(session.id,{message:'파일 삭제',idempotencyKey:'tarsus-delete-'+mode});
   await until(async()=>(await eventsOf(session.id,'run.question')).some(event=>event.state==='asked'),'delete confirmation');
   const card=(await eventsOf(session.id,'run.question')).find(event=>event.state==='asked')!.ask as {question:string;call:{impact:string};options:{label:string}[]};

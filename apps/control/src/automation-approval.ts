@@ -1,11 +1,12 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {hostname,homedir} from 'node:os';
 import {z} from 'zod';
-import {Automation,actionSummary,cronPreview,expandCron,parseCron,nextCronRun,triggerSummary,ownerReviewedActions,ownerReviewedTriggers} from '@agent-os/contracts/automation';
+import {Automation,actionSummary,cronPreview,expandCron,parseCron,nextCronRun,triggerSummary,approvedActions,ownerReviewedActions,ownerReviewedTriggers} from '@agent-os/contracts/automation';
 import {AutomationApprovalCard,automationApprovalChoices,type AutomationApprovalOperation} from '@agent-os/contracts/automation-approval';
 import {maskDestinationText} from './content-destinations.ts';
 import type {ReportRouteInEffect} from '@agent-os/contracts/report-route';
 
+/** Written for versions before 0.1.67 only: an approval request no longer expires. */
 export const approvalTtlMs=7*24*3600_000;
 export const approvalFile='automation-approvals.json';
 export const approvalOrigin=z.object({sessionId:z.uuid(),runId:z.uuid()});
@@ -13,6 +14,8 @@ export type ApprovalOrigin=z.infer<typeof approvalOrigin>;
 export const StoredApproval=z.object({card:AutomationApprovalCard,base:z.string(),candidate:Automation,origin:approvalOrigin});
 export type StoredApproval=z.infer<typeof StoredApproval>;
 export const ApprovalLedger=z.object({pending:z.array(StoredApproval),refused:z.array(z.string())});
+/** Whether the agent needs an approval (the owner's or a manager's) to switch it on or change it; isOwnerReviewed: only the owner may give it. */
+export const needsApproval=(item:Automation)=>approvedActions.includes(item.action.type)||ownerReviewedTriggers.includes(item.trigger.type);
 export const isOwnerReviewed=(item:Automation)=>ownerReviewedActions.includes(item.action.type)||ownerReviewedTriggers.includes(item.trigger.type);
 
 export function definitionHash(input:unknown):string{

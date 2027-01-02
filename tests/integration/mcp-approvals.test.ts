@@ -30,7 +30,7 @@ const gateway:NativeChannelGateway={submitExternal:async()=>{throw new Error('no
 
 let dir='',store:PrivateStore,approvals:McpApprovals,service:McpServerService|undefined,audits:{type:string;payload:Record<string,unknown>}[];
 const managers=new Set<string>();
-const build=async(options:{expiryMs?:number}={})=>{
+const build=async(options:{waitMs?:number}={})=>{
  approvals=new McpApprovals(store,{audit:async(type,payload)=>{audits.push({type,payload});},isManager:(_kind,userId)=>managers.has(userId),...options});
  service=new McpServerService(store,{audit:async(type,payload)=>{audits.push({type,payload});},approvals});
  await service.start();
@@ -79,13 +79,17 @@ describe('approval of MCP tool calls',()=>{
   expect(audits.find(entry=>entry.type==='mcp_approval.denied')!.payload).toMatchObject({reason:'너무 위험함'});
  },30000);
 
- it('treats an unanswered request as denied when it expires',async()=>{
-  await build({expiryMs:150});await service!.create(stdio());
-  const result=await call(await toolOf(),{text:'x'});
-  expect(result.isError).toBe(true);expect(result.content[0]!.text).toMatch(/did not approve.*expired/);
-  expect(result).toMatchObject({details:{permissionRefused:false}});
-  expect((await approvals.list()).recent[0]).toMatchObject({status:'expired'});
-  expect(audits.some(entry=>entry.type==='mcp_approval.expired')).toBe(true);
+ it('never expires: the call ends unrun while the request stays open, and the same call later takes the answer once',async()=>{
+  await build({waitMs:150});await service!.create(stdio());
+  const tool=await toolOf(),first=await call(tool,{text:'x'});
+  expect(first.isError).toBe(true);expect(first.content[0]!.text).toMatch(/not a refusal.*no time limit/);
+  expect(first).toMatchObject({details:{permissionRefused:false}});
+  const open=(await approvals.list()).items;expect(open).toHaveLength(1);
+  await approvals.decide(open[0]!.id,{decision:'approve-once'},{kind:'owner'});
+  expect((await call(tool,{text:'x'})).isError).not.toBe(true);
+  // Approved once: one more identical call asks again.
+  expect((await call(tool,{text:'x'})).content[0]!.text).toMatch(/not a refusal/);
+  expect((await approvals.list()).items).toHaveLength(1);
  },30000);
 
  it('cancels the request when the run is cancelled',async()=>{

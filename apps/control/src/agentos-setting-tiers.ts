@@ -25,7 +25,7 @@ register(approval,`
  agent.modelRoles agent.modelTierEfforts agent.modelTiers agent.presets agent.subagentModels agent.worktreePool
  agent.foregroundBudgetSeconds agent.detachedChildren
  browser.headless discord.enabled telegram.enabled slack.enabled googlechat.enabled
- dream.enabled dream.hour turns.unlimited voice.stt voice.tts
+ dream.enabled dream.hour turns.unlimited turns.keepGoing voice.stt voice.tts
  activity.enabled metrics.history.enabled metrics.history.maxMB metrics.prometheus.maxMB metrics.prometheus.memoryLimitMB metrics.prometheus.retentionDays
  models.accountWeights models.balancer projects.enabled projects.maxWorkers projects.checkMinutes projects.todoWake projects.discordTaskForum
  orchestrator.mainTier orchestrator.tier orchestrator.maxProjectRuns workshop.enabled workshop.dailyLimit

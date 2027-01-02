@@ -67,7 +67,7 @@ describe('permission mode chip',()=>{
    ['false','manual','','수동','편집과 대부분의 명령 전에 확인','2'],
    ['true','acceptEdits','✓','편집 수락','묻지 않고 작업 폴더 파일을 편집','3'],
    ['false','plan','','계획','편집하기 전에 탐색하고 계획을 제시','4'],
-   ['false','full','','⚠ 전체 권한','확인 없이 바로 실행, 삭제·덮어쓰기만 한 번 확인','5'],
+   ['false','full','','⚠ 전체 권한','확인 없이 바로 실행, 홈·루트 전체 삭제만 확인','5'],
    ['false','dontAsk','','허용된 도구만','읽기와 허용 규칙만 실행, 나머지는 묻지 않고 거절','6'],
   ]);
   expect(html).toMatch(/<footer><button type="button" class="chat-popover-action perm-mode-settings">안전 설정 열기<\/button>/);
@@ -119,7 +119,7 @@ describe('permission mode chip',()=>{
   // The menu marks the item with a warning sign and says until when, when it is the one in use.
   const inUse=menu({current:'full',own:true,until:new Date(2030,0,11,9,0,0).toISOString()});
   expect(inUse).toMatch(/aria-checked="true" data-mode="full"/);
-  expect(inUse).toContain('삭제·덮어쓰기만 한 번 확인 · 1월 11일 09:00까지');
+  expect(inUse).toContain('홈·루트 전체 삭제만 확인 · 1월 11일 09:00까지');
  });
 
  it('has the orange 전체 권한 styles in light and dark, and the session list mark',async()=>{

@@ -3,6 +3,7 @@ import {externalModelLabels,externalToolHeading,externalToolReply,externalToolSo
 import {NativeQuestion,NativeTodo,NativeTodoList,nativeTerminalStates,type NativeEvent,type NativeRun,type NativeRunState,type NativeSessionDetail} from '@agent-os/contracts/native-agent';
 import {handoffNotice,shortDuration,thinkingHidden,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
 import {applyRunStatus,newRunStatus,runSummaryLine,modelBreakdown,type RunStatus} from '@agent-os/contracts/native-run-status';
+import {impactText} from '@agent-os/contracts/approval-summary';
 import {clip,painter,wrap,type Paint} from './text.ts';
 
 /*
@@ -15,7 +16,7 @@ export type ChatItem=
  |{kind:'text';text:string}
  |{kind:'thinking';text:string;live:boolean;hidden:boolean}
  |{kind:'tool';id:string;name:string;input:unknown;todoSnapshot?:unknown;source?:'antigravity-cli';state:'running'|'done'|'failed';summary?:string;durationMs?:number|null;exitCode?:number|undefined;external?:ExternalToolReply|undefined}
- |{kind:'notice';text:string;tone:'muted'|'warn'|'error'};
+ |{kind:'notice';text:string;tone:'muted'|'warn'|'error';/** What the full-screen terminal shows instead, where a card carries the rest; null: nothing. */brief?:string|null};
 export interface ChatRun {
  id:string;role:string;parentRunId:string|null;state:NativeRunState;prompt:string;rewoundAt?:string|null|undefined;sender:string|null;/** Why AgentOS itself started it (native-wake.ts): its prompt is then not a person's. */wake?:NativeWake|null;
  items:ChatItem[];streaming:string;finalText:string|null;errorMessage:string|null;
@@ -131,10 +132,10 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
     const asked=NativeQuestion.safeParse(p.ask);
     if(asked.success&&asked.data.call){
      const call=asked.data.call;
-     run.items.push({kind:'notice',text:'🛡️ '+asked.data.question,tone:'warn'});
-     run.items.push({kind:'notice',text:'도구: '+call.tool+(call.redacted?' · 비밀값은 [가림]':'')+(call.truncated?' · 가운데 생략':''),tone:'muted'});
-     if(call.impact)run.items.push({kind:'notice',text:'삭제 영향 (서버 확인)\n'+call.impact,tone:'muted'});
-     run.items.push({kind:'notice',text:call.input,tone:'muted'});
+     run.items.push({kind:'notice',text:'🛡️ '+asked.data.question,tone:'warn',brief:'🛡️ 승인 요청 · '+call.tool});
+     run.items.push({kind:'notice',text:'도구: '+call.tool+(call.redacted?' · 비밀값은 [가림]':'')+(call.truncated?' · 가운데 생략':''),tone:'muted',brief:null});
+     if(call.impact)run.items.push({kind:'notice',text:'삭제 영향: '+impactText(call.impact),tone:'muted',brief:null});
+     run.items.push({kind:'notice',text:call.input,tone:'muted',brief:null});
     }
    }else if(p.state==='closed')run.items.push({kind:'notice',text:str(p.note)||'⏹ 작업이 끝나 더 이상 필요 없음',tone:'muted'});
    break;

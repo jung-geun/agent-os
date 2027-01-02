@@ -54,7 +54,7 @@ export const agentLayout:readonly {tab:AgentTabId;title:string;keys:readonly str
 /** The group of 고급 that holds keys the table does not name, and the one of 도구 for unnamed `terminal.*` keys. */
 export const agentOtherGroup='그 밖의 설정',agentTerminalGroup='에이전트 터미널';
 /** The turn limit keys: one card on the 고급 tab (TurnsCard), not two plain rows. */
-export const turnKeys=['turns.turns','turns.unlimited'] as const;
+export const turnKeys=['turns.turns','turns.unlimited','turns.keepGoing'] as const;
 const agentKeyPlace:ReadonlyMap<string,{tab:AgentTabId;title:string}>=new Map(agentLayout.flatMap(group=>group.keys.map(key=>[key,{tab:group.tab,title:group.title}] as const)));
 
 /** A setting's name in words, for the rows of 설정 › 에이전트 (the key stays beside it); a key without one shows as the key. */
@@ -70,7 +70,7 @@ export const settingLabels:Readonly<Record<string,string>>={
  'agent.toolProfile':'도구 프로필','agent.toolsAllow':'더 켤 도구','agent.toolsDeny':'끌 도구','agent.eagerTools':'처음부터 넣을 선택 도구',
  'terminal.agents':'터미널을 쓰는 에이전트','terminal.viewer':'터미널 창 앱','terminal.autoOpen':'터미널 창 자동으로 띄우기',
  'agent.limits':'에이전트 수 한도','agent.detachedChildren':'응답이 끝난 뒤에도 하위 작업 계속','agent.foregroundBudgetSeconds':'전경 예산(초)','agent.blockingGuard':'지연·폴링 명령 막기','agent.goal':'목표 실행(/goal)',
- 'turns.turns':'계속할지 묻기 전 모델 호출 수','turns.unlimited':'턴 제한 없음',
+ 'turns.turns':'계속할지 묻기 전 모델 호출 수','turns.unlimited':'턴 제한 없음','turns.keepGoing':'다음 태스크 스스로 찾기',
 };
 export const settingLabel=(key:string):string|null=>settingLabels[key]??null;
 
