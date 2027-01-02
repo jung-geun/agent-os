@@ -119,9 +119,9 @@ describe('activity of a conversation',()=>{
   const idOf=(name:string)=>automations.list().items.find(item=>item.name===name)!.id,mine=[idOf('매일 정리'),idOf('백업')].sort();
   expect(automations.madeIn(id).sort()).toEqual(mine);
   expect(automations.madeIn(other)).toEqual([]);
-  // The approval is a card of this conversation.
-  expect((await read(id)).map(item=>[item.kind,item.waitsFor])).toEqual([['card','자동화 승인을 기다립니다.']]);
-  expect(await service.automationsAskedIn(id)).toEqual([idOf('백업')]);
+  // Each approval is a card of this conversation: an agent action asks as a command does (#86).
+  expect((await read(id)).map(item=>[item.kind,item.waitsFor])).toEqual([['card','자동화 승인을 기다립니다.'],['card','자동화 승인을 기다립니다.']]);
+  expect((await service.automationsAskedIn(id)).sort()).toEqual(mine);
   expect(await service.automationsAskedIn(other)).toEqual([]);
   await automations.close();
   automations=open();

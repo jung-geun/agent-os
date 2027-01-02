@@ -16,6 +16,7 @@ import type {WorkTarget} from './agent-chat-work.tsx';
 import {TaskGraphs,useTaskGraphs} from './agent-chat-task-graph.tsx';
 import type {NativeBackgroundItem} from '@agent-os/contracts/native-agent';
 import {QuestionsPanel} from './agent-chat-questions.tsx';
+import {ReviewInbox} from './review-inbox.tsx';
 import {NowPanel,type SessionFacts,type useSessionActivity} from './agent-chat-now.tsx';
 import {withLiveOutput} from './agent-chat-now-model.ts';
 import {ChangesPanel} from './agent-chat-changes.tsx';
@@ -299,7 +300,7 @@ export function ChatSidePanel(props:ChatSidePanelProps){
    {(view==='tasks'||view==='work'&&(!props.work||!sessionId))&&<TaskViews {...props}/>}
    {view==='work'&&props.work&&sessionId&&<WorkPanel target={props.work} runs={props.runs??[]} jobs={withLiveOutput((props.runs??[]).flatMap(item=>item.jobs??[]),props.activity?.data?.items??[])} sessionId={sessionId} titleOf={props.titleOf} nowMs={nowMs} truncated={!!props.truncated} onBack={()=>onShow('tasks')} onOpenSession={props.onOpenSession}/>}
    {view==='now'&&(sessionId&&props.activity&&props.facts?<NowPanel key={sessionId} sessionId={sessionId} nowMs={nowMs} activity={props.activity} facts={props.facts} onWork={target=>props.onOpenWork?.(target)} onOpenSession={props.onOpenSession} onShow={onShow}/>:<p className="chat-muted">대화를 시작하면 진행 상황이 여기에 나옵니다.</p>)}
-   {view==='questions'&&<QuestionsPanel sessionId={subsession?null:sessionId} nowMs={nowMs} onOpenSession={props.onOpenSession}/>}
+   {view==='questions'&&<><QuestionsPanel sessionId={subsession?null:sessionId} nowMs={nowMs} onOpenSession={props.onOpenSession}/><ReviewInbox/></>}
    {view==='context'&&contextView}
    {view==='session'&&sessionView}
    {view==='changes'&&<ChangesPanel key={sessionId} sessionId={sessionId} working={!!props.working}/>}

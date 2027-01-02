@@ -7,7 +7,7 @@ import {requesterRank} from './native-requester.ts';
 import {modeCall} from './native-permission-mode.ts';
 import {readOnlyCommand} from './tool-permissions.ts';
 
-export const stallLimit=2;
+export const stallLimit=3;
 const key=(content:string)=>content.normalize('NFC').replace(/\s+/g,' ').trim().toLowerCase();
 const identifier=(sessionId:string,content:string)=>createHash('sha256').update(sessionId+'\n'+key(content)).digest('hex').slice(0,32);
 const StoredItem=z.object({...NativeTodo.shape,content:z.string().min(1),id:TodoId.optional(),parentId:TodoId.optional(),
@@ -16,6 +16,8 @@ const StoredItem=z.object({...NativeTodo.shape,content:z.string().min(1),id:Todo
  by:NativeRequester.nullable().optional(),
  /** Automatic returns so far: each doubles the idle time of the next one. */
  wakes:z.number().int().min(0).optional(),
+ /** What the item was before it was taken up again (finished or removed), newest last: asking again never erases the record. */
+ history:z.array(z.object({status:z.string(),reason:z.string().optional(),category:z.string().optional(),relatedId:z.string().optional(),evidence:z.string().optional()})).optional(),
 });
 const Stored=z.array(StoredItem);
 export type LedgerTodo=z.infer<typeof StoredItem>&{id:string};
@@ -41,13 +43,41 @@ function delta(todo:LedgerTodo,now:string):TaskChange{
   reason:todo.phase==='removed'?[todo.category,todo.relatedId,todo.reason].filter(Boolean).join(' '):todo.reason??todo.blockedReason,nextStep:todo.nextStep};
 }
 
+/**
+ * What a request still has to add to the list at the end of its run. Nothing when the run put new items on the list itself (its own
+ * words for the same request); an item already open or deferred, or one this run finished, stays as it is.
+ */
+async function intakeItems<T extends {content:string}>(sql:Database['sql'],run:{id:string;sessionId:string},before:readonly LedgerTodo[],items:readonly T[]):Promise<T[]>{
+ const ids=(raw:unknown)=>new Set(Stored.parse(json(raw)??[]).map(todo=>todo.id??identifier(run.sessionId,todo.content)));
+ const [own]=await sql`SELECT todos FROM native_work_ledgers WHERE run_id=${run.id}`;
+ if(own){
+  const [earlier]=await sql`SELECT l.todos FROM native_work_ledgers l JOIN native_runs r ON r.id=l.run_id
+   WHERE l.session_id=${run.sessionId} AND l.run_id<>${run.id} AND r.rewound_at IS NULL ORDER BY l.updated_at DESC,l.rowid DESC LIMIT 1`;
+  const known=ids(earlier?.todos);
+  if([...ids(own.todos)].some(id=>!known.has(id)))return [];
+ }
+ return items.filter(item=>{
+  const old=before.find(todo=>todo.id===identifier(run.sessionId,item.content));
+  return !old||!own&&(old.phase==='removed'||!old.phase&&old.status==='completed');
+ });
+}
+/** A finished or removed item taken up again: open once more, with what it was kept in its history. */
+function reopened(old:LedgerTodo,status:NativeTodo['status']):LedgerTodo{
+ const past={status:old.phase??old.status,...old.reason?{reason:old.reason}:{},...old.category?{category:old.category}:{},...old.relatedId?{relatedId:old.relatedId}:{},...old.evidence?{evidence:old.evidence}:{}};
+ return {id:old.id,content:old.content,status,...old.parentId?{parentId:old.parentId}:{},...old.by!==undefined?{by:old.by}:{},history:[...old.history??[],past].slice(-10)};
+}
+
 /** One mutation, applied to the latest snapshot inside the existing ledger transaction. */
 export async function mutateLedger(sql:Database['sql'],run:{id:string;sessionId:string},command:TodoCommand,
  options:{canRemove?:boolean;auto?:boolean;requester?:NativeRequester|null;wake?:'auto'|'owner';validate?:(before:LedgerTodo[],after:LedgerTodo[])=>Promise<string|null>;intake?:{deferred:ReadonlySet<string>}}={}):Promise<LedgerTodo[]>{
  const {todos:before}=await readLedger({sql},run.sessionId);
- if(options.intake&&before.length)return before;
- const next=applyTodo(before,run.sessionId,command,options);
- const todos=options.intake?next.map(todo=>options.intake!.deferred.has(todo.content)?{...todo,phase:'deferred' as const,reason:'요청자가 나중으로 미뤘습니다.',autoEligible:false}:todo):next;
+ if(options.intake&&'action' in command&&command.action==='add'){
+  const items=await intakeItems(sql,run,before,command.items);
+  if(!items.length)return before;
+  command={...command,items};
+ }
+ const next=applyTodo(before,run.sessionId,command,options),taken=new Set('action' in command&&command.action==='add'?command.items.map(item=>identifier(run.sessionId,item.content)):[]);
+ const todos=options.intake?next.map(todo=>taken.has(todo.id)&&options.intake!.deferred.has(todo.content)?{...todo,phase:'deferred' as const,reason:'요청자가 나중으로 미뤘습니다.',autoEligible:false}:todo):next;
  if(todos===before||JSON.stringify(todos)===JSON.stringify(before))return before;
  const refused=await options.validate?.(before,todos);
  if(refused)invalid(refused);
@@ -78,7 +108,7 @@ function patch(before:LedgerTodo[],sessionId:string,command:TodoCommand,{canRemo
   const id=identifier(sessionId,todo.content),index=todos.findIndex(item=>item.id===id),old=todos[index];
   // A finished or removed title asked for again is new work; it keeps its own protection, never gains a parent.
   if(old){
-   if(old.phase==='removed'||!old.phase&&old.status==='completed'&&todo.status==='pending')todos[index]={...todo,id,...old.parentId?{parentId:old.parentId}:{},...old.by!==undefined?{by:old.by}:{}};
+   if(old.phase==='removed'||!old.phase&&old.status==='completed'&&todo.status==='pending')todos[index]=reopened(old,todo.status);
    return;
   }
   if(parentId){const parent=find(parentId);if(parent.phase||parent.status==='completed')invalid('A subtask needs a current parent.');}
@@ -90,8 +120,8 @@ function patch(before:LedgerTodo[],sessionId:string,command:TodoCommand,{canRemo
    const old=before.find(item=>item.id===identifier(sessionId,todo.content));
    if(!old){add(todo);continue;}
    if(old.phase)continue;
-   const next={...old,status:todo.status};
-   for(const field of ['waitingOn','blockedReason','nextStep'] as const)if(todo[field]!==undefined)Object.assign(next,{[field]:todo[field]});
+   const next=old.status==='completed'&&todo.status!=='completed'?reopened(old,todo.status):{...old,status:todo.status};
+   for(const field of ['waitingOn','blockedReason','nextStep','evidence'] as const)if(todo[field]!==undefined)Object.assign(next,{[field]:todo[field]});
    if(JSON.stringify(old)===JSON.stringify(next))continue;
    if(++updated>1)invalid('Update exactly one existing TODO per call. Omitted items are unchanged.');
    todos[todos.indexOf(old)]=next;
@@ -99,7 +129,7 @@ function patch(before:LedgerTodo[],sessionId:string,command:TodoCommand,{canRemo
  }else if(command.action==='list')return before;
  else if(command.action==='add')for(const item of command.items)add({content:item.content,status:'pending'},item.parentId);
  else{
-  const old=find(command.id),next={...old};
+  const old=find(command.id),next=command.action==='update'&&!old.phase&&old.status==='completed'&&command.changes.status&&command.changes.status!=='completed'?reopened(old,command.changes.status):{...old};
   if(old.phase==='removed')invalid('Removed TODOs are read-only.');
   switch(command.action){
    case 'update':
@@ -119,7 +149,8 @@ function patch(before:LedgerTodo[],sessionId:string,command:TodoCommand,{canRemo
     if(wake==='auto')next.wakes=(old.wakes??0)+1;else if(wake==='owner')delete next.wakes;
     break;
    case 'remove': {
-    if((!old.parentId||command.category==='user-requested')&&!canRemove)throw new AppError('forbidden','Protected TODO: the owner or a manager must start this run with /todo-remove '+old.id,403);
+    // Subtasks too: an agent that could remove its own items dropped work nobody had decided to drop.
+    if(!canRemove)throw new AppError('forbidden','Protected TODO: the owner or a manager must start this run with /todo-remove '+old.id+'. Otherwise defer it with the reason, or mark it completed with its evidence.',403);
     const linked=command.category==='duplicate-of'||command.category==='superseded-by';
     if(linked){
      if(!command.relatedId||command.relatedId===old.id)invalid('A different, existing related TODO ID is required.');
@@ -140,9 +171,12 @@ export function todoDigest(todos:readonly LedgerTodo[],includeRemoved=false,offs
   +(visible.length>offset+25?`\n… ${visible.length-offset-25} more items. Use list with offset ${offset+25}.`:'');
 }
 
-/** Whether every open item waits for something that is really there: an open question to the owner, or work still running. */
-export function allWaiting(open:readonly NativeTodo[],now:{owner:boolean;work:boolean}):boolean{
- return open.every(todo=>todo.waitingOn==='owner'?now.owner:todo.waitingOn==='work'&&now.work);
+/**
+ * The open items the run can go on with now. Left out: those waiting for something that is really there – the owner, once told what is
+ * needed (an open question, or this answer's text), or work still running.
+ */
+export function actionable<T extends NativeTodo>(open:readonly T[],now:{owner:boolean;work:boolean}):T[]{
+ return open.filter(todo=>!(todo.waitingOn==='owner'?now.owner:todo.waitingOn==='work'&&now.work));
 }
 
 /** Whether a call that succeeded changed something (as plan mode judges it; a command by its own words). */
@@ -155,19 +189,44 @@ export function changesState(name:string,args:unknown,root:string,details?:unkno
 /** The Antigravity CLI's own tools, known only by name: whether it wrote something or ran a command. */
 export const cliToolChanges=(name:string)=>/write|edit|replace|create|delete|patch|command|exec|shell|bash/i.test(name);
 
+/** Go on with any item; change the approach; hand the hard part to a stronger model. */
+export type StallStep='continue'|'change'|'escalate';
+const stallSteps:readonly StallStep[]=['continue','change','escalate'];
+/** Items a later look at the list may take up: still open, or deferred by the agent (not by the requester, nor for an answer). */
+export const leftOver=(todos:readonly LedgerTodo[])=>todos.filter(todo=>todo.phase?todo.phase==='deferred'&&todo.autoEligible!==false&&todo.waitingOn!=='owner':todo.status!=='completed');
+/** A command that does more than read (a test, a build, a deployment) and whether it failed; null for anything else. */
+export function checkOutcome(name:string,args:unknown,isError:boolean,details?:unknown):{command:string;failed:boolean}|null{
+ const command=name==='exec'?String((args as {command?:unknown}|null)?.command??'').trim():'';
+ if(!command||readOnlyCommand(command))return null;
+ const exitCode=(details as {exitCode?:unknown}|null|undefined)?.exitCode;
+ return {command,failed:isError||typeof exitCode==='number'&&exitCode!==0};
+}
 export class FinishGate {
+ private readonly failed=new Set<string>();
  private readonly seen=new Set<string>();
  private moved=false;
  private stalls=0;
+ private fresh=false;
+ private reviews=0;
  constructor(todos:readonly NativeTodo[]){this.seen.add(JSON.stringify(todos));}
  /** A saved list is progress when this run did not have it before (turning a status back and forth is none). */
  written(todos:readonly NativeTodo[]){const list=JSON.stringify(todos);if(!this.seen.has(list)){this.seen.add(list);this.moved=true;}}
- acted(){this.moved=true;}
- /** The run stops with open items: whether it goes on. */
- goesOn():boolean{
+ acted(){this.moved=true;this.fresh=true;}
+ /** A command failed and has not succeeded since (until the next look, which names it as something to check). */
+ checked(outcome:{command:string;failed:boolean}|null){if(!outcome)return;if(outcome.failed){this.failed.add(outcome.command);this.fresh=true;}else this.failed.delete(outcome.command);}
+ get unchecked():boolean{return this.failed.size>0;}
+ /**
+  * The list is done (or only waits): whether the agent looks for the next task once more. Only after something changed since the last
+  * look, so a look that leads to no work ends the run; `max` bounds them in one run.
+  */
+ looksOn(max:number):boolean{
+  if(!this.fresh||this.reviews>=max)return false;
+  this.fresh=false;this.failed.clear();this.reviews++;return true;
+ }
+ /** The run stops with items it could go on with: what it does next (each step without progress is a different one), or null to end. */
+ next():StallStep|null{
   if(this.moved){this.moved=false;this.stalls=0;}
-  if(this.stalls>=stallLimit)return false;
-  this.stalls++;return true;
+  return this.stalls>=stallLimit?null:stallSteps[this.stalls++]!;
  }
 }
 

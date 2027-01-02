@@ -106,7 +106,7 @@ describe('Slack channel for the native agent (Socket Mode)',()=>{
   expect(status.body).not.toContain(SLACK_BOT_TOKEN);
   expect(status.body).not.toContain(SLACK_APP_TOKEN);
   // Settings list secrets as set/none only.
-  const settings=new AgentOSSettings({agent:{status:async()=>({config:{}}) as never,updateConfig:async()=>undefined,turnLimit:()=>({turns:10,unlimited:false}),setTurnLimit:async()=>undefined,getSession:async()=>({channel:'console'}),options:{models:{connections:async()=>({items:[]}),models:async()=>({items:[]})}}},slack:service,store,audit:async()=>undefined});
+  const settings=new AgentOSSettings({agent:{status:async()=>({config:{}}) as never,updateConfig:async()=>undefined,turnLimit:()=>({turns:10,unlimited:false,keepGoing:true}),setTurnLimit:async()=>undefined,getSession:async()=>({channel:'console'}),options:{models:{connections:async()=>({items:[]}),models:async()=>({items:[]})}}},slack:service,store,audit:async()=>undefined});
   const entries=await settings.entries();
   expect(entries.secrets).toEqual(expect.arrayContaining([{key:'slack.botToken',state:'설정됨'},{key:'slack.appToken',state:'설정됨'}]));
   expect(entries.items.filter(item=>item.key.startsWith('slack.')).map(item=>item.key)).toEqual(['slack.catchUp','slack.enabled','slack.allowedUserIds','slack.managerUserIds','slack.allowedChannels','slack.guestAccess','slack.guestCooldownMinutes']);

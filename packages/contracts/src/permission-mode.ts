@@ -5,7 +5,7 @@ import type {PluginRisk} from './plugin.ts';
  * Tool permission modes of a conversation (like Claude Code's): chosen by the owner per conversation, inherited by sub-agents.
  * A mode only ever adds confirmation cards or hides tools on top of the role policy (run-policy.ts): it never grants anything.
  * `full` (전체 권한): unattended work. A call that would put up a card is approved at once and recorded; the server still keeps role
- * and deny rules, hook refusals, protected AgentOS state and secrets, and (for now) asks once before a delete or overwrite.
+ * and deny rules, hook refusals, protected AgentOS state and secrets, and asks before the removal of a whole root, home or work folder.
  * `dontAsk` (허용된 도구만, Claude Code's dontAsk): read-only calls and calls one of the owner's allow rules covers run; every other
  * call is refused at once with the reason. It never puts up a card.
  * A conversation's `full` ends by itself (fullAccessDefaultHours unless chosen) and the conversation goes back to auto.
@@ -23,7 +23,7 @@ export const permissionModeInfo:Readonly<Record<PermissionMode,{label:string;des
  manual:{label:'수동',description:'편집과 대부분의 명령 전에 확인',shortcut:'2'},
  acceptEdits:{label:'편집 수락',description:'묻지 않고 작업 폴더 파일을 편집',shortcut:'3'},
  plan:{label:'계획',description:'편집하기 전에 탐색하고 계획을 제시',shortcut:'4'},
- full:{label:'전체 권한',description:'확인 없이 바로 실행, 삭제·덮어쓰기만 한 번 확인',shortcut:'5'},
+ full:{label:'전체 권한',description:'확인 없이 바로 실행, 홈·루트 전체 삭제만 확인',shortcut:'5'},
  dontAsk:{label:'허용된 도구만',description:'읽기와 허용 규칙만 실행, 나머지는 묻지 않고 거절',shortcut:'6'},
 };
 export const permissionModeLabel=(mode:PermissionMode)=>permissionModeInfo[mode].label;
@@ -120,7 +120,7 @@ export function permissionModePromptLine(mode:PermissionMode):string{
   case 'plan':return '권한 모드: 계획. 읽기 도구로 탐색한 뒤 실행 계획만 제시하고, 파일을 바꾸거나 명령을 실행하지 마세요. 사용자가 다른 모드로 바꾸면 실행합니다.';
   case 'manual':return '권한 모드: 수동. 파일 편집과 대부분의 명령은 실행 전에 요청자 확인 카드가 뜹니다.';
   case 'acceptEdits':return '권한 모드: 편집 수락. 작업 폴더 안 파일 편집은 바로 되고, 명령 실행·작업 폴더 밖 쓰기·외부 송신·설정은 확인 카드가 뜹니다.';
-  case 'full':return '권한 모드: 전체 권한. 확인이 필요한 호출도 카드 없이 바로 승인되고 기록에 남습니다. 삭제·덮어쓰기 가능성이 있는 호출만 한 번 확인합니다. 소유자의 거부 규칙·hook 거부·보호된 AgentOS 상태·비밀값 전송은 막히며, 막힌 작업을 우회하거나 위임하지 마세요.';
+  case 'full':return '권한 모드: 전체 권한. 확인이 필요한 호출도 카드 없이 바로 승인되고 기록에 남습니다. 루트·홈·작업 폴더를 통째로 지우는 명령만 확인합니다. 소유자의 거부 규칙·hook 거부·보호된 AgentOS 상태·비밀값 전송은 막히며, 막힌 작업을 우회하거나 위임하지 마세요.';
   case 'dontAsk':return '권한 모드: 허용된 도구만. 읽기 전용 호출과 소유자의 허용 규칙에 맞는 호출만 실행되고, 나머지는 확인 카드 없이 바로 거절됩니다. 거절된 일을 다른 방법으로 시도하지 말고, 할 수 있는 일을 계속하며 필요한 허용 규칙을 요청자에게 알리세요.';
   default:return '';
  }

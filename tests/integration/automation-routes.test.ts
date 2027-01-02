@@ -91,13 +91,21 @@ describe('agent tools',()=>{
   const result=await tool(name).execute('call-1',args,undefined as never,undefined as never);
   return (result.content[0] as {text:string}).text;
  };
- it('create agent and skill automations enabled',async()=>{
+ it('keep agent and skill automations off until approved; a notification is on at once and stays free to edit',async()=>{
   const agentText=await run('automation_save',{name:'daily brief',trigger:'cron',cron:'0 9 * * *',timezone:'Asia/Seoul',action:'agent',prompt:'Summarise the day'});
   const skillText=await run('automation_save',{name:'pdf skill',trigger:'event',event:'upgrade.succeeded',action:'skill',skill:'pdf',task:'summarise'});
-  expect(agentText).toContain('켜짐');expect(skillText).toContain('켜짐');
+  expect(agentText).toContain('DISABLED');expect(skillText).toContain('DISABLED');
   const items=service.list().items.filter(item=>item.createdBy==='agent');
-  expect(items.map(item=>item.enabled)).toEqual([true,true]);
+  expect(items.map(item=>item.enabled)).toEqual([false,false]);
   expect(items[1]!.action).toMatchObject({type:'skill',skill:'pdf'});
+  expect(await run('automation_save',{name:'ping',trigger:'event',event:'run.finished',action:'notify',message:'done'})).toContain('켜짐');
+  const ping=service.list().items.find(item=>item.name==='ping')!,origin={sessionId:crypto.randomUUID(),runId:crypto.randomUUID()};
+  await service.saveFromAgent(ping.id,{enabled:false},origin);
+  expect(await service.saveFromAgent(ping.id,{enabled:true,action:{type:'notify',message:'all done'}},origin)).not.toHaveProperty('request');
+  expect(service.get(ping.id)).toMatchObject({enabled:true,action:{message:'all done'}});
+  // Turned into something that can change things, it asks.
+  expect(await service.saveFromAgent(ping.id,{action:{type:'agent',prompt:'tidy up'}},origin)).toHaveProperty('request');
+  expect(service.get(ping.id).action.type).toBe('notify');
  });
  it('force command and webhook automations to stay disabled, and say so',async()=>{
   const command=await run('automation_save',{name:'cmd',enabled:true,trigger:'event',event:'upgrade.succeeded',action:'command',command:'echo hi'});

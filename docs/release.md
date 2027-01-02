@@ -129,7 +129,7 @@ Dev-Commit: <태그가 가리키는 커밋>
 
 ## A4. 버전 올리기 (별도 절차, 스크립트는 package.json을 고치지 않음)
 
-1. 작업 사본에서 루트 `package.json`의 `"version"`을 X.Y.Z로, `CHANGELOG.md`의 `## Unreleased` 내용을 `## [X.Y.Z] - YYYY-MM-DD` 섹션으로 옮깁니다.
+1. 작업 사본에서 루트 `package.json`의 `"version"`을 X.Y.Z로 바꾸고 `python3 scripts/changelog-collect.py X.Y.Z`를 실행합니다. `changes/`의 조각 파일과 `## Unreleased` 내용이 `CHANGELOG.md`의 `## [X.Y.Z] - YYYY-MM-DD` 섹션으로 모입니다([조각 작성법](../changes/README.md)).
    (version만 바뀐 package.json은 운영 릴리스 적용이 허용합니다. 의존성·스크립트가 바뀌면 그 릴리스는 "직접 설치 필요"가 됩니다.)
 2. dev-mac 배포 → `promote.sh push` → `promote.sh tag vX.Y.Z`.
    에이전트의 `agentos_upgrade plan`은 package.json 변경을 거부하므로 버전은 소유자(또는 소유자가 시킨 작업 사본 편집)가 올립니다.

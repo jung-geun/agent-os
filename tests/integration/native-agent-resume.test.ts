@@ -88,7 +88,7 @@ describe('resuming sessions and sub-agents',()=>{
 
  it('tarsus-task-pipeline: resumes an unfinished todo from a normally ended run and deduplicates the selected action',async()=>{
   const model=scriptedModel((request,call)=>call===0?{tools:[{name:'todo_write',args:{todos:[{content:'검토 남음',status:'in_progress'}]}}]}:
-   resumedRequest(request)&&call===4?
+   resumedRequest(request)&&call===5?
     {tools:[{name:'todo_write',args:{todos:[{content:'검토 남음',status:'completed'}]}}]}:{text:'확인'});
   const agent=await make(model),session=await agent.createSession({title:'검토'});
   const first=await agent.submit(session.id,{message:'검토해 줘',idempotencyKey:'tarsus-task-first'});

@@ -263,7 +263,7 @@ describe('tool permission rules in the agent',()=>{
   // With read-only commands off, `ls` itself is what 항상 허용 offers.
   expect(permissionCardChoices(card)!.rules).toBe('exec(ls:*)');
   await a.completion(run.runId,AbortSignal.timeout(30_000));
-  expect(await confirms(session.id)).toEqual(['asked','timeout']);
+  expect(await confirms(session.id)).toEqual(['asked','held']);
   // /permissions
   const rule=await a.toolRules.add({rule:'web_fetch(domain:example.com)'},'test');
   expect((await a.sideCommand({message:'/permissions',sessionId:session.id})).text).toContain('web_fetch(domain:example.com)');

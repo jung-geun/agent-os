@@ -47,7 +47,7 @@ export async function readTasks({agent,now=Date.now}:Omit<CliTaskDeps,'local'>,s
     events AS (SELECT e.run_id,e.session_id,e.payload,e.created_at,runs.state AS run_state,json_extract(e.payload,'$.jobId') AS job,json_extract(e.payload,'$.state') AS state,
      row_number() OVER (PARTITION BY e.run_id,json_extract(e.payload,'$.jobId') ORDER BY e.seq DESC) AS n,
      min(e.created_at) OVER (PARTITION BY e.run_id,json_extract(e.payload,'$.jobId')) AS first_at
-     FROM native_events e JOIN runs ON runs.id=e.run_id WHERE e.type='run.job')
+     FROM runs CROSS JOIN native_events e WHERE e.run_id=runs.id AND e.type='run.job')
    SELECT events.*,coalesce(s.parent_session_id,s.id) AS main,coalesce(p.title,s.title) AS main_title FROM events
     JOIN native_sessions s ON s.id=events.session_id LEFT JOIN native_sessions p ON p.id=s.parent_session_id
    WHERE n=1 AND job IS NOT NULL AND coalesce(json_extract(events.payload,'$.tool'),'')<>'wait_agent' AND coalesce(p.archived_at,s.archived_at) IS NULL

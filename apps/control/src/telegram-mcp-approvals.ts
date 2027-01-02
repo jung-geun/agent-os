@@ -41,7 +41,7 @@ export function mcpApprovalText(record:McpApprovalRecord):string{
   denied:'❌ 거부됨',expired:'⌛ 만료 · 거부로 처리됨',cancelled:'🚫 취소됨',
  }[record.status];
  return [head,'서버: '+record.server,'도구: '+record.tool,'요청자: '+mcpApprovalWhoLabel(record.origin),'인자:',clip(record.args,2500),
-  record.status==='pending'?'만료: '+new Date(record.expiresAt).toLocaleTimeString('ko-KR'):'결정: '+who(record)+(record.decision?.reason?' · 사유: '+clip(oneLine(record.decision.reason),300):''),'#'+record.id.slice(0,8)].join('\n');
+  record.status==='pending'?'결정할 때까지 기다립니다':'결정: '+who(record)+(record.decision?.reason?' · 사유: '+clip(oneLine(record.decision.reason),300):''),'#'+record.id.slice(0,8)].join('\n');
 }
 export function mcpApprovalKeyboard(record:McpApprovalRecord):unknown[][]{
  return record.status==='pending'?[[{text:'✅ 이번만',callback_data:prefix+record.id+':o'},...record.singleUse?[]:[{text:'🔁 이 세션 동안',callback_data:prefix+record.id+':s'}],{text:'❌ 거부',callback_data:prefix+record.id+':d'}]]:[];
