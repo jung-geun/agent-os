@@ -6,7 +6,7 @@ import {AutomationApprovalCard,automationApprovalChoices,type AutomationApproval
 import {maskDestinationText} from './content-destinations.ts';
 import type {ReportRouteInEffect} from '@agent-os/contracts/report-route';
 
-/** Written for versions before 0.1.66 only: an approval request no longer expires. */
+/** Written for versions before 0.1.67 only: an approval request no longer expires. */
 export const approvalTtlMs=7*24*3600_000;
 export const approvalFile='automation-approvals.json';
 export const approvalOrigin=z.object({sessionId:z.uuid(),runId:z.uuid()});

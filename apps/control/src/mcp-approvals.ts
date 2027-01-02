@@ -203,7 +203,7 @@ export class McpApprovals {
    const now=this.#now();
    record=McpApprovalRecord.parse({
     id:randomUUID(),runId:input.runId,sessionId:input.sessionId,server:input.server,tool:input.tool,args:maskArgs(input.args,input.secrets??[]),argsHash:hash,
-    requestedAt:new Date(now).toISOString(),// Not used: only a version before 0.1.66 (a rollback) reads it.
+    requestedAt:new Date(now).toISOString(),// Not used: only a version before 0.1.67 (a rollback) reads it.
     expiresAt:new Date(now+7*24*3600_000).toISOString(),
     origin:input.origin??{kind:'unknown'},status:'pending',...input.singleUse?{singleUse:true}:{},
    });
