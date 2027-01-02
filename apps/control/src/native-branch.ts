@@ -50,7 +50,7 @@ const ms=(value:unknown)=>{const at=value instanceof Date?value.getTime():typeof
 const text=(value:unknown)=>typeof value==='string'?value:'';
 const clip=(value:string,max:number)=>{const flat=value.replace(/\s+/g,' ').trim();return flat.length>max?flat.slice(0,max-1)+'…':flat;};
 const insideOf=(base:string,path:string)=>{const rel=relative(base,path);return rel!==''&&rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel);};
-const skipReasons:Record<string,string>={outside:'작업 폴더 밖 파일이라 체크포인트에 넣지 않았습니다',too_big:'파일이 커서(512KB 초과) 체크포인트에 넣지 않았습니다',binary:'텍스트가 아닌 파일이라 체크포인트에 넣지 않았습니다',not_file:'일반 파일이 아니라 체크포인트에 넣지 않았습니다',limit:'체크포인트 한도(실행당 200개·대화당 50MB)를 넘어 넣지 않았습니다',error:'체크포인트를 만들지 못했습니다'};
+const skipReasons:Record<string,string>={outside:'작업 폴더 밖 파일이라 체크포인트에 넣지 않았습니다',too_big:'파일이 커서(512KB 초과) 체크포인트에 넣지 않았습니다',binary:'텍스트가 아닌 파일이라 체크포인트에 넣지 않았습니다',not_file:'일반 파일이 아니라 체크포인트에 넣지 않았습니다',limit:'체크포인트 한도(실행당 200개·대화당 50MB)를 넘어 넣지 않았습니다',error:'체크포인트를 만들지 못했습니다',remote:'다른 컴퓨터에서 복제한 대화의 파일이라 되돌리지 않습니다'};
 export const execNote='exec(셸 명령)·사용자·다른 프로그램이 바꾼 파일은 추적하지 않습니다 (Claude Code 체크포인트와 같은 한계). 버전 관리(git)를 대신하지 않습니다.';
 
 export interface BranchHost {

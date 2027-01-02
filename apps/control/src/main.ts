@@ -146,6 +146,7 @@ import {TelegramMcpApprovals} from './telegram-mcp-approvals.ts';
 import {installCliAgents} from './cli-agents.ts';
 import {readStoredConfig} from './native-agent-config.ts';
 import {registerCliRoutes} from './cli-routes.ts';
+import {RemoteCloneService} from './remote-clone.ts';
 import {WorkspaceProjectService} from './workspace-projects.ts';
 import {canonicalHome,localHostId} from './workspace-host.ts';
 import {NativeExecService} from './native-exec.ts';
@@ -750,7 +751,8 @@ const externalOwners={mcp:externalAgentOwner(mcpClients,externalAccess,externalT
 const nativeExec=new NativeExecService({agent:nativeAgent,store:hostPrivate,tokens:{ownsSession:(id,sessionId)=>apiTokens.ownsSession(id,sessionId),rememberSession:(id,sessionId)=>apiTokens.rememberSession(id,sessionId)},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'agentos exec reported a problem')});
 const ownVersion=generationIdentity?.version??sourceVersion;
 const kubernetes=new KubernetesService();
-await registerCliRoutes(app,{pipelineForks,diskScanStatus,mcpServers,meetCalendar,mcpCallbackOrigin:config.origin,kubernetes,quotaControl,remoteWatch,gitSources:()=>gitSources,security:()=>({security,reviews:securityReviews,fixes:securityFixes,schedule:securitySchedule}),exec:nativeExec,external:externalOwners,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,projectDiscord,workspaces:{workspaces:workspaceProjects,hostId:controlHostId},
+const remoteClone=new RemoteCloneService({db,sessions:nativeAgent.sessionClones,home:config.home,hostId:controlHostId,models,git:gitSources,mcp:mcpServers,channels:{discord,telegram,slack,googlechat:googleChat},store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}});
+await registerCliRoutes(app,{pipelineForks,remoteClone,diskScanStatus,mcpServers,meetCalendar,mcpCallbackOrigin:config.origin,kubernetes,quotaControl,remoteWatch,gitSources:()=>gitSources,security:()=>({security,reviews:securityReviews,fixes:securityFixes,schedule:securitySchedule}),exec:nativeExec,external:externalOwners,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,projectDiscord,workspaces:{workspaces:workspaceProjects,hostId:controlHostId},
  ollama,
  fast:{explorer,protectedRoots,diskScan:diskScanRuntime,metrics:()=>metrics.status(),status:async()=>{
   const [state,release,stored,runs]=await Promise.all([readUpdateState(config.home),releases?.status(),hostPrivate.get('native-agent.json'),db.sql`SELECT count(*) AS n FROM native_runs WHERE state='running'`]);

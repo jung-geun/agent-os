@@ -54,6 +54,7 @@ import {compactionLogText,compactionResultText,isCompactLog} from '@agent-os/con
 import {CompactionBackoff,localDigest} from './native-compaction-recovery.ts';
 import {isContextOverflow,policyCut,readCompactionPolicy,trackFiles} from './native-compaction-policy.ts';
 import {NativeSessionAdmin} from './native-session-admin.ts';
+import {NativeSessionClones} from './native-session-clone.ts';
 import {NativeShares,sharedExport} from './native-share.ts';
 import type {PrivateStore} from './config.ts';
 import type {NativeAskAnswered,NativeAskClosed,NativeAskResolution,NativeAskedRun,NativeChannelGateway,NativeChildMessage,NativeResumeChoice,NativeResumeSwitch,NativeTitled,NativeCompletion as Completion} from './native-channel.ts';
@@ -5859,6 +5860,12 @@ export class NativeAgentService implements NativeChannelGateway {
    held:<T,>(sessionId:string,except:string|null|void,change:()=>Promise<T>)=>this.withSessionHeld<T>(sessionId,except??void 0,change),
    audit:(type,payload)=>this.options.audit(type,payload),store:this.options.store,stopDetached:id=>{this.hooks.endSession(id);for(const run of this.active.values())if(run.sessionId===id)run.archived=true;return this.cancelWorkers(id,true);},importRoots:[join(home,'.claude','projects'),join(home,'.codex','sessions')],onError:error=>this.options.onError?.(error),
   });
+ }
+ /** Conversations copied from and to another installation (native-session-clone.ts, `agentos remote clone`); made on first use. */
+ private clonesCache:NativeSessionClones|undefined;
+ get sessionClones():NativeSessionClones{
+  return this.clonesCache??=new NativeSessionClones({db:this.db,attachments:this.attachments,sessionFile:sessionId=>this.sessionFile(sessionId),loadTranscript:sessionId=>this.loadTranscript(sessionId),
+   saveTranscript:(sessionId,messages)=>this.saveTranscript(sessionId,messages),parseTranscript:raw=>StoredMessages.parse(raw) as unknown as AgentMessage[],audit:(type,payload)=>this.options.audit(type,payload),onError:error=>this.options.onError?.(error)});
  }
  private sharesCache:NativeShares|undefined;
  get shares():NativeShares{
