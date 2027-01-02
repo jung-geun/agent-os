@@ -252,7 +252,7 @@ const wakeCandidates=`WITH snapshots AS (
   AND (r.state IN ('queued','running') OR coalesce(r.finished_at,r.started_at,r.created_at)>$1
    OR (r.finished_at>=l.updated_at AND ((r.state='cancelled' AND r.started_at IS NOT NULL) OR (trim(r.prompt)='/stop' AND r.final_text LIKE '⏹%')))))
  AND NOT EXISTS(SELECT 1 FROM native_events e WHERE e.session_id=s.id AND e.type='run.question' AND json_extract(e.payload,'$.state')='asked'
-  AND NOT EXISTS (SELECT 1 FROM native_events d WHERE d.session_id=e.session_id AND d.type=e.type AND d.seq>e.seq
+  AND NOT EXISTS (SELECT 1 FROM native_events d WHERE d.session_id=e.session_id AND d.type='run.question' AND d.seq>e.seq
    AND json_extract(d.payload,'$.askId')=json_extract(e.payload,'$.askId') AND json_extract(d.payload,'$.state') IN ('answered','closed','refused')))
 ) SELECT session_id,run_id,item_id,updated_at FROM eligible ORDER BY updated_at,session_id,item_id`;
 export async function idleTodos(sql:Database['sql'],before:string,sessionId:string|null=null,id:string|null=null){
