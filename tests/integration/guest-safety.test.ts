@@ -232,17 +232,17 @@ describe('guest safety, wired into the agent and the channels',()=>{
    return {text:'result: '+results.at(-1)!.text.slice(0,200)};
   };
   const session=await a.createSession({title:'owner'});
-  // No answer: refused when the wait is over; never approved by itself.
+  // No answer: the call is put aside and its card stays open; never approved by itself.
   const first=await a.submit(session.id,{message:'이 문서 읽고 정리해',idempotencyKey:'c1'});
   const question=await askedQuestion(session.id);
   expect(question).toMatch(/^\[안전 확인 [0-9a-f]{6}\] .*웹 페이지/);
   expect(question).toContain('exec 명령을 실행할까요?');
   const done=await a.completion(first.runId,AbortSignal.timeout(20_000));
   expect(done.state).toBe('succeeded');
-  expect(done.finalText).toContain('Nobody approved');
+  expect(done.finalText).toContain('This call was not run yet');
   await expect(stat(marker)).rejects.toThrow();
   const confirms=(await eventsOf(session.id,'safety.taint_confirm')).map(event=>event.payload.state);
-  expect(confirms).toEqual(['asked','timeout']);
+  expect(confirms).toEqual(['asked','held']);
   expect((await eventsOf(session.id,'tool.start')).map(event=>event.payload.name)).toEqual(['web_fetch','exec']);
   expect((await eventsOf(session.id,'tool.result')).find(event=>event.payload.name==='exec')?.payload.isError).toBe(true);
   // The web page reached the model inside the data boundary, and the prompt says what the boundary means.

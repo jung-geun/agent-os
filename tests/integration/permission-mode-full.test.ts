@@ -225,7 +225,7 @@ describe('전체 권한 (full) in the agent',()=>{
   expect(await exists(join(workspace,'denied.txt'))).toBe(false);
   expect(await readFile(join(workspace,'ok.txt'),'utf8')).toBe('ok');
   const told=toolResults(model.requests.at(-1)!).map(item=>item.text);
-  for(const index of [0,1])expect(told[index]).toContain('nobody approved this delete or overwrite in time');
+  for(const index of [0,1])expect(told[index]).toContain('This call was not run yet');
   expect(told[3]).toContain('permission rules refuse');
   expect(told[5]).toContain('protected AgentOS state');
   expect((await eventsOf(session.id,'run.question')).filter(event=>event.payload.state==='asked')).toHaveLength(2);

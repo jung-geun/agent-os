@@ -59,7 +59,7 @@ import type {PrivateStore} from './config.ts';
 import type {NativeAskAnswered,NativeAskClosed,NativeAskResolution,NativeAskedRun,NativeChannelGateway,NativeChildMessage,NativeResumeChoice,NativeResumeSwitch,NativeTitled,NativeCompletion as Completion} from './native-channel.ts';
 import {nativeEnvironment} from './native-environment.ts';
 import {LoopGuard,pollingTools} from './native-loop-guard.ts';
-import {actionable,changesState,cliToolChanges,applyTodo,cliTodoPatch,FinishGate,idleTodos,mutateLedger,openTodos,readLedger,todoDigest,todoWakeIdleMs,verifyIdleTodo,wakeDue,type LedgerTodo} from './native-work-ledger.ts';
+import {checkOutcome,leftOver,actionable,changesState,cliToolChanges,applyTodo,cliTodoPatch,FinishGate,idleTodos,mutateLedger,openTodos,readLedger,todoDigest,todoWakeIdleMs,verifyIdleTodo,wakeDue,type LedgerTodo} from './native-work-ledger.ts';
 import {requestedTodos} from './native-todo-intake.ts';
 import {compactToolResult,readToolOutputLimitKb,toolOutputLimits} from './native-tool-output.ts';
 import {webToolSet,type WebToolDeps} from './native-web-tools.ts';
@@ -227,7 +227,7 @@ const turnsFile='native-agent-turns.json';
  * `turns` is the stretch between checkpoints. A file written when the default was 50 and never raised moves to the new default.
  * `unlimited` turns the turn and time checkpoints off: a run then asks only near its hard limits (token budget, maxTurns, timeout).
  */
-const TurnSettings=z.object({turns:z.number().int().min(10).max(turnCheckpoints.maxTurns).catch(turnCheckpoints.defaultTurns).transform(value=>value===50?turnCheckpoints.defaultTurns:value),unlimited:z.boolean().catch(false).default(false),/** Look for the next task when the list is done (nextTaskReview). */keepGoing:z.boolean().catch(true).default(true),checkpoints:z.array(z.number()).max(50).catch([])}).catch({turns:turnCheckpoints.defaultTurns,unlimited:false,checkpoints:[]});
+const TurnSettings=z.object({turns:z.number().int().min(10).max(turnCheckpoints.maxTurns).catch(turnCheckpoints.defaultTurns).transform(value=>value===50?turnCheckpoints.defaultTurns:value),unlimited:z.boolean().catch(false).default(false),/** Look for the next task when the list is done (nextTaskReview). */keepGoing:z.boolean().catch(true).default(true),checkpoints:z.array(z.number()).max(50).catch([])}).catch({turns:turnCheckpoints.defaultTurns,unlimited:false,keepGoing:true,checkpoints:[]});
 export const defaultTurnSettings=TurnSettings.parse({});
 /** APIs whose requests carry a service tier (OpenAI Responses and the ChatGPT subscription), so fast mode has an effect there. */
 const fastApis=new Set(['openai-responses','openai-chatgpt-responses']);
@@ -6483,13 +6483,14 @@ export class NativeAgentService implements NativeChannelGateway {
  private todoTool(apply:(command:TodoCommand)=>Promise<LedgerTodo[]>):AgentTool{
   return {
    name:'todo_write',label:'todo_write',executionMode:'sequential',replay:'never',
-   description:'Persistent TODOs: list (IDs), add many (parentId: your subtask), update/defer/resume/remove one by ID. Defer unfinished work, don\'t remove it. todos only patches: one existing item per call.',
+   description:'Persistent TODOs: list (IDs), add many (parentId: your subtask), update/defer/resume one by ID. Completed needs evidence (test result, file, commit, PR). Never remove or reword an item: defer it; remove works only when the requester asked. todos only patches: one existing item per call.',
    parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(TodoInput,{io:'input'})),
    execute:async(_id,args,signal)=>{
     signal?.throwIfAborted();
     if(JSON.stringify(args).length>4000)throw new AppError('invalid_input','TODO changes exceed 4000 characters.',422);
     const command=TodoCommand.parse(args),todos=await apply(command);
-    return {content:[{type:'text',text:todoDigest(todos,true,'action' in command&&command.action==='list'?command.offset:undefined)||'No open or removed TODOs on this page.'}],details:{todos:todos.filter(todo=>!todo.phase).slice(0,60).map(({content,status,waitingOn})=>({content:preview(content,120),status,...waitingOn?{waitingOn}:{}}))}};
+    const unproven='todos' in command?command.todos.some(todo=>todo.status==='completed'&&!todo.evidence):command.action==='update'&&command.changes.status==='completed'&&!command.changes.evidence;
+    return {content:[{type:'text',text:(todoDigest(todos,true,'action' in command&&command.action==='list'?command.offset:undefined)||'No open or removed TODOs on this page.')+(unproven?'\nCompleted without evidence: add it with update (evidence), or set the item back if it was not checked.':'')}],details:{todos:todos.filter(todo=>!todo.phase).slice(0,60).map(({content,status,waitingOn})=>({content:preview(content,120),status,...waitingOn?{waitingOn}:{}}))}};
    },
   };
  }
@@ -7345,6 +7346,7 @@ export class NativeAgentService implements NativeChannelGateway {
    afterToolCall:async({toolCall,args,isError,result})=>{
     const note=loopGuard.after({id:toolCall.id,name:toolCall.name,args},isError,result.content);
     if(!isError&&changesState(toolCall.name,args,context.root,result.details))gate.acted();
+    gate.checked(checkOutcome(toolCall.name,args,isError,result.details));
     if(note)agent.steer(noticeMessage(note));
     // A long text result of any other tool is compacted too (exec compacts its own output).
     const compacted=await compactToolResult(toolCall.name,result,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024,save:toolOutputSaver(context)});
@@ -7573,14 +7575,15 @@ export class NativeAgentService implements NativeChannelGateway {
       stalled=left;
      }
     }
-    // Nothing left to go on with: the next task comes from the work itself (#109). Only for a list this run worked on, for the owner or a
+    // Something is left over or unchecked: the agent looks for the next task (#109). With a finished list and nothing to check it just ends.
+    // Only for a list this run worked on, for the owner or a
     // manager, with no member's words in the run, and never while work still runs (its end wakes the conversation).
     if(run.role==='main'&&stopping&&message.endTurn!==false&&this.turnSettings.keepGoing&&wroteTodos&&!stalled.length&&!restrictedStart&&!run.tainted&&startTools.has('todo_write')
      &&!agent.hasQueuedMessages()&&!this.heldRuns.has(run.id)&&!await this.workGoesOn(run,jobs)){
-     const {mode}=await this.permissionMode(run.sessionId),alone=mode==='full';
+     const {mode}=await this.permissionMode(run.sessionId),alone=mode==='full',left=leftOver(todos);
      // A question already open is the next step of every other mode.
-     if(mode!=='plan'&&(alone||!this.questions.open(run.sessionId).length)&&!controller.signal.aborted&&gate.looksOn(alone?maxLooks.alone:maxLooks.asking)){
-      agent.followUp({role:'user',content:[{type:'text',text:nextTaskReview(alone,readsAll(run))}],timestamp:Date.now()});return;
+     if((left.length||gate.unchecked)&&mode!=='plan'&&(alone||!this.questions.open(run.sessionId).length)&&!controller.signal.aborted&&gate.looksOn(alone?maxLooks.alone:maxLooks.asking)){
+      agent.followUp({role:'user',content:[{type:'text',text:nextTaskReview(alone,readsAll(run),left)}],timestamp:Date.now()});return;
      }
     }
     // A child's items that wait for work still going on (a job, a monitor, a child) are no reason to go back: its end wakes the conversation. Each
