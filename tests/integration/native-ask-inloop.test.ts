@@ -203,6 +203,28 @@ describe('ask_user waits in the run',()=>{
   expect(model.requests).toHaveLength(1);
  });
 
+ it('tarsus: an unanswered confirmation card stays open after its run; a later approval wakes the conversation and runs the call once',async()=>{
+  const target=join(workspace,'late.txt');
+  const model=scriptedModel((request):Turn=>{
+   const results=toolResults(request),last=userTexts(request).at(-1)??'';
+   const wrote=results.filter(item=>!item.text.includes('not run yet'));
+   if(last.includes('승인되었습니다')&&!wrote.length||!results.length)return {tools:[{name:'write_file',args:{path:target,content:'x'}}]};
+   return {text:'끝: '+results.at(-1)!.text.slice(0,80)};
+  });
+  const service=await make(model,{taintConfirmMs:200});
+  const session=await service.createSession({title:'late'});
+  await service.setSessionPermissionMode(session.id,{mode:'manual'});
+  const run=await send(service,session.id,'써줘'),done=await finish(service,run.runId);
+  expect(done.state).toBe('succeeded');expect(done.finalText).toContain('답을 기다리는 질문 1개');
+  await expect(readFile(target,'utf8')).rejects.toThrow();
+  const events=await questionEvents(service,session.id),asked=events.filter(event=>event.payload.state==='asked');
+  expect(asked).toHaveLength(1);expect(events.some(event=>event.payload.state==='closed')).toBe(false);
+  const question=asked[0]!.payload.ask as NativeQuestion;
+  await send(service,session.id,'질문: '+question.question+'\n답변: 한 번 허용');
+  await until(async()=>(await readFile(target,'utf8').catch(()=>''))==='x','the approved call');
+  expect((await questionEvents(service,session.id)).filter(event=>event.payload.state==='asked')).toHaveLength(1);
+ },90_000);
+
  it('(g) 중단 on a confirmation card does not run the call and cancels the run; 거절 with a reason tells the agent and goes on',async()=>{
   // The card and its answer.
   const card=confirmQuestion('파일을 쓸까요?','call-x',null,null);

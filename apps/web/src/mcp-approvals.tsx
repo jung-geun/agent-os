@@ -32,7 +32,7 @@ export function ApprovalCard({item}:{item:McpApprovalView}){
  const busy=decide.isPending;
  return <article id={'notification-approval-'+item.id} tabIndex={-1} className="notification-approval mcp-approval" aria-labelledby={id+'-title'}>
   <h4 id={id+'-title'}>MCP 도구 승인 · <code>{item.server}</code> / <code>{item.tool}</code></h4>
-  <p>요청자 {mcpApprovalOriginText(item.origin)} · 만료 {new Date(item.expiresAt).toLocaleTimeString('ko-KR')}</p>
+  <p>요청자 {mcpApprovalOriginText(item.origin)}</p>
   <details open><summary>인자 미리보기 · 비밀 값은 가려져 있습니다</summary><pre tabIndex={0}>{item.args}</pre></details>
   <label className="mcp-approval-reason">거부 사유 (선택)<input value={reason} maxLength={500} disabled={busy} autoComplete="off" onChange={event=>setReason(event.target.value)}/></label>
   <div className="notification-actions mcp-actions">
