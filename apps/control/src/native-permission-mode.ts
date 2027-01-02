@@ -66,7 +66,7 @@ const modeValues=Object.entries(permissionModeInfo).map(([mode,info])=>mode+' ('
 export function permissionModeSettingRows(store:Store){
  return [{
   key:'agent.permissionMode',group:'에이전트',
-  description:'새 대화와 모드를 고르지 않은 대화의 도구 실행 권한 모드. auto: 지금처럼 실행(안전 확인은 safety.taintConfirm), manual: 파일 편집과 대부분의 명령 전에 요청자 확인, acceptEdits: 작업 폴더 안 편집은 바로·명령과 작업 폴더 밖 쓰기는 확인, plan: 읽기 도구만으로 탐색하고 계획만 제시, full(전체 권한): 소유자·관리자의 실행에서 확인이 필요한 호출도 카드 없이 바로 승인하고 기록(삭제·덮어쓰기 가능 호출만 한 번 확인, 거부 규칙·hook 거부·보호된 AgentOS 상태·비밀값 전송은 계속 차단), dontAsk(허용된 도구만): 읽기 전용 호출과 허용 규칙에 맞는 호출만 실행하고 나머지는 카드 없이 바로 거절. ⚠ 기본값을 full로 하면 모든 새 대화가 기한 없이 전체 권한이 됩니다 — 밤새 돌릴 때는 대화마다 /mode full(기본 '+fullAccessDefaultHours+'시간 뒤 자동으로 auto)을 권장. 대화마다 입력창의 칩이나 /mode로 바꿉니다. 하위 에이전트는 부모 대화의 모드를 따르고, 역할 정책보다 권한을 늘리지 않습니다. 다음 도구 호출부터 적용.',
+  description:'새 대화와 모드를 고르지 않은 대화의 도구 실행 권한 모드. auto: 지금처럼 실행(안전 확인은 safety.taintConfirm), manual: 파일 편집과 대부분의 명령 전에 요청자 확인, acceptEdits: 작업 폴더 안 편집은 바로·명령과 작업 폴더 밖 쓰기는 확인, plan: 읽기 도구만으로 탐색하고 계획만 제시, full(전체 권한): 소유자·관리자의 실행에서 확인이 필요한 호출도 카드 없이 바로 승인하고 기록(루트·홈·작업 폴더를 통째로 지우는 명령만 확인, 거부 규칙·hook 거부·보호된 AgentOS 상태·비밀값 전송은 계속 차단), dontAsk(허용된 도구만): 읽기 전용 호출과 허용 규칙에 맞는 호출만 실행하고 나머지는 카드 없이 바로 거절. ⚠ 기본값을 full로 하면 모든 새 대화가 기한 없이 전체 권한이 됩니다 — 밤새 돌릴 때는 대화마다 /mode full(기본 '+fullAccessDefaultHours+'시간 뒤 자동으로 auto)을 권장. 대화마다 입력창의 칩이나 /mode로 바꿉니다. 하위 에이전트는 부모 대화의 모드를 따르고, 역할 정책보다 권한을 늘리지 않습니다. 다음 도구 호출부터 적용.',
   values:modeValues+', 기본 auto',who:'owner' as const,
   read:async()=>readDefaultPermissionMode(store),
   parse:(input:unknown)=>{
@@ -141,7 +141,7 @@ export function modeCommandText(mode:PermissionMode,own:boolean,until?:string|nu
 }
 /** The answer of `/mode full …` (and the line of a switch in the web): until when, and which checks stay active. */
 export function fullOnText(until:string|null):string{
- return '이 대화의 권한 모드를 **⚠ 전체 권한**(으)로 바꿨습니다 — '+(until===null?'기한 없음':fullAccessUntilText(until)+' (약 '+(fullAccessLeft(until)||'0분')+')')+'. 확인이 필요한 도구 호출도 기다리지 않고 바로 승인하고 기록에 남깁니다. 삭제·덮어쓰기 가능성이 있는 호출은 한 번 확인합니다. 거부 규칙, hook 거부, 보호된 AgentOS 상태, 비밀값 전송은 계속 막습니다. '+(until===null?'':'끝나면 자동 모드로 돌아갑니다. ')+'끄려면 `/mode auto`.';
+ return '이 대화의 권한 모드를 **⚠ 전체 권한**(으)로 바꿨습니다 — '+(until===null?'기한 없음':fullAccessUntilText(until)+' (약 '+(fullAccessLeft(until)||'0분')+')')+'. 확인이 필요한 도구 호출도 기다리지 않고 바로 승인하고 기록에 남깁니다. 루트·홈·작업 폴더를 통째로 지우는 명령만 확인합니다. 거부 규칙, hook 거부, 보호된 AgentOS 상태, 비밀값 전송은 계속 막습니다. '+(until===null?'':'끝나면 자동 모드로 돌아갑니다. ')+'끄려면 `/mode auto`.';
 }
 /** The line a conversation gets when its 전체 권한 ran out. */
 export function fullExpiredText(until:string):string{

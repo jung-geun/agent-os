@@ -154,7 +154,8 @@ import type {PipelineActor} from '@agent-os/contracts/dev-pipeline';
 import {NativeWorktrees,worktreeInfo,worktreePrompt,worktreeReport,type WorktreeRecord} from './native-worktree.ts';
 import {readWorktreePool,worktreeTool} from './native-worktree-tool.ts';
 import {ToolRules,rulesListText,shellTools} from './tool-permission-store.ts';
-import {fullDeleteApproval,fullRefused,fullReview} from './full-mode.ts';
+import {fullRefused,fullReview} from './full-mode.ts';
+import {criticalRemoval} from './critical-removal.ts';
 import {AutoMode,autoModeCommand,autoModeEligible,autoModeSummary} from './auto-mode.ts';
 import {isAutoModeCommand} from '@agent-os/contracts/auto-mode';
 import {deleteImpactPlan,neverAllowedByRule,suggestRule,type RuleScopeIds} from './tool-permissions.ts';
@@ -1467,8 +1468,7 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /**
   * 전체 권한 and 허용된 도구만 leave no card waiting: the open tool cards close, and each call that waited is judged again in the new mode
-  * (confirmTaint `switched`). Cards only a person answers stay: an artifact's delivery, AgentOS settings, a paid model, and in 전체 권한
-  * a delete or overwrite (fullDeleteApproval).
+  * (confirmTaint `switched`). Cards only a person answers stay: an artifact's delivery, AgentOS settings, a paid model.
   */
  private readonly modeClosed=new WeakSet<AsyncAsk>();
  /** Cards whose call is on hold, per conversation and call (holdKey): they outlive the run, and the same call again takes their answer once. */
@@ -1476,7 +1476,6 @@ export class NativeAgentService implements NativeChannelGateway {
  private async closeModeCards(sessionId:string,mode:'full'|'dontAsk'):Promise<void>{
   for(const ask of this.questions.open(sessionId)){
    if(ask.state!=='waiting'||!isConfirmCard(ask.question)||ask.formOnly||ask.question.call?.tool===studioDeliveryCardTool)continue;
-   if(mode==='full'&&fullDeleteApproval==='card'&&ask.question.call?.impact)continue;
    const asker=this.active.get(ask.askerRunId??ask.runId);
    if(!asker||mode==='full'&&!['owner','manager'].includes(this.runRole(asker)))continue;
    const home=ask.home??this.rootRun(asker);
@@ -7060,13 +7059,14 @@ export class NativeAgentService implements NativeChannelGateway {
      const request=await hookRun.permissionRequest(toolCall,args,[]).catch(error=>{this.options.onError?.(error);return null;});
      if(request?.behavior==='deny'){if(request.interrupt)this.abortFromCard(run,'hook');return stop('a PermissionRequest hook of the owner refused it'+(request.message?': '+request.message:'.'));}
     }
-    const asks=!!destructive&&fullDeleteApproval==='card';
+    // Deletes and overwrites run like every other call (they are recorded above); only losing a whole root, home or work folder asks.
+    const critical=name==='exec'||name==='terminal'?criticalRemoval(String(input.command??input.text??''),policyRoot,typeof input.cwd==='string'?input.cwd:undefined):null,asks=critical!==null;
     if(asks){
-     const answer=await this.confirmTaint(run,'전체 권한에서도 삭제·덮어쓰기 가능성이 있는 호출은 한 번 확인합니다.',name,toolCall.id,undefined,null,await report(call),args,signal,true);
+     const answer=await this.confirmTaint(run,'루트·홈·작업 폴더를 통째로 지울 수 있는 명령이라 전체 권한에서도 확인합니다: '+preview(hideSecrets(critical,safety.knownSecrets()).text,80),name,toolCall.id,undefined,null,await report(call),args,signal,true);
      if(answer.state==='held')return {block:true,reason:answer.reason??heldCallNote};
      if(answer.state==='aborted'){this.abortFromCard(run,answer.by);return {block:true,reason:'The requester chose abort on the card: this call was not run and the run is cancelled.'};}
      if(answer.switched){modeTook.add(toolCall.id);return guardCall(toolCall,args,hookAsk,false,signal);}
-     if(answer.state!=='approved')return stop((answer.state==='timeout'?'nobody approved this delete or overwrite in time.':'the requester did not approve this delete or overwrite.')+(answer.reason?' Their answer: "'+answer.reason+'"':''));
+     if(answer.state!=='approved')return stop((answer.state==='timeout'?'nobody approved this removal in time.':'the requester did not approve this removal.')+(answer.reason?' Their answer: "'+answer.reason+'"':''));
     }
     // The mode or the requester may have changed meanwhile (a switch, a member's message): the call is then judged by what holds now.
     const still=remoteFull?context.devHosts?.sandbox?.full===true:(await this.permissionMode(run.sessionId)).mode==='full';

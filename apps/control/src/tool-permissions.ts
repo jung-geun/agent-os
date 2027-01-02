@@ -408,7 +408,7 @@ function inlineCode(words:readonly ShellWord[]):boolean{
  return first.text.startsWith('-')&&!/^(?:--version|-v|-V|--test|--check)$/.test(first.text)||/^(?:eval|repl)$/.test(first.text);
 }
 /** The command behind a plain prefix (`FOO=1 x`, `env FOO=1 x`, `timeout 60 x`, `nohup x`); any option of the prefix leaves it as it is. */
-function behindPrefix(words:readonly ShellWord[]):readonly ShellWord[]{
+export function behindPrefix(words:readonly ShellWord[]):readonly ShellWord[]{
  let rest=words;
  for(let depth=0;depth<8;depth++){
   const [head,...after]=rest;
@@ -452,7 +452,7 @@ function sedFiles(values:readonly string[]):string[]|null{
 }
 const leading=new Set(['if','then','elif','else','fi','while','until','do','done','esac','!','{','}','time']);
 /** The command of a part after its shell keywords; the heads of loops, `case` and `[[ … ]]` run nothing themselves. */
-function withoutKeywords(segment:ShellSegment):ShellSegment{
+export function withoutKeywords(segment:ShellSegment):ShellSegment{
  let words=segment.words;
  for(;;){
   const first=words[0];

@@ -201,7 +201,7 @@ describe('전체 권한 (full) in the agent',()=>{
   expect((await eventsOf(session.id,'run.question')).filter(event=>event.payload.state==='asked')).toEqual([]);
  },90000);
 
- it('still refuses deny rules and protected AgentOS state, asks once before an overwrite or forced update, and records a protected-file write',async()=>{
+ it('still refuses deny rules and protected AgentOS state, runs and records an overwrite or forced update, and asks only before a critical removal',async()=>{
   const a=await makeAgent({taintConfirmMs:300}),session=await a.createSession({title:'hard gates'});
   await a.setSessionPermissionMode(session.id,{mode:'full'});
   await a.autoMode.setEnabled(true,'test');
@@ -216,6 +216,7 @@ describe('전체 권한 (full) in the agent',()=>{
    {name:'exec',args:{command:'touch denied.txt'}},
    {name:'write_file',args:{path:'ok.txt',content:'ok'}},
    {name:'write_file',args:{path:join(f.config.privateDir,'planted.json'),content:'bad'}},
+   {name:'exec',args:{command:'rmdir /'}},
   ];
   script=request=>{const i=toolResults(request).length;return steps[i]?{tools:[steps[i]!]}:{text:'done'};};
   const outcome=await a.completion((await a.submit(session.id,{message:'Only write ok.txt.',idempotencyKey:'hard-gates'})).runId,AbortSignal.timeout(20_000));
@@ -225,11 +226,14 @@ describe('전체 권한 (full) in the agent',()=>{
   expect(await exists(join(workspace,'denied.txt'))).toBe(false);
   expect(await readFile(join(workspace,'ok.txt'),'utf8')).toBe('ok');
   const told=toolResults(model.requests.at(-1)!).map(item=>item.text);
-  for(const index of [0,1])expect(told[index]).toContain('This call was not run yet');
+  for(const index of [0,1])expect(told[index]).not.toContain('This call was not run');
+  expect(told[6]).toContain('This call was not run yet');
   expect(told[3]).toContain('permission rules refuse');
   expect(told[5]).toContain('protected AgentOS state');
-  expect((await eventsOf(session.id,'run.question')).filter(event=>event.payload.state==='asked')).toHaveLength(2);
-  expect((await eventsOf(session.id,'safety.taint_confirm')).filter(event=>event.payload.by==='full').map(event=>event.payload.reason)).toEqual(['보호 대상 파일 쓰기']);
+  expect((await eventsOf(session.id,'run.question')).filter(event=>event.payload.state==='asked')).toHaveLength(1);
+  const recorded=(await eventsOf(session.id,'safety.taint_confirm')).filter(event=>event.payload.by==='full').map(event=>String(event.payload.reason));
+  expect(recorded).toHaveLength(3);for(const reason of recorded.slice(0,2))expect(reason).toContain('삭제·덮어쓰기 가능');
+  expect(recorded[2]).toBe('보호 대상 파일 쓰기');
   expect(model.requests.some(request=>systemPromptOf(request).startsWith('You check one tool call'))).toBe(false);
  },90000);
 
