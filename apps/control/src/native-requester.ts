@@ -87,6 +87,8 @@ export interface NativeRunContext {
  approveSetting?(card:{key:string;diff:string;ownerOnly:boolean},options:{toolCallId:string;signal?:AbortSignal|undefined}):Promise<boolean>;
  /** Asks whoever the run works for with the conversation's question card (main runs; an MCP server's elicitation): the answer, or null. */
  ask?(question:unknown,options:{toolCallId:string;signal?:AbortSignal|undefined}):Promise<string|null>;
+ /** The permission mode's own answer to a question a tool is about to ask (full approves and records it, dontAsk refuses); null: ask. */
+ confirmByMode?(tool:string,toolCallId:string,why:string):Promise<'approve'|'refuse'|null>;
  /** A one-time, owner-only confirmation card for the exact artifact delivery. */
  approveArtifactDelivery?(card:{summary:string;details:string},options:{toolCallId:string;signal?:AbortSignal|undefined}):Promise<boolean>;
 }

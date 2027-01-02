@@ -8,7 +8,7 @@ const listLead=/^\s*(?:[-*•]|\d{1,2}[.)]|\([1-9]\d?\))\s+/u;
 const clean=(text:string)=>text.replace(/[\p{Cc}\p{Cf}]/gu,' ').replace(/\s+/gu,' ').trim().slice(0,115).trimEnd();
 export function requestedTodos(request:string):RequestedTodo[]{
  const text=request.slice(0,12_000).replace(/```[^`]*(?:```|$)|`[^`\n]*`|^\s*>.*$/gm,' ').trim();
- if(!text||/^\s*(?:\/|\[AgentOS\])/i.test(text)||interrogative.test(text.split('\n',1)[0]??'')&&!deferred.test(text))return [];
+ if(!text||/^\s*(?:\/|\[AgentOS\b)/i.test(text)||interrogative.test(text.split('\n',1)[0]??'')&&!deferred.test(text))return [];
  const lines=text.split('\n').slice(0,60),parts=lines.flatMap(line=>line.replace(listLead,'').split(connector));
  const found:RequestedTodo[]=[];
  for(const part of parts){

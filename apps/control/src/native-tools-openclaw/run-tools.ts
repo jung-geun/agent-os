@@ -112,7 +112,9 @@ const trusted=(run:NativeRunContext)=>{const role=roleOf(run);return run.authori
 const consoleOwner=(run:NativeRunContext)=>run.role==='main'&&trusted(run)&&roleOf(run)==='owner'&&run.authority().requester?.kind==='owner';
 const refuse=(why:string)=>new AppError('forbidden',why,403);
 /** A card with two answers; true only when the first one was chosen. The card sends "질문: …\n답변: 보내기", so what was answered is read from it. */
-async function confirm(run:NativeRunContext,question:string,id:string,signal:AbortSignal|undefined,yes='보내기'):Promise<boolean>{
+async function confirm(run:NativeRunContext,tool:string,question:string,id:string,signal:AbortSignal|undefined,yes='보내기'):Promise<boolean>{
+ const byMode=await run.confirmByMode?.(tool,id,'다른 곳에 메시지 보내기');
+ if(byMode)return byMode==='approve';
  if(!run.ask)return false;
  const answer=await run.ask({question:question.replace(/\s+/g,' ').slice(0,300),kind:'single',options:[{label:yes},{label:'취소'}]},{toolCallId:id,signal});
  return answer!==null&&answerBody(answer)===yes;
@@ -211,7 +213,7 @@ function messageTool(deps:OpenClawRunDeps,run:NativeRunContext):AgentTool{
   const strict=!!sessionId||!!parseForwardConnector(target);
   if(sessionId&&!deps.destinations||!sessionId&&!deps.reports&&!deps.destinations)throw new AppError('service_unavailable','No destination service is connected.',503);
   const mustConfirm=settings.confirm||!!run.transferBlocked?.();
-  if(mustConfirm&&!await confirm(run,'에이전트가 '+target+'(으)로 메시지를 보내려 합니다: "'+clip(maskDestinationText(input.text),180)+'"',id,signal))return text('Not sent: the owner did not approve it.',{sent:false});
+  if(mustConfirm&&!await confirm(run,'message','에이전트가 '+target+'(으)로 메시지를 보내려 합니다: "'+clip(maskDestinationText(input.text),180)+'"',id,signal))return text('Not sent: the owner did not approve it.',{sent:false});
   const authorize=async()=>{
    signal?.throwIfAborted();
    const fresh=await readMessageSettings(deps.store);
@@ -299,7 +301,7 @@ function sessionTools(deps:OpenClawRunDeps,run:NativeRunContext):AgentTool[]{
    const where=target?'대화 "'+clip(maskNavigationText(target.title),60)+'"':'새 대화 "'+clip(maskNavigationText(input.newTitle!),60)+'"';
    const message=maskNavigationText(input.message);
    const settings=await readMessageSettings(deps.store);
-   if(settings.confirm&&!await confirm(run,'에이전트가 '+where+(input.activeRunId?'의 진행 중인 실행':'')+'에 메시지를 보내려 합니다: "'+clip(message,160)+'"',id,signal))return text('Not sent: the owner did not approve it.',{sent:false});
+   if(settings.confirm&&!await confirm(run,'sessions_send','에이전트가 '+where+(input.activeRunId?'의 진행 중인 실행':'')+'에 메시지를 보내려 합니다: "'+clip(message,160)+'"',id,signal))return text('Not sent: the owner did not approve it.',{sent:false});
    const authorize=async()=>{
     if(!settings.confirm&&(await readMessageSettings(deps.store)).confirm)throw refuse('Session send permission changed.');
     if(target)await writable(target.id);

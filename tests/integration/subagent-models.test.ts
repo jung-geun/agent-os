@@ -443,13 +443,19 @@ describe('sub-agents on other providers',()=>{
   expect(run.result.finalText).toContain('heavy로 계속하세요');
  });
 
- it.each([{answer:'거절' as const,fullWhileWaiting:true},{},{automated:true},{full:true}])('does not start blocked frontier without approval: %j',async options=>{
+ it.each([{answer:'거절' as const,fullWhileWaiting:true},{},{automated:true}])('does not start blocked frontier without approval: %j',async options=>{
   const run=await make([{task:'고비용 작업',tier:'frontier'}],three(),undefined,()=>false,options);
   expect(run.started).toEqual([]);
   expect(run.result.finalText).toContain('heavy로 계속하세요');
   const states=run.events.filter(event=>event.type==='safety.taint_confirm').map(event=>event.payload.state);
-  // Full mode is unattended: it opens no card and refuses at once (docs/guest-safety.md 4.2.1a).
-  expect(states).toEqual('automated' in options||'full' in options?[]:['asked','answer' in options?'refused':'timeout']);
+  expect(states).toEqual('automated' in options?[]:['asked','answer' in options?'refused':'timeout']);
+ });
+
+ it('full mode approves a blocked frontier sub-agent at once, without a card (docs/guest-safety.md 4.2.1a)',async()=>{
+  const run=await make([{task:'고비용 작업',tier:'frontier'}],three(),undefined,()=>false,{full:true});
+  expect(run.started).toHaveLength(1);
+  // No card was asked; the approval is on record.
+  expect(run.events.filter(event=>event.type==='safety.taint_confirm').map(event=>event.payload)).toMatchObject([{state:'auto',by:'full',tool:'spawn_agent'}]);
  });
 
  it('uses Sol high for the OpenAI orchestrator but keeps a conversation model choice',async()=>{

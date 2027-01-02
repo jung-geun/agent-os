@@ -39,7 +39,7 @@ export const McpClientCreate=z.object({
  /** Working folders the client may name as `cwd` (and their subfolders); null or absent: any folder. */
  allowedRoots:z.array(AbsolutePath).max(mcpLimits.maxRoots).nullable().optional(),
  /** Permission modes the client may choose for its tasks; the first is its default. Absent: mcpDefaultModes[trust]. */
- allowedModes:z.array(McpMode).min(1).max(4).optional(),
+ allowedModes:z.array(McpMode).min(1).max(McpMode.options.length).optional(),
  expiresInDays:z.number().int().min(1).max(mcpLimits.maxDays).nullable().default(90),
  rateLimitPerMinute:z.number().int().min(1).max(mcpLimits.maxPerMinute).optional(),
  maxConcurrent:z.number().int().min(1).max(mcpLimits.maxConcurrent).optional(),
@@ -49,7 +49,7 @@ export const McpClientUpdate=z.object({
  name:z.string().trim().min(1).max(80).optional(),
  access:McpAccess.optional(),trust:McpTrust.optional(),
  allowedRoots:z.array(AbsolutePath).max(mcpLimits.maxRoots).nullable().optional(),
- allowedModes:z.array(McpMode).min(1).max(4).optional(),
+ allowedModes:z.array(McpMode).min(1).max(McpMode.options.length).optional(),
  rateLimitPerMinute:z.number().int().min(1).max(mcpLimits.maxPerMinute).optional(),
  maxConcurrent:z.number().int().min(1).max(mcpLimits.maxConcurrent).optional(),
 }).strict();

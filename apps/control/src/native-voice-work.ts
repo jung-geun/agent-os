@@ -183,7 +183,7 @@ export class VoiceWork {
      EXISTS (SELECT 1 FROM native_runs r WHERE r.session_id=q.session_id AND r.role='main' AND r.state IN ('queued','running'))
      OR (q.created_at>${stale} AND NOT EXISTS (SELECT 1 FROM native_runs r WHERE r.session_id=q.session_id AND r.idempotency_key=q.request_key)))`;
     if(Number(open!.n)>=room)return null;
-    await sql`INSERT INTO native_sessions(id,title,channel,connection_id,model,permission_mode,execution_host,execution_host_fingerprint) SELECT ${sessionId},${line(wordsOf(message),60)||'음성 요청'},'console',connection_id,model,permission_mode,execution_host,execution_host_fingerprint FROM native_sessions WHERE id=${mainId}`;
+    await sql`INSERT INTO native_sessions(id,title,channel,connection_id,model,permission_mode,permission_choice,execution_host,execution_host_fingerprint) SELECT ${sessionId},${line(wordsOf(message),60)||'음성 요청'},'console',connection_id,model,permission_mode,permission_choice,execution_host,execution_host_fingerprint FROM native_sessions WHERE id=${mainId}`;
    }
    await sql`INSERT INTO native_voice_requests(main_session_id,request_key,session_id,created_at) VALUES(${mainId},${key},${sessionId},${now})`;
    return sessionId;

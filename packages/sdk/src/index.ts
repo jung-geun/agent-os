@@ -15,7 +15,7 @@
  * `throwOnFailure` is set.
  */
 
-export type PermissionMode='auto'|'manual'|'acceptEdits'|'plan'|'full';
+export type PermissionMode='auto'|'manual'|'acceptEdits'|'plan'|'full'|'dontAsk';
 export type Effort='auto'|'off'|'minimal'|'low'|'medium'|'high'|'xhigh';
 export type ExecStatus='succeeded'|'failed'|'cancelled'|'interrupted'|'blocked'|'max_turns'|'schema_failed';
 /** A JSON Schema object (draft 2020-12 subset the server checks: type, properties, required, items, enum, const, anyOf, $defs/$ref…). */

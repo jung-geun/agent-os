@@ -45,7 +45,7 @@ export const setupSteps=['Control','AI 프로바이더','기본 모델',ui('작�
 type Step=0|1|2|3|4|5;
 interface Item {label:string;detail?:string;run:()=>Promise<void>|void}
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
-const modes:readonly PermissionMode[]=['auto','manual','acceptEdits','plan'];
+const modes:readonly PermissionMode[]=['auto','manual','acceptEdits','plan','dontAsk'];
 
 export class SetupScreen implements Screen {
  readonly id='setup' as const;

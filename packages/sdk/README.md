@@ -58,7 +58,7 @@ console.log(review.output?.risk);
 |---|---|
 | `model` | `/model`이 받는 이름 (`id`, 이름 일부, `<provider>/<id>`). 토큰에 허용 모델 목록이 있으면 그 안에서만 |
 | `effort` | 이 실행만의 추론 강도 (`auto`·`low`·`medium`·`high`·`xhigh`…) — 공용 설정은 바꾸지 않음 |
-| `mode` | 권한 모드 `auto`·`manual`·`acceptEdits`·`plan` (`full`은 API 토큰으로 불가) |
+| `mode` | 권한 모드 `auto`·`manual`·`acceptEdits`·`plan`·`dontAsk` (`full`은 API 토큰으로 불가) |
 | `maxTurns` | 모델 응답 수 한도. 넘으면 `status: 'max_turns'` |
 | `cwd` | AgentOS 기계의 작업 폴더(절대 경로) |
 | `outputSchema` | 최종 답 JSON 스키마. 맞으면 `result.output`, 끝내 안 맞으면 `status: 'schema_failed'`와 `errors` |
