@@ -3,7 +3,7 @@ import {externalModelLabels,externalToolHeading,externalToolReply,externalToolSo
 import {NativeQuestion,NativeTodo,NativeTodoList,nativeTerminalStates,type NativeEvent,type NativeRun,type NativeRunState,type NativeSessionDetail} from '@agent-os/contracts/native-agent';
 import {handoffNotice,shortDuration,thinkingHidden,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
 import {applyRunStatus,newRunStatus,runSummaryLine,modelBreakdown,type RunStatus} from '@agent-os/contracts/native-run-status';
-import {impactLine} from '@agent-os/contracts/approval-summary';
+import {impactText} from '@agent-os/contracts/approval-summary';
 import {clip,painter,wrap,type Paint} from './text.ts';
 
 /*
@@ -134,7 +134,7 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
      const call=asked.data.call;
      run.items.push({kind:'notice',text:'🛡️ '+asked.data.question,tone:'warn',brief:'🛡️ 승인 요청 · '+call.tool});
      run.items.push({kind:'notice',text:'도구: '+call.tool+(call.redacted?' · 비밀값은 [가림]':'')+(call.truncated?' · 가운데 생략':''),tone:'muted',brief:null});
-     if(call.impact)run.items.push({kind:'notice',text:'삭제 영향: '+impactLine(call.impact),tone:'muted',brief:null});
+     if(call.impact)run.items.push({kind:'notice',text:'삭제 영향: '+impactText(call.impact),tone:'muted',brief:null});
      run.items.push({kind:'notice',text:call.input,tone:'muted',brief:null});
     }
    }else if(p.state==='closed')run.items.push({kind:'notice',text:str(p.note)||'⏹ 작업이 끝나 더 이상 필요 없음',tone:'muted'});

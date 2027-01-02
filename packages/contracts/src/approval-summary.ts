@@ -53,3 +53,9 @@ export function callSummary(call:NativeQuestionCall):CallSummary{
  if(call.truncated)settings.push('가운데 생략');
  return {command,settings};
 }
+
+/** The effect with the part of the command that made the card ask, for a surface without the full report beside it. */
+export function impactText(report:string|undefined):string|null{
+ const line=impactLine(report),why=impactSummary(report)?.why;
+ return line&&why?why+' → '+line:line;
+}
