@@ -460,7 +460,7 @@ function withoutKeywords(segment:ShellSegment):ShellSegment{
   if(leading.has(first.text)){words=words.slice(1);continue;}
   if(first.text==='function'){words=words.slice(2);continue;}
   if(first.text==='for'||first.text==='select'||first.text==='case')words=[];
-  else if(first.text==='[['))return {words:[],redirects:[],assignments:[]};
+  else if(first.text==='[['){return {words:[],redirects:[],assignments:[]};}
   break;
  }
  if(words===segment.words)return segment;
@@ -473,7 +473,8 @@ function onlyInScratch(targets:readonly string[],scratch:string):boolean{
  try{
   const home=realpathSync(scratch);
   return targets.length>0&&targets.every(path=>{
-   if(resolve(path)===resolve(scratch)||!inside(home,realpathSync(dirname(path)))return false;
+   const folder=realpathSync(dirname(path));
+   if(resolve(path)===resolve(scratch)||!inside(home,folder)){return false;}
    try{return !lstatSync(path).isSymbolicLink();}catch{return true;}
   });
  }catch{return false;}
