@@ -204,6 +204,9 @@ export function confirmAnswer(answer:string|undefined,offered:readonly ToolRuleS
   chosen=(/^(?:선택지:\n(?:[0-9]+\. [^\n]*\n)+)?\n?메시지:[ \t]*([\s\S]*)$/.exec(rest)?.[1]??'').trim();
  }else chosen=(message.startsWith('질문:')?'':message).trim();
  const who=by?{by}:{};
+ // A card's complete answer wrapped as an answer (or as a typed message) once more: the inner one, to this very question, is what was
+ // chosen. Read as free text it turned 한 번 허용 into a refusal whose reason was the whole message.
+ if(chosen!==message&&/^답변:/.test(after(chosen)??''))return {...who,...confirmAnswer(chosen,offered,question)};
  if(chosen===permissionChoice.once||chosen===confirmChoices.approve)return {choice:'once',...who};
  for(const scope of offered)if(chosen===alwaysChoiceLabel(scope))return {choice:'always',scope,...who};
  if(chosen===permissionChoice.abort)return {choice:'abort',...who};
