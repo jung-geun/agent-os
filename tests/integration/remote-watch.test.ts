@@ -77,6 +77,10 @@ it.each(['github','gitlab'] as const)('%s polls read-only, emits transitions, an
  expect(f.events.every(item=>item.untrusted===true)).toBe(true);
  expect(f.wake).toHaveBeenCalledTimes(1);
  expect(f.wake.mock.calls[0]).toEqual(['originating-session',expect.any(String),expect.stringContaining('CI가 실패했습니다')]);
+ // The owner's screen shows the title; it stays out of the checkpoint, events and wakes (checked at the end).
+ const review=watch.review();
+ expect(review.failed).toEqual([]);expect(review.items.map(item=>item.number).sort()).toEqual([1,2]);
+ expect(review.items[0]).toMatchObject({kind:'pr',title:remoteText,state:'waiting',reasons:expect.arrayContaining(['병합 충돌','검사 실패 1개'])});
  const recorded=f.events.length;
  f.advance();f.mode('conflict-unknown');await watch.poll();
  const polls:PipelinePoll[]=[];
@@ -91,6 +95,7 @@ it.each(['github','gitlab'] as const)('%s polls read-only, emits transitions, an
   expect.objectContaining({number:1,state:'merged',mergedSha:mergeSha,merger:{name:'maintainer'}}),
   expect.objectContaining({number:2,state:'closed',closer:{name:'actual-closer'}}),
  ]));
+ expect(watch.review().items).toEqual([]);
  expect(f.requests.every(req=>req.method==='GET'&&req.authenticated)).toBe(true);
  const serialized=JSON.stringify([f.events,[...f.store.state.values()],f.wake.mock.calls]);
  expect(serialized).not.toContain(remoteText);expect(serialized).not.toContain(f.authValue);
