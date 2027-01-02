@@ -30,7 +30,7 @@ agentos exec --session <대화 ID> "이어서"
 |---|---|
 | `--model M` | 그 대화의 모델 (`/model`과 같은 이름 규칙: id, 이름 일부, `<provider>/<id>`, `default`) |
 | `--effort E` | **이 실행만의** 추론 강도 (`auto`·`off`·`minimal`·`low`·`medium`·`high`·`xhigh`). 공용 `agent.effort`는 그대로 |
-| `--mode` | 대화의 권한 모드 `auto`·`manual`·`acceptEdits`·`plan`·`full`. `full`은 실행이 끝나면 원래 모드로 되돌림 |
+| `--mode` | 대화의 권한 모드 `auto`·`manual`·`acceptEdits`·`plan`·`dontAsk`·`full`. `dontAsk`는 허용 규칙과 읽기 전용 호출만 실행하고 나머지는 카드 없이 거절하므로 CI에 맞음. `full`은 실행이 끝나면 원래 모드로 되돌림 |
 | `--max-turns N` | 모델 응답 수 한도. N번째 응답 뒤 도구를 더 부르려 하면 멈춤 |
 | `--cwd DIR` | 작업 폴더 (기본: 현재 폴더). 지시 앞에 `[작업 폴더]`로 알려 줌 |
 | `--session ID` / `--continue` (`-c`) | 대화 이어가기 / 마지막 exec 대화. 없으면 새 대화 |
@@ -51,7 +51,7 @@ agentos exec --session <대화 ID> "이어서"
 답을 기다리는 `ask_user` 질문도 같습니다(지시 앞에 "사용자가 자리에 없으니 묻지 말고 진행하라"는 한 줄을 붙여 줄임).
 
 - 허용 규칙: `agentos permissions add 'exec(npm test:*)'` 등으로 자주 쓰는 명령을 미리 허용.
-- `--mode full`: 그 실행 동안 일상 작업은 바로 실행하고, 위험 호출은 안전 검사 후 실행하거나 차단. 끝나면 원래 모드로 돌아갑니다.
+- `--mode full`: 그 실행 동안 확인이 필요한 호출도 바로 승인하고 기록합니다. 삭제·덮어쓰기 가능 호출은 카드가 필요하므로 `blocked`로 끝날 수 있습니다. 끝나면 원래 모드로 돌아갑니다.
 - API 토큰으로는 `full`을 켤 수 없습니다(403). 원격에서 카드가 필요한 일은 소유자가 이 컴퓨터에서 실행합니다.
 
 Claude Code `-p`는 보여 줄 수 없는 권한 요청을 거절하고, Codex `exec`는 승인 정책 "never"로 돌아갑니다. AgentOS는

@@ -97,7 +97,7 @@ agentos mcp token revoke <ID>                                    # 즉시 401
 | 범위 | `agent`(태스크 만들기·보내기·취소·답하기 + 읽기) / `agent:read`(읽기만) | `agent` |
 | 신뢰 수준 | `standard`(일반) / `trusted`(신뢰) | `standard` |
 | 허용 작업 폴더 | `cwd`로 지정할 수 있는 폴더(하위 포함). 지정하면 `cwd`가 필수 | 제한 없음 |
-| 허용 권한 모드 | 태스크가 쓸 수 있는 모드. 첫 번째가 기본. `full`(전체 권한)은 절대 불가 | 일반: `acceptEdits`·`manual`·`plan` / 신뢰: `auto` 추가 |
+| 허용 권한 모드 | 태스크가 쓸 수 있는 모드. 첫 번째가 기본. `full`(전체 권한)은 절대 불가. `dontAsk`(허용된 도구만)는 직접 골라야 함 | 일반: `acceptEdits`·`manual`·`plan` / 신뢰: `auto` 추가 |
 | 만료 | 일 수 또는 없음 | 90일 |
 | 분당 요청 | 이 토큰의 HTTP 요청 한도(넘으면 429 + `retry-after`) | 60 |
 | 동시 태스크 | 이 클라이언트가 동시에 돌릴 수 있는 실행 수(넘으면 `too_many_tasks`) | 2 (전체 8) |

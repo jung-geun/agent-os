@@ -9,6 +9,7 @@
 .perm-mode-chip[data-mode="manual"]{color:#7a4b00;color:light-dark(#7a4b00,#e2af76)}
 .perm-mode-chip[data-mode="acceptEdits"]{color:#55309a;color:light-dark(#55309a,#c3b3fb)}
 .perm-mode-chip[data-mode="plan"]{color:#155e52;color:light-dark(#155e52,#8cccbe)}
+.perm-mode-chip[data-mode="dontAsk"]{color:#1f4f8f;color:light-dark(#1f4f8f,#9cc3f5)}
 /* 전체 권한 is a warning: orange word on an orange tint (like Codex's Full access), the only mode with a background. */
 .perm-mode-chip[data-mode="full"]{color:#9a3a00;color:light-dark(#9a3a00,#fe996f);background:#fff0e3;background:light-dark(#fff0e3,#312112);font-weight:600}
 .perm-mode-chip[data-mode="full"]:hover:enabled{background:#ffe2c7;background:light-dark(#ffe2c7,#372718)}
@@ -55,6 +56,7 @@
 :where([data-color-scheme="dark"]) .perm-mode-chip[data-mode="manual"]{color:#f5cf8f}
 :where([data-color-scheme="dark"]) .perm-mode-chip[data-mode="acceptEdits"]{color:#d4c2f7}
 :where([data-color-scheme="dark"]) .perm-mode-chip[data-mode="plan"]{color:#a6e3d6}
+:where([data-color-scheme="dark"]) .perm-mode-chip[data-mode="dontAsk"]{color:#b5d3f8}
 :where([data-color-scheme="dark"]) .perm-mode-list button:hover:enabled,:where([data-color-scheme="dark"]) .perm-mode-list button:focus-visible{background:#2c3137}
 :where([data-color-scheme="dark"]) .perm-mode-list button[aria-checked="true"]{background:#24364d}
 :where([data-color-scheme="dark"]) .perm-mode-check{color:#8cb9f0}

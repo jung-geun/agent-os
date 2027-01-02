@@ -173,7 +173,7 @@ export class NativeBranches {
    // For a timeline snapshot, stage only the new file first; a failed save must not leave a visible half-fork.
    if(at)await this.host.saveTranscript(id,cut.messages);
    try{await this.sql.begin(async sql=>{
-    await sql`INSERT INTO native_sessions(id,title,channel,connection_id,model,permission_mode,forked_from_session_id,forked_from_run_id,execution_host,execution_host_fingerprint) VALUES(${id},${title},'console',${source.connection_id??null},${source.model??null},${source.permission_mode??null},${sessionId},${runId},${source.execution_host??null},${source.execution_host_fingerprint??null})`;
+    await sql`INSERT INTO native_sessions(id,title,channel,connection_id,model,permission_mode,permission_choice,forked_from_session_id,forked_from_run_id,execution_host,execution_host_fingerprint) VALUES(${id},${title},'console',${source.connection_id??null},${source.model??null},${source.permission_mode??null},${source.permission_choice??null},${sessionId},${runId},${source.execution_host??null},${source.execution_host_fingerprint??null})`;
     for(const turn of included){
      const row=turn.row,copy=randomUUID();
      if(!at||row.finished_at) pairs.push([String(row.id),copy]);

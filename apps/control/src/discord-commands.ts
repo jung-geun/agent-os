@@ -49,7 +49,7 @@ const options:Partial<Record<typeof nativeCommands[number]['name'],CommandOption
  resume:[{type:3,name:'value',description:'비우면 이전 세션 목록에서 고르기 · 메모를 쓰면 멈춘 작업을 이어서 진행 · 또는 세션 id',required:false}],
  fast:[{type:3,name:'value',description:'켜기 또는 끄기',required:false,choices:choices(['on','off'])}],
  // full (전체 권한, managers only) takes how long as a second option: "/mode full 8h".
- mode:[{type:3,name:'value',description:'권한 모드 (비우면 지금 모드 보기 · full: 확인 없이 모두 실행)',required:false,choices:choices(['auto','manual','edits','plan','full'])},
+ mode:[{type:3,name:'value',description:'권한 모드 (비우면 지금 모드 보기 · full: 확인 없이 실행 · allowed: 허용된 도구만)',required:false,choices:choices(['auto','manual','edits','plan','full','allowed'])},
   {type:3,name:'duration',name_localizations:{ko:'기간'},description:'full(전체 권한)의 기간 (기본 '+fullAccessDefaultHours+'시간, 끝나면 auto)',required:false,choices:fullAccessDurations.map(item=>({name:item.label,value:item.value}))}],
  // Free text: "log" lists the compactions (answered only to the asker), anything else tells the summary what to keep.
  compact:[{type:3,name:'value',description:'log: 압축 기록 보기 · 또는 요약에 꼭 남길 내용',required:false}],

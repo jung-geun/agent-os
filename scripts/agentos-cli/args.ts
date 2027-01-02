@@ -57,7 +57,7 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos doctor [--fix] [--json] 설치 전체 점검을 출력하고, 터미널이면 고칠 항목을 골라 실행. --fix: 안전한 수정만 자동 적용
   agentos chat [메시지] [--session ID|--new|--continue] [--json]
                                   메시지 없이 터미널에서 실행하면 채팅 화면, 메시지가 있으면 보내고 답을 출력
-  agentos exec "지시" [--json] [--quiet] [--model M] [--effort E] [--mode auto|manual|acceptEdits|plan|full]
+  agentos exec "지시" [--json] [--quiet] [--model M] [--effort E] [--mode auto|manual|acceptEdits|plan|dontAsk|full]
                [--max-turns N] [--cwd DIR] [--session ID|--continue] [--output-schema FILE.json] [--no-stdin]
                                   비대화형 실행 (agentos -p "지시" 도 같음): 파이프로 받은 stdin을 지시에 붙여 끝까지 실행하고 최종 답만
                                   stdout에. --json: JSON Lines 이벤트 · 종료 코드 0 성공, 1 실패·중단, 3 확인 카드 필요, 4 턴 한도, 5 스키마
