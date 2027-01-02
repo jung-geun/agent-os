@@ -6,8 +6,9 @@ import {AppError} from '@agent-os/contracts';
 
 /*
  * Approval of MCP tool calls. A server the owner marked "승인 필요" (requireApproval) no longer has its calls refused: the call waits
- * here, as a request, until the owner or a manager decides (web console, Discord or Telegram buttons) or the request expires
- * (default 10 minutes, then it counts as denied). The run that waits is cancelled → its request is cancelled too.
+ * here, as a request, until the owner or a manager decides (web console, Discord or Telegram buttons). A request never expires: after
+ * `waitMs` the call ends unrun (`waiting`) so the run can go on, and the same call later adopts the request or its answer. A run
+ * cancelled while its call waits cancels the request.
  *
  * Requests are kept in Control's private store (`mcp-approvals.json`), so a pending request is still listed (and can be decided,
  * with its buttons) after a restart. The call itself lives in the run that made it: when Control restarts the run is resumed or
@@ -18,7 +19,7 @@ import {AppError} from '@agent-os/contracts';
  * decision is audited (who, when, what). "approve-always-this-tool" approves the same server+tool for the rest of that session.
  */
 
-export const mcpApprovalDefaults={expiryMs:10*60_000,keepDecided:100,displayMax:1500} as const;
+export const mcpApprovalDefaults={waitMs:3*60_000,keepDecided:100,displayMax:1500} as const;
 export const McpApprovalDecision=z.enum(['approve-once','approve-always-this-tool','deny']);
 export type McpApprovalDecision=z.infer<typeof McpApprovalDecision>;
 export const McpApprovalStatus=z.enum(['pending','approved','denied','expired','cancelled']);
@@ -48,7 +49,7 @@ const Saved=z.object({items:z.record(z.string(),McpApprovalRecord).default({}),g
 
 export type McpApprovalOutcome=
  |{approved:true;via:'once'|'always'|'session'}
- |{approved:false;reason:'denied'|'expired'|'cancelled';note?:string};
+ |{approved:false;reason:'denied'|'expired'|'cancelled'|'waiting';note?:string};
 export interface McpApprovalRequest {
  runId:string;sessionId:string;server:string;tool:string;args:unknown;
  /** Secret values of the server's configuration, masked wherever they appear in the arguments. */
@@ -65,7 +66,8 @@ export interface McpApprovalOptions {
  audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;
  onError?:(error:unknown)=>void;
  now?:()=>number;
- expiryMs?:number;
+ /** How long a call waits before its run goes on without it (the request stays open). */
+ waitMs?:number;
  /** Whether a chat-channel user may decide (a manager of that channel). The console owner needs no check. */
  isManager?:(kind:'discord'|'telegram'|'slack'|'googlechat',userId:string)=>boolean;
 }
@@ -112,18 +114,16 @@ export class McpApprovals {
  #records=new Map<string,McpApprovalRecord>();
  #grants=new Map<string,Set<string>>();
  #waiters=new Map<string,(outcome:McpApprovalOutcome)=>void>();
- #timers=new Map<string,NodeJS.Timeout>();
  #listeners=new Set<McpApprovalListener>();
  #loaded:Promise<void>|undefined;
  #writes:Promise<unknown>=Promise.resolve();
- #closed=false;
  constructor(private readonly store:Store,private readonly options:McpApprovalOptions={}){}
 
  #now(){return (this.options.now??Date.now)();}
  #report(error:unknown){try{this.options.onError?.(error);}catch{/* an observer never breaks approvals */}}
  #audit(type:string,payload:Record<string,unknown>){void this.options.audit?.(type,payload).catch(error=>this.#report(error));}
 
- /** Reads the stored requests; pending ones are given their expiry timers again. Safe to call twice. */
+ /** Reads the stored requests. Safe to call twice. */
  start():Promise<void>{
   return this.#loaded??=(async()=>{
    try{
@@ -134,10 +134,9 @@ export class McpApprovals {
      for(const [session,keys] of Object.entries(parsed.grants))this.#grants.set(session,new Set(keys));
     }
    }catch(error){this.#report(error);}
-   for(const record of this.#records.values())if(record.status==='pending')this.#arm(record);
   })();
  }
- async close(){this.#closed=true;for(const timer of this.#timers.values())clearTimeout(timer);this.#timers.clear();await this.#writes.catch(()=>undefined);}
+ async close(){await this.#writes.catch(()=>undefined);}
 
  /** Called after every change of a request (created, decided, expired, cancelled, message attached). */
  onChange(listener:McpApprovalListener){this.#listeners.add(listener);return ()=>{this.#listeners.delete(listener);};}
@@ -153,19 +152,11 @@ export class McpApprovals {
   write.catch(error=>this.#report(error));
   return write;
  }
- #arm(record:McpApprovalRecord){
-  clearTimeout(this.#timers.get(record.id));
-  if(this.#closed)return;
-  const timer=setTimeout(()=>{void this.#finish(record.id,'expired',null,{note:'시간 안에 결정이 없어 만료되었습니다.'});},Math.max(0,Date.parse(record.expiresAt)-this.#now()));
-  timer.unref?.();
-  this.#timers.set(record.id,timer);
- }
  static grantKey(server:string,tool:string){return server+'\t'+tool;}
  /** Moves a pending request to its final state and wakes the call waiting for it. */
  async #finish(id:string,status:'approved'|'denied'|'expired'|'cancelled',by:McpApprovalWho|null,extra:{mode?:NonNullable<McpApprovalRecord['decision']>['mode'];reason?:string;note?:string}={}){
   const record=this.#records.get(id);
   if(!record||record.status!=='pending')return false;
-  clearTimeout(this.#timers.get(id));this.#timers.delete(id);
   const mode=extra.mode??(status==='expired'||status==='cancelled'?status:status==='denied'?'deny':'approve-once');
   record.status=status;
   record.decision={mode,by,at:new Date(this.#now()).toISOString(),...extra.reason?{reason:extra.reason}:{}};
@@ -212,17 +203,25 @@ export class McpApprovals {
    const now=this.#now();
    record=McpApprovalRecord.parse({
     id:randomUUID(),runId:input.runId,sessionId:input.sessionId,server:input.server,tool:input.tool,args:maskArgs(input.args,input.secrets??[]),argsHash:hash,
-    requestedAt:new Date(now).toISOString(),expiresAt:new Date(now+(this.options.expiryMs??mcpApprovalDefaults.expiryMs)).toISOString(),
+    requestedAt:new Date(now).toISOString(),// Not used: only a version before 0.1.66 (a rollback) reads it.
+    expiresAt:new Date(now+7*24*3600_000).toISOString(),
     origin:input.origin??{kind:'unknown'},status:'pending',...input.singleUse?{singleUse:true}:{},
    });
    this.#records.set(record.id,record);
    this.#audit('mcp_approval.requested',{id:record.id,runId:record.runId,sessionId:record.sessionId,server:record.server,tool:record.tool,args:record.args,origin:whoLabel(record.origin),at:record.requestedAt});
   }
   const id=record.id;
-  this.#arm(record);
   const answer=new Promise<McpApprovalOutcome>(resolve=>{
-   this.#waiters.set(id,resolve);
-   input.signal?.addEventListener('abort',()=>{void this.#finish(id,'cancelled',null,{note:'실행이 취소되었습니다.'});},{once:true});
+   let timer:NodeJS.Timeout|undefined;
+   const abort=()=>{void this.#finish(id,'cancelled',null,{note:'실행이 취소되었습니다.'});};
+   const done=(outcome:McpApprovalOutcome)=>{clearTimeout(timer);input.signal?.removeEventListener('abort',abort);resolve(outcome);};
+   this.#waiters.set(id,done);
+   input.signal?.addEventListener('abort',abort,{once:true});
+   // A single-use request is never adopted by a later call, so its call waits for the answer itself.
+   if(!input.singleUse){
+    timer=setTimeout(()=>{if(this.#waiters.get(id)===done){this.#waiters.delete(id);done({approved:false,reason:'waiting'});}},this.options.waitMs??mcpApprovalDefaults.waitMs);
+    timer.unref?.();
+   }
   });
   await this.#persist().catch(()=>undefined);
   this.#emit(record);
@@ -299,6 +298,7 @@ export class McpApprovals {
 export function refusalText(server:string,tool:string,outcome:Extract<McpApprovalOutcome,{approved:false}>):string{
  const what='MCP tool "'+server+'/'+tool+'"';
  if(outcome.reason==='expired')return 'Not run: the owner did not approve '+what+' within the time limit (the request expired and counts as denied). Do not retry it unless the owner asks; tell them what you wanted to run and why.';
+ if(outcome.reason==='waiting')return 'Not run yet: nobody has decided about '+what+'. That is not a refusal – the request stays open with no time limit. Do not do it another way. Go on with work that does not need it; once approved, the same call with the same input runs without asking again. If nothing else is left, tell the owner which approval waits and why.';
  if(outcome.reason==='cancelled')return 'Not run: the approval request for '+what+' was cancelled'+(outcome.note?' ('+outcome.note+')':'')+'.';
  return 'Denied: the owner refused to run '+what+(outcome.note?' (reason: '+outcome.note+')':'')+'. Do not retry the same call; tell the owner what you could not do, or ask what they would rather have.';
 }

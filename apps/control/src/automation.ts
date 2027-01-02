@@ -256,7 +256,7 @@ export class AutomationService {
  }
  private fresh(item:StoredApproval){
   const current=this.items.find(row=>row.id===item.card.automationId);
-  return Date.parse(item.card.expiresAt)>+this.now()&&!!current&&revisionHash(current,this.routeOf(current))===item.base&&proposedHash(item.card.operation,item.candidate,this.routeOf(item.candidate))===item.card.hash;
+  return !!current&&revisionHash(current,this.routeOf(current))===item.base&&proposedHash(item.card.operation,item.candidate,this.routeOf(item.candidate))===item.card.hash;
  }
  pendingApprovals(){return this.approvalLedger.pending.filter(item=>this.fresh(item));}
  private async approvalModel(item:Automation):Promise<string>{

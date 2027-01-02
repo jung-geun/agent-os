@@ -96,12 +96,12 @@ describe('durable automation approvals',()=>{
   expect(await service.decideApproval(revised.card.id,decision(revised,'revise','use a shorter timeout'),'owner')).toMatchObject({result:{waiting:false,message:expect.stringContaining('use a shorter timeout')}});
  });
 
- it('keeps the request for seven days over restart; expiry never enables it',async()=>{
+ it('keeps the request with no time limit, over a restart too; waiting never enables it',async()=>{
   const a=await ask();await service.close();now+=approvalTtlMs-1000;service=await start();
   expect(service.pendingApprovals().map(item=>item.card)).toEqual([a.card]);
-  now+=1000;expect(service.pendingApprovals()).toHaveLength(0);
-  await expect(service.decideApproval(a.card.id,decision(a,'approve'),'owner')).rejects.toMatchObject({status:409});
-  expect(service.get(a.card.automationId).enabled).toBe(false);
+  now+=60*approvalTtlMs;expect(service.pendingApprovals()).toHaveLength(1);expect(service.get(a.card.automationId).enabled).toBe(false);
+  await service.decideApproval(a.card.id,decision(a,'approve'),'owner');
+  expect(service.get(a.card.automationId).enabled).toBe(true);
  });
 
  it('moves the same pending card to the next Control generation, with one writer',async()=>{
