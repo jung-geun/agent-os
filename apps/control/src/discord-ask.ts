@@ -1,6 +1,7 @@
 import {automationApprovalHint} from '@agent-os/contracts/automation-approval';
 import {randomBytes} from 'node:crypto';
 import {z} from 'zod';
+import {impactLine} from '@agent-os/contracts/approval-summary';
 import type {NativeQuestion,NativeQuestionCall} from '@agent-os/contracts/native-agent';
 import {permissionCardChoices} from '@agent-os/contracts/tool-permissions';
 
@@ -108,7 +109,7 @@ export function callFile(call:NativeQuestionCall){return {name:callFileName,cont
 function permissionDescription(question:NativeQuestion,lead:string,after:string){
  if(!question.call)return {description:joinDescription(lead,after),attached:false};
  const room=limits.embedDescription-[lead,after].filter(Boolean).join('\n\n').length-4;
- const impact=question.call.impact?'**삭제 영향 (서버 확인)**\n'+fence+'\n'+escapeFence(question.call.impact)+'\n'+fence:'';
+ const impact=question.call.impact?'⚠️ **삭제 영향** '+'`'+impactLine(question.call.impact)!.replace(/`/g,"'")+'`':'';
  const call=callMarkdown(question.call,room-impact.length-(impact?2:0));
  return {description:joinDescription(lead,impact,call.text,after),attached:call.attached};
 }

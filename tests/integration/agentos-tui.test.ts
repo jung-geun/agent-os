@@ -246,8 +246,9 @@ describe('agent TUI: one turn against a fake Control',()=>{
   expect(screen).toContain('› 저장소 구조를 알려 줘');
   expect(screen).toMatch(/● .*ls -la.*exit 0/);
   expect(screen).not.toContain('README.md');                // folded: the result is not shown
-  expect(screen).toContain('확인이 필요합니다');
+  expect(screen).toContain('승인 필요 · exec');
   expect(screen).toContain('rm -rf build');
+  expect(screen).toMatch(/▶ 1 한 번 허용 +2 거절 +3 중단/);   // the choices on one row
   await app.handle({name:'ctrl',letter:'o'});                // Ctrl+O unfolds the tool calls
   expect(strip(app.frame(90,40).lines.join('\n'))).toContain('README.md');
   await app.handle({name:'ctrl',letter:'o'});
