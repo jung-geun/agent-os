@@ -5,7 +5,7 @@ import {ui} from './tui-style.ts';
 import type {CliModelTier,CliModelTiers,CliTierModel} from '@agent-os/contracts/cli-models';
 import type {NativeEffortSetting,NativeEffortView,NativeQuestion,NativeQueueMode,NativeTier} from '@agent-os/contracts/native-agent';
 import {modelLabel} from '@agent-os/contracts/native-run-status';
-import {permissionModeInfo,PermissionMode} from '@agent-os/contracts/permission-mode';
+import {permissionModeArg,permissionModeInfo,PermissionMode} from '@agent-os/contracts/permission-mode';
 import {permissionCardChoices,permissionChoice} from '@agent-os/contracts/tool-permissions';
 import {activeRun,openAsks,pendingQuestion,type ChatAsk,type ChatRun} from './chat-model.ts';
 import {ChatSession,defaultSession,unusedSession} from './chat-session.ts';
@@ -39,10 +39,9 @@ import {sessionState} from './session.ts';
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const spinner=[ui('·'),ui('✢'),ui('✳'),ui('✶'),ui('✻'),ui('✽'),ui('✻'),ui('✶'),ui('✳'),ui('✢')];
-/** Ctrl+Y order, as Claude Code's (default → accept edits → plan); 전체 권한 only on purpose, with /mode full. */
+/** Ctrl+Y order, as Claude Code's (default → accept edits → plan); 전체 권한 and 허용된 도구만 only on purpose, with /mode full and /mode allowed. */
 export const modeCycle:readonly PermissionMode[]=['auto','manual','acceptEdits','plan'];
-const modeArg=(mode:PermissionMode)=>mode==='acceptEdits'?'edits':mode;
-/** The mode after `current` in the Ctrl+Y cycle (from full, or an unknown mode, back to auto). */
+/** The mode after `current` in the Ctrl+Y cycle (from full, dontAsk or an unknown mode, back to auto). */
 export function nextMode(current:string|null|undefined):PermissionMode{
  const index=modeCycle.indexOf((current??'auto') as PermissionMode);
  return index<0?'auto':modeCycle[(index+1)%modeCycle.length]!;
@@ -506,7 +505,7 @@ export class AgentScreen implements Screen {
   if(this.child){this.ctx.notify(ui('하위 에이전트는 원래 대화의 권한 모드를 따릅니다. Esc로 돌아가 바꾸세요.'),'warn');return;}
   const next=nextMode(session.model.mode);
   try{
-   await (await this.ctx.client()).side('/mode '+modeArg(next),session.sessionId);
+   await (await this.ctx.client()).side('/mode '+permissionModeArg(next),session.sessionId);
    session.model.mode=next;
    void this.feed.refresh(true);
    this.ctx.notify('권한 모드: '+permissionModeInfo[next].label+ui(' — ')+permissionModeInfo[next].description);
@@ -713,6 +712,7 @@ export class AgentScreen implements Screen {
   }
   if(card.question.call){
    out.push(side(paint('muted','도구: '+card.question.call.tool+(card.question.call.redacted?ui(' · 비밀값은 [가림]'):''))));
+   if(card.question.call.impact){out.push(side('삭제 영향 (서버 확인)'));for(const row of card.question.call.impact.split('\n'))out.push(side(paint('muted',clip(row,inner))));}
    for(const row of card.question.call.input.split('\n').slice(0,4))out.push(side(paint('muted',clip(row,inner))));
   }
   options.forEach((option,index)=>{

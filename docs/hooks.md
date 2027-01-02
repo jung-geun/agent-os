@@ -66,8 +66,8 @@ Claude Code `settings.json`의 `hooks` 형식을 그대로 읽으므로, Claude 
   "session_id": "<대화 id>",
   "transcript_path": "<AgentOS 홈>/native-agent/sessions/<대화 id>.json",
   "cwd": "<작업 폴더>",
-  "permission_mode": "default | auto | acceptEdits | plan | bypassPermissions",
-  "agentos_permission_mode": "manual | auto | edits | plan | full",
+  "permission_mode": "default | auto | acceptEdits | plan | bypassPermissions | dontAsk",
+  "agentos_permission_mode": "manual | auto | acceptEdits | plan | full | dontAsk",
   "hook_event_name": "PreToolUse"
 }
 ```
@@ -119,7 +119,7 @@ stdout JSON 필드:
 
 ## 4. 보안 설계
 
-1. **넓히지 못함**: 훅의 `allow`는 "반대하지 않음"일 뿐입니다. PreToolUse 뒤에도 역할 정책, 권한 모드(plan 등), 외부 내용 오염(taint) 규칙, 소유자의 거부·허용 규칙, 확인 카드가 모두 그대로 판정합니다(`guardCall`). `updatedInput`으로 바뀐 입력도 도구 스키마 검사와 이 판정을 다시 받습니다. `deny`·`ask`는 좁히기만 합니다 — `ask`는 전체 권한(full) 모드에서도, 소유자의 허용 규칙·읽기 전용 명령 자동 허용이 있어도 확인 카드를 띄우며(카드에 "항상 허용" 규칙 제안은 없음), 카드에서 승인된 호출은 비밀값 전송 카드를 다시 묻지 않습니다. 훅이 없을 때 전체 권한·자동 모드가 카드를 생략하는 기존 규칙은 그대로입니다.
+1. **넓히지 못함**: 훅의 `allow`는 "반대하지 않음"일 뿐입니다. PreToolUse 뒤에도 역할 정책, 권한 모드(plan 등), 외부 내용 오염(taint) 규칙, 소유자의 거부·허용 규칙, 확인 카드가 모두 그대로 판정합니다(`guardCall`). `updatedInput`으로 바뀐 입력도 도구 스키마 검사와 이 판정을 다시 받습니다. `deny`·`ask`는 좁히기만 합니다 — `ask`는 소유자의 허용 규칙·읽기 전용 명령 자동 허용이 있어도 확인 카드를 띄우며(카드에 "항상 허용" 규칙 제안은 없음), 전체 권한(full)에서는 카드 없이 승인·기록하고 허용된 도구만(dontAsk)에서는 바로 거절합니다. 카드에서 승인된 호출은 비밀값 전송 카드를 다시 묻지 않습니다. PreToolUse·PermissionRequest의 거부는 모든 모드에서 지켜집니다. 훅이 없을 때 전체 권한·자동 모드가 카드를 생략하는 기존 규칙은 그대로입니다.
 2. **프로젝트 훅 승인(trust)**: 저장소에 들어 있는 `.claude/settings.json`·`.agents/settings.json`·`.agents/hooks.json`은 남(또는 외부 내용에 속은 에이전트)이 쓴 것일 수 있으므로, 소유자가 웹 설정에서 내용을 보고 승인하기 전에는 실행하지 않습니다. 승인은 파일 경로+sha256으로 `private/agent-hooks.json`(권한 600, 에이전트가 읽거나 쓸 수 없는 보호 영역)에 기록되고, 내용이 한 글자라도 바뀌면 다시 승인을 기다립니다(Claude Code의 신뢰 확인·Codex의 해시 기반 trust와 같은 방식). 승인 API는 소유자 세션 전용입니다.
 3. **전역 파일 보호**: `<홈>/hooks.json`은 소유자 소유·권한 600·일반 파일일 때만 읽고, 에이전트의 파일 도구와 샌드박스 exec에는 보호 경로(`protectedRoots`)로 막아 둡니다. 전역 파일이 에이전트 작업 폴더 안에 있으면(에이전트가 고칠 수 있으므로) 쓰지 않습니다.
 4. **게스트·멤버·자동화**: 실행의 실효 역할(`runRole`: 실행을 시작한 사람과 끼워 넣은 메시지를 보낸 모든 사람 중 가장 낮은 역할, 이벤트마다 다시 읽음)이 소유자·관리자가 아니면 — 게스트·멤버의 말이 섞였거나 자동화·웹훅(`system`)이 시작한 실행 — 프로젝트 훅을 쓰지 않습니다. 저장소에 든 훅 파일은 소유자가 승인했어도 "소유자가 직접 시킨 일"에만 돌게 하려는 것입니다. 전역 훅은 소유자 정책이므로 모든 실행에 적용합니다(게스트의 입력이 stdin으로 전역 훅에 전달될 수 있으니 훅 스크립트는 입력을 데이터로만 다루세요). `/compact`·`/clear`에서는 명령을 보낸 사람 기준입니다.

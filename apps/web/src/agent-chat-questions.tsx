@@ -63,7 +63,7 @@ function Row({item,nowMs,selected,onSelect,draft,onDraft,busy,onAnswer,onOpenSes
   </div>
   {open&&<div id={id} className="chat-question-detail">
    <p className="chat-question-full">{question.question}</p>
-   {question.call&&<div className="chat-question-call"><strong>도구 {question.call.tool}</strong><pre>{question.call.input}</pre></div>}
+   {question.call&&<div className="chat-question-call"><strong>도구 {question.call.tool}</strong><pre>{question.call.input}</pre>{question.call.impact&&<><strong>삭제 영향 (서버 확인)</strong><pre>{question.call.impact}</pre></>}</div>}
    {(plan||item.kind!=='card')&&(question.options?.length??0)>0&&<ul className="chat-question-options">{question.options!.map(option=><li key={option.label}><strong>{option.label}</strong>{option.description&&<span> — {option.description}</span>}</li>)}</ul>}
    {item.kind==='card'&&!plan&&!question.automation&&<p className="chat-muted chat-question-note">"항상 허용"은 한꺼번에 고를 수 없습니다. <button type="button" className="chat-link-button" onClick={()=>onOpenSession(item.sessionId)}>대화의 카드</button>에서 하나씩 고르세요.</p>}
   </div>}

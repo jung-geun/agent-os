@@ -35,12 +35,12 @@ const table:Row[]=[
  ['message','network','A','CC','CC','H'],['tts','network','A','CC','CC','H'],['image_generate','network','A','CC','CC','H'],
  ['unclassified_plugin_tool',null,'A','CC','CC','H'],
 ];
-const letter:Record<ModeDecision,string>={allow:'A',confirm:'C',hide:'H'};
+const letter:Record<ModeDecision,string>={allow:'A',confirm:'C',hide:'H',refuse:'R'};
 const at=(mode:Mode,tool:string,risk:PluginRisk|null,inWorkspace?:boolean,readOnlyAction?:boolean)=>letter[modeDecision(mode,{tool,risk,inWorkspace,readOnlyAction})];
 
 describe('permission modes',()=>{
- it('lists five modes with Korean labels, descriptions and the shortcut digits 1-5; auto is the default',()=>{
-  expect(PermissionMode.options).toEqual(['auto','manual','acceptEdits','plan','full']);
+ it('lists six modes with Korean labels, descriptions and the shortcut digits 1-6; auto is the default',()=>{
+  expect(PermissionMode.options).toEqual(['auto','manual','acceptEdits','plan','full','dontAsk']);
   expect(permissionModes).toEqual(PermissionMode.options);
   expect(defaultPermissionMode).toBe('auto');
   expect(permissionModeInfo).toEqual({
@@ -48,7 +48,8 @@ describe('permission modes',()=>{
    manual:{label:'수동',description:'편집과 대부분의 명령 전에 확인',shortcut:'2'},
    acceptEdits:{label:'편집 수락',description:'묻지 않고 작업 폴더 파일을 편집',shortcut:'3'},
    plan:{label:'계획',description:'편집하기 전에 탐색하고 계획을 제시',shortcut:'4'},
-   full:{label:'전체 권한',description:'일상 작업은 바로, 위험 작업은 검사·차단 — 무인 실행',shortcut:'5'},
+   full:{label:'전체 권한',description:'확인 없이 바로 실행, 삭제·덮어쓰기만 한 번 확인',shortcut:'5'},
+   dontAsk:{label:'허용된 도구만',description:'읽기와 허용 규칙만 실행, 나머지는 묻지 않고 거절',shortcut:'6'},
   });
   expect(PermissionModeUpdate.safeParse({mode:'plan'}).success).toBe(true);
   // A duration goes with full only, and must be readable.
@@ -68,7 +69,9 @@ describe('permission modes',()=>{
    // full allows every call in the contract (what it still keeps and whom it applies to is the server's, native-agent.ts guardCall).
    expect([at('full',tool,risk,true),at('full',tool,risk,false),at('full',tool,risk,undefined,true)],tool).toEqual(['A','A','A']);
    // Listing tools (nothing known about the call): only plan hides, and it hides exactly the non-read tools.
-   for(const mode of permissionModes)expect(modeDecision(mode,{tool,risk}),mode+' '+tool).toBe(mode==='plan'&&risk!=='read'?'hide':mode==='plan'||mode==='auto'||mode==='full'||risk==='read'||risk==='write-own'||['spawn_agent','resume_agent','task_graph','cancel_agent','wait_agent','list_agents'].includes(tool)?'allow':'confirm');
+   // dontAsk never asks: reads and child control run, everything else is refused unless an allow rule covers it (the server's).
+   expect(modeDecision('dontAsk',{tool,risk}),'dontAsk '+tool).toBe(risk==='read'||['spawn_agent','resume_agent','task_graph','cancel_agent','wait_agent','list_agents'].includes(tool)?'allow':'refuse');
+   for(const mode of permissionModes)if(mode!=='dontAsk')expect(modeDecision(mode,{tool,risk}),mode+' '+tool).toBe(mode==='plan'&&risk!=='read'?'hide':mode==='plan'||mode==='auto'||mode==='full'||risk==='read'||risk==='write-own'||['spawn_agent','resume_agent','task_graph','cancel_agent','wait_agent','list_agents'].includes(tool)?'allow':'confirm');
   }
  });
 
@@ -90,7 +93,8 @@ describe('permission modes',()=>{
   expect(['edits','acceptEdits','accept-edits','편집 수락','3'].map(parsePermissionModeArg)).toEqual(Array(5).fill('acceptEdits'));
   expect(['plan',' PLAN ','계획','4'].map(parsePermissionModeArg)).toEqual(Array(4).fill('plan'));
   expect(['full','전체 권한','전체','5','FULL'].map(parsePermissionModeArg)).toEqual(Array(5).fill('full'));
-  expect(['bypass','','6','yolo'].map(parsePermissionModeArg)).toEqual([null,null,null,null]);
+  expect(['dontAsk','allowed','허용된 도구만','6'].map(parsePermissionModeArg)).toEqual(Array(4).fill('dontAsk'));
+  expect(['bypass','','7','yolo'].map(parsePermissionModeArg)).toEqual([null,null,null,null]);
  });
 
  it('reads /mode full with a duration, and the duration words themselves',()=>{
@@ -129,6 +133,8 @@ describe('permission modes',()=>{
   expect(permissionModePromptLine('plan')).toContain('명령을 실행하지 마세요');
   expect(permissionModePromptLine('manual')).toContain('확인');
   expect(permissionModePromptLine('acceptEdits')).toContain('작업 폴더');
-  expect(permissionModePromptLine('full')).toContain('확인 카드 없이');
+  expect(permissionModePromptLine('full')).toContain('카드 없이 바로 승인');
+  expect(permissionModePromptLine('full')).toContain('삭제·덮어쓰기');
+  expect(permissionModePromptLine('dontAsk')).toContain('확인 카드 없이 바로 거절');
  });
 });

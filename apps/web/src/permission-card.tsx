@@ -1,6 +1,6 @@
 import {useEffect,useId,useRef,useState,type FormEvent,type ReactNode} from 'react';
 import type {NativeQuestion,NativeQuestionCall} from '@agent-os/contracts/native-agent';
-import {permissionChoice,toolRuleScopeLabels,type PermissionCardChoices} from '@agent-os/contracts/tool-permissions';
+import {toolRuleScopeLabels,type PermissionCardChoices} from '@agent-os/contracts/tool-permissions';
 import {answerText} from './agent-chat-model.ts';
 import './permission-card.css';
 
@@ -14,7 +14,7 @@ export function cardVerdict(choices:PermissionCardChoices,result:CardResult):Car
  if(result.state==='closed')return {tone:'closed',text:(result.note?result.note.replace('더 이상 필요 없음','닫힘'):'⏹ 작업이 끝나 닫힘').slice(0,80)};
  const answer=(result.answer??'').trim(),by=' ('+(result.by??'소유자')+')';
  if(answer===choices.once.label||answer==='실행 허용')return {tone:'allow',text:'✅ 한 번 허용'+by};
- if(answer.startsWith(permissionChoice.alwaysPrefix))return {tone:'allow',text:'✅ '+answer+by};
+ if(choices.always.some(choice=>answer===choice.label))return {tone:'allow',text:'✅ '+answer+by};
  if(choices.abort&&answer===choices.abort.label)return {tone:'refuse',text:'⛔ 중단'+by};
  if(!answer||answer===choices.refuse.label)return answer?{tone:'refuse',text:'⛔ 거절'+by}:{tone:'allow',text:'✅ 답변함'+by};
  return {tone:'refuse',text:'⛔ 거절: '+(answer.length>40?answer.slice(0,40)+'…':answer)+by};
@@ -94,6 +94,7 @@ export function CallBlock({call}:{call:NativeQuestionCall}){
  const copy=()=>{void navigator.clipboard?.writeText(call.input).then(()=>setCopied(true),()=>undefined);};
  return <div className="perm-card-call">
   <p className="perm-card-tool"><span>도구: <code>{call.tool}</code></span><button type="button" className="perm-card-copy" onClick={copy}>{copied?'복사됨':'복사'}</button></p>
+  {call.impact&&<section aria-label="서버 확인 삭제 영향"><strong>삭제 영향 (서버 확인)</strong><pre className="perm-card-input" tabIndex={0}>{call.impact}</pre></section>}
   <pre className="perm-card-input" tabIndex={0} aria-label={call.tool+' 입력 원문'}>{call.input}</pre>
   {call.redacted&&<p className="perm-card-note">🔒 비밀값으로 보이는 부분은 [가림]으로 바꿔 보여 줍니다 (실행은 원래 값으로).</p>}
   {call.truncated&&<p className="perm-card-note">✂️ 입력이 너무 길어 가운데를 생략해 보여 줍니다.</p>}

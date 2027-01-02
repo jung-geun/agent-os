@@ -343,8 +343,8 @@ export const nativeSurveyMinutes={default:1440,max:10080} as const;
  * nativeCallLimits.input it keeps its start and end around "…(중간 N자 생략)" (`truncated`); secret values are shown as "[가림]"
  * (`redacted`). Only shown: the card approves the real call, whatever this text says.
  */
-export const nativeCallLimits={input:8000} as const;
-export const NativeQuestionCall=z.object({tool:z.string().min(1).max(200),input:z.string().max(nativeCallLimits.input+200),truncated:z.boolean().optional(),redacted:z.boolean().optional()}).strict();
+export const nativeCallLimits={input:8000,impact:2000} as const;
+export const NativeQuestionCall=z.object({tool:z.string().min(1).max(200),input:z.string().max(nativeCallLimits.input+200),impact:z.string().max(nativeCallLimits.impact).optional(),truncated:z.boolean().optional(),redacted:z.boolean().optional()}).strict();
 export type NativeQuestionCall=z.infer<typeof NativeQuestionCall>;
 const nativeQuestionShape={
  question:z.string().trim().min(1).max(300),

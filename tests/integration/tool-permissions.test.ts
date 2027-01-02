@@ -53,7 +53,7 @@ describe('command prefixes',()=>{
   expect(prefixes('python3 -m pytest tests')).toEqual(['exec(python3 -m pytest:*)']);
   expect(prefixes('node scripts/build.mjs --prod')).toEqual(['exec(node scripts/build.mjs:*)']);
   // Commands that change or destroy things: the exact command, so `rm -rf build ~` is not covered.
-  expect(prefixes('rm -rf build')).toEqual(['exec(rm -rf build)']);
+  expect(prefixes('rm -rf build')).toEqual([null]);
   expect(prefixes('curl -s https://example.com/a')).toEqual(['exec(curl -s https://example.com/a)']);
   for(const command of ['sudo ls','env X=1 ls','xargs rm','bash -c "rm -rf ~"','python3 -c "print(1)"','node -e 1','eval ls','sh script.sh','$CMD x','FOO=1 git log','find . -name x'])
    expect(prefixes(command),command).toEqual([null]);
@@ -88,7 +88,7 @@ describe('judging a call against rules',()=>{
    expect(judge(rules,exec(command)).effect,command).toBe('none');
   expect(judge(rules,exec('git log --oneline')).effect).toBe('allow');
   const exact=[{...rule('exec','rm -rf build'),exact:true}];
-  expect(judge(exact,exec('rm -rf build')).effect).toBe('allow');
+  expect(judge(exact,exec('rm -rf build')).effect).toBe('none');
   expect(judge(exact,exec('rm -rf build ~')).effect).toBe('none');
  });
  it('puts deny rules first, also on commands it cannot parse',()=>{
@@ -126,7 +126,8 @@ describe('judging a call against rules',()=>{
 describe('the suggestion and the card',()=>{
  it('suggests only the parts not yet allowed, and nothing for locked calls',()=>{
   const options={rules:[rule('exec','npm test')],readOnly:true,exfil:false};
-  expect(suggestRule(exec('cd x && npm test && npm run lint && git push && rm -rf dist'),options)).toEqual({tool:'exec',patterns:[{pattern:'npm run lint'},{pattern:'git push'},{pattern:'rm -rf dist',exact:true}]});
+  expect(suggestRule(exec('cd x && npm test && npm run lint && git push'),options)).toEqual({tool:'exec',patterns:[{pattern:'npm run lint'},{pattern:'git push'}]});
+  expect(suggestRule(exec('npm test && rm -rf dist'),options)).toBeNull();
   expect(suggestRule(exec('npm run build > out.log'),options)).toBeNull();
   expect(suggestRule(exec('echo $(id)'),options)).toBeNull();
   expect(suggestRule(exec('sudo rm -rf /'),options)).toBeNull();

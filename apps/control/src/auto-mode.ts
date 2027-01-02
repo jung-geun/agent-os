@@ -13,7 +13,7 @@ import {readRequester} from './native-requester.ts';
 import {clipMiddle,hideSecrets} from './native-safety.ts';
 import {answeredQuestion} from './native-async.ts';
 import {isSecretPath} from './run-taint.ts';
-import {neverAllowedByRule} from './tool-permissions.ts';
+import {deleteImpactPlan,neverAllowedByRule} from './tool-permissions.ts';
 import {commandNamesOf,draftEnvironment} from './auto-mode-setup.ts';
 
 /*
@@ -74,7 +74,7 @@ export interface EligibleInput {
 /** Whether the classifier may answer instead of the card. Everything else keeps its card. */
 export function autoModeEligible(input:EligibleInput):boolean{
  if(!input.enabled||input.mode!=='auto'||input.role!=='owner')return false;
- if(input.mustAsk||input.tainted||input.readSecret||neverAllowedByRule(input.tool))return false;
+ if(input.mustAsk||input.tainted||input.readSecret||neverAllowedByRule(input.tool)||deleteImpactPlan({...input,root:'/'}))return false;
  return !isSecretPath(JSON.stringify(input.args))&&!Object.values(input.args).some(value=>typeof value==='string'&&(isSecretPath(value)||value.split(/[\s"'=<>|;&()]+/).some(isSecretPath)));
 }
 
@@ -175,7 +175,6 @@ export interface ReviewInput {
  run:AutoRun;/** The main conversation: its owner's words, its counters. */conversation:string;
  toolCallId:string;tool:string;args:unknown;/** The call as a card shows it, secrets hidden (native-safety.ts callDetail). */call:NativeQuestionCall;
  /** Why a card would be shown. */why:string;signal:AbortSignal;
- /** Full mode has no waiting card or classifier retry override. */unattended?:boolean;
  /** Whether the call would still be the classifier's to answer (mode, role, provenance): read again after the model answered. */current():Promise<boolean>;
 }
 export type Review={kind:'allow'}|{kind:'block';reason:string}|{kind:'card'};
@@ -240,25 +239,14 @@ export class AutoMode {
 
  // ---- the review ----
  async review(input:ReviewInput):Promise<Review>{
-  const run=async()=>{
-   try{return await this.#review(input);}
-   catch(error){this.host.onError?.(error);await this.#note(input,'failed');return card;}
-  };
-  if(!input.unattended)return run();
-  const controller=new AbortController(),signal=AbortSignal.any([input.signal,controller.signal]);
-  if(signal.aborted)return card;
-  input={...input,signal};
-  const timer=setTimeout(()=>controller.abort(),this.host.timeoutMs??autoModeRules.timeoutMs);
-  let abort:()=>void=()=>{};
-  const deadline=new Promise<Review>(resolve=>{abort=()=>resolve(card);signal.addEventListener('abort',abort,{once:true});});
-  try{return await Promise.race([run(),deadline]);}
-  finally{clearTimeout(timer);signal.removeEventListener('abort',abort);}
+  try{return await this.#review(input);}
+  catch(error){this.host.onError?.(error);await this.#note(input,'failed');return card;}
  }
  async #review(input:ReviewInput):Promise<Review>{
-  const {conversation}=input,countKey=input.unattended?'full:'+conversation:conversation;
-  const count=this.#counts.get(countKey)??{row:0,total:0,paused:false},hash=callHash(input.tool,input.args);
-  this.#counts.set(countKey,count);
-  const key=conversation+'\n'+hash,approval=input.unattended?undefined:this.#approved.get(key);
+  const {conversation}=input;
+  const count=this.#counts.get(conversation)??{row:0,total:0,paused:false},hash=callHash(input.tool,input.args);
+  this.#counts.set(conversation,count);
+  const key=conversation+'\n'+hash,approval=this.#approved.get(key);
   if(approval){
    this.#approved.delete(key);
    if(approval.until>Date.now()&&await input.current()){
@@ -290,10 +278,6 @@ export class AutoMode {
    await this.#note(input,'repeated');return card;
   }
   const label=autoModeBlockedLabel({section:outcome.section,rule:outcome.rule});
-  if(input.unattended){
-   await this.#emit(input,'safety.auto_mode',{state:'blocked',by:outcome.section,reason,...attribution});
-   return {kind:'block',reason:'Blocked by full mode safety review ['+label+']: '+reason+' The call was not run. Do not bypass it; continue with a safer action or tell the requester.'};
-  }
   const id='ab-'+randomBytes(6).toString('hex');
   await this.#emit(input,'safety.permission_denied',{id,conversation,call:input.call,rule:outcome.rule,reason,hash,...attribution});
   try{void Promise.resolve(this.onDenied?.({hook_event_name:'PermissionDenied',session_id:input.run.sessionId,run_id:input.run.id,permission_mode:'auto',tool_name:input.tool,tool_input:input.args,tool_use_id:input.toolCallId,reason:'['+label+'] '+reason})).catch(error=>this.host.onError?.(error));}
@@ -304,7 +288,7 @@ export class AutoMode {
  resume(conversation:string){const count=this.#counts.get(conversation);if(count){count.paused=false;count.row=0;}}
  async #emit(input:ReviewInput,type:AutoModeEvent,payload:Record<string,unknown>){await this.host.emit(input.run,type,{toolCallId:input.toolCallId,tool:input.tool,...payload}).catch((error:unknown)=>this.host.onError?.(error));}
  /** Journals why a card is shown after all. */
- #note(input:ReviewInput,why:string){return this.#emit(input,'safety.auto_mode',{state:input.unattended?'blocked':'card',why});}
+ #note(input:ReviewInput,why:string){return this.#emit(input,'safety.auto_mode',{state:'card',why});}
 
  async #judge(input:ReviewInput,hash:string,settings:AutoModeSettings):Promise<Judged>{
   if(!settings.enabled)return {problem:'off'};
