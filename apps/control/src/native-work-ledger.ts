@@ -165,10 +165,20 @@ export class FinishGate {
  private readonly seen=new Set<string>();
  private moved=false;
  private stalls=0;
+ private fresh=false;
+ private reviews=0;
  constructor(todos:readonly NativeTodo[]){this.seen.add(JSON.stringify(todos));}
  /** A saved list is progress when this run did not have it before (turning a status back and forth is none). */
  written(todos:readonly NativeTodo[]){const list=JSON.stringify(todos);if(!this.seen.has(list)){this.seen.add(list);this.moved=true;}}
- acted(){this.moved=true;}
+ acted(){this.moved=true;this.fresh=true;}
+ /**
+  * The list is done (or only waits): whether the agent looks for the next task once more. Only after something changed since the last
+  * look, so a look that leads to no work ends the run; `max` bounds them in one run.
+  */
+ looksOn(max:number):boolean{
+  if(!this.fresh||this.reviews>=max)return false;
+  this.fresh=false;this.reviews++;return true;
+ }
  /** The run stops with items it could go on with: what it does next (each step without progress is a different one), or null to end. */
  next():StallStep|null{
   if(this.moved){this.moved=false;this.stalls=0;}
