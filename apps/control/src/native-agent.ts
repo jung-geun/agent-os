@@ -4720,7 +4720,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const deferred=new Set(candidates.filter(item=>item.deferred).map(item=>item.content));
   await this.db.tx(async sql=>{
    if(!trusted()||run.controller.signal.aborted)return;
-   const [live]=await sql`SELECT 1 FROM native_runs WHERE id=${run.id} AND state='running' AND rewound_at IS NULL`;
+   const [live]=await sql`SELECT 1 FROM native_runs WHERE id=${run.id} AND state='running' AND rewound_at IS NULL AND todo_remove_id IS NULL`; // /todo-remove: the prompt is AgentOS's own words.
    if(!live||!trusted()||run.controller.signal.aborted)return;
    await mutateLedger(sql,run,{action:'add',items:candidates.map(({content})=>({content}))},{requester:this.todoRequester(run),intake:{deferred}});
   });
@@ -6488,7 +6488,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private todoTool(apply:(command:TodoCommand)=>Promise<LedgerTodo[]>):AgentTool{
   return {
    name:'todo_write',label:'todo_write',executionMode:'sequential',replay:'never',
-   description:'Persistent TODOs: list (IDs), add many (parentId: subtask), update/defer/resume one by ID. Completed needs evidence. Never drop an item: defer it. todos patches one existing item per call.',
+   description:'Persistent TODOs: list (IDs), add many (parentId: subtask), update/defer/resume one by ID. Completed needs evidence. Never drop an item: defer it. todos patches one item per call.',
    parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(TodoInput,{io:'input'})),
    execute:async(_id,args,signal)=>{
     signal?.throwIfAborted();
