@@ -148,6 +148,8 @@ const controlPanelPaths = new Set([
   '/agent-settings/git-sources',
   '/agent-settings/login-security',
   '/agent-settings/members',
+  '/agent-settings/cluster',
+
   '/agent-settings/security-check',
   '/agent-settings/agentos-settings',
   '/agent-settings/tool-permissions',

@@ -1,3 +1,4 @@
+import {registerClusterStatus} from './cluster/status-route.ts';
 import {sessionNavigationTools} from './native-session-navigation.ts';
 import {collaborationOpened} from './collaboration-accounts.ts';
 import {GoogleChatChannelService} from './google-chat-channel.ts';
@@ -857,6 +858,7 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>googleChat.close());aw
  };
  const memberShares=new CollaborationShares(db,nativeAgent.shares,hostPrivate);
  app.addHook('preClose',async()=>{memberShares.disconnect();});
+ registerClusterStatus(app,ownerAuth,config.home);
  registerCollaborationAccountRoutes(app,{auth:ownerAuth,handler:authRoute,onDisable:id=>memberShares.disconnect(id)});
  registerCollaborationShareRoutes(app,{auth:ownerAuth,shares:memberShares});
  const memberProjects=new CollaborationProjects(db,nativeAgent.shares);

@@ -164,6 +164,16 @@ describe('tarsus collaboration on Control',()=>{
   await expect(control.auth.ownerPrincipal(new Headers({cookie:member.cookie} as Record<string,string>))).rejects.toMatchObject({status:401});
  },60_000);
 
+ it('shows cluster status only to the owner and starts disabled',async()=>{
+  const path='/api/cluster/status';
+  const result=await call('GET',path,owner);
+  expect(result.statusCode,result.body).toBe(200);
+  expect(result.headers['cache-control']).toBe('no-store');
+  expect(result.json()).toEqual({state:'disabled'});
+  expect((await call('GET',path)).statusCode).toBe(401);
+  expect((await call('GET',path,member)).statusCode).toBe(403);
+ });
+
  it('tarsus-member: only the owner can list tasks; mutation also requires CSRF',async()=>{
   const read='/api/native-agent/tasks',write=read+'/continue';
   expect((await call('GET',read,owner)).statusCode).toBe(200);
