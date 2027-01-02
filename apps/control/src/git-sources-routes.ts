@@ -31,6 +31,7 @@ export function registerGitSourceRoutes(app:FastifyInstance,{gitSources,auth,rem
  app.addHook('onClose',async()=>gitSources.close());
  if(remoteWatch){
   app.get('/api/git-sources/watch',async request=>{await owner(request);return remoteWatch.list();});
+  app.get('/api/git-sources/review',async request=>{await owner(request);return remoteWatch.review();});
   app.patch('/api/git-sources/watch/:id',{bodyLimit:1024},async request=>{
    await owner(request,true);
    const {id}=z.object({id:z.string().regex(/^[a-f0-9]{32}$/)}).parse(request.params);

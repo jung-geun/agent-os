@@ -2,12 +2,13 @@ import {createHash,randomUUID} from 'node:crypto';
 import {readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {AppError} from '@agent-os/contracts';
-import type {RemoteWatchList} from '@agent-os/contracts/remote-watch';
+import type {RemoteWatchList,ReviewList} from '@agent-os/contracts/remote-watch';
 import type {PipelinePoll} from './dev-pipeline-remote.ts';
 import type {RepositoryApi} from './git-sources.ts';
 import {publish} from './automation-events.ts';
 import {gitGuardFlags,runGit} from './git-repos.ts';
-import {ConditionalReads,PollError,rateLimit,readRequests,type RequestState} from './remote-watch-provider.ts';
+import {ConditionalReads,PollError,rateLimit,readDecisions,readRequests,type RequestState} from './remote-watch-provider.ts';
+import {reviewIssue,reviewOrder,reviewPull,type OpenIssue,type ShownText} from './remote-review.ts';
 
 const interval=2*60_000;
 const file='remote-watch-v1';
@@ -66,6 +67,8 @@ export class RemoteWatch {
  private state:State={repos:{},origins:{},limits:{}};
  private writes=Promise.resolve();
  private readonly connected=new Map<string,Repo>();
+ /** Titles and marked issues as last read, per repository: in memory only, never in the checkpoint. */
+ private readonly shown=new Map<string,{pulls:Map<number,ShownText>;issues:OpenIssue[]}>();
  private checking:Promise<void>|null=null;
  private timer:NodeJS.Timeout|undefined;
  private readonly abort=new AbortController();
@@ -104,6 +107,19 @@ export class RemoteWatch {
     error:saved?.error??null,open:Object.values(saved?.snapshot??{}).filter(item=>item.state==='open').length};
   }).sort((a,b)=>(a.host+'/'+a.repository).localeCompare(b.host+'/'+b.repository))};
  }
+ /** Open PRs, and issues marked for a decision, of the repositories watched now. */
+ review():ReviewList{
+  const items:ReviewList['items']=[],failed:string[]=[];
+  for(const [id,repo] of this.connected){
+   const saved=this.state.repos[id];
+   if(saved?.enabled===false)continue;
+   if(!saved?.snapshot||saved.error)failed.push(repo.repository);
+   const shown=this.shown.get(id);
+   for(const item of Object.values(saved?.snapshot??{}))if(item.state==='open')items.push(reviewPull(repo,item,shown?.pulls.get(item.number)));
+   for(const issue of shown?.issues??[])items.push(reviewIssue(repo,issue));
+  }
+  return {items:items.sort(reviewOrder).slice(0,300),failed};
+ }
  async setEnabled(id:string,enabled:boolean){
   await this.update(draft=>{
    const repo=draft.repos[id]??this.connected.get(id);
@@ -137,7 +153,12 @@ export class RemoteWatch {
    const now=this.now(),persisted=this.state.repos[id],before=persisted??fresh(repoOf(api));
    if(!before.enabled||before.next>now||(this.state.limits[api.host]??0)>now)continue;
    let seen:RequestState[];
-   try{seen=await readRequests(api,this.reads,this.abort.signal,before.snapshot??{},now);}
+   try{
+    const read=await readRequests(api,this.reads,this.abort.signal,before.snapshot??{},now);
+    const issues=await readDecisions(api,this.reads,this.abort.signal);
+    this.shown.set(id,{pulls:new Map(read.flatMap(item=>item.shown?[[item.number,item.shown] as const]:[])),issues:issues??[]});
+    seen=read.map(({shown:_shown,...item})=>item);
+   }
    catch(error){
     if(this.abort.signal.aborted||!this.options.leader())break;
     await this.update(draft=>{
