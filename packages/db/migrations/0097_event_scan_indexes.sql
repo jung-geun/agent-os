@@ -5,6 +5,8 @@ CREATE INDEX IF NOT EXISTS native_events_ask ON native_events(json_extract(paylo
  WHERE type='run.question';
 CREATE INDEX IF NOT EXISTS native_events_question ON native_events(created_at)
  WHERE type='run.question';
+CREATE INDEX IF NOT EXISTS native_events_session_question ON native_events(session_id,seq)
+ WHERE type='run.question';
 CREATE INDEX IF NOT EXISTS native_events_taint_ask ON native_events(json_extract(payload,'$.askId'))
  WHERE type='safety.taint_confirm' AND json_extract(payload,'$.state')='asked';
 CREATE INDEX IF NOT EXISTS native_events_denied ON native_events(seq DESC)
