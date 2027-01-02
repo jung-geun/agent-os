@@ -35,6 +35,8 @@ import {permissionCardChoices} from '@agent-os/contracts/tool-permissions';
 
 export const asyncLimits={
  /** Questions of one conversation waiting for an answer at the same time. */openQuestions:5,
+ /** Confirmation cards of one conversation open at the same time. */openCards:20,
+ /** How long a call waits for its card before the run goes on without it (the card stays open). */cardWaitMs:3*60_000,
  /** Background jobs one run may have running at once, and start in all. */runningJobs:hostProfile.backgroundJobs,jobsPerRun:40,
  /** Default and longest wait of ask_wait / jobs wait. */waitMs:120_000,maxWaitMs:600_000,
  /** An open question older than this no longer catches answers. */questionTtlMs:7*24*3600_000,
@@ -132,9 +134,13 @@ export interface AsyncAsk {
   * message first (NativeAgentService.confirmTaint). The card stays open; an answer that no call takes is told to the run instead.
   */
  held?:boolean;
+ /** The run and conversation whose call was put on hold: the card outlives the run, and its approval is for that conversation only. */
+ heldBy?:{runId:string;sessionId:string;child:boolean};
 }
 /** The result of a call put on hold while its confirmation card waited (the card stays open; see AsyncAsk.held). */
 export const heldCallNote='[AgentOS] This call was not run yet: a user message arrived while it waited for its confirmation card, so read that message first (it comes in your next step). The card stays open for the user. If the call is still needed after the message, call it again with the same input: it then waits for that same card, or runs at once if the user approved it meanwhile. If the message changes the plan, leave it.';
+/** The result of a call whose card nobody answered yet: the card never expires, the run goes on with other work meanwhile. */
+export const unansweredCallNote='[AgentOS] This call was not run yet: nobody has answered its confirmation card. That is not a refusal – the card stays open with no time limit. Do not do it another way or hand it to another agent. Go on with work that does not need this approval; you are told when the answer comes, and the same call with the same input then runs without asking again. When nothing else is left, end your answer with a short list of the approvals still waiting and what each is for.';
 /** The result of a call that needed a card while a user message was already waiting unread: no card was shown. */
 export const heldBeforeCardNote='[AgentOS] This call was not run: a user message arrived before it could be confirmed, so read that message first (it comes in your next step). No confirmation card was shown. If the call is still needed after the message, call it again: the confirmation card is shown then.';
 
@@ -193,7 +199,7 @@ export class AsyncQuestions {
  open(sessionId:string):AsyncAsk[]{return this.#waiting(sessionId).filter(ask=>!this.#unpublished.has(ask));}
  #waiting(sessionId:string):AsyncAsk[]{
   // Answered questions are kept a while, so ask_wait can still return their answer; expired ones are dropped.
-  const now=Date.now(),kept=(this.#bySession.get(sessionId)??[]).filter(ask=>now-ask.askedAt<asyncLimits.questionTtlMs&&(ask.state==='waiting'||now-ask.askedAt<24*3600_000)).slice(-50);
+  const now=Date.now(),kept=(this.#bySession.get(sessionId)??[]).filter(ask=>ask.state==='waiting'||now-ask.askedAt<24*3600_000).slice(-50);
   if(kept.length)this.#bySession.set(sessionId,kept);else this.#bySession.delete(sessionId);
   return kept.filter(ask=>ask.state==='waiting');
  }
@@ -217,7 +223,9 @@ export class AsyncQuestions {
    return ask.question.question.trim()===input.question.question.trim();
   });
   if(same)return this.#unpublished.has(same)?null:{ask:same,created:false};
-  if(open.length>=asyncLimits.openQuestions)return null;
+  // Cards do not expire, so they are counted apart from questions.
+  const card=isConfirmCard(input.question);
+  if(open.filter(ask=>isConfirmCard(ask.question)===card).length>=(card?asyncLimits.openCards:asyncLimits.openQuestions))return null;
   const ask:AsyncAsk={...input,id:shortId('q-'),askedAt:Date.now(),state:'waiting',waiters:new Set()};
   if(deferPublication)this.#unpublished.add(ask);
   this.#bySession.set(input.sessionId,[...this.#bySession.get(input.sessionId)??[],ask]);
@@ -318,7 +326,8 @@ export function refusedNote(ask:AsyncAsk):string{
 }
 /** The line a final answer ends with while questions of the run still wait. */
 export function waitingLine(asks:readonly AsyncAsk[]):string{
- return '⏳ 답을 기다리는 질문 '+asks.length+'개 — 웹 질문함이나 위 카드에서 답하세요';
+ const name=(ask:AsyncAsk)=>(ask.question.call?'승인 · '+ask.question.call.tool+': ':'질문 · ')+clip(oneLine(ask.question.question.replace(confirmCardLine,'')),120);
+ return '⏳ 답을 기다리는 질문 '+asks.length+'개 — 웹 질문함이나 위 카드에서 답하세요 (시간 제한 없음)\n'+asks.slice(0,8).map(ask=>'- '+name(ask)).join('\n')+(asks.length>8?'\n- 그 밖에 '+(asks.length-8)+'개':'');
 }
 
 export const askWaitDescription='Wait for answers to your ask_user questions (id or ids; default every open one); withdraw:true closes those no longer needed. Returns at the first answer, when the user sends a message, or after timeoutMs (default '+asyncLimits.waitMs+') with "no answer yet". Answers arrive by themselves; keep working unless the answer is required for your next step.';

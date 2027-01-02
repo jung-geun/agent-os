@@ -11,7 +11,7 @@ import type {NativeAskAnswered,NativeAskClosed,NativeChannelGateway} from '../..
 import {ChatCore,type ChatTarget,type ChatTransport,type PendingChatAsk} from '../../apps/control/src/channel-common.ts';
 import {answeredAnswerNote} from '../../apps/control/src/native-ask.ts';
 import type {AsyncAsk} from '../../apps/control/src/native-async.ts';
-import {chatAnswerable,chatAnswerSettingRows,chatAnswersFile,chatSender,chatTarget,readChatAnswersQuestions} from '../../apps/control/src/native-chat-answer.ts';
+import {chatAnswerable,chatAnswerSettingRows,chatAnswersFile,chatSender,chatTarget,readChatAnswersQuestions,typedCardAnswer} from '../../apps/control/src/native-chat-answer.ts';
 import {callDetail,confirmQuestion} from '../../apps/control/src/native-safety.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel,toolResults,userTexts,type Turn} from './native-model.ts';
@@ -50,6 +50,26 @@ describe('rules of a chat answer',()=>{
   expect(chatTarget([older,newer,survey])?.id).toBe(survey.id);
   expect(chatTarget([card,poll])).toBeUndefined();
   expect(chatTarget([{...older,state:'answered'}])).toBeUndefined();
+ });
+ it('tarsus: a typed approval or refusal is the button of the one card it can mean (#113)',()=>{
+  const owner={kind:'owner'} as const,card=(call:string,over:Partial<AsyncAsk>={})=>ask({requester:owner,question:confirmQuestion('exec 명령을 실행할까요?',call,null,callDetail('exec',{command:'ls'})),...over});
+  const one=card('call-1',{runId:'0b12495d-0000-4000-8000-000000000000'}),two=card('call-2'),tag=/안전 확인 ([0-9a-f]{6})/.exec(two.question.question)![1]!;
+  const yes=(item:AsyncAsk)=>'질문: '+item.question.question+'\n답변: 한 번 허용';
+  for(const text of ['승인할게','한 번 허용','승인!','실행 승인해줘','Approve'])expect(typedCardAnswer([one],text,owner),text).toBe(yes(one));
+  expect(typedCardAnswer([one],'거절할게',owner)).toContain('답변: 거절');
+  for(const text of ['승인하지 마','승인?','승인하고 다음 것도 해줘','승인할게\n그리고 배포해','항상 허용','ㅇㅋ','확인','실행'])expect(typedCardAnswer([one],text,owner),text).toBeNull();
+  // Several things open: only a number says which one is meant.
+  expect(typedCardAnswer([one,two],'승인할게',owner)).toBeNull();
+  expect(typedCardAnswer([one,ask({})],'승인할게',owner)).toBeNull();
+  expect(typedCardAnswer([one,two],'실행 0b12495d 승인할게',owner)).toBe(yes(one));
+  expect(typedCardAnswer([one,two],tag+' 승인',owner)).toBe(yes(two));
+  expect(typedCardAnswer([one,two],'실행 ffffffff 승인할게',owner)).toBeNull();
+  expect(typedCardAnswer([one,{...two,runId:one.runId}],'실행 0b12495d 승인할게',owner)).toBeNull();
+  // Not for everybody, and not for every card.
+  for(const by of [{kind:'automation',id:'a'} as const,{kind:'discord',userId:'u-fake-2',manager:false} as const,null])expect(typedCardAnswer([one],'승인',by)).toBeNull();
+  expect(typedCardAnswer([card('c3',{ownerOnly:true})],'승인',owner)).toBeNull();
+  expect(typedCardAnswer([card('c4',{question:{...one.question,call:{tool:'frontier_model',input:'x'}}})],'승인',owner)).toBeNull();
+  expect(typedCardAnswer([{...one,state:'closed'}],'승인',owner)).toBeNull();
  });
  it('(e) takes it from the owner and the requester; a member or guest is refused; an automation is no person',()=>{
   const byUser=ask({requester:{kind:'discord',userId:'u-fake-1',manager:false}}),byOwner=ask({requester:{kind:'owner'}});

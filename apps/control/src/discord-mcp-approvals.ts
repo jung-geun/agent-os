@@ -57,8 +57,7 @@ export function mcpApprovalMessage(record:McpApprovalRecord){
   {name:'요청자',value:originLabel(record),inline:true},
   {name:'인자',value:'```json\n'+clip(record.args.replaceAll('```','ˋˋˋ'),950)+'\n```'},
  ];
- if(pending)fields.push({name:'만료',value:'<t:'+Math.floor(Date.parse(record.expiresAt)/1000)+':R>',inline:true});
- else fields.push({name:record.status==='denied'?'거부한 사람':'결정',value:(decidedBy(record)||'—')+(record.decision?.reason?'\n사유: '+discordClip(oneLine(record.decision.reason),300):''),inline:true});
+ if(!pending)fields.push({name:record.status==='denied'?'거부한 사람':'결정',value:(decidedBy(record)||'—')+(record.decision?.reason?'\n사유: '+discordClip(oneLine(record.decision.reason),300):''),inline:true});
  const embed={title:'🔐 '+clip(record.server+' / '+record.tool,240),description:'에이전트가 승인이 필요한 MCP 도구를 실행하려고 합니다.',color,fields,footer:{text:'#'+record.id.slice(0,8)},timestamp:record.requestedAt};
  const id=(action:string)=>prefix+record.id+':'+action;
  const components=pending?[{type:1,components:[{type:2,style:3,label:'✅ 이번만',custom_id:id('o')},...record.singleUse?[]:[{type:2,style:1,label:'🔁 이 세션 동안',custom_id:id('s')}],{type:2,style:4,label:'❌ 거부',custom_id:id('d')}]}]:[];

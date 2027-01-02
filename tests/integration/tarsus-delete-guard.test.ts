@@ -19,7 +19,7 @@ describe('tarsus-delete-guard',()=>{
   ['mv','mv -t dest source'],['cp','cp --no-clobber src dest'],['find','find . -depth -delete'],['git clean','git -C folder clean -fdx'],['git reset','git reset --hard'],['git branch','git branch -qD main'],
   ['git push','git push --delete origin main'],['git push','git push origin +feature:main'],['git push','git push origin :main'],['git push','git push --force-with-lease=main origin main'],
   ['docker','docker --context local volume rm example'],['docker system','docker system prune'],['sqlite3',`sqlite3 ./test.db 'DELETE FROM rows;'`],['psql',`psql -c 'DROP TABLE example'`],
-  ['echo','echo "$(printf sample)"'],['echo','echo x > ../old'],['env','env FOO=1 /bin/rm a'],['busybox','busybox rm a'],['git','git "$SUBCOMMAND" arg'],
+  ['echo','echo "$(rm sample)"'],['echo','echo x > ../old'],['env','env FOO=1 /bin/rm a'],['busybox','busybox rm a'],['git','git "$SUBCOMMAND" arg'],
   ['git push','git push -uf origin x'],['git remote','git remote prune origin'],['git reflog','git reflog expire --all'],['git fetch','git fetch origin +a:b'],['git submodule','git submodule deinit -f x'],
   ['docker exec','docker exec db psql -c "drop table x"'],['npx','npx rimraf x'],['pnpm exec','pnpm exec prisma migrate reset'],['aws','aws s3 rm s3://example'],['gh repo','gh repo delete example'],['terraform','terraform destroy'],
   ['bash','bash -c "rm a"'],['sh','sh -s'],['git checkout','git checkout -- a'],['git checkout','git checkout -B main'],['git checkout','git checkout -f -b x'],['git switch','git switch --discard-changes main'],['timeout','timeout 60 nohup rm a'],['rm','FOO=1 rm a'],['ls','PATH=/tmp/x ls'],['ls','env LD_PRELOAD=x ls'],['node','node --import x y.mjs'],['python3','python3 -c "x"'],['fd','fd -x rm'],['rg','rg --pre rm x'],['sed','sed -n "w out" f'],['sort','sort -o a a'],
@@ -33,6 +33,33 @@ describe('tarsus-delete-guard',()=>{
  });
  it.each(['pnpm test','FOO=1 pnpm test','timeout 60 pnpm exec tsc','npm install','make build','node scripts/build.mjs','sh test.sh','git checkout -q -b topic','git switch main','python3 -m pytest tests','git fetch origin','git commit -m delete','git log --grep delete','grep -rn delete src','docker compose up -d','echo x >> log','pnpm test 2>&1'])('leaves ordinary work alone: %s',command=>{
   expect(deleteImpactPlan(shell(command))).toBeNull();
+ });
+ it.each(['[ -z "$(git status --short)" ] && echo clean','echo "$(printf sample)"','for f in a b; do cat "$f"; done','if [ -f a ]; then cat a; else echo none; fi','while read -r x; do echo "$x"; done < list','(cd sub && ls)','f() { cat a; }; f',
+  'case "$x" in a) cat a;; *) echo b;; esac',"cat <<'EOF'\nrm -rf /\nEOF",'echo $((1 + 2))','echo `date`','git config user.email "$(git config --global user.email)"','git -C "$dir" status --short',"ls | awk '{print $2}'",'[[ $a > b ]] && echo x','diff <(ls a) <(ls b)','ls # rm a',
+ ])('reads through shell structure that only reads: %s',command=>{
+  expect(deleteImpactPlan(shell(command))).toBeNull();
+ });
+ it.each(['echo "$(rm a)"','echo `rm a`','for f in a b; do rm "$f"; done','if true; then rm a; fi','while true; do rm a; done','(cd sub && rm a)','f() { rm a; }; f','function f { rm a; }','case x in a) rm a;; esac','echo "$(case x in x) rm a;; esac)"','cat <(rm a)',
+  'cat <<EOF\n$(rm a)\nEOF','bash <<EOF\nrm a\nEOF','python3 - <<EOF\nimport os\nEOF','x=(a $(rm b))','! rm a','case x in *) rm a;; esac','(case x in a) true;; esac; rm b)','[ -f a ]; rm a','{ rm a; } 2>&1','if true; then echo x > a; fi','echo "$(echo "$(rm a)")"','$(echo rm) a','[ -f a ] && rm a','echo "unterminated','((x)) ; rm a',"ls | awk '{print > \"a\"}'",'git "$sub" a','echo a # b\nrm a','echo \\`rm a\\`; rm b',
+ ])('still asks about a removal inside shell structure: %s',command=>{
+  expect(deleteImpactPlan(shell(command))).not.toBeNull();
+ });
+ it('names the part it asks about and the file sed rewrites',()=>{
+  const plan=deleteImpactPlan(shell(`[ -z "$(git status --short)" ] && sed -i '' 's/a/b/' /data/test.sh && git log -1`))!;
+  expect(plan).toMatchObject({unknown:false,targets:['/data/test.sh']});
+  expect(plan.why).toHaveLength(1);expect(plan.why![0]).toContain('sed -i');
+  expect(deleteImpactPlan(shell("sed -i 's/a/b/' x y"))?.targets).toEqual(['/work/x','/work/y']);
+  expect(deleteImpactPlan(shell('echo "unterminated'))?.why?.[0]).toContain('해석하지 못한 구문');
+ });
+ it('does not ask about the own temporary folder, unless a path leaves it',async()=>{
+  const scratch=await realpath(await mkdtemp(join(tmpdir(),'tarsus-delete-scratch-'))),other=await realpath(await mkdtemp(join(tmpdir(),'tarsus-delete-other-')));
+  const plan=(command:string,own:string|undefined=scratch)=>deleteImpactPlan({...shell(command),...own?{scratch:own}:{}});
+  try{
+   await writeFile(join(scratch,'a.sh'),'x');await writeFile(join(other,'keep'),'x');await symlink(other,join(scratch,'out'));await symlink(join(other,'keep'),join(scratch,'link'));
+   for(const command of ['rm -f "$AGENTOS_SCRATCH/a.sh"',`sed -i '' 's/x/y/' "$AGENTOS_SCRATCH/a.sh"`,'echo x > "${AGENTOS_SCRATCH}/new"','rm '+join(scratch,'a.sh')])expect(plan(command),command).toBeNull();
+   for(const command of ['rm -rf "$AGENTOS_SCRATCH"','rm "$AGENTOS_SCRATCH/../x"','rm "$AGENTOS_SCRATCH/out/keep"','echo x > "$AGENTOS_SCRATCH/link"','rm "$AGENTOS_SCRATCH/a.sh" b','rm "$AGENTOS_SCRATCH"/*','AGENTOS_SCRATCH=/; rm "$AGENTOS_SCRATCH/a.sh"','cd "$AGENTOS_SCRATCH"; rm a.sh','rm "$AGENTOS_SCRATCH/$x"'])expect(plan(command),command).not.toBeNull();
+   expect(deleteImpactPlan(shell('rm "$AGENTOS_SCRATCH/a.sh"'))).not.toBeNull();
+  }finally{await rm(scratch,{recursive:true,force:true});await rm(other,{recursive:true,force:true});}
  });
  it('guards what is typed into a shell, not messages between conversations',()=>{
   const plan=(tool:string,args:Record<string,unknown>)=>deleteImpactPlan({tool,args,root});

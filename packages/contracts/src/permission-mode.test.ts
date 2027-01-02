@@ -48,7 +48,7 @@ describe('permission modes',()=>{
    manual:{label:'수동',description:'편집과 대부분의 명령 전에 확인',shortcut:'2'},
    acceptEdits:{label:'편집 수락',description:'묻지 않고 작업 폴더 파일을 편집',shortcut:'3'},
    plan:{label:'계획',description:'편집하기 전에 탐색하고 계획을 제시',shortcut:'4'},
-   full:{label:'전체 권한',description:'확인 없이 바로 실행, 삭제·덮어쓰기만 한 번 확인',shortcut:'5'},
+   full:{label:'전체 권한',description:'확인 없이 바로 실행, 홈·루트 전체 삭제만 확인',shortcut:'5'},
    dontAsk:{label:'허용된 도구만',description:'읽기와 허용 규칙만 실행, 나머지는 묻지 않고 거절',shortcut:'6'},
   });
   expect(PermissionModeUpdate.safeParse({mode:'plan'}).success).toBe(true);
@@ -134,7 +134,7 @@ describe('permission modes',()=>{
   expect(permissionModePromptLine('manual')).toContain('확인');
   expect(permissionModePromptLine('acceptEdits')).toContain('작업 폴더');
   expect(permissionModePromptLine('full')).toContain('카드 없이 바로 승인');
-  expect(permissionModePromptLine('full')).toContain('삭제·덮어쓰기');
+  expect(permissionModePromptLine('full')).toContain('통째로 지우는');
   expect(permissionModePromptLine('dontAsk')).toContain('확인 카드 없이 바로 거절');
  });
 });

@@ -187,7 +187,7 @@ describe('web console in step with Discord',()=>{
   }finally{child.timeoutMs=before;hang();}
  },90000);
 
- it('a card nobody answers in time closes on Discord too; a late click and a late typed answer run nothing',async()=>{
+ it('a card nobody answers stays open on Discord with no time limit; a late click answers it',async()=>{
   script=request=>{
    const results=toolResults(request),texts=userTexts(request);
    if(!texts.some(text=>text.includes('문서 읽고')))return {text:'받음'};
@@ -208,18 +208,15 @@ describe('web console in step with Discord',()=>{
   await until(()=>!!posted(),'the Discord card');
   const [cardId,card]=posted()!;
   const button=(card.body.components as {components:{custom_id:string}[]}[])[0]!.components[0]!.custom_id;
-  await until(async()=>(await eventsOf(session.id,'run.question')).some(event=>event.payload.state==='closed'),'closed in time');
-  expect(String((await eventsOf(session.id,'run.question')).find(event=>event.payload.state==='closed')!.payload.note)).toContain('시간 안에 답이 없어');
-  await until(()=>discord!.edits.some(edit=>edit.message===cardId&&Array.isArray(edit.body.components)&&(edit.body.components as unknown[]).length===0),'the Discord card closed');
+  // No time limit: the run ends with the call put aside, the card keeps its buttons, and a late click is a normal answer.
   await agent.whenIdle();
-  const runs=async()=>Number((await f.db.sql`SELECT count(*)::int AS n FROM native_runs WHERE session_id=${session.id}`)[0]!.n);
-  const before=await runs();
+  expect((await eventsOf(session.id,'run.question')).filter(event=>event.payload.state==='closed')).toEqual([]);
+  expect(discord!.edits.some(edit=>edit.message===cardId&&Array.isArray(edit.body.components)&&(edit.body.components as unknown[]).length===0)).toBe(false);
+  expect(agent.questions.open(session.id)).toHaveLength(1);
   discord!.interact(3,cardId,{custom_id:button,component_type:2});
-  await until(()=>discord!.callbacks.some(item=>JSON.stringify(item.body).includes(closedAnswerNote)),'the late click refused');
-  discord!.message('질문: '+question.question+'\n답변: 한 번 허용');
-  await until(()=>discord!.in(CHANNEL).some(message=>message.content.includes(closedAnswerNote)),'the late typed answer refused');
-  expect(await runs()).toBe(before);
-  expect((await eventsOf(session.id,'run.steered')).filter(event=>String(event.payload.text).startsWith('질문:'))).toEqual([]);
+  await until(async()=>(await eventsOf(session.id,'run.question')).some(event=>event.payload.state==='answered'),'the late click taken');
+  await agent.whenIdle();
+  expect(agent.questions.open(session.id)).toHaveLength(0);
  },90000);
 
  /** A card as an older version (or another generation) left it: asked by `runId`, posted on Discord, never closed in the journal. */

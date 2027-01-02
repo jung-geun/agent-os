@@ -1,6 +1,8 @@
 import {createHash} from 'node:crypto';
 import type {RepositoryApi} from './git-sources.ts';
 import {replyFields as obj,type GitHttpReply} from './git-sources-http.ts';
+import {reviewLabels} from '@agent-os/contracts/remote-watch';
+import type {OpenIssue,ShownText} from './remote-review.ts';
 
 export type CheckResult='success'|'failure'|'cancelled'|'skipped'|'pending';
 export interface Check {kind:'check'|'status'|'pipeline';result:CheckResult;at?:string;attempt?:number}
@@ -15,6 +17,7 @@ export interface RequestState {
  number:number;state:'open'|'closed'|'merged';approved:boolean|null;conflict:boolean|null;head:string|null;checks:Record<string,Check>|null;
  openedAt?:string;updatedAt?:string;mergedAt?:string;closedAt?:string;mergedSha?:string;opener?:RemoteActor;merger?:RemoteActor;closer?:RemoteActor;
  draft?:boolean;reviewers?:string[];review?:ReviewFact;
+ /** For the owner's screen only: RemoteWatch takes it out before anything is stored or sent on. */shown?:ShownText;
 }
 const list=(value:unknown)=>{if(!Array.isArray(value))throw new PollError('응답 형식 오류');return value.map(obj);};
 const id=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0?value:null;
@@ -35,6 +38,9 @@ function pipelineCheck(pipeline:Record<string,unknown>|undefined):Record<string,
  const at=time(pipeline?.updated_at);
  return pipelineId&&status?{['pipeline-'+pipelineId]:{kind:'pipeline',result:status,attempt:pipelineId,...at?{at}:{}}}:null;
 }
+const plain=(value:unknown,max:number)=>typeof value==='string'?value.replace(/[\p{Cc}\p{Cf}]/gu,' ').replace(/\s+/g,' ').trim().slice(0,max):'';
+const shownText=(row:Record<string,unknown>,base:unknown):ShownText=>({title:plain(row.title,200),base:plain(base,200)||null,
+ labels:(Array.isArray(row.labels)?row.labels:[]).flatMap(item=>{const name=plain(typeof item==='string'?item:obj(item).name,100);return name?[name]:[];}).slice(0,50)});
 export class PollError extends Error {constructor(message:string,readonly until=0){super(message);}}
 const seconds=(value:string|undefined)=>value&&/^\d+$/.test(value)?Number(value):0;
 export function rateLimit(reply:GitHttpReply,now:number):number{
@@ -44,7 +50,7 @@ export function rateLimit(reply:GitHttpReply,now:number):number{
  return Math.max(now+60_000,reset,retry?(seconds(retry)?now+seconds(retry)*1000:Date.parse(retry)||0):0);
 }
 
-/** Cache only parsed facts, never provider response text (titles, logs, comments, even error bodies). */
+/** Cache only parsed facts, never response bodies, logs, comments or error text. A title is one of them, in memory only. */
 export class ConditionalReads{
  private readonly cache=new Map<string,{etag:string;value:unknown}>();
  constructor(private readonly observe:(api:RepositoryApi,reply?:GitHttpReply)=>void){}
@@ -110,7 +116,7 @@ export async function readRequests(api:RepositoryApi,reads:ConditionalReads,sign
    const reviewers=github&&(Array.isArray(data.requested_reviewers)||Array.isArray(data.requested_teams))?
     [...new Set([...(Array.isArray(data.requested_reviewers)?data.requested_reviewers:[]).flatMap(row=>{const n=id(obj(row).id);return n?['user:'+n]:[];}),
      ...(Array.isArray(data.requested_teams)?data.requested_teams:[]).flatMap(row=>{const n=id(obj(row).id);return n?['team:'+n]:[];})])].sort():undefined;
-   return {state,head:sha(github?obj(data.head).sha:data.sha),conflict,headPipeline:github?null:pipelineCheck(obj(data.head_pipeline)),
+   return {state,...state==='open'?{shown:shownText(data,github?obj(data.base).ref:data.target_branch)}:{},head:sha(github?obj(data.head).sha:data.sha),conflict,headPipeline:github?null:pipelineCheck(obj(data.head_pipeline)),
     ...openedAt?{openedAt}:{},...updatedAt?{updatedAt}:{},...mergedAt?{mergedAt}:{},...closedAt?{closedAt}:{},
     ...opener?{opener}:{},...merger?{merger}:{},...closer?{closer}:{},...mergedSha?{mergedSha}:{},...draft===undefined?{}:{draft},...reviewers?{reviewers}:{}} as const;
   });
@@ -168,4 +174,13 @@ export async function readRequests(api:RepositoryApi,reads:ConditionalReads,sign
   snapshots.push({number,...item,approved,checks,...review?{review}:{}});
  }
  return snapshots;
+}
+
+/** Open issues marked for the owner's decision (reviewLabels.decide); null when this repository's issues cannot be read. */
+export async function readDecisions(api:RepositoryApi,reads:ConditionalReads,signal:AbortSignal):Promise<OpenIssue[]|null>{
+ const github=api.api==='github';
+ return reads.get(api,'/issues?state='+(github?'open':'opened')+'&labels='+encodeURIComponent(reviewLabels.decide)+'&per_page='+pageSize,reply=>list(reply.body).flatMap(row=>{
+  const number=id(github?row.number:row.iid),updatedAt=time(row.updated_at);
+  return number&&!row.pull_request?[{number,...shownText(row,null),...updatedAt?{updatedAt}:{}}]:[];
+ }),signal,true);
 }

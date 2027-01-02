@@ -178,10 +178,13 @@ describe('question queue API',()=>{
   }
  });
 
- it('ends a final answer with one short line, never the questions’ text',()=>{
+ it('ends a final answer with the open questions, one short line each',()=>{
   const asks=[{question:{question:'아주 긴 질문 '.repeat(20),kind:'text'}},{question:{question:'둘째 질문',kind:'text'}}] as unknown as AsyncAsk[];
   const line=waitingLine(asks);
-  expect(line).toBe('⏳ 답을 기다리는 질문 2개 — 웹 질문함이나 위 카드에서 답하세요');
+  const lines=line.split('\n');
+  expect(lines).toHaveLength(3);
+  expect(lines[0]).toBe('⏳ 답을 기다리는 질문 2개 — 웹 질문함이나 위 카드에서 답하세요 (시간 제한 없음)');
+  expect(lines[1]!.length).toBeLessThan(140);expect(lines[2]).toBe('- 질문 · 둘째 질문');
   expect(line).not.toContain('"');
  });
 });

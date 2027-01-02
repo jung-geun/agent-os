@@ -680,7 +680,7 @@ const storageClean=new StorageCleaner({home:await realpath(config.home),
    json_extract(s.payload,'$.input.command') AS command,json_extract(r.payload,'$.summary') AS summary
    FROM native_events s JOIN native_events r ON r.session_id=s.session_id AND r.run_id=s.run_id AND r.seq>s.seq
      AND json_extract(r.payload,'$.toolCallId')=json_extract(s.payload,'$.toolCallId')
-   WHERE s.type='tool.start' AND json_extract(s.payload,'$.name')='exec'
+   WHERE s.type='tool.start' AND json_extract(s.payload,'$.name')='exec' AND json_extract(s.payload,'$.input.command') LIKE '%/tmp/%'
      AND (json_extract(s.payload,'$.input.command') LIKE 'mkdir %/tmp/%' OR json_extract(s.payload,'$.input.command') LIKE 'mktemp -d %/tmp/%'
       OR json_extract(s.payload,'$.input.command') LIKE 'cp %/tmp/%' OR json_extract(s.payload,'$.input.command') LIKE 'git clone %/tmp/%'
       OR json_extract(s.payload,'$.input.command') LIKE 'git worktree add %/tmp/%')

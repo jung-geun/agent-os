@@ -388,7 +388,7 @@ export type NativeQuestion=z.infer<typeof NativeQuestion>;
 
 /** Legacy event format. The live tool accepts patches, never replacement lists. */
 export const NativeTodoStatus=z.enum(['pending','in_progress','completed']);
-export const NativeTodo=z.object({content:z.string().trim().min(1).max(120),status:NativeTodoStatus,waitingOn:z.enum(['owner','work']).optional(),blockedReason:z.string().trim().min(1).max(200).optional(),nextStep:z.string().trim().min(1).max(200).optional()}).strict();
+export const NativeTodo=z.object({content:z.string().trim().min(1).max(120),status:NativeTodoStatus,waitingOn:z.enum(['owner','work']).optional(),blockedReason:z.string().trim().min(1).max(200).optional(),nextStep:z.string().trim().min(1).max(200).optional(),/** What shows that it is done: a test result, a file, a commit, a PR. */evidence:z.string().trim().min(1).max(200).optional()}).strict();
 export const NativeTodoList=z.object({todos:z.array(NativeTodo).max(20),dropped:z.array(z.object({content:z.string().trim().min(1).max(120),reason:z.string().trim().min(1).max(200)}).strict()).max(20).optional()}).strict().superRefine((value,context)=>{
  if(!value.todos.length&&!value.dropped?.length)context.addIssue({code:'custom',path:['todos'],message:'The list needs at least one item'});
  if(value.todos.filter(todo=>todo.status==='in_progress').length>1)context.addIssue({code:'custom',path:['todos'],message:'Only one item can be in_progress at a time'});
@@ -418,7 +418,7 @@ export type TodoCommand=z.infer<typeof TodoCommand>;
 /** What models are offered: one flat object, because model APIs refuse a tool schema whose root is a union. TodoCommand validates the call. */
 export const TodoInput=z.object({
  action:z.enum(['list','add','update','defer','resume','remove']).optional(),
- todos:z.array(NativeTodo).max(20).optional(),
+ todos:z.array(NativeTodo.omit({evidence:true})).max(20).optional(),
  offset:z.number().int().min(0).optional(),
  items:z.array(z.object({content:NativeTodo.shape.content,parentId:z.string().optional()}).strict()).min(1).max(20).optional(),
  id:z.string().optional(),changes:TodoFields.optional(),reason:TodoReason.optional(),category:TodoRemovalCategory.optional(),relatedId:z.string().optional(),
