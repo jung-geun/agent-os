@@ -6488,7 +6488,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private todoTool(apply:(command:TodoCommand)=>Promise<LedgerTodo[]>):AgentTool{
   return {
    name:'todo_write',label:'todo_write',executionMode:'sequential',replay:'never',
-   description:'Persistent TODOs: list (IDs), add many (parentId: subtask), update/defer/resume one by ID. Completed needs evidence. Never drop an item: defer it. todos patches one item per call.',
+   description:'Persistent TODOs: list (IDs), add many (parentId: subtask), update/defer/resume one by ID. Completed needs evidence. Defer, never drop. todos patches one item per call.',
    parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(TodoInput,{io:'input'})),
    execute:async(_id,args,signal)=>{
     signal?.throwIfAborted();
