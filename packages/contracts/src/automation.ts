@@ -181,6 +181,8 @@ export type AgentLikeAction=Extract<AutomationAction,{type:'agent'|'skill'}>;
 export const isAgentAction=(action:AutomationAction):action is AgentLikeAction=>action.type==='agent'||action.type==='skill';
 /** Actions that run code or reach the network: when the agent saves one, it stays off until the owner switches it on. */
 export const ownerReviewedActions:readonly AutomationActionType[]=['command','webhook'];
+/** Actions that can change something: an automation the agent saves with one runs only after an approval. A notification alone needs none. */
+export const approvedActions:readonly AutomationActionType[]=[...ownerReviewedActions,'agent','skill'];
 /** A webhook trigger opens an endpoint to the internet and an email trigger reads a mailbox: they always stay off when the agent saves them (and an email trigger when the owner saves it too, see AutomationService.create) until the owner has set the secret/password and switched it on. */
 export const ownerReviewedTriggers:readonly AutomationTrigger['type'][]=['webhook','email'];
 export const automationActionLabels:Record<AutomationActionType,string>={agent:'에이전트에게 지시',skill:'스킬 실행',command:'셸 명령',webhook:'웹훅 호출',notify:'Discord 알림'};
