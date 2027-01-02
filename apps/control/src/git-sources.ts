@@ -56,6 +56,10 @@ const Secrets=z.object({tokens:z.record(z.string(),z.string())}).loose();
 const Grant=z.object({for:z.string(),refreshToken:z.string().nullable(),expiresAt:z.string().nullable(),clientId:z.string().nullable(),scopes:z.array(z.string()).nullable()}).loose();
 export interface GitGrant {refreshToken:string|null;expiresAt:string|null;/** The OAuth app the sign-in went through. */clientId:string|null;scopes:string[]|null}
 const OAuth=z.object({version:z.literal(1),apps:z.record(z.string(),z.object({kind:z.string(),clientId:z.string(),updatedAt:z.string()}).loose()),grants:z.record(z.string(),Grant)}).loose();
+/** One source as it moves to another installation (sealed on the way). */
+const PortableGitSource=z.object({entry:Entry.extend({ssh:SshInfo.nullable()}),token:z.string().min(1).max(4096).nullable(),grant:Grant.nullable(),
+ privateKey:z.string().max(20_000).regex(/^-----BEGIN OPENSSH PRIVATE KEY-----\n[A-Za-z0-9+/=\n]+-----END OPENSSH PRIVATE KEY-----\n?$/).nullable(),knownHost:z.string().max(20_000).nullable()}).strict();
+type PortableGitSource=z.infer<typeof PortableGitSource>;
 const tokenHash=(token:string)=>createHash('sha256').update(token).digest('hex');
 /** A token is renewed this long before it ends, so that a clone started now does not lose it half-way. */
 const renewBeforeMs=5*60_000;
@@ -322,6 +326,47 @@ export class GitSourceService{
   this.registry.sources[entry.id]=entry;await this.persist();
   await this.options.audit?.('git_sources.saved',{id:entry.id,kind:entry.kind,host:entry.host,method:entry.method,created:true});
   return this.view(entry);
+ }
+ /** The source with its token or key, for a sealed clone to another installation (remote-clone-credentials.ts). Never routed in the clear. */
+ async portable(id:string):Promise<PortableGitSource>{
+  await this.ready();
+  const entry=this.entry(id),grant=this.grant(entry),generated=entry.ssh?.keySource==='generated';
+  const {status:_status,lastUsedAt:_used,...stored}=entry;
+  return PortableGitSource.parse({entry:Entry.parse(stored),token:entry.tokenRef?null:this.rawTokens.get(id)??null,grant:grant??null,
+   privateKey:generated?await readFile(this.keyFile(id),'utf8'):null,knownHost:entry.ssh?.hostKeyFingerprint?await readFile(this.knownFile(id),'utf8').catch(()=>null):null});
+ }
+ /**
+  * Saves a source another installation's `portable` gave. Checked as a source registered here (address, API address, scopes, branches);
+  * one for the same host, method and scopes stays as it is, and a taken id gets a new one. The host key pinned there stays pinned here.
+  */
+ async restorePortable(value:unknown):Promise<{id:string;created:boolean}>{
+  await this.ready();
+  const given=PortableGitSource.parse(value),from=given.entry,ssh=from.ssh;
+  const twin=Object.values(this.registry.sources).find(item=>item.host===from.host&&item.method===from.method&&item.scopes.join()===from.scopes.join());
+  if(twin)return {id:twin.id,created:false};
+  const id=this.registry.sources[from.id]?gitSourceIdFrom(from.name,from.kind,Object.keys(this.registry.sources)):from.id;
+  const token=from.tokenRef??given.token;
+  const {entry}=await this.draft({id,kind:from.kind,name:from.name,host:from.host,method:from.method,allowInsecureHttp:from.insecureHttp,apiUrl:from.apiUrl,username:from.username,scopes:from.scopes,protectedBranches:from.protectedBranches,
+   allowDevHosts:from.allowDevHosts,caBundle:from.caBundle,memo:from.memo,...from.method==='token'&&token?{token}:{},...ssh?{keySource:'generated',sshUser:ssh.user,sshPort:ssh.port}:{}});
+  const made=()=>Promise.all([this.keyFile(id),this.keyFile(id)+'.pub',this.knownFile(id)].map(path=>rm(path,{force:true})));
+  try{
+   if(entry.method==='token'){
+    if(token&&given.grant&&!from.tokenRef)this.setGrant(id,token,given.grant);else if(token)await this.setToken(entry,token);
+   }else{
+    Object.assign(entry.ssh!,{keySource:ssh!.keySource,keyPath:ssh!.keySource==='path'?ssh!.keyPath:null,publicKey:ssh!.publicKey,keyFingerprint:ssh!.keyFingerprint});
+    if(ssh!.keySource==='generated'){
+     if(!given.privateKey)throw new AppError('invalid_input','SSH 개인 키가 들어 있지 않습니다.',422);
+     await mkdir(join(this.options.privateDir,'git-sources-keys'),{recursive:true,mode:0o700});
+     await writeFile(this.keyFile(id),given.privateKey,{mode:0o600,flag:'wx'});
+     if(ssh!.publicKey)await writeFile(this.keyFile(id)+'.pub',ssh!.publicKey+'\n',{mode:0o644});
+    }
+    const pinned=given.knownHost?parseKeyscan(given.knownHost).find(key=>key.fingerprint===ssh!.hostKeyFingerprint):undefined;
+    if(pinned)await this.writeKnown(entry,pinned);
+   }
+   this.registry.sources[id]=entry;await this.persist();
+  }catch(error){delete this.registry.sources[id];this.rawTokens.delete(id);delete this.oauth.grants[id];await made();throw error;}
+  await this.options.audit?.('git_sources.saved',{id,kind:entry.kind,host:entry.host,method:entry.method,created:true,cloned:true});
+  return {id,created:true};
  }
  async update(id:string,value:unknown):Promise<GitSourceView>{
   await this.ready();

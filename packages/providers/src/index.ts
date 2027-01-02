@@ -25,6 +25,8 @@ import { streamRequestShape, type ResponseProgress } from './stream-diagnostics.
 export { catalogsFromManifests, firstPartyCatalogs, manifestCatalogFor, mergeManifestModels, type ManifestProviderCatalog, type ModelLifecycle } from './manifest-merge.ts';
 export { CLAUDE_CODE_MINIMUMS, CLAUDE_CODE_VERSION_FLOOR, claudeCodeMinimum, claudeModelsAboveRuntime, effectiveClaudeCodeVersion, installedClaudeCodeVersion } from './claude-code-version.ts';
 export { parseCredentialImport, type CredentialImportInput } from './credential-import.ts';
+import { fromPortable, parsePortable, portableIdentity, toPortable, type PortableConnection } from './portable.ts';
+export { type PortableConnection } from './portable.ts';
 export * from './contracts.ts';
 export { OPENCLAW_VERSION } from './catalog.ts';
 export { diagnoseProviderError, providerLabel, type ProviderDiagnosis } from './provider-diagnosis.ts';
@@ -737,6 +739,42 @@ export class ProviderCatalogRuntime {
       recordModelAccessResult(base, gated.id, outcome);
       await this.persist(base, authority, generation);
       return {modelId:gated.id,state:outcome,at:base.modelAccess![gated.id]!.at};
+    } finally { release(); }
+  }
+  /** The stored connection with its secret, for a sealed clone to another installation. Control-internal: never returned by a route in the clear. */
+  async portable(id: string): Promise<PortableConnection> {
+    const row = await this.read(id);
+    if (row.status !== 'configured') throw new ProviderServiceError('provider_not_connected', '끊긴 연결은 옮길 수 없습니다');
+    let account: unknown = null;
+    if (row.methodId === 'service-account') {
+      const file = await open(join(this.directory(id), 'service-account.json'), constants.O_RDONLY | constants.O_NOFOLLOW);
+      try { account = JSON.parse(await file.readFile('utf8')); } finally { await file.close(); }
+    }
+    return toPortable(row, account);
+  }
+  /**
+   * Stores a connection that `portable` gave on another installation, as it was there (no login, no provider request). One that is here
+   * already (its id, or the same account) is kept untouched; an id another connection uses gets a new one.
+   */
+  async restorePortable(input: unknown, authority: Authority): Promise<{ id: string; created: boolean }> {
+    const value = parsePortable(input);
+    await this.provider(value.providerId);
+    const identity = portableIdentity(value);
+    let id = value.id;
+    for (const known of await this.connections()) {
+      if (known.id === value.id) { if (known.providerId === value.providerId) return { id: known.id, created: false }; id = randomUUID(); }
+      const here = await this.portable(known.id).catch(() => undefined);
+      if (here && portableIdentity(here) === identity) return { id: known.id, created: false };
+    }
+    const release = await this.acquire(id);
+    try {
+      const generation = this.generations.get(id) ?? 0, dir = this.directory(id);
+      if (value.serviceAccount) {
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+        await writeFile(join(dir, 'service-account.json'), JSON.stringify(value.serviceAccount), { mode: 0o600 });
+      }
+      await this.persist(fromPortable(value, id), this.connectionAuthority(id, generation, authority), generation);
+      return { id, created: true };
     } finally { release(); }
   }
   async disconnect(id: string, authority: Authority): Promise<void> {
