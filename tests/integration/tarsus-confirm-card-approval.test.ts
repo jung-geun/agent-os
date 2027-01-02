@@ -13,6 +13,15 @@ const pick=(label:string)=>queueAnswerMessage({question},{answer:label});
 test('web button reads the answer after the complete question',()=>{
  deepStrictEqual(confirmAnswer(answerText(question,[permissionChoice.once],''),[],question.question),{choice:'once'});
 });
+test('a complete card answer wrapped once more (the dashboard question queue) keeps its decision',()=>{
+ const wrapped=(label:string)=>pick(answerText(question,[],label));
+ deepStrictEqual(confirmAnswer(wrapped(permissionChoice.once),[],question.question),{choice:'once'});
+ deepStrictEqual(confirmAnswer(wrapped(permissionChoice.refuse),[],question.question),{choice:'refuse'});
+ deepStrictEqual(confirmAnswer(wrapped('하지 마세요'),[],question.question),{choice:'refuse',reason:'하지 마세요'});
+ // Only an answer to this very question is unwrapped.
+ const other=pick('질문: 다른 질문\n답변: '+permissionChoice.once);
+ deepStrictEqual(confirmAnswer(other,[],question.question).choice,'refuse');
+});
 test('question queue and the legacy approval label approve only once',()=>{
  deepStrictEqual(confirmAnswer(pick('실행 허용'),[],question.question),{choice:'once'});
 });
