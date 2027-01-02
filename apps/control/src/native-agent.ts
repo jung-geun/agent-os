@@ -1192,7 +1192,8 @@ export class NativeAgentService implements NativeChannelGateway {
   if(runIds){
    const ids=[...new Set(runIds)];
    if(!ids.length)return;
-   const found=await this.db.sql`SELECT DISTINCT json_extract(payload,'$.askId') AS ask_id FROM native_events WHERE created_at>=${since} AND ((type='run.question' AND (run_id IN ${this.db.sql(ids)} OR json_extract(payload,'$.askerRunId') IN ${this.db.sql(ids)})) OR (type='safety.taint_confirm' AND run_id IN ${this.db.sql(ids)}))`;
+   const found=await this.db.sql`SELECT json_extract(payload,'$.askId') AS ask_id FROM native_events WHERE type='run.question' AND created_at>=${since} AND (run_id IN ${this.db.sql(ids)} OR json_extract(payload,'$.askerRunId') IN ${this.db.sql(ids)})
+    UNION SELECT json_extract(payload,'$.askId') FROM native_events WHERE type='safety.taint_confirm' AND run_id IN ${this.db.sql(ids)} AND created_at>=${since}`;
    const askIds=found.map(row=>row.ask_id).filter((id):id is string=>typeof id==='string'&&id.length>0);
    if(!askIds.length)return;
    rows=await select(askIds);
@@ -5586,6 +5587,8 @@ export class NativeAgentService implements NativeChannelGateway {
    return closed?{...closed,state:'closed' as const}:null;
   };
   const known=cached();if(known)return known;
+  // Open here: nobody answered yet. The lookup below reads every event (no index fits it), and a Discord click has three seconds.
+  if(this.questions.find(askId)?.state==='waiting')return null;
   const since=new Date(Date.now()-asyncLimits.questionTtlMs).toISOString();
   const [row]=await this.db.sql`SELECT run_id,session_id,payload FROM native_events WHERE type='run.question' AND created_at>=${since} AND json_extract(payload,'$.askId')=${askId} AND json_extract(payload,'$.state') IN ('answered','closed') ORDER BY seq DESC LIMIT 1`;
   if(!row)return cached(); // The local answer may have arrived over the await.

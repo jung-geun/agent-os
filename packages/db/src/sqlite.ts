@@ -115,6 +115,8 @@ export interface DatabaseOptions {
  slowTransactionMs?:number;
  /** Warn once while a statement or transaction has waited this many ms for the connection. */
  slowWaitMs?:number;
+ /** Warn when one statement ran (and so blocked the process) this many ms. */
+ slowStatementMs?:number;
  /** Maximum time to retry another connection's transient write lock, without blocking the event loop. */
  busyTimeoutMs?:number;
  /** Minimum ms between busy/locked warnings; failures in between are counted as `suppressed`. */
@@ -122,7 +124,7 @@ export interface DatabaseOptions {
  /** Diagnostic line sink; defaults to process.stderr. */
  diagnostics?:DiagnosticsSink;
 }
-const DEFAULT_OPTIONS={slowTransactionMs:1000,slowWaitMs:1000,busyTimeoutMs:5000,busyWarningIntervalMs:10000};
+const DEFAULT_OPTIONS={slowTransactionMs:1000,slowWaitMs:1000,slowStatementMs:250,busyTimeoutMs:5000,busyWarningIntervalMs:10000};
 const stderrSink:DiagnosticsSink=line=>{process.stderr.write(line+'\n');};
 /** Captured entry-point stack; V8 formats it only when a diagnostic actually reads it. */
 interface Site {stack?:string;text?:string}
@@ -430,7 +432,13 @@ export class SqliteDatabase {
     return this.transaction(work);
    }
    case 'advisory':return this.schedule(query.handle,ctx=>this.advisory(tr.advisory!,values,qmark,query,ctx),false,query.site);
-   default:return this.schedule(query.handle,ctx=>this.statement(tr,values,query.mode,ctx),tr.catalog,query.site,true);
+   default:{
+    let ranMs=0;
+    const result=await this.schedule(query.handle,ctx=>{const since=performance.now();try{return this.statement(tr,values,query.mode,ctx);}finally{ranMs=elapsed(since);}},tr.catalog,query.site,true);
+    // As in schedule: after one macrotask the awaiting caller is part of the captured stack.
+    if(ranMs>=this.limits.slowStatementMs){if(!query.site)await macrotask();this.emit(40,'sqlite statement blocked the process',{ranMs,callSite:callSite(query.site??capture())});}
+    return result;
+   }
   }
  }
  private bind(parts:Part[],values:readonly unknown[]):{sql:string;params:(null|number|bigint|string|Uint8Array)[]} {
