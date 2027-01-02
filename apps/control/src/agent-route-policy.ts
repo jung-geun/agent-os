@@ -242,6 +242,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  // Git 소스 (git-sources-routes.ts, docs/git-sources.md): credentials are the owner's alone; agents use git through the relay and git_sources.
  ['GET','/api/git-sources','deny'],
  ['GET','/api/git-sources/watch','deny'],
+ ['GET','/api/git-sources/review','deny'],
  ['PATCH','/api/git-sources/watch/:id','deny'],
  ['POST','/api/git-sources','deny'],
  ['POST','/api/git-sources/host-keys','deny'],

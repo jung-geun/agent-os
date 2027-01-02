@@ -166,7 +166,8 @@ export async function deleteImpactReport(plan:DeleteImpactPlan,options:Options):
  }
  try{
   const timed=new Promise<string>(done=>controller.signal.addEventListener('abort',()=>done(empty()),{once:true}));
-  const text=await Promise.race([scan().catch(empty),timed]);
+  const body=await Promise.race([scan().catch(empty),timed]);
+  const text=(plan.why?.length?'걸린 부분: '+plan.why.map(part=>clip(safe(part),110)).join(' · ')+'\n':'')+body;
   return text.length<=limits.report?text:text.slice(0,limits.report-30)+'\n… 나머지 '+unknown;
  }finally{clearTimeout(timer);options.signal?.removeEventListener('abort',stop);}
 }

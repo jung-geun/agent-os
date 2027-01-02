@@ -106,8 +106,8 @@ export interface AgentOSSettingsDeps {
  agent:{
   status():Promise<NativeStatus>;
   updateConfig(input:unknown):Promise<unknown>;
-  turnLimit():{turns:number;unlimited:boolean};
-  setTurnLimit(input:{turns?:number;unlimited?:boolean}):Promise<unknown>;
+  turnLimit():{turns:number;unlimited:boolean;keepGoing:boolean};
+  setTurnLimit(input:{turns?:number;unlimited?:boolean;keepGoing?:boolean}):Promise<unknown>;
   /** One conversation's queue (`agent.maxQueuedPerSession`); absent in older wiring and tests. */
   queueLimit?():number;
   setQueueLimit?(value:number):Promise<unknown>;

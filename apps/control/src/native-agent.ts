@@ -6447,9 +6447,9 @@ export class NativeAgentService implements NativeChannelGateway {
    const rate=price?'입력 $'+price.input+' · 출력 $'+price.output+' / MTok':'등급표 단가 없음';
    const billing=picked.billing==='api'?'API':'구독';
    const text='고비용 모델 '+preview(picked.binding.model,96)+' · '+billing+' · '+rate+'\n작업: '+preview(redactSecretPatterns(title).text,64)+'\n이유: '+preview(redactSecretPatterns(input.modelReason??'에이전트가 이 작업에 고비용 모델을 요청했습니다.').text,60);
-   const answer=await this.confirmTaint(parent,text,'spawn_agent','frontier:'+randomUUID(),undefined,null,{tool:'frontier_model',input:redactSecretPatterns(title).text},undefined,signal);
+   const answer=await this.confirmTaint(parent,text,'spawn_agent','frontier:'+randomUUID(),undefined,null,{tool:'frontier_model',input:redactSecretPatterns(title).text},{title,model:picked.binding.model,connectionId:picked.binding.connectionId},signal);
    signal?.throwIfAborted();parent.controller.signal.throwIfAborted();
-   if(answer.state!=='approved'||!isModelApprover(this.runRole(parent)))throw new AppError('frontier_blocked',(answer.state==='timeout'?'고비용 모델 승인 응답이 없습니다.':'고비용 모델 사용이 승인되지 않았습니다.')+' heavy로 계속하세요.',409);
+   if(answer.state!=='approved'||!isModelApprover(this.runRole(parent)))throw new AppError('frontier_blocked',(answer.state==='held'?'고비용 모델 승인을 아직 받지 못했습니다. 카드는 열려 있고, 승인되면 알려 드리니 그때도 필요하면 같은 입력으로 다시 호출하세요. 기다리지 않으려면':answer.state==='timeout'?'고비용 모델 승인 응답이 없습니다.':'고비용 모델 사용이 승인되지 않았습니다.')+' heavy로 계속하세요.',409);
    // One child and one exact model/connection. Retries can raise effort but cannot switch billing or reuse the grant.
    approved={...picked.binding,pinned:true,pinnedBilling:picked.billing,pinnedProvider:picked.provider};
    picked={...picked,binding:approved};
@@ -6483,7 +6483,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private todoTool(apply:(command:TodoCommand)=>Promise<LedgerTodo[]>):AgentTool{
   return {
    name:'todo_write',label:'todo_write',executionMode:'sequential',replay:'never',
-   description:'Persistent TODOs: list (IDs), add many (parentId: your subtask), update/defer/resume one by ID. Completed needs evidence (test result, file, commit, PR). Never remove or reword an item: defer it; remove works only when the requester asked. todos only patches: one existing item per call.',
+   description:'Persistent TODOs: list (IDs), add many (parentId: your subtask), update/defer/resume one by ID. Completed needs evidence. Never drop an item: defer it. todos only patches: one existing item per call.',
    parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(TodoInput,{io:'input'})),
    execute:async(_id,args,signal)=>{
     signal?.throwIfAborted();
@@ -7011,7 +7011,8 @@ export class NativeAgentService implements NativeChannelGateway {
    // terminals, and never for sending after a secret path was read (the exfiltration rule of run-taint.ts).
    const secretLeaving=risk.risk==='network'&&taint.readSecret;
    const outboundA2a=name===a2aToolName;
-   const ruleCall={tool:name,args:input,root:policyRoot},ruleIds=this.ruleScope(run);
+   const scratch=name==='exec'&&!sandbox&&!remote?await context.scratch?.().catch(()=>undefined):undefined;
+   const ruleCall={tool:name,args:input,root:policyRoot,...scratch?{scratch}:{}},ruleIds=this.ruleScope(run);
    const destructive=deleteImpactPlan(ruleCall);
    const report=async(call:ReturnType<typeof callDetail>)=>destructive?{...call,impact:await deleteImpactReport(destructive,{root:context.root,protectedRoots:context.protectedRoots,known:safety.knownSecrets(),remote:!!sandbox||!!remote,signal,registry:()=>this.deleteImpactRegistry()})}:call;
    const projectCmd=name==='exec'&&!!cmdLimit?.guarded.includes(String(input.command??'').trim()),needsCard=!!destructive||outboundA2a||projectCmd||!!hookAsk||(moded.decision==='confirm'||moded.decision==='refuse'||verdict!=='allow'||!!remote?.outside),trusted=role==='owner'||role==='manager';
