@@ -78,8 +78,10 @@ export class NativeQuestionQueueService {
  /** Answers many at once; each result is its own (a late one is 409 question_closed / question_answered). */
  async answer(body:unknown):Promise<NativeQueueResult[]>{
   const {items,singleCard}=NativeQueueAnswerBody.parse(body),results:NativeQueueResult[]=[];
-  for(const item of items){
-   const ask=this.host.questions().find(item.askId);
+  for(const sent of items){
+   const ask=this.host.questions().find(sent.askId);
+   // The dashboard's card sends its complete message ("질문: …\n답변: …"): only the answer counts, or it is wrapped twice and refused.
+   const own=ask?'질문: '+ask.question.question.trim()+'\n답변: ':null,item=own&&sent.answer?.startsWith(own)?{...sent,answer:sent.answer.slice(own.length).trim()}:sent;
    try{
     if(AutomationApprovalId.safeParse(item.askId).success&&this.host.decideApproval){
      const request=this.host.approvals?.().find(row=>row.card.id===item.askId);

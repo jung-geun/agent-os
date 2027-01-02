@@ -59,7 +59,7 @@ export interface FormsHost {
  allowed(userId:string):boolean;
  manager(userId:string):boolean;
  /** Sends `text` to the agent in the form's conversation, like a message from `userId`. False when it cannot now (not connected). */
- deliver(form:{channelId:string;guild:boolean;guildId:string|null;messageId:string|null;sessionId?:string|undefined},text:string,options:{key:string;sender?:string|undefined;userId?:string|undefined;guildId?:string|undefined}):boolean;
+ deliver(form:{channelId:string;guild:boolean;guildId:string|null;messageId:string|null;sessionId?:string|undefined;askId?:string|undefined},text:string,options:{key:string;sender?:string|undefined;userId?:string|undefined;guildId?:string|undefined}):boolean;
  report(message:string):void;
  now():number;
 }
@@ -73,7 +73,7 @@ export class DiscordForms {
  #saving:Promise<void>=Promise.resolve();
  #timer:NodeJS.Timeout|undefined;
  #stopped=false;
- constructor(readonly store:PrivateStore,readonly host:FormsHost,readonly options:{tickMs?:number}={}){}
+ constructor(readonly store:PrivateStore,readonly host:FormsHost,readonly options:{tickMs?:number;/** How long an answer may take to reach the agent before its card is opened again. */confirmMs?:number}={}){}
 
  /** Reads the saved forms once (also when the first question or click comes before start) and starts the clock that closes them. */
  load():Promise<void>{
@@ -94,7 +94,7 @@ export class DiscordForms {
   this.#timer.unref?.();
  }
  #save(){
-  const body=JSON.stringify([...this.#forms.values()]);
+  const body=JSON.stringify([...this.#forms.values(),...this.#sending.values()]);
   this.#saving=this.#saving.then(()=>this.store.setAtomic(formsFile,body)).catch(()=>this.host.report('Discord 질문 상태를 저장하지 못했습니다.'));
   return this.#saving;
  }
@@ -240,6 +240,7 @@ export class DiscordForms {
   const note=(content:string)=>this.host.respond(interaction,{type:4,data:{content,flags:64,allowed_mentions:{parse:[]}}});
   if(!user||!this.host.allowed(user)){await note('이 질문에는 허용된 사용자만 답할 수 있습니다.');return;}
   const form=this.#forms.get(id.token);
+  if(!form&&this.#sending.has(id.token)){await note('누른 답을 전달하고 있습니다. 잠시만 기다려 주세요.');return;}
   if(!form&&this.#ended.has(id.token)){await note(this.#ended.get(id.token)!);return;}
   if(!form||form.channelId!==interaction.channel_id||form.closed){await note(expiredNote);return;}
   if(form.askId&&this.host.resolve){
@@ -284,18 +285,52 @@ export class DiscordForms {
   const answer=readAnswer(form.question,id.action,interaction);
   if(!answer){await note('선택한 내용을 읽지 못했습니다. 다시 고르거나 메시지로 답해 주세요.');return;}
   if('open' in answer){await this.host.respond(interaction,{type:9,data:askModal(form.question,form.token)});return;}
-  // Taken before the reply to Discord, so a double click answers once.
-  this.#drop(form.token);
+  // Taken before the reply to Discord, so a double click answers once. It stays on disk until the agent has the answer.
+  this.#forms.delete(form.token);this.#sending.set(form.token,form);
+  const everyone=form.audience==='everyone'&&form.explicit;
+  // Handed over before anything is shown: a reply Discord refuses (too late, connection lost) must not lose the answer.
+  const taken=this.host.deliver(this.host.remove?{...form,messageId:null}:form,answerText(form.question,answer.chosen,answer.other,everyone?name??'이름 없음':null),{key:'discord:i:'+interaction.id,sender:name??undefined,userId:user,guildId:interaction.guild_id});
+  if(!taken){this.#sending.delete(form.token);this.#forms.set(form.token,form);await note('지금은 답을 전달하지 못했습니다. 카드는 그대로 열려 있으니 잠시 뒤 다시 눌러 주세요.');return;}
   // The card the click came from shows the answer; a private question's public card says only who answered.
   const answered=withSource(answeredMessage(form.question,answer,name),form.source);
   // A question asked while the run goes on: the answer goes into that work (or starts the next run once it ended). A confirmation
   // card says what became of its call instead: ▶ 실행됨, ⏹ 거절됨, ⏹ 중단됨 (answeredCardTail).
   if(form.live)for(const embed of answered.embeds)Object.assign(embed,{footer:{text:answeredCardTail(form.question,answer.chosen[0]??answer.other)}});
-  await this.host.respond(interaction,{type:7,data:answered});
+  const shown=await this.host.respond(interaction,{type:7,data:answered}).then(()=>true,()=>false);
   // The click updated the card itself, or (private) the copy only they see.
-  void this.#settle(form,form.audience==='private'?privateAnsweredCard(name):undefined);
-  const everyone=form.audience==='everyone'&&form.explicit;
-  this.host.deliver(this.host.remove?{...form,messageId:null}:form,answerText(form.question,answer.chosen,answer.other,everyone?name??'이름 없음':null),{key:'discord:i:'+interaction.id,sender:name??undefined,userId:user,guildId:interaction.guild_id});
+  void this.#confirm(form,form.audience==='private'?privateAnsweredCard(name):shown?undefined:answered).catch(()=>this.host.report('Discord 질문 답변이 전달됐는지 확인하지 못했습니다.'));
+ }
+ /** Answers handed to the agent and not yet confirmed by it: kept with the saved forms, so nothing is lost on the way. */
+ #sending=new Map<string,Form>();
+ /**
+  * The card goes only once the agent says the question was answered. An answer that did not arrive puts the card back with its buttons
+  * and says so; before, the card was gone here while the question stayed open everywhere else.
+  */
+ async #confirm(form:Form,shown?:Record<string,unknown>){
+  const askId=form.askId,resolve=this.host.resolve;
+  let result:NativeAskResolution|null=null;
+  if(askId&&resolve){
+   const end=Date.now()+(this.options.confirmMs??20_000);
+   for(let wait=50;;wait=Math.min(wait*2,1_000)){
+    result=await resolve(askId).catch(()=>null);
+    if(result||this.#stopped||Date.now()>=end)break;
+    await new Promise<void>(done=>{setTimeout(done,wait).unref?.();});
+   }
+   // Stopped meanwhile: the saved card is checked again at the next start (restoreAsks).
+   if(!result&&this.#stopped)return;
+  }
+  this.#sending.delete(form.token);
+  if(askId&&resolve&&result?.state!=='answered'){
+   this.#forms.set(form.token,form);
+   if(result?.state==='closed'){await this.closeAsk(askId,result.note);return;}
+   void this.#save();
+   this.#edit(form,form.audience==='private'&&form.requester?privateCard(form.token,form.requester.id):this.#view(form));
+   await this.host.send(form.channelId,{content:'⚠️ 누른 답이 전달되지 않았습니다. 카드를 다시 열었으니 한 번 더 눌러 주세요.',allowed_mentions:{parse:[]}}).catch(()=>undefined);
+   return;
+  }
+  if(askId)this.#remember(form.token,answeredAnswerNote);
+  void this.#save();
+  await this.#settle(form,shown);
  }
 
  async #vote(form:Form,action:string,interaction:Interaction,user:string,name:string|null,note:(content:string)=>Promise<void>){

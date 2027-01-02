@@ -1607,7 +1607,8 @@ export class DiscordChannelService {
     const connection=this.#state==='ready'?this.#connection:undefined;
     if(!connection||this.#closed)return false;
     if(form.sessionId)return this.#answerReport(form.channelId,form.sessionId,text,key,userId);
-    if(this.#active>=maxConcurrentDeliveries){
+    // The answer to an open question is never turned away: work already running waits for it.
+    if(this.#active>=maxConcurrentDeliveries&&!form.askId){
      void this.#rest(connection,`/channels/${form.channelId}/messages`,{content:'지금 동시에 처리 중인 메시지가 너무 많습니다('+maxConcurrentDeliveries+'개). 하나가 끝난 뒤 다시 답해 주세요.',allowed_mentions:{parse:[]},flags:suppressNotifications}).then(response=>response.body?.cancel()).catch(()=>{});
      return true;
     }
