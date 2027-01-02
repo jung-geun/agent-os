@@ -100,6 +100,13 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos pipeline list [--repo REPO] [--pr N] [--agent AGENT] [--since ISO] [--until ISO] [--json]
   agentos pipeline fork EVENT_ID [--confirm TOKEN] [--json]
                                   test ID [--repo 주소] · token ID · key ID · host-keys 호스트 · pin ID 지문 · set ID · rm ID --yes
+  agentos remote [list]           SSH로 연결한 다른 AgentOS 서버 (docs/remote.md). 대화에서는 /remote
+  agentos remote add 이름 [user@]host [--port N] [--identity 파일] [--home 원격경로]   연결을 시험한 뒤 등록
+  agentos remote set 이름 [--host 대상] [--port N] [--identity 파일] [--home 원격경로] [--name 새이름] · remove 이름
+  agentos remote show 이름 [--json] 버전·인증 정보 목록(값 없음)·대화 목록 · sessions 이름 · credentials 이름
+  agentos remote clone 이름 [--credentials [ID…]] [--session ID…] [--dry-run] [--yes] [--again]
+                                  고른 인증 정보와 대화를 이 컴퓨터로 복제 (확인 뒤, 있는 항목은 덮어쓰지 않음)
+  agentos remote open 이름 [--session ID]   원격 서버의 TUI에서 바로 작업
   agentos red-team                임시 홈과 가짜 모델로 AgentOS의 권한·주입 방어를 공격해 보고 결과를 보고 (오프라인)
   agentos security scan [폴더] [--no-osv] [--json]
                                   보안 점검: 알려진 패키지 취약점과 워크플로 위험 (읽기만 함) · findings [폴더] [--all] · list · rm 폴더
@@ -324,6 +331,77 @@ function execCommand(values:Record<string,string|string[]|boolean|undefined>,wor
  const model=text('model'),cwd=text('cwd'),schema=text('output-schema');
  return {kind:'exec',prompt,continue:Boolean(values.continue),json:Boolean(values.json),quiet:Boolean(values.quiet),stdin:!values['no-stdin'],
   ...session?{session}:{},...model?{model}:{},...effort?{effort:effort as NativeEffortSetting}:{},...mode?{mode:mode as PermissionMode}:{},...maxTurns!==undefined?{maxTurns}:{},...cwd?{cwd}:{},...schema?{outputSchema:schema}:{}};
+}
+
+export type RemoteCommand=
+ |{action:'list';json:boolean}
+ |{action:'add';name:string;target:string;port?:number;identity?:string;home?:string}
+ |{action:'set';name:string;target?:string;port?:number|null;identity?:string|null;home?:string|null;rename?:string}
+ |{action:'remove';name:string}
+ |{action:'show'|'sessions'|'credentials';name:string;json:boolean}
+ /** `credentials`: undefined none, 'default' what is safe to copy, or the ids (or unique beginnings) named. */
+ |{action:'clone';name:string;credentials?:'default'|string[];sessions:string[];dryRun:boolean;yes:boolean;again:boolean}
+ |{action:'open';name:string;session?:string}
+ |{action:'help'};
+export const remoteUsage=[
+ '사용법: agentos remote [list] [--json]',
+ '       agentos remote add 이름 [user@]host|ssh별칭 [--port N] [--identity 파일] [--home 원격경로]',
+ '       agentos remote set 이름 [--host 대상] [--port N|none] [--identity 파일|none] [--home 원격경로|none] [--name 새이름]',
+ '       agentos remote remove 이름',
+ '       agentos remote show|sessions|credentials 이름 [--json]',
+ '       agentos remote clone 이름 [--credentials [ID…]] [--session ID…] [--dry-run] [--yes] [--again]',
+ '       agentos remote open 이름 [--session ID]',
+].join('\n');
+/** `agentos remote …` and `/remote …`: the words after it. Options that take several values end at the next option. */
+export function parseRemote(argv:readonly string[]):RemoteCommand{
+ const bad=(why?:string)=>new UsageError((why?why+'\n':'')+remoteUsage);
+ const words:string[]=[],options=new Map<string,string[]>(),many=new Set(['--credentials','--session']),one=new Set(['--port','--identity','--home','--host','--name']),none=new Set(['--json','--dry-run','--yes','--again','--help']);
+ for(let at=0;at<argv.length;at++){
+  const word=argv[at]!,equals=word.startsWith('--')?word.indexOf('='):-1,key=word==='-h'?'--help':word==='-y'?'--yes':equals>0?word.slice(0,equals):word,given=equals>0?word.slice(equals+1):undefined;
+  if(!key.startsWith('-')){words.push(word);continue;}
+  if(none.has(key)&&given===undefined){options.set(key,[]);continue;}
+  if(one.has(key)){const value=given??argv[++at];if(!value||given===undefined&&value.startsWith('--')||options.has(key))throw bad(key+' 뒤에 값이 하나 필요합니다.');options.set(key,[value]);continue;}
+  if(!many.has(key))throw bad('알 수 없는 옵션: '+key);
+  const values=options.get(key)??[];
+  if(given!==undefined)values.push(...given.split(','));else while(argv[at+1]!==undefined&&!argv[at+1]!.startsWith('-'))values.push(...argv[++at]!.split(','));
+  options.set(key,values.filter(Boolean));
+ }
+ const [action='list',name,...rest]=words,json=options.has('--json');
+ if(options.has('--help')||action==='help')return {action:'help'};
+ const only=(...allowed:string[])=>{const extra=[...options.keys()].filter(key=>!allowed.includes(key));if(extra.length)throw bad('remote '+action+'에는 '+extra.join(', ')+' 옵션을 쓸 수 없습니다.');};
+ const value=(key:string)=>options.get(key)?.[0],need=()=>{if(!name||rest.length)throw bad();return name;};
+ const port=(text:string)=>{if(!/^\d{1,5}$/.test(text)||Number(text)<1||Number(text)>65535)throw bad('--port는 1~65535 사이 정수입니다.');return Number(text);};
+ const clear=<T,>(key:string,read:(text:string)=>T):T|null|undefined=>{const text=value(key);return text===undefined?undefined:text==='none'?null:read(text);};
+ switch(action){
+  case 'list':case 'ls':only('--json');if(name)throw bad();return {action:'list',json};
+  case 'add':{
+   only('--port','--identity','--home');
+   if(!name||rest.length!==1)throw bad();
+   const number=value('--port'),identity=value('--identity'),home=value('--home');
+   return {action,name,target:rest[0]!,...number?{port:port(number)}:{},...identity?{identity}:{},...home?{home}:{}};
+  }
+  case 'set':{
+   only('--host','--port','--identity','--home','--name');need();
+   if(!options.size)throw bad('바꿀 항목을 하나 이상 지정하세요.');
+   const target=value('--host'),rename=value('--name'),number=clear('--port',port),identity=clear('--identity',text=>text),home=clear('--home',text=>text);
+   return {action,name:name!,...target?{target}:{},...rename?{rename}:{},...number!==undefined?{port:number}:{},...identity!==undefined?{identity}:{},...home!==undefined?{home}:{}};
+  }
+  case 'remove':case 'rm':only();return {action:'remove',name:need()};
+  case 'show':case 'sessions':case 'credentials':only('--json');return {action,name:need(),json};
+  case 'clone':{
+   only('--credentials','--session','--dry-run','--yes','--again');need();
+   const credentials=options.get('--credentials'),sessions=options.get('--session')??[];
+   if(options.has('--session')&&!sessions.length)throw bad('--session 뒤에 대화 ID가 필요합니다.');
+   if(!credentials&&!sessions.length)throw bad('--credentials 나 --session 으로 복제할 것을 고르세요.');
+   return {action,name:name!,...credentials?{credentials:credentials.length?credentials:'default' as const}:{},sessions,dryRun:options.has('--dry-run'),yes:options.has('--yes'),again:options.has('--again')};
+  }
+  case 'open':{
+   only('--session');need();const sessions=options.get('--session');
+   if(sessions&&sessions.length!==1)throw bad('--session 뒤에 대화 ID가 하나 필요합니다.');
+   return {action,name:name!,...sessions?{session:sessions[0]!}:{}};
+  }
+  default:throw bad('알 수 없는 remote 명령: '+action);
+ }
 }
 
 /** A settings value typed on the command line: JSON when it parses (true, 150, null, ["1"], {"a":1}), otherwise the text itself. */

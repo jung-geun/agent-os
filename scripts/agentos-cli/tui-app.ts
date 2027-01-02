@@ -53,6 +53,8 @@ export interface AppContext {
  notice():{text:string;tone?:Tone|undefined}|null;
  /** Mouse reports of the terminal (/mouse); absent without one. */
  mouse?:MouseControl|undefined;
+ /** Leaves the screen to another program on the terminal and draws again when `work` is done (/remote); absent without a terminal. */
+ suspend?:(<T>(work:()=>Promise<T>)=>Promise<T>)|undefined;
  /** Ends the TUI. */
  quit():void;
 }

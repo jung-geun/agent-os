@@ -297,7 +297,7 @@ async function execCommandWith(context:NativeToolContext,input:{command:string;c
  signal?.throwIfAborted();
  await context.audit('native_agent.exec',{scope:context.scope,cwd,command:auditCommand(input.command)});
  // Control's own environment carries credentials; the command gets a minimal one. In workspace scope HOME is the workspace.
- const env:Record<string,string>={PATH:process.env.PATH??'/usr/bin:/bin:/usr/sbin:/sbin',HOME:context.scope==='workspace'?context.root:homedir(),LANG:process.env.LANG??'en_US.UTF-8',TERM:'dumb',TMPDIR:tmp,...scratch?{AGENTOS_SCRATCH:scratch}:{},...hostEnv,...execLoadEnv()};
+ const env:Record<string,string>={PATH:process.env.PATH??'/usr/bin:/bin:/usr/sbin:/sbin',HOME:context.scope==='workspace'?context.root:homedir(),LANG:process.env.LANG??'en_US.UTF-8',TERM:'dumb',TMPDIR:tmp,AGENTOS_AGENT_EXEC:'1',...scratch?{AGENTOS_SCRATCH:scratch}:{},...hostEnv,...execLoadEnv()};
  // Git 소스: git config that sends the registered hosts through the relay on this machine's loopback (a container cannot reach it).
  if(git&&!container)Object.assign(env,git.env);
  // Both sandboxes apply themselves and exec bash in place, so the pid and process group stay the command's own.

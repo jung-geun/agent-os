@@ -35,6 +35,7 @@ export const tuiCommands:readonly SlashCommand[]=[
  {name:'web',args:'',description:'웹 콘솔 주소',local:true},
  {name:'quota',args:'[first|open|hours|log …]',description:'먼저 쓸 구독 계정과 5시간 창 미리 열기 (agentos quota와 같은 명령)',local:true},
  {name:'git',args:'',description:'Git 소스(GitHub·GitLab·Gitea…) 인증 등록·시험·삭제',local:true},
+ {name:'remote',args:'[list|add|show|sessions|credentials|clone|open|set|remove …]',description:'다른 AgentOS 서버를 SSH로 보기·복제·열기 (agentos remote와 같은 명령)',local:true},
  {name:'help',args:'',description:'단축키와 명령 목록 (?)',local:true},
  {name:'detach',args:'',description:'작업은 백그라운드에서 계속하고 TUI만 닫습니다 (Ctrl+D · 작업을 멈추려면 Esc)',local:true},
  {name:'exit',args:'',description:'/detach 와 같습니다 (Ctrl+C 두 번 · Ctrl+D)',local:true},

@@ -143,6 +143,17 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
   try{return await gitCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
   catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
  }
+ // `agentos remote …` (scripts/agentos-cli/remote.ts, docs/remote.md): other AgentOS servers over SSH. A `--home` after `add` or `set` is the
+ // remote's; this computer's is given before `remote`, or after the other subcommands. `remote-serve` is its other end, started by ssh.
+ if(argv[lead]==='remote'||argv[lead]==='remote-serve'){
+  const rest=argv.slice(lead+1),own=lead===2?argv[1]:lead===1?argv[0]!.slice('--home='.length):undefined;
+  let homeArg=own;
+  if(argv[lead]==='remote-serve'){const {remoteServe}=await import('./agentos-cli/remote-serve.ts');return await remoteServe(rest,resolve(homeArg??defaultHome()));}
+  if(rest[0]!=='add'&&rest[0]!=='set'){const at=rest.findIndex(arg=>arg==='--home'||arg.startsWith('--home='));if(at>=0){const [flag,value]=rest.splice(at,rest[at]==='--home'?2:1);homeArg=flag==='--home'?value:flag!.slice('--home='.length);}}
+  const {remoteCommandLine}=await import('./agentos-cli/remote.ts');
+  try{return await remoteCommandLine(rest,{home:resolve(homeArg||defaultHome()),io});}
+  catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
+ }
  if(argv[lead]==='pipeline'){
   const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
   const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);

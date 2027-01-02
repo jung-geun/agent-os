@@ -83,6 +83,24 @@ export class ControlClient {
   }
   return schema.parse(data);
  }
+ /** A POST answered with bytes (the sealed stream of `agentos remote clone`); an error answer is a ControlError as in `call`. */
+ async bytes(path:string,body:unknown,limit:number):Promise<Buffer>{
+  if(!this.token&&!await this.renewToken())throw new ControlError(401,'no_token','CLI 토큰이 없습니다. Control이 실행 중인지 확인하세요 (agentos doctor).');
+  const payload=JSON.stringify(body),{promise,resolve,reject}=Promise.withResolvers<{status:number;body:Buffer}>();
+  const request=httpRequest({host:'127.0.0.1',port:this.port,method:'POST',path,headers:{host:'127.0.0.1:'+this.port,authorization:'Bearer '+this.token,'content-type':'application/json','content-length':String(Buffer.byteLength(payload))}},response=>{
+   const chunks:Buffer[]=[];let size=0;
+   response.on('data',(chunk:Buffer)=>{size+=chunk.length;if(size>limit){request.destroy(new Error('응답이 너무 큽니다.'));return;}chunks.push(chunk);});
+   response.on('end',()=>resolve({status:response.statusCode??0,body:Buffer.concat(chunks)}));
+   response.on('error',reject);
+  });
+  request.setTimeout(this.timeoutMs,()=>request.destroy(new Error('Control이 '+Math.round(this.timeoutMs/1000)+'초 안에 응답하지 않았습니다.')));
+  request.on('error',error=>reject(new ControlError(0,'unreachable','Control(127.0.0.1:'+this.port+')에 연결하지 못했습니다: '+error.message)));
+  request.end(payload);
+  const answer=await promise;
+  if(answer.status===200)return answer.body;
+  const error=z.object({error:z.object({code:z.string(),message:z.string()})}).safeParse((()=>{try{return JSON.parse(answer.body.toString('utf8')) as unknown;}catch{return null;}})());
+  throw new ControlError(answer.status,error.success?error.data.error.code:'http_'+answer.status,error.success?error.data.error.message:'Control이 HTTP '+answer.status+'로 답했습니다.');
+ }
  checkModelAccess(connectionId:string,modelId:string){return this.call('POST','/api/cli/model-connections/'+encodeURIComponent(connectionId)+'/model-access',z.object({state:z.enum(['confirmed','refused','unchanged']),message:z.string()}),{modelId});}
  modelTiers(){return this.call('GET','/api/cli/model-tiers',CliModelTiers);}
  setModelTier(tier:NativeTier,change:CliModelTierChange){return this.call('PUT','/api/cli/model-tiers/'+encodeURIComponent(tier),CliModelTiers,change);}
