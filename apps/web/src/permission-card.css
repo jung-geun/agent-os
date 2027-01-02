@@ -22,8 +22,10 @@
 .perm-card-tool{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0;color:#4c5865;color:light-dark(#4c5865,#b5bbc2);font-size:12.5px}
 .perm-card-tool code{padding:1px 5px;border-radius:5px;background:#eef2f6;background:light-dark(#eef2f6,#20262c);color:#1f2933;color:light-dark(#1f2933,#cdd3d9);font-size:12px;font-weight:600}
 .perm-card-copy{min-height:26px;margin:0;padding:0 10px;border:1px solid #c9d3de;border:1px solid light-dark(#c9d3de,#3a4047);border-radius:6px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));color:#1f2933;color:light-dark(#1f2933,#cdd3d9);font:inherit;font-size:12px;cursor:pointer}
-.perm-card-input{max-height:min(420px,50vh);margin:0;padding:9px 11px;overflow:auto;border:1px solid #dde3ea;border:1px solid light-dark(#dde3ea,#35393e);border-radius:8px;background:#f6f8fa;background:light-dark(#f6f8fa,#1f2227);color:#1f2933;color:light-dark(#1f2933,#cdd3d9);font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre;tab-size:4}
+.perm-card-input{max-height:min(220px,35vh);margin:0;padding:9px 11px;overflow:auto;border:1px solid #dde3ea;border:1px solid light-dark(#dde3ea,#35393e);border-radius:8px;background:#f6f8fa;background:light-dark(#f6f8fa,#1f2227);color:#1f2933;color:light-dark(#1f2933,#cdd3d9);font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre;tab-size:4}
 .perm-card-input:focus-visible{outline:2px solid #1266dc;outline-offset:1px}
+.perm-card-impact>summary{min-height:28px;padding:4px 0;color:#8a5300;color:light-dark(#8a5300,#e8b566);font-size:13px;font-weight:600;cursor:pointer;overflow-wrap:anywhere}
+.perm-card-impact>summary:focus-visible{outline:2px solid #1266dc;outline-offset:1px;border-radius:6px}
 .perm-card-note{margin:0;color:#5f6b78;color:light-dark(#5f6b78,#acb2b8);font-size:12px}
 
 :where([data-color-scheme="dark"]) .perm-card-rule{color:#b6c0ca}
