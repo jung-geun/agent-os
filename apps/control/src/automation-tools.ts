@@ -2,7 +2,7 @@ import type {StoredApproval} from './automation-approval.ts';
 import type {AgentTool} from '@earendil-works/pi-agent-core';
 import {Type} from 'typebox';
 import {z} from 'zod';
-import {AutomationEventName,AutomationFilter,AutomationNotify,NotifyAction,ownerReviewedActions,ownerReviewedTriggers,triggerSummary,automationActionLabels,type Automation} from '@agent-os/contracts/automation';
+import {AutomationEventName,AutomationFilter,AutomationNotify,NotifyAction,approvedActions,ownerReviewedTriggers,triggerSummary,automationActionLabels,type Automation} from '@agent-os/contracts/automation';
 import {ForwardDestination,reportRouteText} from '@agent-os/contracts/report-route';
 import type {AutomationService} from './automation.ts';
 import {requesterLabel,wasManager,type NativeRunContext} from './native-requester.ts';
@@ -151,7 +151,7 @@ export function automationTools(automations:AutomationService,run?:Pick<NativeRu
    const result=origin?await automations.saveFromAgent(input.id,body,origin):null;
    if(result){const message=await describe(result);if(message)return message;}
    const saved=result?.saved??(input.id?await automations.update(input.id,body,'agent'):await automations.create(body,'agent'));
-   return (input.id?'Updated: ':'Created: ')+line(saved)+(input.report!==undefined||input.project!==undefined?'\n'+reportRouteText(saved.reportRoute):'')+((ownerReviewedActions.includes(saved.action.type)||ownerReviewedTriggers.includes(saved.trigger.type))&&!saved.enabled?'\n'+reviewNotice:'');
+   return (input.id?'Updated: ':'Created: ')+line(saved)+(input.report!==undefined||input.project!==undefined?'\n'+reportRouteText(saved.reportRoute):'')+((approvedActions.includes(saved.action.type)||ownerReviewedTriggers.includes(saved.trigger.type))&&!saved.enabled?'\n'+reviewNotice:'');
   }),
  ];
 }
