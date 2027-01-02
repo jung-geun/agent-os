@@ -226,7 +226,7 @@ describe('lifecycle hooks in the agent',()=>{
   expect(await exists(join(scripts,'never.json'))).toBe(false);
  },90000);
 
- it('PreToolUse: ask blocks immediately in 전체 권한 without a card',async()=>{
+ it('PreToolUse: ask is approved at once in 전체 권한, without a card; only deny stops a call there',async()=>{
   const a=await makeAgent({taintConfirmMs:2_000});
   const marker=join(scripts,'asked');
   await setGlobal(a,{PreToolUse:command(await hookScript('ask','printf \'%s\' \'{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"check this command"}}\''),'exec')});
@@ -235,9 +235,8 @@ describe('lifecycle hooks in the agent',()=>{
   await a.setSessionPermissionMode(session.id,{mode:'full',duration:'8h'});
   const run=await a.submit(session.id,{message:'해줘',idempotencyKey:'ask-1'});
   expect((await a.completion(run.runId,AbortSignal.timeout(40_000))).state).toBe('succeeded');
-  expect(await exists(marker)).toBe(false);
+  expect(await exists(marker)).toBe(true);
   expect((await eventsOf(session.id,'run.question')).filter(event=>event.payload.state==='asked')).toEqual([]);
-  expect(model.requests.flatMap(request=>toolResults(request)).find(item=>item.name==='exec')?.text).toContain('check this command');
  },90000);
 
  it('a hook\'s allow does not widen: the owner\'s deny rule still refuses the call',async()=>{

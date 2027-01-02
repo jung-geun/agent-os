@@ -126,7 +126,8 @@ describe('lifecycle hook events in the agent',()=>{
   const allow=hook('ask',say(said('PermissionRequest',{decision:{behavior:'allow'}})));
   script=once([{name:'write_file',args:{path:'made.txt',content:'x'}}]);
   await setHooks(a,{PermissionRequest:[allow],PreToolUse:[{matcher:'Write',hooks:[hook('pre',say(said('PreToolUse',{permissionDecision:'ask',permissionDecisionReason:'a person looks'})))]}]});
-  await runOnce(a,'써줘','full');
+  // In manual: full approves a hook's question at once by itself (lifecycle-hooks.test.ts).
+  await runOnce(a,'써줘','manual');
   expect(await exists(target)).toBe(false);
   expect(await heard('ask')).toHaveLength(1);
   await setHooks(a,{PermissionRequest:[allow]});

@@ -225,7 +225,7 @@ describe('tarsus artifact delivery through a real run (fake model and connector)
   expect(share).toMatchObject({viewerIds:[viewerId],version:1,messenger:true});
   expect(sendConnector).toHaveBeenCalledExactlyOnceWith(target,expect.stringContaining('/shared/'+share.id),expect.any(Function));
  },90_000);
- it('full permissions send at once, without a card (owner's decision)',async()=>{
+ it('full permissions send at once, without a card (the owner decided so)',async()=>{
   const t=await start(false,'full');
   expect((await t.finish()).state).toBe('succeeded');
   expect(await cards(t.session.id)).toEqual([]);

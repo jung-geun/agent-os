@@ -75,7 +75,7 @@ describe('permission mode chip',()=>{
   expect(menu({own:false})).toContain('기본값을 따르는 중');
   // Without the desktop (no control panel to open) the link is disabled; saving disables the choices; an error is shown.
   expect(menu({onOpenSettings:null})).toMatch(/class="chat-popover-action perm-mode-settings" disabled=""/);
-  expect(menu({saving:true}).match(/role="menuitemradio" aria-checked="(?:true|false)" data-mode="\w+" disabled=""/g)).toHaveLength(5);
+  expect(menu({saving:true}).match(/role="menuitemradio" aria-checked="(?:true|false)" data-mode="\w+" disabled=""/g)).toHaveLength(6);
   expect(menu({error:'권한 모드를 바꾸지 못했습니다.'})).toContain('<p role="alert" class="perm-mode-error">권한 모드를 바꾸지 못했습니다.</p>');
  });
 
@@ -106,7 +106,7 @@ describe('permission mode chip',()=>{
   const dialog=confirm();
   expect(dialog).toContain('전체 권한 켜기</h2>');
   expect(dialog).toContain('확인이 필요한 도구 호출까지 묻지 않고');
-  expect(dialog).toContain('열려 있는 도구 확인 카드는 자동 승인하지 않습니다.');
+  expect(dialog).toContain('열려 있는 도구 확인 카드도 닫고 같은 기준으로 바로 처리합니다.');
   expect(dialog).toContain('게스트·멤버의 메시지가 섞인 작업에는 적용되지 않습니다');
   const radios=[...dialog.matchAll(/<input type="radio" name="perm-full-duration"([^>]*)\/><span>([^<]+)<\/span>/g)].map(match=>[/value="(\w+)"/.exec(match[1]!)?.[1],match[1]!.includes('checked=""')?'checked':'',match[2]]);
   expect(radios).toEqual([['4h','','4시간'],['8h','','8시간'],['12h','checked','12시간 (기본)'],['morning','','아침 9시까지'],['forever','','무기한']]);
@@ -119,7 +119,7 @@ describe('permission mode chip',()=>{
   // The menu marks the item with a warning sign and says until when, when it is the one in use.
   const inUse=menu({current:'full',own:true,until:new Date(2030,0,11,9,0,0).toISOString()});
   expect(inUse).toMatch(/aria-checked="true" data-mode="full"/);
-  expect(inUse).toContain('무인 실행 · 1월 11일 09:00까지');
+  expect(inUse).toContain('삭제·덮어쓰기만 한 번 확인 · 1월 11일 09:00까지');
  });
 
  it('has the orange 전체 권한 styles in light and dark, and the session list mark',async()=>{
