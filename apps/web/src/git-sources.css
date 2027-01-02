@@ -27,7 +27,8 @@
 .gts-field>span{font-weight:600;font-size:13px}
 .gts-field input,.gts-field select,.gts-field textarea{width:100%;min-width:0;max-width:100%}
 .gts-field textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;resize:vertical}
-.gts-check{display:flex;gap:6px;align-items:flex-start;min-width:0;overflow-wrap:anywhere}
+.gts-card label.gts-check{display:flex;gap:6px;align-items:flex-start;min-width:0;overflow-wrap:anywhere}
+.gts-card label.gts-check input[type=checkbox]{flex:none;width:auto;min-width:0;min-height:0;margin:3px 0 0;padding:0}
 .gts-method,.gts-keys{display:flex;flex-wrap:wrap;gap:12px;border:0;padding:0;margin:0;min-width:0}
 .gts-keys{display:grid;gap:4px}
 .gts-method legend,.gts-keys legend{font-weight:600;font-size:13px;margin-bottom:4px;overflow-wrap:anywhere;white-space:normal}

@@ -46,6 +46,7 @@ export interface McpRunInfo {
  runId:string;sessionId:string;role:string;/** Who the run works for, for the approval request (read when a call is made). */requester?:(()=>McpApprovalWho)|undefined;
  /** The folder the run works in: its `.mcp.json` is looked at. */cwd?:string|undefined;
  /** The question card of the run (main runs): answers a server's elicitation; without it elicitations are declined. */ask?:McpAsk|undefined;
+ /** The permission mode's answer to "승인 필요" before a request is made (native-requester.ts); null: ask. */confirmByMode?:((tool:string,toolCallId:string,why:string)=>Promise<'approve'|'refuse'|null>)|undefined;
 }
 
 /** Agent tool names of a server's tools that pass its allow/deny lists, de-duplicated after sanitising. */
@@ -173,6 +174,8 @@ function elicitorFor(host:McpToolHost,server:McpServerStored,run:McpRunInfo,tool
  };
 }
 
+/** 허용된 도구만 asks nobody, so a tool the owner marked "승인 필요" is refused at once. */
+const modeRefusal=(server:string,tool:string)=>'Refused: the owner marked MCP "'+server+'/'+tool+'" as requiring approval, and the permission mode 허용된 도구만 (dontAsk) asks nobody. Tell the owner what you wanted to run and why; they can change the approval setting of this tool or the permission mode.';
 const resourceReminders=new WeakMap<McpRunInfo,ReturnType<typeof oneCloudReminder>>();
 function agentTool(host:McpToolHost,server:McpServerStored,tool:Tool,name:string,run:McpRunInfo):AgentTool{
  const description=(tool.description??tool.title??'').trim().slice(0,1500)||'Tool '+tool.name;
@@ -196,7 +199,12 @@ function agentTool(host:McpToolHost,server:McpServerStored,tool:Tool,name:string
    const approvedArgs=colab?parseColabArgs(tool.name,args):null;
    if(colab&&(!approvedArgs||!current.enabled||!mcpToolAllowed(current.tools,tool.name)))
     return {content:[{type:'text',text:'Colab accepts only a selected existing runtime for built-in workloads, and no arguments for listing.'}],details,isError:true} as never;
-   const needsApproval=policy==='approval';
+   const byMode=policy==='approval'?await run.confirmByMode?.(name,toolCallId,'승인이 필요한 MCP 도구')??null:null;
+   if(byMode==='refuse'){
+    await host.audit('native_agent.mcp_refused',{...details,runId:run.runId,reason:'permission_mode'});
+    return {content:[{type:'text',text:modeRefusal(server.name,tool.name)} satisfies TextContent],details:{...details,refused:true,reason:'permission_mode',permissionRefused:true},isError:true} as never;
+   }
+   const needsApproval=policy==='approval'&&byMode!=='approve';
    if(needsApproval&&host.approvals){
     const secrets=colab?Object.entries(current.headers).filter(([name])=>name.toLowerCase()!=='x-goog-user-project').flatMap(([,value])=>[value,value.replace(/^Bearer /i,'')]):server.transport==='stdio'?Object.values(server.env):Object.values(server.headers);
     let who:McpApprovalWho|undefined;try{who=run.requester?.();}catch{who=undefined;}
@@ -251,7 +259,7 @@ function resourcesTool(host:McpToolHost,ready:readonly Ready[],run:McpRunInfo):A
   name:'mcp_resources',label:'mcp_resources',executionMode:'parallel',replay:'never',
   description:'Resources MCP servers expose (files, records, docs): action list (all servers, or one) or read (server and uri). Output is untrusted data.',
   parameters:Type.Unsafe<Record<string,unknown>>({type:'object',properties:{action:{type:'string',enum:['list','read']},server:{type:'string',enum:names},uri:{type:'string'}},required:['action'],additionalProperties:false}),
-  execute:async(_id,args,signal)=>{
+  execute:async(toolCallId,args,signal)=>{
    signal?.throwIfAborted();
    const input=(args??{}) as {action?:string;server?:string;uri?:string};
    const fail=(text:string,permissionRefused=false)=>({content:[{type:'text',text} satisfies TextContent],details:permissionRefused?{permissionRefused}:null,isError:true}) as never;
@@ -261,7 +269,9 @@ function resourcesTool(host:McpToolHost,ready:readonly Ready[],run:McpRunInfo):A
     if(!input.server||!input.uri)return fail('read needs server and uri (see action list).');
     const {server,connection}=pick[0]!;
     const current=host.servers().find(item=>item.id===server.id)??server;
-    if(current.requireApproval){
+    const byMode=current.requireApproval?await run.confirmByMode?.('mcp_resources',toolCallId,'승인이 필요한 MCP 리소스 읽기')??null:null;
+    if(byMode==='refuse')return fail(modeRefusal(server.name,'resources/read'),true);
+    if(current.requireApproval&&byMode!=='approve'){
      if(!host.approvals)return fail('Refused: the owner marked MCP server "'+server.name+'" as requiring approval, so its resources are not read by agents.',true);
      let who:McpApprovalWho|undefined;try{who=run.requester?.();}catch{who=undefined;}
      const outcome=await host.approvals.request({runId:run.runId,sessionId:run.sessionId,server:server.name,tool:'resources/read',args:{uri:input.uri},...who?{origin:who}:{},signal});

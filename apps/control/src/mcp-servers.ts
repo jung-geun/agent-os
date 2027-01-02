@@ -363,7 +363,7 @@ export async function installMcpServers(agent:{mcpTools:(run:NativeRunContext)=>
   const raw=run.authority().requester,who=raw?.kind==='orchestrator'?raw.on:raw;
   return !who?{kind:'unknown'}:who.kind==='owner'?{kind:'owner'}:who.kind==='automation'||who.kind==='mcp'?{kind:'automation'}:{kind:who.kind,userId:who.userId};
  };
- agent.mcpTools=run=>service.runTools({runId:run.runId,sessionId:run.sessionId,role:run.role,requester:requester(run),cwd:run.cwd,...run.ask?{ask:(question,options)=>run.ask!(question,options)}:{}});
+ agent.mcpTools=run=>service.runTools({runId:run.runId,sessionId:run.sessionId,role:run.role,requester:requester(run),cwd:run.cwd,...run.confirmByMode?{confirmByMode:run.confirmByMode}:{},...run.ask?{ask:(question,options)=>run.ask!(question,options)}:{}});
  agent.mcpCommands=service.commands();
  if(agent.hooks)agent.hooks.mcpCall=(server,tool,input,signal)=>service.hookCall(server,tool,input,signal);
  registerMcpServerRoutes(app,{service,auth,...origin?{origin}:{}});

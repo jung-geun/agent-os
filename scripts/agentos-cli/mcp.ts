@@ -12,7 +12,7 @@ const usageOf=(kind:ExternalAgentKind)=>[
  '사용법: agentos '+kind+' status [--json] | enable | disable',
  '       agentos '+kind+' scope [local|tailnet|public [--yes]]   접속 범위 보기·바꾸기 (이 Mac만 | +tailnet | +공개 주소)',
  '       agentos '+kind+' test [--via local|tailnet|public] [--token 토큰]   연결을 단계별로 확인',
- '       agentos '+kind+' token create 이름 [--read] [--trusted] [--root 폴더]… [--mode acceptEdits|manual|plan|auto]… [--days N|--no-expiry] [--rate N] [--concurrent N]',
+ '       agentos '+kind+' token create 이름 [--read] [--trusted] [--root 폴더]… [--mode acceptEdits|manual|plan|dontAsk|auto]… [--days N|--no-expiry] [--rate N] [--concurrent N]',
  '       agentos '+kind+' token list [--json] | token revoke ID',
  ...kind==='mcp'?['       agentos mcp connect [--remote | --url URL] [--env NAME] [--json]',
   '       agentos mcp check [--remote | --url URL] [--env NAME] [--json]',

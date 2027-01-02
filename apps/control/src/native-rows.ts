@@ -31,13 +31,13 @@ export class NativeSessionRows {
  /** A session's parent session (null for a main conversation). */
  parentSession(id:unknown){return this.db.sql`SELECT parent_session_id FROM native_sessions WHERE id=${id}`;}
  /** A session's permission mode and 전체 권한 deadline. */
- permission(id:unknown){return this.db.sql`SELECT permission_mode,full_access_until FROM native_sessions WHERE id=${id}`;}
+ permission(id:unknown){return this.db.sql`SELECT permission_mode,permission_choice,full_access_until FROM native_sessions WHERE id=${id}`;}
  /** Turns 전체 권한 on until `until`. */
- setFullAccess(until:unknown,id:unknown){return this.db.sql`UPDATE native_sessions SET permission_mode='auto',full_access_until=${until} WHERE id=${id}`;}
- /** Sets a permission mode, ending 전체 권한. */
- setPermissionMode(mode:unknown,id:unknown){return this.db.sql`UPDATE native_sessions SET permission_mode=${mode},full_access_until=NULL WHERE id=${id}`;}
+ setFullAccess(until:unknown,id:unknown){return this.db.sql`UPDATE native_sessions SET permission_mode='auto',permission_choice=NULL,full_access_until=${until} WHERE id=${id}`;}
+ /** Sets a permission mode (native-permission-mode.ts splitMode), ending 전체 권한. */
+ setPermissionMode({mode,choice}:{mode:string;choice:string|null},id:unknown){return this.db.sql`UPDATE native_sessions SET permission_mode=${mode},permission_choice=${choice},full_access_until=NULL WHERE id=${id}`;}
  /** Ends 전체 권한 that is still the one that expired at `until`. */
- expireFullAccess(id:unknown,until:unknown){return this.db.sql`UPDATE native_sessions SET full_access_until=NULL,permission_mode='auto' WHERE id=${id} AND full_access_until=${until} RETURNING id,channel,external_ref`;}
+ expireFullAccess(id:unknown,until:unknown){return this.db.sql`UPDATE native_sessions SET full_access_until=NULL,permission_mode='auto',permission_choice=NULL WHERE id=${id} AND full_access_until=${until} RETURNING id,channel,external_ref`;}
  /** Sessions whose 전체 권한 has a deadline. */
  fullAccessDeadlines(){return this.db.sql`SELECT id,full_access_until FROM native_sessions WHERE full_access_until IS NOT NULL AND full_access_until<>'forever'`;}
  /** 전체 권한 deadlines of main conversations. */

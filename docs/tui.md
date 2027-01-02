@@ -46,7 +46,7 @@
 | `/` 완성 | completion popup | ✓ | TUI 자체 명령 + Control의 `nativeCommands` 전부(서버에 새 명령이 생기면 자동으로 보임) — `tui-slash.ts` |
 | `@` 파일 | ✓ | ✓ | 작업 폴더 기준 경로 완성(폴더 먼저, node_modules·.git 제외, `..`·절대경로 거부) |
 | 작업 중 Esc | 중단 | 중단 | Esc = 완성 목록 닫기 → 카드에 적던 답 지우기 → 실행 중단 → (작업 없을 때) 두 번 입력 지우기. 멈춘 작업은 **F5**나 `/continue`로 이어서 |
-| Shift+Tab | 생각 수준 순환 | 권한 모드 순환 | 추론 강도 순환(omp와 같음). 모델 등급은 **Ctrl+P**, 권한 모드 순환은 **Ctrl+Y**(자동 → 수동 → 편집 수락 → 계획; 전체 권한은 `/mode full`로만) |
+| Shift+Tab | 생각 수준 순환 | 권한 모드 순환 | 추론 강도 순환(omp와 같음). 모델 등급은 **Ctrl+P**, 권한 모드 순환은 **Ctrl+Y**(자동 → 수동 → 편집 수락 → 계획; 전체 권한은 `/mode full`, 허용된 도구만은 `/mode allowed`로만) |
 | Ctrl+C | 지우기/취소 | 두 번 종료 | 입력 지우기, 빈 입력에서 2초 안에 두 번 = 끝내기 (Ctrl+D도) |
 | 상태 줄 | segments | ✓ | 입력창 위 상태 막대와 아래 정보 줄(아래 "입력창 주변" 절), 좁으면 항목별로 줄임 |
 | 대화 목록·재개 | /resume | /resume | `/resume`(멈춘 작업 이어서 + 대화 목록), `/sessions`, Ctrl+R, `/new` |
@@ -157,7 +157,7 @@ TUI는 Control에서 도는 대화에 붙는 화면이다. **열면 새 대화�
 | Shift+Tab | 추론 강도: 자동 → 이 대화의 모델이 지원하는 강도 순서. 설정은 `/effort`와 같은 하나라 **모든 대화 공통**이고 다음 작업부터 적용 |
 | Ctrl+P | 모델 등급 light → standard → heavy → frontier. **이 대화만**, 다음 턴부터. 쓸 수 없는 등급은 건너뛴다 |
 | 마우스 휠 | 3줄 스크롤 (`/mouse`로 끄기) |
-| Ctrl+Y | 권한 모드: 자동 → 수동 → 편집 수락 → 계획 (`/mode`로도; 전체 권한은 `/mode full`). macOS에서 Ctrl+Y는 DSUSP 문자지만 원시 모드에서는 그대로 전달된다 |
+| Ctrl+Y | 권한 모드: 자동 → 수동 → 편집 수락 → 계획 (`/mode`로도; 전체 권한은 `/mode full`, 허용된 도구만은 `/mode allowed`). macOS에서 Ctrl+Y는 DSUSP 문자지만 원시 모드에서는 그대로 전달된다 |
 | Ctrl+O / Ctrl+T | 도구 호출 펼치기·접기 / 생각 보기 |
 | Ctrl+R | 대화 목록 |
 | PgUp / PgDn, Ctrl+↑↓ | 기록 스크롤 |

@@ -4,26 +4,31 @@ import type {PluginRisk} from './plugin.ts';
 /*
  * Tool permission modes of a conversation (like Claude Code's): chosen by the owner per conversation, inherited by sub-agents.
  * A mode only ever adds confirmation cards or hides tools on top of the role policy (run-policy.ts): it never grants anything.
- * `full` (전체 권한): unattended work with background safety review. The server keeps role and deny rules, checks protected
- * targets and blocks actions requiring explicit approval instead of waiting for a tool card.
+ * `full` (전체 권한): unattended work. A call that would put up a card is approved at once and recorded; the server still keeps role
+ * and deny rules, hook refusals, protected AgentOS state and secrets, and (for now) asks once before a delete or overwrite.
+ * `dontAsk` (허용된 도구만, Claude Code's dontAsk): read-only calls and calls one of the owner's allow rules covers run; every other
+ * call is refused at once with the reason. It never puts up a card.
  * A conversation's `full` ends by itself (fullAccessDefaultHours unless chosen) and the conversation goes back to auto.
  * Pure data and one pure decision; the server enforces it in native-agent.ts (tool list + beforeToolCall).
  */
 
-export const permissionModes=['auto','manual','acceptEdits','plan','full'] as const;
+export const permissionModes=['auto','manual','acceptEdits','plan','full','dontAsk'] as const;
 export const PermissionMode=z.enum(permissionModes);
 export type PermissionMode=z.infer<typeof PermissionMode>;
 export const defaultPermissionMode:PermissionMode='auto';
 
-/** Korean label and one-line description, in menu order (shortcut digits 1-4 follow this order). */
+/** Korean label and one-line description, in menu order (the shortcut digits follow this order). */
 export const permissionModeInfo:Readonly<Record<PermissionMode,{label:string;description:string;shortcut:string}>>={
  auto:{label:'자동',description:'위험이 낮은 작업은 실행하고 나머지는 확인',shortcut:'1'},
  manual:{label:'수동',description:'편집과 대부분의 명령 전에 확인',shortcut:'2'},
  acceptEdits:{label:'편집 수락',description:'묻지 않고 작업 폴더 파일을 편집',shortcut:'3'},
  plan:{label:'계획',description:'편집하기 전에 탐색하고 계획을 제시',shortcut:'4'},
- full:{label:'전체 권한',description:'일상 작업은 바로, 위험 작업은 검사·차단 — 무인 실행',shortcut:'5'},
+ full:{label:'전체 권한',description:'확인 없이 바로 실행, 삭제·덮어쓰기만 한 번 확인',shortcut:'5'},
+ dontAsk:{label:'허용된 도구만',description:'읽기와 허용 규칙만 실행, 나머지는 묻지 않고 거절',shortcut:'6'},
 };
 export const permissionModeLabel=(mode:PermissionMode)=>permissionModeInfo[mode].label;
+/** The word `/mode` takes for a mode, as the help and the chat commands show it. */
+export const permissionModeArg=(mode:PermissionMode):string=>mode==='acceptEdits'?'edits':mode==='dontAsk'?'allowed':mode;
 
 /**
  * Body of PUT /api/native-agent/sessions/:id/permission-mode. `duration` only with `full`: how long it lasts (parseFullDuration: "8h",
@@ -91,6 +96,7 @@ export function parsePermissionModeArg(text:string):PermissionMode|null{
   case 'edits':case 'edit':case 'acceptedits':case 'accept':case '편집수락':case '편집':case '3':return 'acceptEdits';
   case 'plan':case '계획':case '4':return 'plan';
   case 'full':case 'fullaccess':case '전체권한':case '전체':case '5':return 'full';
+  case 'dontask':case "don'task":case 'allowed':case 'allowedonly':case '허용된도구만':case '허용만':case '허용':case '6':return 'dontAsk';
   default:return null;
  }
 }
@@ -114,7 +120,8 @@ export function permissionModePromptLine(mode:PermissionMode):string{
   case 'plan':return '권한 모드: 계획. 읽기 도구로 탐색한 뒤 실행 계획만 제시하고, 파일을 바꾸거나 명령을 실행하지 마세요. 사용자가 다른 모드로 바꾸면 실행합니다.';
   case 'manual':return '권한 모드: 수동. 파일 편집과 대부분의 명령은 실행 전에 요청자 확인 카드가 뜹니다.';
   case 'acceptEdits':return '권한 모드: 편집 수락. 작업 폴더 안 파일 편집은 바로 되고, 명령 실행·작업 폴더 밖 쓰기·외부 송신·설정은 확인 카드가 뜹니다.';
-  case 'full':return '권한 모드: 전체 권한. 일상 작업은 확인 카드 없이 진행합니다. 위험 작업은 안전 검사를 받고, 확인이 필요한 호출은 실행하지 않습니다. 차단된 작업을 우회하거나 위임하지 말고 안전한 작업을 계속하세요.';
+  case 'full':return '권한 모드: 전체 권한. 확인이 필요한 호출도 카드 없이 바로 승인되고 기록에 남습니다. 삭제·덮어쓰기 가능성이 있는 호출만 한 번 확인합니다. 소유자의 거부 규칙·hook 거부·보호된 AgentOS 상태·비밀값 전송은 막히며, 막힌 작업을 우회하거나 위임하지 마세요.';
+  case 'dontAsk':return '권한 모드: 허용된 도구만. 읽기 전용 호출과 소유자의 허용 규칙에 맞는 호출만 실행되고, 나머지는 확인 카드 없이 바로 거절됩니다. 거절된 일을 다른 방법으로 시도하지 말고, 할 수 있는 일을 계속하며 필요한 허용 규칙을 요청자에게 알리세요.';
   default:return '';
  }
 }
@@ -137,7 +144,8 @@ export interface ModeToolInput{
  /** At call time: the call only reads (agentos_settings get, terminal logs, remote_vm list, worktree diff …). */
  readOnlyAction?:boolean|undefined;
 }
-export type ModeDecision='allow'|'confirm'|'hide';
+/** `refuse`: runs only when one of the owner's allow rules (or the read-only command check) covers the call; never a card. */
+export type ModeDecision='allow'|'confirm'|'hide'|'refuse';
 
 /**
  * What `mode` does with one tool (call): allow it, ask the requester first (confirmation card), or hide it (not offered to the model
@@ -145,9 +153,11 @@ export type ModeDecision='allow'|'confirm'|'hide';
  */
 export function modeDecision(mode:PermissionMode,input:ModeToolInput):ModeDecision{
  const {tool,risk}=input;
- // Full adds no mode card here: native-agent.ts applies its separate unattended safety gate.
+ // Full adds no mode card: what it still refuses or asks is the server's (native-agent.ts guardCall).
  if(mode==='auto'||mode==='full')return 'allow';
  if(mode==='plan')return risk==='read'?'allow':'hide';
+ // Strictly reading: what the run writes for itself (a memory, a board) needs a rule as well. Children are judged by the same mode.
+ if(mode==='dontAsk')return risk==='read'||childControlTools.has(tool)||input.readOnlyAction===true?'allow':'refuse';
  // manual and acceptEdits: reading and the run's own data never ask.
  if(risk==='read'||risk==='write-own')return 'allow';
  if(childControlTools.has(tool))return 'allow';

@@ -18,7 +18,7 @@ const kinds:Record<ExternalAgentKind,Kind>={mcp:{kind:'mcp',label:'MCP',base:'/a
 const KindContext=createContext<Kind>(kinds.mcp);
 export const externalAgentQuery=(kind:ExternalAgentKind)=>queryOptions({queryKey:['external-agent',kind],queryFn:()=>api<McpStatus>(kinds[kind].base),refetchInterval:15_000});
 const trustLabel:Record<McpTrust,string>={standard:'표준 (위험 작업은 소유자 확인)',trusted:'신뢰 (소유자처럼 — 관리 도구 제외)'};
-const modeLabel:Record<McpMode,string>={auto:'auto (확인 없이 실행)',acceptEdits:'acceptEdits (편집만 바로, 명령은 확인)',manual:'manual (편집·명령 모두 확인)',plan:'plan (읽기·계획만)'};
+const modeLabel:Record<McpMode,string>={auto:'auto (확인 없이 실행)',acceptEdits:'acceptEdits (편집만 바로, 명령은 확인)',manual:'manual (편집·명령 모두 확인)',plan:'plan (읽기·계획만)',dontAsk:'dontAsk (허용된 도구만, 나머지는 거절)'};
 const stateLabel:Record<McpClientView['state'],string>={active:'사용 중',expired:'만료',revoked:'폐기됨'};
 const originOf=(url:string)=>new URL(url).origin;
 
@@ -118,7 +118,7 @@ function Create({onCreated}:{onCreated:(created:McpClientCreated)=>void}){
    <label>만료<select value={days} onChange={event=>setDays(event.target.value)}>{[['7','7일'],['30','30일'],['90','90일'],['365','1년'],['never','만료 없음']].map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
   </div>
   <fieldset><legend>허용 권한 모드 (첫 번째가 기본)</legend>
-   {(['acceptEdits','manual','plan','auto'] as const).map(mode=><label key={mode} className="api-token-check"><input type="checkbox" checked={modes.includes(mode)} disabled={mode==='auto'&&trust!=='trusted'} onChange={()=>toggle(mode)}/>{modeLabel[mode]}</label>)}
+   {(['acceptEdits','manual','plan','dontAsk','auto'] as const).map(mode=><label key={mode} className="api-token-check"><input type="checkbox" checked={modes.includes(mode)} disabled={mode==='auto'&&trust!=='trusted'} onChange={()=>toggle(mode)}/>{modeLabel[mode]}</label>)}
    <small>전체 권한(full)은 외부 에이전트에게 줄 수 없습니다. auto는 "신뢰" 클라이언트만.</small>
   </fieldset>
   <label>허용 작업 폴더 (한 줄에 하나, 절대 경로 · 비우면 어디든)<textarea rows={2} value={roots} placeholder="/Users/me/projects" onChange={event=>setRoots(event.target.value)}/></label>
