@@ -18,6 +18,7 @@ import type {QuotaControlService} from './quota-control.ts';
 import {registerCliComposerRoutes} from './cli-composer-routes.ts';
 import {registerCliTaskRoutes,type CliTaskDeps} from './cli-task-routes.ts';
 import {registerCliWorkspaceRoutes,type CliWorkspaceDeps} from './cli-workspace-routes.ts';
+import {registerRemoteCloneRoutes,type RemoteCloneService} from './remote-clone.ts';
 import {registerCliFastRoutes,type FastViews} from './cli-fast-routes.ts';
 import {registerOllamaCliRoutes,type OllamaConnectionService} from './ollama-connections.ts';
 import {randomBytes} from 'node:crypto';
@@ -116,6 +117,8 @@ export interface CliRouteDeps {
  /** `agentos git` (git-sources.ts): the owner's registered Git hosts (read when a request comes, so a late service is found). */
  remoteWatch?:RemoteWatch;
  gitSources?:(()=>GitSourceService|undefined)|undefined;
+ /** `agentos remote` (remote-clone.ts): what may be cloned from and to another installation. */
+ remoteClone?:RemoteCloneService|undefined;
  /** `agentos security` (security-check.ts). */
  security?:(()=>SecurityServices|undefined)|undefined;
  /** `agentos quota` (quota-control.ts): 먼저 쓰기 and 5시간 창 미리 열기. */
@@ -166,6 +169,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
  if(deps.fast)registerCliFastRoutes(app,local,deps.fast);
  registerGitSourceCliRoutes(app,local,()=>deps.gitSources?.());
  if(deps.remoteWatch)app.get('/api/cli/git-sources/watch',async(request,reply)=>{local(request);reply.header('cache-control','no-store');return deps.remoteWatch!.list();});
+ registerRemoteCloneRoutes(app,local,()=>deps.remoteClone);
  registerSecurityCliRoutes(app,local,()=>deps.security?.());
  registerQuotaControlCliRoutes(app,local,()=>deps.quotaControl);
  if(deps.questions)registerCliQuestionRoutes(app,{local,questions:deps.questions});

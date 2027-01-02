@@ -52,7 +52,7 @@ export function setupDeps(home:string,root:string,client:()=>Promise<ControlClie
 }
 
 /** The screens and their context, without a terminal (tests drive App directly with a fake client and fake setup deps). */
-export function buildApp(options:TuiOptions&{invalidate:()=>void;colour:boolean;client?:ControlClient;setup?:SetupDeps;mouse?:MouseControl;agent?:Partial<AgentOptions>}){
+export function buildApp(options:TuiOptions&{invalidate:()=>void;colour:boolean;client?:ControlClient;setup?:SetupDeps;mouse?:MouseControl;suspend?:AppContext['suspend'];agent?:Partial<AgentOptions>}){
  let client:ControlClient|null=options.client??null;
  const paint=painter(options.colour);
  const screens=new Map<ScreenId,Screen>();
@@ -67,6 +67,7 @@ export function buildApp(options:TuiOptions&{invalidate:()=>void;colour:boolean;
   get modal(){return app;},
   notice:()=>app.notice,
   ...options.mouse?{mouse:options.mouse}:{},
+  ...options.suspend?{suspend:options.suspend}:{},
   quit:()=>app.quit(),
  };
  const health=async()=>{try{app.connection=(await (await ctx.client()).health()).ok;}catch{app.connection=false;}ctx.invalidate();};
@@ -109,7 +110,7 @@ async function runShell(make:(terminal:Terminal,invalidate:()=>void)=>App,begin:
 export async function runTui(options:TuiOptions):Promise<void>{
  let built!:ReturnType<typeof buildApp>;
  await runShell((terminal,invalidate)=>{
-  built=buildApp({...options,invalidate,colour:colourEnabled(process.stdout),mouse:{get on(){return terminal.mouse;},set:on=>terminal.setMouse(on)}});
+  built=buildApp({...options,invalidate,colour:colourEnabled(process.stdout),mouse:{get on(){return terminal.mouse;},set:on=>terminal.setMouse(on)},suspend:work=>terminal.suspend(work)});
   return built.app;
  },app=>{
   const timer=setInterval(()=>void built.health(),15000);timer.unref();

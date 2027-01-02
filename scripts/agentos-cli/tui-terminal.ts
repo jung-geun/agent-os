@@ -81,6 +81,15 @@ export class Terminal {
   try{this.input.setRawMode(false);}catch{/* not a TTY any more */}
   this.input.pause();
  }
+ /** The terminal as the shell left it, for another program; the screen comes back whatever `work` does. Ctrl+C meanwhile is that program's. */
+ async suspend<T>(work:()=>Promise<T>):Promise<T>{
+  const {keys,resize}=this,ignore=()=>undefined;
+  if(!this.active||!keys||!resize)return work();
+  process.on('SIGINT',ignore);
+  this.stop();
+  try{return await work();}
+  finally{this.start(keys,resize);process.off('SIGINT',ignore);this.redraw();resize();}
+ }
  /** Draws a full frame (one string per row) and places the cursor (shown) or hides it. */
  draw(frame:readonly string[],cursor?:{row:number;col:number}|null){
   if(!this.active)return;

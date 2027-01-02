@@ -905,6 +905,11 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/cli/auto-mode/setup','deny'],
  ['POST','/api/cli/auto-mode/setup/:id/accept','deny'],
  ['POST','/api/cli/auto-mode/blocked/:id/approve','deny'],
+ // `agentos remote` (remote-clone.ts): credentials and conversations from and to another installation; the owner's terminal only.
+ ['GET','/api/cli/remote/inventory','deny'],
+ ['POST','/api/cli/remote/known','deny'],
+ ['POST','/api/cli/remote/export','deny'],
+ ['POST','/api/cli/remote/import','deny'],
  ['GET','/api/cli/tool-permissions','deny'],
  ['POST','/api/cli/tool-permissions','deny'],
  ['PUT','/api/cli/tool-permissions/:id','deny'],

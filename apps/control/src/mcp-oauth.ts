@@ -224,6 +224,19 @@ export class McpOAuth{
   this.#adsenseRefresh.set(server.id,refresh);
   try{return await refresh;}finally{this.#adsenseRefresh.delete(server.id);}
  }
+ /** The sign-in of a server for a sealed clone; null without one. `own`: it was issued to the owner's own OAuth client, which does not move. */
+ login(server:McpServerStored):{entry:Record<string,unknown>;rotating:boolean;own:boolean}|null{
+  const entry=server.transport==='stdio'?undefined:this.#entries.get(server.id);
+  if(!entry?.tokens||server.transport==='stdio'||entry.url!==server.url)return null;
+  return {entry:{...entry},rotating:typeof entry.tokens.refresh_token==='string',own:!!entry.presetClient||!!this.#preset(server)};
+ }
+ /** Stores a sign-in cloned from another installation, for a server that was just added here. */
+ async restoreLogin(server:McpServerStored,value:unknown){
+  await this.start();
+  const entry=Entry.strict().parse(value);
+  if(server.transport==='stdio'||!server.oauth||entry.url!==server.url||entry.presetClient||this.#entries.has(server.id))throw new AppError('invalid_input','이 서버의 로그인이 아닙니다.',422);
+  this.#entries.set(server.id,entry);await this.#persist();
+ }
  /** Logs out (tokens and registration dropped). */
  async logout(serverId:string){await this.start();if(this.#entries.delete(serverId))await this.#persist();this.options.onChange?.(serverId);}
  /** The server was removed or no longer uses OAuth. */

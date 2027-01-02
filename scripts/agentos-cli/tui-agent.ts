@@ -393,6 +393,12 @@ export class AgentScreen implements Screen {
     catch(error){this.aside('Git 소스: '+errorText(error),'error');}
     return true;
    }
+   case 'remote':{
+    // Shown beside the conversation on this screen only: nothing of it is sent to Control as a message.
+    try{const {remoteSlash}=await import('./tui-remote-command.ts');await remoteSlash(args,this.ctx,(text,tone)=>this.aside(text,tone));}
+    catch(error){this.aside('원격: '+errorText(error),'error');}
+    return true;
+   }
    case 'help':
     await this.ctx.modal.message({title:'단축키와 명령',body:[...agentKeys,'',...slashCatalog.map(command=>'/'+command.name+(command.args?' '+command.args:'')+ui(' — ')+command.description)]});
     return true;

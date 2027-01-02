@@ -72,6 +72,9 @@ const Input=z.object({
 
 const line=(item:AgentTerminal)=>`${item.address}${item.name?' ('+item.name+')':''} · ${item.state}${item.status&&item.status!==item.state?' ['+item.status+']':''} · ${item.program??'?'}${item.cwd?' · '+item.cwd:''}${item.agentos?' · by '+(item.createdBy==='owner'?'owner':'agent'):''}${item.exitCode!==null?' · exit '+item.exitCode:''}`;
 
+/** `agentos remote` (and `/remote` in its TUI) copies credentials and is the owner's alone: an agent does not type it into a terminal either. */
+const ownerRemote=/(?:^|[\s;&|('"`/])agentos['"]?\s(?:[^\n]*\s)?['"]?remote(?:-serve)?(?:['"\s;&|)]|$)|^\s*\/remote(?:\s|$)/m;
+export function refuseOwnerRemote(text:string|undefined){if(text&&ownerRemote.test(text))throw new AppError('forbidden','agentos remote는 소유자가 터미널에서 직접 실행할 때만 됩니다.',403);}
 export function terminalTools(terminals:AgentTerminals,store:Store,run:NativeRunContext,policy:TerminalAgents):AgentTool[]{
  if(policy==='off'||(policy==='main'&&run.role!=='main'))return [];
  const mine=(item:AgentTerminal)=>item.createdBy===run.sessionId;
@@ -99,6 +102,7 @@ export function terminalTools(terminals:AgentTerminals,store:Store,run:NativeRun
       return ok(items.map(line).join('\n')||'터미널이 없습니다.',{count:items.length});
      }
      case 'create':{
+      refuseOwnerRemote(input.command);
       const item=await terminals.create({kind:input.kind??'shell',...input.command?{command:input.command}:{},...input.name?{name:input.name}:{},...input.cwd?{cwd:input.cwd}:{}},run.sessionId);
       let opened='';
       if((await readTerminalSettings(store)).autoOpen){
@@ -108,7 +112,7 @@ export function terminalTools(terminals:AgentTerminals,store:Store,run:NativeRun
       return ok('만들었습니다: '+line(item)+'\n붙기: '+item.attach+opened,{address:item.address});
      }
      case 'read':{const item=await find(input.terminal);const screen=await terminals.screen(item.address,input.lines??120);return ok('['+line(item)+']\n'+screen.text,{address:item.address,lines:screen.lines});}
-     case 'send':{const item=await find(input.terminal);if(!input.text)throw new AppError('invalid_input','text가 필요합니다.',422);await terminals.input(item.address,{text:input.text,...input.force?{force:true}:{}});return ok('보냈습니다: '+item.address);}
+     case 'send':{const item=await find(input.terminal);if(!input.text)throw new AppError('invalid_input','text가 필요합니다.',422);refuseOwnerRemote(input.text);await terminals.input(item.address,{text:input.text,...input.force?{force:true}:{}});return ok('보냈습니다: '+item.address);}
      case 'keys':{const item=await find(input.terminal);if(!input.keys?.length)throw new AppError('invalid_input','keys가 필요합니다.',422);await terminals.input(item.address,{keys:input.keys});return ok('눌렀습니다: '+input.keys.join(' '));}
      case 'interrupt':{const item=await find(input.terminal);await terminals.interrupt(item.address);return ok('중단 키를 보냈습니다: '+item.address);}
      case 'open':{const item=await find(input.terminal);const result=await terminals.openViewer(item.address);return ok(item.address+'을(를) 이 Mac의 '+viewerLabels[result.app]+' 창으로 띄웠습니다(원격으로 접속 중이어도 창은 Mac 화면에 뜹니다).',{address:item.address,app:result.app});}

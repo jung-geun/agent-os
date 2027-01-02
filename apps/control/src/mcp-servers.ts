@@ -173,6 +173,23 @@ export class McpServerService{
   if(this.servers.some(s=>s.id===server.id||s.name===server.name)||this.servers.length>=mcpLimits.maxServers)throw new AppError('revision_conflict','같은 MCP 서버가 있거나 등록 한도에 도달했습니다.',409);
   await this.save([...this.servers,server]);
  }
+ /**
+  * Adds a server cloned from another installation, switched off: a command or an address another computer chose does not start here
+  * before the owner looked at it. The same command or address under the same name is kept as it is; a taken name gets a number.
+  */
+ async restoreClone(value:unknown,login:unknown):Promise<{id:string;name:string;created:boolean}>{
+  const given=McpServerStored.parse(value),target=(item:McpServerStored)=>item.transport==='stdio'?JSON.stringify([item.command,item.args]):item.transport+' '+item.url;
+  const twin=this.servers.find(item=>item.name===given.name&&target(item)===target(given));
+  if(twin)return {id:twin.id,name:twin.name,created:false};
+  let name=given.name;
+  for(let n=2;this.servers.some(item=>item.name===name);n++)name=given.name.slice(0,20).replace(/-$/,'')+'-'+n;
+  const server=McpServerStored.parse({...given,name,enabled:false,id:this.servers.some(item=>item.id===given.id)?randomUUID():given.id,updatedAt:new Date().toISOString()});
+  await this.restoreDefinition(server);
+  try{if(login)await this.oauth.restoreLogin(server,login);}
+  catch(error){await this.remove(server.id);throw error;}
+  await this.options.audit?.('mcp_server.created',{id:server.id,name,transport:server.transport,cloned:true});
+  return {id:server.id,name,created:true};
+ }
  async toolPolicy(id:string,name:string,policy:McpToolPolicy|null){const s=this.find(id),toolPolicies={...s.toolPolicies};if(policy===null)delete toolPolicies[name];else toolPolicies[name]=policy;
   await this.save(this.servers.map(item=>item.id===id?{...s,toolPolicies,updatedAt:new Date().toISOString()}:item));
  }
