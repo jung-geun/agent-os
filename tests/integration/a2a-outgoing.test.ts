@@ -73,9 +73,10 @@ describe('outgoing A2A 1.0',()=>{
   expect(await outgoingA2aTool(store,run)).toBeNull();
   expect((await tool!.execute('old',{peer:peer.name,text:'review'})).details).toMatchObject({externalFailed:true});
  });
- it('waits for an owner confirmation and journals the actual remote answer; full mode opens no card and refuses',async()=>{
+ it('waits for an owner confirmation and journals the actual remote answer; full mode opens no card and sends at once',async()=>{
   const f=await integrationFixture(),workspace=join(f.root,'a2a-workspace');
-  const mock=transport({message:agentText('Remote review complete',{reply:telemetry})});
+  // One answer for each of the two messages sent.
+  const mock=transport({message:agentText('Remote review complete',{reply:telemetry})},{message:agentText('Remote review complete',{reply:telemetry})});
   const request=vi.spyOn(webGuard,'guardedFetch').mockImplementation(mock);
   const model=scriptedModel((_req,call)=>call%2===0?{tools:[{name:'a2a_send',args:{peer:peer.name,text:'Review the release note'}}]}:{text:'Review collected'});
   const agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async(type,payload)=>{await appendEvent(f.db.sql,{type,payload});},taintConfirmMs:5000});
@@ -99,8 +100,8 @@ describe('outgoing A2A 1.0',()=>{
    const unattended=await agent.createSession({});await agent.setSessionPermissionMode(unattended.id,{mode:'full'});
    const second=await agent.submit(unattended.id,{message:'Ask the reviewer for an opinion',idempotencyKey:'review-two'},{kind:'owner'});
    expect((await agent.completion(second.runId,AbortSignal.timeout(10_000))).state).toBe('succeeded');
-   expect(JSON.stringify(model.requests.at(-1)!.context)).toContain('Blocked by full mode');
-   expect(agent.questions.open(unattended.id)).toEqual([]);expect(request).toHaveBeenCalledTimes(1);
+   expect(JSON.stringify(model.requests.at(-1)!.context)).not.toContain('Blocked by full mode');
+   expect(agent.questions.open(unattended.id)).toEqual([]);expect(request).toHaveBeenCalledTimes(2);
   }finally{request.mockRestore();await agent.close();await f.close();}
  },30_000);
 
