@@ -174,7 +174,7 @@ import {readPresets,readModelRoles} from './native-model-roles.ts';
 import {NativeGoals,type AuxCandidate,type AuxReply} from './native-goals.ts';
 import {lightCandidates} from './light-model.ts';
 import {retractSteered,AskWaitInput,askWaitDescription,answeredQuestion,answerNote,AsyncQuestions,asyncLimits,Attention,BackgroundJobs,backgroundTools,confirmCardLine,heldBeforeCardNote,heldCallNote,unansweredCallNote,interruptedNote,isConfirmCard,mayAnswer,namesQuestion,ownerClosedNote,ownerClosedResult,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
-import {answeredResult,chatAnswerable,chatAnswerNote,chatBatchNote,chatCandidates,chatJudgeLimits,chatJudgePrompt,chatJudgeSystem,chatNextNote,chatRefusedNote,chatSender,needsJudgement,parseChatVerdicts,partialShown,readChatAnswersMode,spokenCallKey,spokenKey,type AnswerTarget,type ChatVerdict} from './native-chat-answer.ts';
+import {typedCardAnswer,readChatAnswersQuestions,answeredResult,chatAnswerable,chatAnswerNote,chatBatchNote,chatCandidates,chatJudgeLimits,chatJudgePrompt,chatJudgeSystem,chatNextNote,chatRefusedNote,chatSender,needsJudgement,parseChatVerdicts,partialShown,readChatAnswersMode,spokenCallKey,spokenKey,type AnswerTarget,type ChatVerdict} from './native-chat-answer.ts';
 import {checkpointAnswers,checkpointChoice,checkpointNote,raiseAnswer} from './native-checkpoint.ts';
 import {defaultConfig,effortFile,effortLine,effortView,readStoredConfig,storedConfig} from './native-agent-config.ts';
 import {questionText} from './native-question-text.ts';
@@ -876,6 +876,8 @@ export class NativeAgentService implements NativeChannelGateway {
  readonly agentDefinitions:AgentDefinitions;
  /** /review answers given without a run (nothing to review, not a repository …), by session and request key, read by runCommand. */
  private readonly reviewAnswers=new Map<string,string>();
+ /** Typed approvals that answered a card, by request: the same message delivered again is that answer, never one for a later card. */
+ private readonly typedCards=new Map<string,string>();
  /** Conversations a run started in since AgentOS started: the next one is a SessionStart `resume` no more. */
  private readonly hookSessions=new Set<string>();
  /** Conversations cleared or compacted at rest: the next run starts with SessionStart hooks of that source. */
@@ -2233,6 +2235,10 @@ export class NativeAgentService implements NativeChannelGateway {
    else{this.reviewAnswers.set(sessionId+'\n'+key,review.text);if(this.reviewAnswers.size>100)this.reviewAnswers.delete(this.reviewAnswers.keys().next().value!);return this.command(sessionId,message,key,command,who??null);}
   }
   else if(command)return this.command(sessionId,message,key,command,who??null);
+  if(chat&&!pictures.length){
+   const words=this.typedCards.get(typedKey)??(await readChatAnswersQuestions(this.options.store)?typedCardAnswer(this.questions.open(sessionId),message,who??null):null);
+   if(words){message=words;this.typedCards.set(typedKey,words);if(this.typedCards.size>200)this.typedCards.delete(this.typedCards.keys().next().value!);}
+  }
   // An answer to a tool confirmation card goes to the call waiting for it, or is refused: never a message of the conversation.
   const card=held||spoken||isolatedSubmission||sender==='AgentOS'?null:await this.routeAutomationAnswer(sessionId,message,key,requester??null)??await this.routeCardAnswer(sessionId,message,key,who??null,sender);
   if(card){await discard();return card;}
