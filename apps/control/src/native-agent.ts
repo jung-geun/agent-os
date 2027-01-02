@@ -59,7 +59,7 @@ import type {PrivateStore} from './config.ts';
 import type {NativeAskAnswered,NativeAskClosed,NativeAskResolution,NativeAskedRun,NativeChannelGateway,NativeChildMessage,NativeResumeChoice,NativeResumeSwitch,NativeTitled,NativeCompletion as Completion} from './native-channel.ts';
 import {nativeEnvironment} from './native-environment.ts';
 import {LoopGuard,pollingTools} from './native-loop-guard.ts';
-import {allWaiting,changesState,cliToolChanges,applyTodo,cliTodoPatch,FinishGate,idleTodos,mutateLedger,openTodos,readLedger,todoDigest,todoWakeIdleMs,verifyIdleTodo,wakeDue,type LedgerTodo} from './native-work-ledger.ts';
+import {actionable,changesState,cliToolChanges,applyTodo,cliTodoPatch,FinishGate,idleTodos,mutateLedger,openTodos,readLedger,todoDigest,todoWakeIdleMs,verifyIdleTodo,wakeDue,type LedgerTodo} from './native-work-ledger.ts';
 import {requestedTodos} from './native-todo-intake.ts';
 import {compactToolResult,readToolOutputLimitKb,toolOutputLimits} from './native-tool-output.ts';
 import {webToolSet,type WebToolDeps} from './native-web-tools.ts';
@@ -180,7 +180,7 @@ import {defaultConfig,effortFile,effortLine,effortView,readStoredConfig,storedCo
 import {questionText} from './native-question-text.ts';
 import {NativeTitles} from './native-titles.ts';
 import {NativeRunRows,NativeSessionRows} from './native-rows.ts';
-import {managerOnly,heldRunNote,heldBlockedReason,interruptedMessage,suspendedMessage,todoReminder,openWorkNote,stalledNote,restartSuspendedMessage,restartStoppedMessage} from './native-agent-texts.ts';
+import {managerOnly,heldRunNote,heldBlockedReason,interruptedMessage,suspendedMessage,todoReminder,nextTaskReview,openWorkNote,stalledNote,restartSuspendedMessage,restartStoppedMessage} from './native-agent-texts.ts';
 import {pathInside as within} from './path-inside.ts';
 export {checkpointAnswers,checkpointChoice,checkpointNote} from './native-checkpoint.ts';
 export {effortLine,effortView,readStoredConfig,storedConfig} from './native-agent-config.ts';
@@ -227,7 +227,7 @@ const turnsFile='native-agent-turns.json';
  * `turns` is the stretch between checkpoints. A file written when the default was 50 and never raised moves to the new default.
  * `unlimited` turns the turn and time checkpoints off: a run then asks only near its hard limits (token budget, maxTurns, timeout).
  */
-const TurnSettings=z.object({turns:z.number().int().min(10).max(turnCheckpoints.maxTurns).catch(turnCheckpoints.defaultTurns).transform(value=>value===50?turnCheckpoints.defaultTurns:value),unlimited:z.boolean().catch(false).default(false),checkpoints:z.array(z.number()).max(50).catch([])}).catch({turns:turnCheckpoints.defaultTurns,unlimited:false,checkpoints:[]});
+const TurnSettings=z.object({turns:z.number().int().min(10).max(turnCheckpoints.maxTurns).catch(turnCheckpoints.defaultTurns).transform(value=>value===50?turnCheckpoints.defaultTurns:value),unlimited:z.boolean().catch(false).default(false),/** Look for the next task when the list is done (nextTaskReview). */keepGoing:z.boolean().catch(true).default(true),checkpoints:z.array(z.number()).max(50).catch([])}).catch({turns:turnCheckpoints.defaultTurns,unlimited:false,checkpoints:[]});
 export const defaultTurnSettings=TurnSettings.parse({});
 /** APIs whose requests carry a service tier (OpenAI Responses and the ChatGPT subscription), so fast mode has an effect there. */
 const fastApis=new Set(['openai-responses','openai-chatgpt-responses']);
@@ -372,6 +372,8 @@ type NativeUserMessage=UserMessage&{agyNotice?:true;nativeSteerKey?:string};
 const noticeMessage=(text:string):NativeUserMessage=>({role:'user',content:[{type:'text',text}],timestamp:Date.now(),agyNotice:true});
 const userMessageText=({content}:UserMessage)=>typeof content==='string'?content:content.map(part=>part.type==='text'?part.text:'').join('');
 /** Children only; a main run has the finish gate (native-work-ledger.ts). */
+/** Looks for a next task in one run (FinishGate.looksOn): on its own in 전체 권한, else once, which may end in a question. */
+const maxLooks={alone:30,asking:1} as const;
 const maxTodoReminders=1,maxSteersPerRun=50;
 /** Runs that monitors may start in one conversation until a person writes there again. */
 const monitorSessionWakes=10;
@@ -439,9 +441,9 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  private turnSettings:z.infer<typeof TurnSettings>=structuredClone(defaultTurnSettings);
  /** The checkpoint settings, for the settings tool: `turns` per stretch, or `unlimited`. */
- turnLimit(){return {turns:this.turnSettings.turns,unlimited:this.turnSettings.unlimited};}
- async setTurnLimit(input:{turns?:number;unlimited?:boolean}){
-  const next=TurnSettings.parse({...this.turnSettings,...input.turns!==undefined?{turns:input.turns}:{},...input.unlimited!==undefined?{unlimited:input.unlimited}:{},checkpoints:[]});
+ turnLimit(){return {turns:this.turnSettings.turns,unlimited:this.turnSettings.unlimited,keepGoing:this.turnSettings.keepGoing};}
+ async setTurnLimit(input:{turns?:number;unlimited?:boolean;keepGoing?:boolean}){
+  const next=TurnSettings.parse({...this.turnSettings,...input.turns!==undefined?{turns:input.turns}:{},...input.unlimited!==undefined?{unlimited:input.unlimited}:{},...input.keepGoing!==undefined?{keepGoing:input.keepGoing}:{},checkpoints:[]});
   this.turnSettings=next;await this.saveTurnSettings();
   return this.turnLimit();
  }
@@ -6711,7 +6713,8 @@ export class NativeAgentService implements NativeChannelGateway {
   // Set when the run ends by asking the owner whether to continue (a checkpoint); `turnText` is what the agent said in the turn that asked it.
   let asked=null as Question|null,turnText='';
   // Checkpoint of a main run (see turnCheckpoints): due once this turn's tools have run; `warned` once the agent was told it is near.
-  const unlimited=this.turnSettings.unlimited,stretch=unlimited?limits.maxTurns-5:this.turnSettings.turns,stretchMs=unlimited?limits.timeoutMs-15*60_000:Math.round(stretch*turnCheckpoints.minutesPerTurn*60_000),startedAt=Date.now();
+  // 전체 권한 goes on by itself: no "계속할까요?" by turns or time, only near the hard limits.
+  const unlimited=this.turnSettings.unlimited||run.role==='main'&&(await this.permissionMode(run.sessionId)).mode==='full',stretch=unlimited?limits.maxTurns-5:this.turnSettings.turns,stretchMs=unlimited?limits.timeoutMs-15*60_000:Math.round(stretch*turnCheckpoints.minutesPerTurn*60_000),startedAt=Date.now();
   // The time checkpoint counts the run's own work: time spent waiting for the owner in ask_user (askInRun) is left out.
   run.userWait={open:0,since:0,totalMs:0};
   const worked=()=>{const wait=run.userWait!;return Date.now()-startedAt-wait.totalMs-(wait.open?Date.now()-wait.since:0);};
@@ -7561,9 +7564,23 @@ export class NativeAgentService implements NativeChannelGateway {
      const now={owner:this.questions.open(run.sessionId).length>0,work:await this.workGoesOn(run,jobs)};
      // A wake with nothing to tell stays silent while something still goes on: each send-back brought out a report nobody needs.
      const silent=endedQuiet&&!!run.quietWake&&!run.personSteered&&(now.owner||now.work);
-     if(!silent&&!allWaiting(open,now)&&!controller.signal.aborted){
-      if(gate.goesOn()){agent.followUp({role:'user',content:[{type:'text',text:todoReminder(open,true,readsAll(run))}],timestamp:Date.now()});return;}
-      stalled=open;
+     // The owner was told what is needed by this answer or by an open question: asking the model again brings nothing until they answer.
+     const said=!!run.quietWake||message.content.some(block=>block.type==='text'&&!/^\s*(?:NO_REPLY)?\s*$/.test(block.text));
+     const left=actionable(open,{...now,owner:now.owner||said});
+     if(!silent&&left.length&&!controller.signal.aborted){
+      const step=gate.next();
+      if(step){agent.followUp({role:'user',content:[{type:'text',text:todoReminder(left,true,readsAll(run),step)}],timestamp:Date.now()});return;}
+      stalled=left;
+     }
+    }
+    // Nothing left to go on with: the next task comes from the work itself (#109). Only for a list this run worked on, for the owner or a
+    // manager, with no member's words in the run, and never while work still runs (its end wakes the conversation).
+    if(run.role==='main'&&stopping&&message.endTurn!==false&&this.turnSettings.keepGoing&&wroteTodos&&!stalled.length&&!restrictedStart&&!run.tainted&&startTools.has('todo_write')
+     &&!agent.hasQueuedMessages()&&!this.heldRuns.has(run.id)&&!await this.workGoesOn(run,jobs)){
+     const {mode}=await this.permissionMode(run.sessionId),alone=mode==='full';
+     // A question already open is the next step of every other mode.
+     if(mode!=='plan'&&(alone||!this.questions.open(run.sessionId).length)&&!controller.signal.aborted&&gate.looksOn(alone?maxLooks.alone:maxLooks.asking)){
+      agent.followUp({role:'user',content:[{type:'text',text:nextTaskReview(alone,readsAll(run))}],timestamp:Date.now()});return;
      }
     }
     // A child's items that wait for work still going on (a job, a monitor, a child) are no reason to go back: its end wakes the conversation. Each

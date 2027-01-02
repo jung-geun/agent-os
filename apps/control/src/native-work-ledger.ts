@@ -7,7 +7,7 @@ import {requesterRank} from './native-requester.ts';
 import {modeCall} from './native-permission-mode.ts';
 import {readOnlyCommand} from './tool-permissions.ts';
 
-export const stallLimit=2;
+export const stallLimit=3;
 const key=(content:string)=>content.normalize('NFC').replace(/\s+/g,' ').trim().toLowerCase();
 const identifier=(sessionId:string,content:string)=>createHash('sha256').update(sessionId+'\n'+key(content)).digest('hex').slice(0,32);
 const StoredItem=z.object({...NativeTodo.shape,content:z.string().min(1),id:TodoId.optional(),parentId:TodoId.optional(),
@@ -140,9 +140,12 @@ export function todoDigest(todos:readonly LedgerTodo[],includeRemoved=false,offs
   +(visible.length>offset+25?`\n… ${visible.length-offset-25} more items. Use list with offset ${offset+25}.`:'');
 }
 
-/** Whether every open item waits for something that is really there: an open question to the owner, or work still running. */
-export function allWaiting(open:readonly NativeTodo[],now:{owner:boolean;work:boolean}):boolean{
- return open.every(todo=>todo.waitingOn==='owner'?now.owner:todo.waitingOn==='work'&&now.work);
+/**
+ * The open items the run can go on with now. Left out: those waiting for something that is really there – the owner, once told what is
+ * needed (an open question, or this answer's text), or work still running.
+ */
+export function actionable<T extends NativeTodo>(open:readonly T[],now:{owner:boolean;work:boolean}):T[]{
+ return open.filter(todo=>!(todo.waitingOn==='owner'?now.owner:todo.waitingOn==='work'&&now.work));
 }
 
 /** Whether a call that succeeded changed something (as plan mode judges it; a command by its own words). */
@@ -155,19 +158,31 @@ export function changesState(name:string,args:unknown,root:string,details?:unkno
 /** The Antigravity CLI's own tools, known only by name: whether it wrote something or ran a command. */
 export const cliToolChanges=(name:string)=>/write|edit|replace|create|delete|patch|command|exec|shell|bash/i.test(name);
 
+/** Go on with any item; change the approach; hand the hard part to a stronger model. */
+export type StallStep='continue'|'change'|'escalate';
+const stallSteps:readonly StallStep[]=['continue','change','escalate'];
 export class FinishGate {
  private readonly seen=new Set<string>();
  private moved=false;
  private stalls=0;
+ private fresh=false;
+ private reviews=0;
  constructor(todos:readonly NativeTodo[]){this.seen.add(JSON.stringify(todos));}
  /** A saved list is progress when this run did not have it before (turning a status back and forth is none). */
  written(todos:readonly NativeTodo[]){const list=JSON.stringify(todos);if(!this.seen.has(list)){this.seen.add(list);this.moved=true;}}
- acted(){this.moved=true;}
- /** The run stops with open items: whether it goes on. */
- goesOn():boolean{
+ acted(){this.moved=true;this.fresh=true;}
+ /**
+  * The list is done (or only waits): whether the agent looks for the next task once more. Only after something changed since the last
+  * look, so a look that leads to no work ends the run; `max` bounds them in one run.
+  */
+ looksOn(max:number):boolean{
+  if(!this.fresh||this.reviews>=max)return false;
+  this.fresh=false;this.reviews++;return true;
+ }
+ /** The run stops with items it could go on with: what it does next (each step without progress is a different one), or null to end. */
+ next():StallStep|null{
   if(this.moved){this.moved=false;this.stalls=0;}
-  if(this.stalls>=stallLimit)return false;
-  this.stalls++;return true;
+  return this.stalls>=stallLimit?null:stallSteps[this.stalls++]!;
  }
 }
 

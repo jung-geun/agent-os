@@ -368,6 +368,7 @@ export class AgentOSSettings {
    ...withDefaults(packageUpdateSettingRows,this.deps.store,['update.auto','update.periodicCheck']),diskScanSetting(this.deps.store,this.deps.diskScanDiagnostics),
    {key:'turns.turns',group:'작업 구간(체크포인트)',description:'메인 작업이 계속할지 묻기 전까지의 모델 호출 수.',values:'10 ~ 280',who:'manager',defaultValue:()=>defaultTurnSettings.turns,read:async()=>agent.turnLimit().turns,parse:input=>int(input,10,280),write:async value=>{await agent.setTurnLimit({turns:value as number});}},
    {key:'turns.unlimited',group:'작업 구간(체크포인트)',description:'턴·시간 체크포인트 끄기 (토큰 한도 가까이에서만 묻습니다).',values:'true | false',who:'manager',defaultValue:()=>defaultTurnSettings.unlimited,read:async()=>agent.turnLimit().unlimited,parse:bool,write:async value=>{await agent.setTurnLimit({unlimited:value as boolean});}},
+   {key:'turns.keepGoing',group:'작업 구간(체크포인트)',description:'할 일을 마치면 다음 태스크를 스스로 찾기 (전체 권한이면 이어서 진행, 아니면 질문으로 남기고 멈춤).',values:'true | false',who:'manager',defaultValue:()=>defaultTurnSettings.keepGoing,read:async()=>agent.turnLimit().keepGoing,parse:bool,write:async value=>{await agent.setTurnLimit({keepGoing:value as boolean});}},
   ];
   if(agent.queueLimit&&agent.setQueueLimit){
    const {queueLimit,setQueueLimit}={queueLimit:agent.queueLimit.bind(agent),setQueueLimit:agent.setQueueLimit.bind(agent)};
