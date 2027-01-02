@@ -155,6 +155,10 @@ describe('question queue API',()=>{
   expect(batch.status).toBe(422);expect(one.ask.state).toBe('waiting');expect(two.ask.state).toBe('waiting');
   expect((await callCard(one.ask.id,alwaysChoiceLabel('session'))).body.results[0]).toMatchObject({ok:true,status:200});
   expect(one.answered()).toContain(alwaysChoiceLabel('session'));
+  // The dashboard's card sends its complete message: it is not wrapped a second time.
+  const full='질문: '+two.ask.question.question+'\n답변: 한 번 허용';
+  expect((await callCard(two.ask.id,full)).body.results[0]).toMatchObject({ok:true,status:200});
+  expect(two.answered()).toBe(full);
  });
 
  it('is the owner’s alone: a delegated credential is refused, and the agent policy denies the routes',async()=>{

@@ -5568,6 +5568,8 @@ export class NativeAgentService implements NativeChannelGateway {
    return closed?{...closed,state:'closed' as const}:null;
   };
   const known=cached();if(known)return known;
+  // Open here: nobody answered yet. The lookup below reads every event (no index fits it), and a Discord click has three seconds.
+  if(this.questions.find(askId)?.state==='waiting')return null;
   const since=new Date(Date.now()-asyncLimits.questionTtlMs).toISOString();
   const [row]=await this.db.sql`SELECT run_id,session_id,payload FROM native_events WHERE type='run.question' AND created_at>=${since} AND json_extract(payload,'$.askId')=${askId} AND json_extract(payload,'$.state') IN ('answered','closed') ORDER BY seq DESC LIMIT 1`;
   if(!row)return cached(); // The local answer may have arrived over the await.
